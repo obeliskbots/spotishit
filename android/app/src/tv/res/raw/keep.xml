@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/spotishit_tab_*,@drawable/spotishit_np_*,@font/montserrat_*,@mipmap/ic_launcher,@mipmap/ic_launcher_round,@drawable/tv_banner" />

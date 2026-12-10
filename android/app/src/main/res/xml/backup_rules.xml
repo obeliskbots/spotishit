@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Account secrets and web engine data stay off cloud backups on Android 11 and
+     earlier; data_extraction_rules.xml applies the same exclusions from Android 12. -->
+<full-backup-content>
+    <exclude domain="root" path="app_webview/" />
+    <exclude domain="sharedpref" path="spotify_playback_secrets.xml" />
+    <exclude domain="root" path="app_webview_spotify_playback/" />
+</full-backup-content>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Account secrets and web engine data stay off cloud backups and device transfers. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="sharedpref" path="spotify_playback_secrets.xml" />
+        <exclude domain="root" path="app_webview_spotify_playback/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="sharedpref" path="spotify_playback_secrets.xml" />
+        <exclude domain="root" path="app_webview_spotify_playback/" />
+    </device-transfer>
+</data-extraction-rules>

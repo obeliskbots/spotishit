@@ -1,0 +1,236 @@
+<div align="center">
+
+<img src="docs/assets/logo.png" width="128" alt="Spotishit logo">
+
+# Spotishit
+
+**An open music player framework for Android phones and Android TV.**
+
+A modern Jetpack Compose interface, a gapless playback engine, a studio-grade audio pipeline,
+word-synced lyrics and a sandboxed extension host, all in one open-source app.
+
+[![Download](https://img.shields.io/badge/Download-obeliskbots.us-e5484d?style=for-the-badge&logo=android&logoColor=white)](https://obeliskbots.us/spotishit)
+
+![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
+![Android 10+](https://img.shields.io/badge/Android-10%2B-3ddc84?logo=android&logoColor=white)
+![Android TV](https://img.shields.io/badge/Android%20TV-supported-3ddc84?logo=androidtv&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7f52ff?logo=kotlin&logoColor=white)
+![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285f4?logo=jetpackcompose&logoColor=white)
+![Media3](https://img.shields.io/badge/Media3-ExoPlayer-ff6f00)
+
+[Download](#download) ·
+[Screenshots](#screenshots) ·
+[Features](#features) ·
+[Extensions](#extensions) ·
+[Building](#building-from-source) ·
+[Contributing](CONTRIBUTING.md) ·
+[Legal](#legal)
+
+</div>
+
+---
+
+## Overview
+
+Spotishit is a full-featured music player built as a framework. The app ships the parts every
+listener touches: the interface, the playback engine, the audio pipeline, lyrics, the library and a
+companion app for Android TV. Where music comes from is decided by **extensions**: small,
+independently developed apps that the player hosts in their own sandbox. Users choose which
+extensions to install and in which order they are asked.
+
+Spotishit 2.0 is a complete rebuild. Every screen, service and audio stage is ordinary Kotlin and
+Java source in this repository, built with Gradle, and released under the GNU Affero General Public
+License.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/assets/screenshots/playlist.png" width="19%" alt="A public playlist">
+  <img src="docs/assets/screenshots/now-playing.png" width="19%" alt="Now Playing with a looping video backdrop">
+  <img src="docs/assets/screenshots/lyrics.png" width="19%" alt="Word-synced lyrics">
+  <img src="docs/assets/screenshots/search.png" width="19%" alt="Search and Browse all">
+  <img src="docs/assets/screenshots/settings.png" width="19%" alt="Settings">
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshots/tv-link.png" width="78%" alt="Spotishit TV, linking a phone">
+</p>
+
+## Download
+
+Signed release builds are published at **[obeliskbots.us/spotishit](https://obeliskbots.us/spotishit)**.
+The app checks that page for updates and offers new versions from Home.
+
+| Build | Devices |
+| --- | --- |
+| Phone, 64-bit (`arm64-v8a`) | Almost every Android phone from the last eight years |
+| Phone, 32-bit (`armeabi-v7a`) | Older or budget phones with a 32-bit system |
+| Android TV, 64-bit (`arm64-v8a`) | Recent Android TV and Google TV devices |
+| Android TV, 32-bit (`armeabi-v7a`) | Most streaming sticks and smart TVs, such as Chromecast with Google TV and onn. boxes |
+
+Every build needs Android 10 or later. Phones from the last few years need the 64-bit build, and
+recent flagships run only 64-bit apps. Many TVs and streaming sticks run a 32-bit system even on a
+64-bit chip; if the 64-bit TV build does not install, use the 32-bit one.
+
+GitHub does not host release builds. To use your own build, see
+[Building from source](#building-from-source).
+
+## Features
+
+### Playback
+- **Instant starts.** Smart Cache keeps the songs you play most ready to start and prepares the
+  next song, your queue and the rows on screen ahead of time.
+- **Gapless and crossfade.** A muted standby player prepares the next song, so skips and
+  crossfades start without waiting.
+- **Offline first.** Home, Your Library, Liked Songs and saved playlists open without a connection.
+  Songs without an offline copy are dimmed, and playback resumes on its own when the connection
+  returns.
+- **Queue control.** Repeat once or repeat on, smart shuffle with artist spacing, drag-to-reorder
+  queue, sleep timer with fade-out, and auto-skip for songs you always skip.
+- **Track checks.** Spotishit compares each stream with the catalog length of the song and skips
+  wrong recordings.
+
+### Sound
+- 10-band equalizer with a draggable curve and presets, saved per output device (headphones, speaker, car).
+- Loudness levelling learned per track, in song or album mode, with Quiet, Normal and Loud targets.
+- Speed and pitch per song, per playlist or for all music.
+- 24 effect scenes: reverb, compressor, stereo width, crossfeed, 8D panning, vocal remover and more.
+- Peak limiter, mono, balance and skip-silence.
+
+### Lyrics
+- Word-synced lyrics with a renderer ported from Spicy Lyrics.
+- Full-screen lyrics with a cover-coloured animated backdrop.
+- **Lock screen lyrics**: an optional live wallpaper that shows the current line, lit word by word.
+
+### Interface
+- **Looks**: five complete interface styles, including Liquid Glass with real refraction, plus your
+  own, shareable as codes.
+- Colour themes, AMOLED black, Home glow and seven launcher icons with Android 13 themed icons.
+- Drag-to-reorder library in list or grid view, pins, and a customizable Home.
+- Customizable seek bar, with Classic Winamp skin import.
+- Gestures on the cover and mini player, headset multi-press and selectable notification buttons.
+- 22 interface languages.
+
+### Spotishit TV
+- A full Android TV app with Home, Search, Library, lyrics and a 10-foot Now Playing screen.
+- Encrypted pairing over the local network with a QR code or a 6-digit code.
+- Cast from the phone: the TV plays and the phone becomes the remote. The phone can also stream to
+  the TV, so the TV needs no setup.
+- Settings, themes, extensions and play order sync between devices.
+
+### More
+- AI playlists and a DJ mode with vibe, energy and mood controls.
+- Several accounts with per-account profiles.
+- Backup and restore of every setting to a file or a code.
+- Android Auto.
+- Per-extension debug console with request journal, test playback and shareable reports.
+
+## Extensions
+
+Extensions supply what the player plays: track matching, streams, downloads, lyrics and remote
+devices. Spotishit hosts three kinds:
+
+| Kind | How it runs |
+| --- | --- |
+| **Sandboxed extensions** (`.sxt`) | Signed bundles that run in an isolated process with no access to the app's storage or memory. Installed from the in-app catalog or from a file. |
+| **Plugin apps** | Separate Android apps that talk to Spotishit over a versioned AIDL interface under their own Linux user ID. |
+| **Orpheon extensions** | JavaScript extensions in the Orpheon format, installed from a GitHub, GitLab or Codeberg address or a `.zip` file and run in an embedded engine. |
+
+Every extension appears in **Settings → Extensions**. The user decides the order in which extensions
+are asked for each quality tier and network, and can pin an extension to a single song. A
+failing or slow extension never blocks the player: the next one in the order is asked in parallel
+after a short delay.
+
+Spotishit does not bundle any content extension in its source. Extensions are separate software,
+developed and distributed by their authors under their own licences and terms.
+
+**Writing an extension:** start with the [plugin architecture](docs/plugins/ARCHITECTURE.md), the
+[API changelog](docs/plugins/CHANGELOG.md) and the
+[extension debugging guide](docs/extension-debugging.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Compose UI<br/>phone · TV"] --> Player["Playback engine<br/>Media3 · standby · crossfade"]
+    Player --> DSP["Audio pipeline<br/>EQ · levelling · effects"]
+    Player --> Cache["Smart Cache<br/>predictive · offline"]
+    Player --> Host["Plugin host<br/>discovery · consent · dispatch"]
+    Host -->|AIDL| Apps["Plugin apps"]
+    Host -->|isolated process| SXT["Sandboxed .sxt"]
+    Host -->|embedded engine| Orpheon["Orpheon extensions"]
+    UI <-->|encrypted LAN| TV["Spotishit TV"]
+```
+
+| Module | Purpose |
+| --- | --- |
+| [`android/app`](android/app) | The application. `mobile` and `tv` flavors with per-ABI splits. |
+| [`android/spotify`](android/spotify) | Catalog and metadata client. |
+| [`android/innertube`](android/innertube) | Metadata client for compatible services. |
+| [`android/build-logic`](android/build-logic) | Gradle convention plugins and build-time bytecode hooks. |
+| [`modules/plugin-host`](modules/plugin-host) | Plugin discovery, verification, consent, sandboxing and dispatch. |
+| [`android/libs/maven`](android/libs/maven) | The published Spotishit plugin API, so the project builds on its own. |
+
+## Building from source
+
+**Requirements**
+
+- JDK 21
+- Android SDK with `platforms;android-36` and `build-tools;36.0.0`, found through `ANDROID_HOME`
+  or `android/local.properties` (`sdk.dir=...`)
+
+**Build**
+
+```bash
+git clone https://github.com/obeliskbots/spotishit.git
+cd spotishit/android
+
+# Phone APKs (arm64-v8a and armeabi-v7a), minified, signed with your debug key
+./gradlew :app:assembleMobileRelease
+
+# Android TV APKs (arm64-v8a and armeabi-v7a)
+./gradlew :app:assembleTvRelease
+```
+
+The APKs are written to `android/app/build/outputs/apk/<flavor>/release/`. Your build is signed
+with your own debug key, so Android treats it as a different publisher from the official release.
+Uninstall the official release before you install your own build, or the other way round.
+
+**Test**
+
+```bash
+./gradlew testLocal                  # app and catalog unit tests
+./gradlew testLocalFull              # also the plugin host
+./gradlew :app:testTvDebugUnitTest   # Android TV flavor
+```
+
+**Options**
+
+| Property | Effect |
+| --- | --- |
+| `-Pspotishit.bundleDjVoice=true` | Bundles the on-device KittenTTS 2 Pico DJ voice into the `mobile` flavor. The voice files are not part of this repository; see [`android/README.md`](android/README.md). |
+
+More build notes, including targeted test runs, are in [`android/README.md`](android/README.md).
+
+## Contributing
+
+Bug reports, translations and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md)
+before you start, and [SECURITY.md](SECURITY.md) to report a vulnerability privately. Everyone
+taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Legal
+
+Spotishit is free software: you can redistribute it and modify it under the terms of the
+[GNU Affero General Public License version 3](LICENSE). It is distributed in the hope that it will be
+useful, but **without any warranty**.
+
+Spotishit is not affiliated with, endorsed by, or sponsored by Spotify AB or any other music
+service. All product names and trademarks are the property of their owners and are used only to
+identify the services a user chooses to connect. Spotishit does not host or distribute music. Users
+are responsible for using it, and any extension they install, in line with the law and with the
+terms of the services they connect. See [NOTICE.md](NOTICE.md) for the full notice and upstream
+attributions, and [`licenses/`](licenses) for third-party licence texts.
+
+<div align="center">
+<sub>Made by O.B.L. and the Spotishit contributors.</sub>
+</div>

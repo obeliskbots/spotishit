@@ -1,0 +1,482 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Manifest parity with the shipped smali build (v1.8.737). The application id is
+  com.music.spotishit while the code namespace stays com.music.spotui, so every
+  component name is fully qualified.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- Optional camera permission used by the mobile QR scanner when pairing a TV. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- Vibration feedback for cover and mini-player gestures. -->
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- Battery optimisation exemption offered in the setup screens. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+    <!-- Lock screen glow: restores the user's own wallpaper when the feature is turned off. -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER"/>
+    <!-- Optional "All files access", which Android requires before an app may read the current
+         wallpaper. Lock screen glow asks for it only to remember the user's background; without it
+         the user picks the picture instead. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage"/>
+
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.audio.low_latency" android:required="false"/>
+    <uses-feature android:glEsVersion="0x00020000" android:required="true"/>
+
+    <!-- Package visibility for opening links and sharing files. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.DEFAULT"/>
+            <data android:mimeType="*/*"/>
+        </intent>
+    </queries>
+
+    <application
+        android:name="com.music.spotui.MyApplication"
+        android:allowAudioPlaybackCapture="true"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:extractNativeLibs="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/spotishit_network"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/splashScreenTheme">
+        <!-- Lets profiling tools attach to release builds. -->
+        <profileable android:shell="true"/>
+
+        <activity
+            android:name="com.music.spotui.MainActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:theme="@style/splashScreenTheme">
+            <!-- The launcher entry is one of the icon aliases below (Settings > Appearance > App icon). -->
+            <!-- Opens spotishit://extension/<id> links on the themed extension install sheet. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="spotishit" android:host="extension" />
+            </intent-filter>
+
+            <!-- Opens spotishit://tv-pair?... QR links scanned from Spotishit TV. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="spotishit" android:host="tv-pair" />
+            </intent-filter>
+
+            <!-- Opens downloaded .sxt extension bundles with Spotishit MIME type from browsers. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/vnd.spotishit.extension" />
+            </intent-filter>
+
+            <!-- Opens .sxt files from file managers and downloads (with or without MIME type). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\..*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.sxt" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\..*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.sxt" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.sxt" />
+            </intent-filter>
+
+            <!-- Handles .sxt files shared to Spotishit. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.spotishit.extension" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+
+            <!--
+                 Lists Spotishit as an icon pack (res/xml/drawable.xml, res/xml/appfilter.xml) so
+                 icon theme apps such as Theme Park and launchers such as Nova can offer its icon
+                 styles for Spotishit itself. The pack has no entries for other apps.
+            -->
+            <intent-filter>
+                <action android:name="org.adw.launcher.THEMES" />
+                <action android:name="com.novalauncher.THEME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="WindowManagerPreference:FreeformWindowSize"
+                android:value="maximize" />
+            <meta-data
+                android:name="WindowManagerPreference:FreeformWindowOrientation"
+                android:value="landscape" />
+            <layout
+                android:defaultHeight="800.0dp"
+                android:defaultWidth="1280.0dp"
+                android:gravity="center"
+                android:minHeight="480.0dp"
+                android:minWidth="360.0dp" />
+        </activity>
+
+        <!-- Launcher icon choices. Exactly one is enabled; AppIcons switches between them. -->
+        <activity-alias
+            android:name="com.music.spotui.icon.Default"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity="com.music.spotui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.music.spotui.icon.Midnight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_midnight"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_midnight"
+            android:targetActivity="com.music.spotui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.music.spotui.icon.Light"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_light"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_light"
+            android:targetActivity="com.music.spotui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.music.spotui.icon.Violet"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_violet"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_violet"
+            android:targetActivity="com.music.spotui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.music.spotui.icon.Ocean"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ocean"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_ocean"
+            android:targetActivity="com.music.spotui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.music.spotui.icon.Gold"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_gold"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_gold"
+            android:targetActivity="com.music.spotui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.music.spotui.icon.Mono"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_mono"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_mono"
+            android:targetActivity="com.music.spotui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Opens Spotify item links. -->
+        <activity
+            android:name="com.music.spotui.stream.LinkActivity"
+            android:exported="true"
+            android:label="Open in Spotishit"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="open.spotify.com" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.music.spotui.stream.Backup"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Extensions: installed plugins, approval, Dangerous Mode and provider order. -->
+        <activity
+            android:name="com.music.spotui.ui.plugins.PluginsActivity"
+            android:exported="false"
+            android:label="Extensions"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- Isolated WebView sign-in/verification sheet for Orpheon JavaScript extensions. -->
+        <activity
+            android:name="com.music.spotui.orpheon.OrpheonAuthActivity"
+            android:exported="false"
+            android:label="Extension verification"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- Additional Spotify accounts for extensions: the screen and provider run in the main
+             process; the sign-in page runs in its own process with separate web storage. -->
+        <activity
+            android:name="com.music.spotui.accounts.SpotifyAccountsActivity"
+            android:exported="false"
+            android:label="Spotify accounts"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <activity
+            android:name="com.music.spotui.accounts.AccountSignInActivity"
+            android:exported="false"
+            android:label="Add a Spotify account"
+            android:process=":spotishit_accounts"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <provider
+            android:name="com.music.spotui.accounts.AccountPoolProvider"
+            android:authorities="com.music.spotishit.accountpool"
+            android:exported="false"
+            android:grantUriPermissions="false" />
+
+        <!-- Optional playback account: the provider stores the second session, the setup
+             screen signs in, and the service refreshes it, all in a separate process. -->
+        <provider
+            android:name="com.music.spotui.stream.PlaybackAccountProvider"
+            android:authorities="com.music.spotishit.playbackaccounts"
+            android:exported="false"
+            android:grantUriPermissions="false" />
+
+        <activity
+            android:name="com.music.spotui.stream.PlaybackAccountActivity"
+            android:exported="false"
+            android:label="Spotify playback account"
+            android:process=":spotify_playback_auth"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <service
+            android:name="com.music.spotui.stream.PlaybackAuthService"
+            android:exported="false"
+            android:process=":spotify_playback_auth" />
+
+        <!-- Android Auto: declares the app as a media app for the car. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
+        <service
+            android:name="com.music.spotui.ui.notification.PlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <!-- Legacy action Android Auto uses to discover browsable media apps. -->
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <!-- Lock screen glow: a live wallpaper that shows the playing song's lyrics glow while music
+             plays and the user's own background otherwise. It runs in its own small process so the
+             wallpaper does not keep the main process and its caches in memory. -->
+        <service
+            android:name="com.music.spotui.lockscreen.LockGlowWallpaperService"
+            android:exported="true"
+            android:label="@string/lock_glow_label"
+            android:permission="android.permission.BIND_WALLPAPER"
+            android:process=":lockglow">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/lock_glow_wallpaper" />
+        </service>
+
+        <activity
+            android:name="com.music.spotui.lockscreen.LockGlowActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Home screen widgets. Both providers redraw from stored state when PlaybackService or the
+             Library reports a change; they are not refreshed on a timer. -->
+        <receiver
+            android:name="com.music.spotui.ui.widget.CompactWidget"
+            android:exported="true"
+            android:label="@string/widget_compact_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/compact_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name="com.music.spotui.ui.widget.LibraryWidget"
+            android:exported="true"
+            android:label="@string/widget_library_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/library_widget_info" />
+        </receiver>
+
+        <!-- Carries out the widget's play, previous and next taps without showing a screen. Not
+             exported: only the widget's own pending intents reach it. -->
+        <activity
+            android:name="com.music.spotui.ui.widget.WidgetControl"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Local-network companion service that syncs configuration and streams downloaded tracks to paired TVs. -->
+        <service
+            android:name="com.music.spotui.tvsync.TvCompanionService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Authentication service from the frozen Direct dex. -->
+        <service
+            android:name="com.music.spotui.stream.ProtectedAuthService"
+            android:exported="false"
+            android:process=":spotify_playback_auth" />
+
+        <service
+            android:name="com.music.spotui.lyrics.LyricsHost"
+            android:exported="false"
+            android:process=":spotishit_lyrics" />
+
+        <!-- Host-owned browser sign-in sheet for sandboxed extensions. -->
+        <activity
+            android:name="com.music.spotui.extensions.ExtensionSignInActivity"
+            android:exported="false"
+            android:label="Sign in"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- Eight isolated process slots for sandboxed .sxt extensions (no network, no storage). -->
+        <service
+            android:name="com.music.spotui.extensions.ExtensionSlot0"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":ext0" />
+        <service
+            android:name="com.music.spotui.extensions.ExtensionSlot1"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":ext1" />
+        <service
+            android:name="com.music.spotui.extensions.ExtensionSlot2"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":ext2" />
+        <service
+            android:name="com.music.spotui.extensions.ExtensionSlot3"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":ext3" />
+        <service
+            android:name="com.music.spotui.extensions.ExtensionSlot4"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":ext4" />
+        <service
+            android:name="com.music.spotui.extensions.ExtensionSlot5"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":ext5" />
+        <service
+            android:name="com.music.spotui.extensions.ExtensionSlot6"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":ext6" />
+        <service
+            android:name="com.music.spotui.extensions.ExtensionSlot7"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":ext7" />
+
+    </application>
+
+</manifest>

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="280dp"
+    android:height="132dp"
+    android:viewportWidth="280"
+    android:viewportHeight="132">
+    <path
+        android:fillColor="#FF3B2A4A"
+        android:pathData="M14,0H266A14,14 0 0 1 280,14V118A14,14 0 0 1 266,132H14A14,14 0 0 1 0,118V14A14,14 0 0 1 14,0Z" />
+    <path
+        android:fillColor="#FF8A6FB0"
+        android:pathData="M6,8H46V48H6Z" />
+    <path
+        android:fillColor="#FFEDE6F5"
+        android:pathData="M58,18H140V24H58ZM58,31H110V35H58Z" />
+    <path
+        android:fillColor="#40EDE6F5"
+        android:pathData="M0,60H280V61H0Z" />
+    <path
+        android:fillColor="#FF5B3E8F"
+        android:pathData="M6,68H64V116H6Z" />
+    <path
+        android:fillColor="#FF2A2A33"
+        android:pathData="M74,68H132V116H74Z" />
+    <path
+        android:fillColor="#FF2A2A33"
+        android:pathData="M142,68H200V116H142Z" />
+    <path
+        android:fillColor="#FF2A2A33"
+        android:pathData="M210,68H268V116H210Z" />
+</vector>

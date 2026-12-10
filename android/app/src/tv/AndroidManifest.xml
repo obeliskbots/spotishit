@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <!-- Remove phone-only permissions on Android TV. -->
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+    <uses-permission android:name="android.permission.VIBRATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" tools:node="remove" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <application
+        android:banner="@drawable/tv_banner"
+        android:isGame="false"
+        tools:ignore="MissingTvBanner">
+
+        <activity
+            android:name="com.music.spotui.MainActivity"
+            android:screenOrientation="sensorLandscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- The TV opens from the Leanback launcher only; the phone icon choices are not used. -->
+        <activity-alias android:name="com.music.spotui.icon.Default" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Midnight" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Light" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Violet" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Ocean" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Gold" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Mono" tools:node="remove" />
+
+        <!-- Lock screen live wallpaper and phone home screen widgets are not used on TV. -->
+        <service android:name="com.music.spotui.lockscreen.LockGlowWallpaperService" tools:node="remove" />
+        <activity android:name="com.music.spotui.lockscreen.LockGlowActivity" tools:node="remove" />
+        <receiver android:name="com.music.spotui.ui.widget.CompactWidget" tools:node="remove" />
+        <receiver android:name="com.music.spotui.ui.widget.LibraryWidget" tools:node="remove" />
+        <activity android:name="com.music.spotui.ui.widget.WidgetControl" tools:node="remove" />
+
+    </application>
+
+</manifest>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Strings for lock screen glow (com.music.spotui.lockscreen). -->
+<resources>
+    <string name="lock_glow_label">Spotishit lock screen</string>
+    <string name="lock_glow_description">Shows the playing song\'s lyrics glow while music plays and your own background when it stops.</string>
+</resources>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<!-- Launcher icon choice "ocean" (Settings > Appearance > App icon). The ball sits inside the 66 dp safe zone; the monochrome layer is used by
+     launchers that draw themed icons (Android 13 and later). -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_bg_ocean"/>
+    <foreground android:drawable="@mipmap/ic_launcher_fg_ocean"/>
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome"/>
+</adaptive-icon>

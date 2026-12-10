@@ -1,0 +1,5 @@
+Spicy Lyrics by Spikerko
+https://github.com/Spikerko/spicy-lyrics
+Port foundation: c22a9d73249c6129eb9be9204c1e2a1e66a84770
+Fidelity review: fcc5f836232e2f5e1690d744f9c1400ea6201f0d and installed Windows Spicy Lyrics 6.3.142
+Android data-format and animation port. Licensed under AGPL-3.0.

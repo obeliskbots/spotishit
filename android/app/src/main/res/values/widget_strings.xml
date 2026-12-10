@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<resources>
+    <string name="widget_compact_label">Spotishit player</string>
+    <string name="widget_library_label">Spotishit player and library</string>
+    <string name="widget_compact_description">Play, pause and skip from the home screen.</string>
+    <string name="widget_library_description">The player with Liked Songs and library shortcuts.</string>
+    <string name="widget_art">Album artwork</string>
+    <string name="widget_previous">Previous track</string>
+    <string name="widget_play">Play or pause</string>
+    <string name="widget_next">Next track</string>
+    <string name="widget_open_app">Open Spotishit</string>
+</resources>

@@ -1,0 +1,5 @@
+Media3 FFmpeg audio extension 1.10.1
+Copyright (C) 2016 The Android Open Source Project
+Unmodified Java audio renderer and JNI sources; Apache License 2.0.
+Source URLs and SHA-256 digests: media3-ffmpeg-sources.json
+Existing app FFmpeg libraries are retained byte-for-byte.

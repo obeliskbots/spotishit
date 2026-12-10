@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<resources>
+    <string name="spotishit_plugin_dangerous_title">Restricted in-process execution</string>
+    <string name="spotishit_plugin_dangerous_subtitle">Dangerous Mode</string>
+    <string name="spotishit_plugin_dangerous_warning_intro">This plugin requests permission to load code directly inside the Spotishit process instead of running in its own application sandbox.</string>
+    <string name="spotishit_plugin_dangerous_disclosure_process">Runs directly inside Spotishit\'s process and memory space.</string>
+    <string name="spotishit_plugin_dangerous_disclosure_data">Can read active account state, playback queues, listening history, and Spotishit host storage.</string>
+    <string name="spotishit_plugin_dangerous_disclosure_stability">Bugs, hangs, or crashes inside this plugin can destabilize or crash Spotishit.</string>
+    <string name="spotishit_plugin_dangerous_disclosure_cert">Access is automatically revoked if the plugin\'s signing certificate changes in an update.</string>
+    <string name="spotishit_plugin_dangerous_confirm_action">Enable in-process access</string>
+    <string name="spotishit_plugin_dangerous_cancel_action">Keep sandboxed</string>
+    <string name="spotishit_plugin_dangerous_restart_required">Restart Spotishit to finish unloading in-process plugin code.</string>
+    <string name="spotishit_plugin_cert_revoked_message">Plugin approval was revoked because the signing certificate changed for %1$s. Review and approve the plugin again before using it.</string>
+    <string name="spotishit_plugin_account_suspended_message">%1$s reported an account suspension and was automatically disabled.</string>
+    <string name="spotishit_plugin_pinned_track_missing">%1$s doesn\'t have this track</string>
+</resources>

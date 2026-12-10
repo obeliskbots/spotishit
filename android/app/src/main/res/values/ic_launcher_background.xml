@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Background colour of the launcher icon and of the launcher splash screen. -->
+    <color name="ic_launcher_background">#08110F</color>
+</resources>

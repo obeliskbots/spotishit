@@ -1,0 +1,14 @@
+HSPLcom/music/spotui/ui/tv/**->**(**)**
+Lcom/music/spotui/ui/tv/**;
+HSPLcom/music/spotui/tvsync/**->**(**)**
+Lcom/music/spotui/tvsync/**;
+HSPLcom/music/spotui/lyrics/SpicyLyrics**->**(**)**
+Lcom/music/spotui/lyrics/SpicyLyrics**;
+HSPLandroidx/compose/foundation/lazy/grid/**->**(**)**
+Landroidx/compose/foundation/lazy/grid/**;
+HSPLandroidx/compose/ui/focus/**->**(**)**
+Landroidx/compose/ui/focus/**;
+HSPLandroidx/compose/animation/CrossfadeKt**->**(**)**
+HSPLcom/bumptech/glide/integration/compose/**->**(**)**
+Lcom/bumptech/glide/integration/compose/**;
+HSPLandroidx/palette/graphics/**->**(**)**

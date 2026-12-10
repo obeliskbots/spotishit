@@ -1,0 +1,637 @@
+/*
+ * Spotishit - an open music player framework.
+ * Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+ * upstream projects listed in NOTICE.md, whose authors retain their copyright.
+ *
+ * This file is part of Spotishit and is distributed under the terms of the
+ * GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+ * the project root. Spotishit is not affiliated with, endorsed by, or
+ * sponsored by any music streaming service.
+ */
+
+package com.music.spotui.data.preferences
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.os.Environment
+import android.provider.MediaStore
+import kotlinx.coroutines.flow.update
+import android.util.Log
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.lyrics.SpicyData
+import com.music.spotui.stream.MusicFolder
+import com.music.spotui.stream.PlaybackArtwork
+import com.music.spotui.stream.PlaybackOfflineLibrary
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.util.Locale
+
+/*
+ * Saved-download bookkeeping. Files are written by the download engines into the app's
+ * private `downloads` directory and recorded in a DownloadIndex, which is the single list
+ * the Downloads screen, playback and export use. The index replaces the earlier
+ * `Downloads` preferences map; that map is migrated and cleared the first time the index
+ * is opened.
+ *
+ * A second, separate store (`SpotifyCache`) remembers the media cache files written by
+ * the protected playback path so they can be replayed without a new request.
+ */
+
+/** A cached media file of the protected playback path together with the track it belongs to. */
+data class SpotifyCacheMeta(
+    val song: SongsModel,
+    val filePath: String,
+    val cacheBytes: Long = 0L,
+)
+
+private const val TAG = "DownloadCache"
+private const val DOWNLOADS_DIR = "downloads"
+private const val LEGACY_PREF = "Downloads"
+private const val SPOTIFY_CACHE_PREF = "SpotifyCache"
+private val directCacheDurations = android.util.LruCache<Triple<String, Long, Long>, Long>(128)
+
+private val cacheLock = Any()
+
+@Volatile
+private var cachedIndex: DownloadIndex? = null
+
+private fun downloadsDir(context: Context): File = File(context.filesDir, DOWNLOADS_DIR).apply { mkdirs() }
+
+/**
+ * The process-wide index for the downloads directory. The first call loads the index,
+ * migrates entries from the legacy preferences and removes leftover temporary files.
+ */
+private fun index(context: Context): DownloadIndex {
+    MusicFolder.init(context)
+    cachedIndex?.let { return it }
+    synchronized(cacheLock) {
+        cachedIndex?.let { return it }
+        val created = DownloadIndex(downloadsDir(context))
+        migrateLegacyDownloads(context, created)
+        created.sweep()
+        cachedIndex = created
+        return created
+    }
+}
+
+/** Records a completed download and notifies artwork and lyric caches of the new file. */
+fun addDownload(context: Context, song: SongsModel, filePath: String) {
+    PlaybackArtwork.downloaded(context, song, filePath)
+    SpicyData.prefetch(context, song)
+    if (filePath.isBlank()) return
+    val file = File(filePath)
+    if (!file.isFile) return
+    val index = index(context)
+    index.add(
+        song.id.toString(),
+        DownloadEntry(
+            song = toIndexed(song),
+            path = file.absolutePath,
+            bytes = file.length(),
+            addedAt = System.currentTimeMillis(),
+        ),
+    )
+    index.lastSaveError?.let { Log.w(TAG, "download index save failed for ${song.id}: $it") }
+    bumpRecognitionRevision()
+}
+
+/** Deletes the file behind a download and drops it from the index. */
+fun removeDownload(context: Context, songId: String) {
+    val index = index(context)
+    index.get(songId)?.let { entry ->
+        runCatching { File(entry.path).delete() }
+    }
+    index.remove(songId)
+    com.music.spotui.stream.DownloadRecognition.scheduleRefresh(context)
+}
+
+private val recognitionRevisionFlow = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+/** Observable revision bumped whenever recognized downloads on disk change. */
+fun recognitionRevision(): kotlinx.coroutines.flow.StateFlow<Int> = recognitionRevisionFlow
+
+/** Signals Compose observers that recognized downloads should be re-evaluated. */
+fun bumpRecognitionRevision() {
+    recognitionRevisionFlow.update { it + 1 }
+}
+
+/** Whether the offline library or any recognized Spotishit music folder holds [song]. */
+fun isDownloaded(context: Context, song: SongsModel?): Boolean {
+    if (song == null) return false
+    if (PlaybackOfflineLibrary.downloaded(context, song.id.toString(), true)) return true
+    val allowSync = android.os.Looper.myLooper() != android.os.Looper.getMainLooper()
+    return com.music.spotui.stream.DownloadRecognition.findMatchWithIsrc(context, song, null, allowSync) != null
+}
+
+/** Whether the offline library or any recognized Spotishit music folder holds [songId]. */
+fun isDownloaded(context: Context, songId: String): Boolean =
+    PlaybackOfflineLibrary.downloaded(context, songId, true) ||
+        com.music.spotui.stream.DownloadRecognition.findMatchForId(context, songId) != null
+
+/** Returns the saved tracks using one disk snapshot for the whole list. Call off the UI thread. */
+fun downloadedTrackIds(context: Context, songs: List<SongsModel>): Set<Int> {
+    if (songs.isEmpty()) return emptySet()
+    val index = index(context)
+    val candidates = com.music.spotui.stream.DownloadRecognition.lookupIndex(context, true)
+    val saved = index.all().filter { File(it.path).let { file -> file.isFile && file.length() > 0 } }
+    val ids = saved.mapTo(HashSet()) { it.song.id }
+    val urls = saved.mapTo(HashSet()) { it.song.url }
+    val providerIds = saved.mapNotNullTo(HashSet()) { it.song.spotifyTrackId.takeIf(String::isNotBlank) }
+    return buildSet {
+        for (song in songs) {
+            if (song.id in ids || song.spotifyTrackId in providerIds ||
+                (song.url.isNotBlank() && song.url in urls) ||
+                com.music.spotui.stream.DownloadRecognition.matches(context, song, candidates)
+            ) {
+                add(song.id)
+            }
+        }
+    }
+}
+
+/** Raw entries persisted inside index.json without merging filesystem scan results. */
+fun getIndexedDownloadEntries(context: Context): List<Pair<SongsModel, String>> =
+    index(context).all().map { toSongModel(it) to it.path }
+
+/** Total size of every file in the index plus any recognized unindexed downloads. */
+fun getDownloadedBytes(context: Context): Long =
+    getDownloadedEntries(context).sumOf { File(it.second).let { f -> if (f.isFile) f.length() else 0L } }
+
+/** Every downloadable track with the file that holds it, including recognized legacy/external files. */
+fun getDownloadedEntries(context: Context): List<Pair<SongsModel, String>> {
+    val indexed = getIndexedDownloadEntries(context)
+    val seenPaths = HashSet<String>(indexed.size * 2 + 16)
+    val merged = ArrayList<Pair<SongsModel, String>>(indexed.size + 16)
+    for (pair in indexed) {
+        val f = File(pair.second)
+        val canonical = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+        seenPaths.add(canonical)
+        merged.add(pair)
+    }
+    val recognized = com.music.spotui.stream.DownloadRecognition.allRecognized(context)
+    for (candidate in recognized) {
+        val canonical = runCatching { File(candidate.path).canonicalPath }.getOrDefault(candidate.path)
+        if (!seenPaths.add(canonical)) continue
+        val fallbackId = ("rec:" + canonical).hashCode().let { if (it == 0) 1 else if (it < 0) -it else it }
+        val syntheticUrl = if (candidate.spotifyTrackId.isNotBlank()) {
+            "https://open.spotify.com/track/${candidate.spotifyTrackId}"
+        } else {
+            "file://$canonical"
+        }
+        val model = SongsModel(
+            id = fallbackId,
+            title = candidate.title.ifBlank { candidate.fileName.substringBeforeLast('.') },
+            album = candidate.album,
+            singer = candidate.artist,
+            coverUri = "",
+            url = syntheticUrl,
+            spotifyTrackId = candidate.spotifyTrackId,
+            explicit = false,
+            durationMs = candidate.durationMs.toInt(),
+            addedAt = candidate.timestampMs,
+            spotifyPlayable = true,
+        )
+        merged.add(model to candidate.path)
+    }
+    return merged
+}
+
+/** Every downloaded track, in index + recognized order. */
+fun getDownloadedSongs(context: Context): List<SongsModel> =
+    getDownloadedEntries(context).map { it.first }
+
+/** The stored file that answers [query] by its source url or recognized identity, when present. */
+fun downloadedPathForQuery(context: Context, query: String): String? {
+    if (query.isBlank()) return null
+    val entry = getIndexedDownloadEntries(context).firstOrNull { (song, path) ->
+        song.url == query &&
+            path.isNotBlank() &&
+            File(path).isFile &&
+            File(path).length() > 0L
+    }
+    if (entry != null) return entry.second
+    return com.music.spotui.stream.DownloadRecognition.findMatchForQuery(context, query)?.candidate?.path
+}
+
+/** Resolves a saved file on a background thread before dispatching any playback provider. */
+fun savedPlaybackPath(context: Context, song: SongsModel?, query: String): String? {
+    val index = index(context)
+    val exact = song?.let { index.get(it.id.toString()) }
+    if (exact != null && File(exact.path).let { it.isFile && it.length() > 0 }) return exact.path
+    index.all().firstOrNull { entry ->
+        (entry.song.url == query || (!song?.spotifyTrackId.isNullOrBlank() &&
+            entry.song.spotifyTrackId == song?.spotifyTrackId)) &&
+            File(entry.path).let { it.isFile && it.length() > 0 }
+    }?.let { return it.path }
+    return com.music.spotui.stream.DownloadRecognition.playbackPath(context, song, query)
+}
+
+/** Deletes every downloaded file, clears the index and returns how many entries were removed. */
+fun clearAllDownloads(context: Context): Int {
+    val index = index(context)
+    val entries = index.all()
+    entries.forEach { entry ->
+        if (entry.path.isNotBlank()) runCatching { File(entry.path).delete() }
+    }
+    index.clear()
+    index.sweep()
+    return entries.size
+}
+
+/** Moves a finished download into place through the media folder helper. */
+fun commitDownload(context: Context, song: SongsModel, tmpFile: File, outFile: File): File? =
+    MusicFolder.commit(context, song, tmpFile, outFile)
+
+/**
+ * Moves a finished download into place: syncs the temporary file, replaces the target,
+ * syncs the directory and records the track in the index. Returns null when the temporary
+ * file is missing or empty, or when the move failed.
+ */
+fun commitDownloadPrivate(context: Context, song: SongsModel, tmpFile: File, outFile: File): File? {
+    if (!tmpFile.isFile || tmpFile.length() <= 0L) return null
+    val result = runCatching {
+        RandomAccessFile(tmpFile, "rw").use { it.fd.sync() }
+        if (outFile.exists()) runCatching { outFile.delete() }
+        if (outFile.absolutePath != tmpFile.absolutePath && !tmpFile.renameTo(outFile)) {
+            tmpFile.copyTo(outFile, overwrite = true)
+            runCatching { tmpFile.delete() }
+        }
+        runCatching { RandomAccessFile(outFile.parentFile, "r").use { it.fd.sync() } }
+        addDownload(context, song, outFile.absolutePath)
+        outFile
+    }
+    return result.getOrNull()
+}
+
+/** Copies every downloaded file into the shared Music/spotui collection. */
+fun exportDownloads(context: Context): Pair<Int, String> {
+    val entries = getDownloadedEntries(context).filter { (_, path) ->
+        path.isNotBlank() && File(path).exists()
+    }
+    if (entries.isEmpty()) return 0 to "No downloaded files to export"
+    val exported = entries.count { (song, path) -> exportFile(context, song, path) }
+    return exported to "Music/spotui"
+}
+
+/** Copies one downloaded file into the shared Music/spotui collection. */
+fun exportDownload(context: Context, song: SongsModel): Boolean {
+    val path = getDownloadedEntries(context).firstOrNull { it.first.id == song.id }?.second
+        ?.takeIf { it.isNotBlank() && File(it).exists() }
+        ?: return false
+    return exportFile(context, song, path)
+}
+
+/** Writes a copy of [path] to MediaStore under Music/spotui with a readable file name. */
+private fun exportFile(context: Context, song: SongsModel, path: String): Boolean = runCatching {
+    val source = File(path)
+    if (!source.exists()) return false
+    val extension = source.extension.ifBlank { "flac" }
+    val mimeType = when (extension.lowercase(Locale.ROOT)) {
+        "flac" -> "audio/flac"
+        "wav", "wave" -> "audio/wav"
+        "m4a", "mp4" -> "audio/mp4"
+        "mp3" -> "audio/mpeg"
+        else -> "audio/*"
+    }
+    val displayName = "${sanitizeFileName("${song.singer} - ${song.title}")}.$extension"
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/spotui")
+    }
+    val uri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+        ?: return false
+    val output = context.contentResolver.openOutputStream(uri) ?: return false
+    output.use { out ->
+        source.inputStream().use { it.copyTo(out) }
+    }
+    true
+}.getOrDefault(false)
+
+/** Replaces characters that are not allowed in a file name and trims the result to 120 characters. */
+private fun sanitizeFileName(name: String): String =
+    name.replace(Regex("[/\\\\:*?\"<>|]"), "_").trim().take(120).ifBlank { "track" }
+
+// ---------------------------------------------------------------------------------------
+// Cached media of the protected playback path
+// ---------------------------------------------------------------------------------------
+
+/** Allows for encoder padding and rounding when comparing a complete copy with the track. */
+fun isCompleteDirectCacheDuration(expectedMs: Long, actualMs: Long): Boolean =
+    isCompleteDirectCacheDuration(expectedMs, actualMs, PCM_COPY_TOLERANCE_MS)
+
+private fun isCompleteDirectCacheDuration(expectedMs: Long, actualMs: Long, toleranceMs: Long): Boolean =
+    expectedMs > 0L && actualMs > 0L && kotlin.math.abs(expectedMs - actualMs) <= toleranceMs
+
+/** Largest difference between a captured PCM copy and the catalog length of its track. */
+private const val PCM_COPY_TOLERANCE_MS = 150L
+
+/**
+ * Largest difference for a compressed (AAC in MP4) copy. The encoder adds its start-up delay and
+ * pads the last frame, which lengthens the file by up to about 100 ms at 44.1 kHz on top of the
+ * PCM capture it was made from. Partial copies differ by seconds and are still rejected.
+ */
+private const val COMPRESSED_COPY_TOLERANCE_MS = 400L
+
+/**
+ * Whether [file] is a complete playback copy of [song], judged by its decoded length. Used by the
+ * compressor to confirm a compressed copy before it replaces the PCM capture it was made from.
+ */
+fun isCompleteDirectCacheCopy(file: File, song: SongsModel): Boolean =
+    isCompleteDirectCacheFile(file, song, 1L)
+
+private fun isCompleteDirectCacheFile(file: File, song: SongsModel, minBytes: Long): Boolean {
+    val size = file.length()
+    if (!file.isFile || size < minBytes || song.durationMs <= 0) return false
+    val key = Triple(file.absolutePath, size, file.lastModified())
+    val tolerance = if (file.extension == "m4a") COMPRESSED_COPY_TOLERANCE_MS else PCM_COPY_TOLERANCE_MS
+    val duration = directCacheDurations.get(key) ?: run {
+        val measured = runCatching {
+            if (file.extension == "wav") {
+                RandomAccessFile(file, "r").use { wav ->
+                    wav.seek(4)
+                    val riffBytes = Integer.toUnsignedLong(Integer.reverseBytes(wav.readInt()))
+                    if (riffBytes + 8L != size) return@runCatching 0L
+                }
+            }
+            val reader = MediaMetadataRetriever()
+            try {
+                reader.setDataSource(file.absolutePath)
+                reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                reader.release()
+            }
+        }.getOrDefault(0L)
+        directCacheDurations.put(key, measured)
+        // Logged once per file version (the result is cached above), so a copy that exists on
+        // disk but is not used can be told apart from one that was never written.
+        if (!isCompleteDirectCacheDuration(song.durationMs.toLong(), measured, tolerance)) {
+            Log.i(
+                TAG,
+                "Direct playback copy ${file.name} not used: length ${measured} ms, " +
+                    "track ${song.durationMs} ms, allowed difference ${tolerance} ms",
+            )
+        }
+        measured
+    }
+    return isCompleteDirectCacheDuration(song.durationMs.toLong(), duration, tolerance)
+}
+
+/** Records the cached file of a track. */
+fun addSpotifyCachedTrack(context: Context, song: SongsModel, cachePath: String, cacheBytes: Long = 0L): Boolean =
+    context.getSharedPreferences(SPOTIFY_CACHE_PREF, Context.MODE_PRIVATE)
+        .edit()
+        .putString(song.id.toString(), song.toSpotifyCacheJson(cachePath, cacheBytes))
+        .commit()
+
+/** The recorded cache entry of a track, when one is stored and has a file path. */
+fun getSpotifyCachedInfo(context: Context, songId: String): SpotifyCacheMeta? {
+    val raw = context.getSharedPreferences(SPOTIFY_CACHE_PREF, Context.MODE_PRIVATE)
+        .getString(songId, null) ?: return null
+    val meta = parseSpotifyCache(raw) ?: return null
+    if (meta.filePath.isBlank()) return null
+    val file = File(meta.filePath)
+    if (file.parentFile == File(context.cacheDir, "spotify_playback_cache") &&
+        (file.extension == "wav" || file.extension == "m4a")
+    ) {
+        val directory = File(context.noBackupFilesDir, "spotify_playback_cache")
+        val persistentFile = File(directory, file.name)
+        val migrated = isCompleteDirectCacheFile(persistentFile, meta.song, 1L) || (
+            isCompleteDirectCacheFile(file, meta.song, 1L) &&
+            (directory.isDirectory || directory.mkdirs()) &&
+                moveCacheFileToPersistent(file, persistentFile)
+            )
+        if (migrated && persistentFile.isFile) {
+            val updated = meta.copy(
+                filePath = persistentFile.absolutePath,
+                cacheBytes = persistentFile.length(),
+            )
+            addSpotifyCachedTrack(context, updated.song, updated.filePath, updated.cacheBytes)
+            return updated
+        }
+    }
+    return meta.takeIf { isCompleteDirectCacheFile(file, it.song, 1L) }
+}
+
+private fun moveCacheFileToPersistent(source: File, target: File): Boolean {
+    if (!source.isFile) return false
+    if (source.renameTo(target)) return true
+    return runCatching {
+        source.copyTo(target, overwrite = true)
+        if (target.isFile && target.length() == source.length()) {
+            source.delete()
+            true
+        } else {
+            false
+        }
+    }.getOrDefault(false)
+}
+
+/** Every recorded Direct playback-cache copy whose file still exists. */
+fun getSpotifyCachedEntries(context: Context): List<SpotifyCacheMeta> {
+    val keys = context.getSharedPreferences(SPOTIFY_CACHE_PREF, Context.MODE_PRIVATE).all.keys.toList()
+    return keys.mapNotNull { key ->
+        getSpotifyCachedInfo(context, key)?.takeIf { File(it.filePath).isFile }
+    }
+}
+
+/** The cached file path of a track, when the file still exists. */
+fun getSpotifyCachedPath(context: Context, songId: String): String? {
+    val meta = getSpotifyCachedInfo(context, songId) ?: return null
+    if (!File(meta.filePath).exists()) return null
+    return meta.filePath
+}
+
+/**
+ * Resolves a persistent playback cache file for [song], checking the indexed entry first, then
+ * the persistent playback cache directory on disk, and finally matching by Spotify track id or
+ * queue URL across stored entries. Restores missing index records when the file is still on disk.
+ */
+fun findSpotifyCachedPath(context: Context, song: SongsModel, minBytes: Long = 64L * 1024L): String? {
+    val direct = getSpotifyCachedPath(context, song.id.toString())
+    if (direct != null) {
+        val file = File(direct)
+        if (isCompleteDirectCacheFile(file, song, minBytes)) return direct
+    }
+
+    val persistentDir = File(context.noBackupFilesDir, "spotify_playback_cache")
+    if (song.id >= 0) {
+        for (ext in arrayOf("m4a", "wav")) {
+            val candidate = File(persistentDir, "${song.id}.$ext")
+            val requiredBytes = if (ext == "m4a") minOf(minBytes, 32L * 1024L) else minBytes
+            if (isCompleteDirectCacheFile(candidate, song, requiredBytes)) {
+                addSpotifyCachedTrack(context, song, candidate.absolutePath, candidate.length())
+                return candidate.absolutePath
+            }
+        }
+    }
+
+    val targetSpotifyId = song.spotifyTrackId.takeIf { it.isNotBlank() }
+        ?: extractSpotifyTrackIdFromUrl(song.url)
+    val targetUrl = song.url.takeIf { it.isNotBlank() }
+    if (targetSpotifyId != null || targetUrl != null) {
+        val prefs = context.getSharedPreferences(SPOTIFY_CACHE_PREF, Context.MODE_PRIVATE)
+        for ((key, raw) in prefs.all) {
+            val json = raw as? String ?: continue
+            val meta = parseSpotifyCache(json) ?: continue
+            val metaSpotifyId = meta.song.spotifyTrackId.takeIf { it.isNotBlank() }
+                ?: extractSpotifyTrackIdFromUrl(meta.song.url)
+            val idMatch = targetSpotifyId != null && metaSpotifyId == targetSpotifyId
+            val urlMatch = targetUrl != null && meta.song.url == targetUrl
+            if (!idMatch && !urlMatch) continue
+            val file = File(getSpotifyCachedPath(context, key) ?: continue)
+            if (isCompleteDirectCacheFile(file, song, minBytes)) {
+                return file.absolutePath
+            }
+        }
+    }
+    return null
+}
+
+private fun extractSpotifyTrackIdFromUrl(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    val base = url.substringBefore('|')
+    return when {
+        base.startsWith("spotify:track:") -> base.removePrefix("spotify:track:").takeIf { it.length == 22 }
+        else -> null
+    }
+}
+
+/** Whether a track has a cached file. A missing file removes the stale entry. */
+fun hasSpotifyCachedTrack(context: Context, songId: String): Boolean {
+    val meta = getSpotifyCachedInfo(context, songId) ?: return false
+    if (File(meta.filePath).exists()) return true
+    removeSpotifyCache(context, songId)
+    return false
+}
+
+/** Drops the cache entry of a track. */
+fun removeSpotifyCache(context: Context, songId: String) {
+    context.getSharedPreferences(SPOTIFY_CACHE_PREF, Context.MODE_PRIVATE)
+        .edit()
+        .remove(songId)
+        .apply()
+}
+
+/** Reads a stored cache entry; null when the JSON is incomplete or malformed. */
+private fun parseSpotifyCache(json: String): SpotifyCacheMeta? = runCatching {
+    val obj = JSONObject(json)
+    val song = SongsModel(
+        id = obj.getInt("id"),
+        title = obj.getString("title"),
+        album = obj.optString("album"),
+        singer = obj.getString("singer"),
+        coverUri = obj.optString("coverUri"),
+        url = obj.getString("url"),
+        spotifyTrackId = obj.optString("spotifyTrackId"),
+        explicit = obj.optBoolean("explicit", false),
+        durationMs = obj.optInt("durationMs", 0),
+    )
+    SpotifyCacheMeta(
+        song = song,
+        filePath = obj.optString("cachePath"),
+        cacheBytes = obj.optLong("cacheBytes", 0L),
+    )
+}.getOrNull()
+
+/** Serializes a cache entry. The field names are the stored keys and must stay unchanged. */
+private fun SongsModel.toSpotifyCacheJson(cachePath: String, cacheBytes: Long = 0L): String = JSONObject().apply {
+    put("id", id)
+    put("title", title)
+    put("album", album)
+    put("singer", singer)
+    put("coverUri", coverUri)
+    put("url", url)
+    put("spotifyTrackId", spotifyTrackId)
+    put("explicit", explicit)
+    put("durationMs", durationMs)
+    put("cachePath", cachePath)
+    put("cacheBytes", cacheBytes)
+}.toString()
+
+// ---------------------------------------------------------------------------------------
+// Legacy migration and conversion helpers
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Moves the entries of the old `Downloads` preferences map into the index. Only files that
+ * still exist inside the downloads directory are kept; the old map is cleared afterwards.
+ */
+private fun migrateLegacyDownloads(context: Context, index: DownloadIndex) {
+    val legacy = context.getSharedPreferences(LEGACY_PREF, Context.MODE_PRIVATE)
+    val all = legacy.all
+    if (all.isEmpty()) return
+    val root = runCatching { downloadsDir(context).canonicalPath }.getOrNull()
+    val now = System.currentTimeMillis()
+    val migrated = LinkedHashMap<String, DownloadEntry>()
+    for ((key, value) in all) {
+        val json = value as? String ?: continue
+        val (song, path) = parseLegacyDownload(json) ?: continue
+        val file = File(path)
+        val canonical = runCatching { file.canonicalPath }.getOrNull()
+        if (!file.isFile || file.length() <= 0L) continue
+        if (canonical == null) continue
+        val privateDownload = root != null && canonical.startsWith(root + File.separator)
+        if (!privateDownload && !MusicFolder.validStoredFile(file)) continue
+        migrated[key] = DownloadEntry(
+            song = toIndexed(song),
+            path = file.absolutePath,
+            bytes = file.length(),
+            addedAt = now,
+        )
+    }
+    if (migrated.isNotEmpty()) {
+        index.addAll(migrated)
+        if (index.lastSaveError == null) {
+            val edit = legacy.edit()
+            migrated.keys.forEach(edit::remove)
+            edit.apply()
+        }
+    }
+}
+
+/** Reads a track and its file path from a legacy `Downloads` entry. */
+private fun parseLegacyDownload(json: String): Pair<SongsModel, String>? = runCatching {
+    val obj = JSONObject(json)
+    val song = SongsModel(
+        id = obj.getInt("id"),
+        title = obj.getString("title"),
+        album = obj.optString("album"),
+        singer = obj.getString("singer"),
+        coverUri = obj.optString("coverUri"),
+        url = obj.getString("url"),
+        spotifyTrackId = obj.optString("spotifyTrackId"),
+        explicit = obj.optBoolean("explicit", false),
+        durationMs = obj.optInt("durationMs", 0),
+    )
+    song to obj.optString("filePath")
+}.getOrNull()
+
+private fun toIndexed(song: SongsModel): IndexedSong = IndexedSong(
+    id = song.id,
+    title = song.title,
+    album = song.album,
+    singer = song.singer,
+    coverUri = song.coverUri,
+    url = song.url,
+    spotifyTrackId = song.spotifyTrackId,
+    explicit = song.explicit,
+    durationMs = song.durationMs,
+)
+
+private fun toSong(song: IndexedSong): SongsModel = SongsModel(
+    id = song.id,
+    title = song.title,
+    album = song.album,
+    singer = song.singer,
+    coverUri = song.coverUri,
+    url = song.url,
+    spotifyTrackId = song.spotifyTrackId,
+    explicit = song.explicit,
+    durationMs = song.durationMs,
+)
+
+private fun toSongModel(entry: DownloadEntry): SongsModel = toSong(entry.song)

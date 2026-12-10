@@ -1,0 +1,16 @@
+# Normalize text files to LF in the repository; Windows checkouts convert as configured.
+* text=auto
+
+# Shell scripts must keep LF endings to run on Linux and macOS.
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+
+# Binary files.
+*.jar binary
+*.aar binary
+*.png binary
+*.webp binary
+*.ttf binary
+*.onnx binary
+*.so binary

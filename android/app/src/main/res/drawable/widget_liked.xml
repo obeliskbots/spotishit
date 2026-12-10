@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF5B3E8F"
+        android:pathData="M0,0h24v24H0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,17.5V6.5l10,-2.5v11" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5,18.5a2.5,2.5 0 1 0 5,0a2.5,2.5 0 1 0 -5,0Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15,16a2.5,2.5 0 1 0 5,0a2.5,2.5 0 1 0 -5,0Z" />
+</vector>

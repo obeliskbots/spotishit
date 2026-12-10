@@ -1,0 +1,67 @@
+# Build outputs and caches
+/out/
+/out-share/
+/releases/
+/_old/
+build/
+**/build/
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+**/bin/
+*.apk
+*.aab
+*.dm
+*.sxt
+*.idsig
+
+# Local-only workspace directories (never publish)
+/tools/
+/reference/
+/app/
+/history/
+/docs/migration/
+/plugins/
+/src/
+
+# Private working notes and the smali-era release workflow, which needs the local app/ tree.
+/AGENTS.md
+/CLAUDE.md
+/scripts/*
+!/scripts/dex_metadata.py
+/android/app/proguard-spotishit.pro
+/android/tools/compare_upstream.py
+
+# Local environment, secrets, and signing keys
+local.properties
+**/local.properties
+keystore.properties
+**/keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# IDE, OS, Python, and assistant artifacts
+.idea/
+*.iml
+__pycache__/
+**/__pycache__/
+*.pyc
+.claude/
+.cloud-attachments/
+.codex-remote-attachments/
+.freebuff/
+log.txt
+*.log
+window.xml
+.DS_Store
+Thumbs.db
+*.swp
+
+# Local editor and agent tool state
+/.serena/

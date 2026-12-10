@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live wallpaper description for lock screen glow (LockGlowWallpaperService). -->
+<wallpaper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/lock_glow_description"
+    android:thumbnail="@mipmap/ic_launcher" />

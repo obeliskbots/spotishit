@@ -1,0 +1,469 @@
+/*
+ * Spotishit - an open music player framework.
+ * Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+ * upstream projects listed in NOTICE.md, whose authors retain their copyright.
+ *
+ * This file is part of Spotishit and is distributed under the terms of the
+ * GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+ * the project root. Spotishit is not affiliated with, endorsed by, or
+ * sponsored by any music streaming service.
+ */
+package com.music.spotui.cache
+
+import com.music.spotui.BuildConfig
+import com.music.spotui.plugin.host.registry.ProviderDefaults
+import android.content.Context
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.cache.CacheDataSink
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.datasource.cache.SimpleCache
+import com.music.spotui.data.preferences.getSpotifyCachedInfo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * The app's playback cache: one size limit and one eviction policy for every place that keeps
+ * streamed audio for reuse.
+ *
+ * It owns the media cache that playback reads through (`no_backup/media`, a Media3
+ * [SimpleCache]) and counts two further folders against the same limit: the extension intro
+ * folder (`cache/ext-intros`) and the folder of completed playback copies
+ * (`no_backup/spotify_playback_cache`). The media cache is trimmed by [SmartCacheEvictor];
+ * playback copies are trimmed by [sweep] with the same song scores.
+ *
+ * Downloaded songs are never stored here and never counted or removed: they live in the music
+ * folder and are played from there before the cache is consulted.
+ */
+@OptIn(UnstableApi::class)
+object PlaybackCache {
+
+    private const val TAG = "PlaybackCache"
+
+    /** Size of each file the media cache writes; also the granularity of tail trimming. */
+    const val FRAGMENT_BYTES: Long = 256L * 1024L
+
+    /** Bytes from the start of a song that eviction keeps the longest, for instant starts. */
+    const val INTRO_KEEP_BYTES: Long = 512L * 1024L
+
+    /** Bytes the predictive cache downloads for a compressed stream intro (~12 s at 256 kbps). */
+    const val INTRO_WARM_BYTES: Long = 384L * 1024L
+
+    /** Bytes the predictive cache downloads for a lossless stream intro (~8-10 s of FLAC). */
+    const val LOSSLESS_INTRO_WARM_BYTES: Long = 1024L * 1024L
+
+    /** Cached opening bytes that are enough to start a song before its stream is resolved. */
+    const val INSTANT_START_BYTES: Long = 192L * 1024L
+
+    private val SPOTIFY_ID = Regex("spotify:track:([A-Za-z0-9]{22})")
+
+    @Volatile
+    private var instance: SimpleCache? = null
+    @Volatile
+    private var evictor: SmartCacheEvictor? = null
+    private var appContext: Context? = null
+
+    /** Bytes held outside the media cache (intro folder and playback copies), from the last sweep. */
+    @Volatile
+    private var externalBytes = 0L
+    @Volatile
+    private var limitCache = CacheSettings.DEFAULT_LIMIT_BYTES
+
+    private val protectedKeys: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val protectedTracks = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var likedTracks: Set<String> = emptySet()
+    private val _cacheRevision = MutableStateFlow(0)
+
+    /** Monotonically incremented when cached entries are completed, evicted, or cleared. */
+    val cacheRevision: StateFlow<Int> = _cacheRevision.asStateFlow()
+
+    /** Signals observers that complete cached track availability on disk has changed. */
+    fun notifyCacheUpdated() {
+        _cacheRevision.value = _cacheRevision.value + 1
+    }
+
+    /** Gives Liked Songs' openings priority when the playback cache needs space. */
+    fun retainLikedIntros(songs: List<com.music.spotui.data.entity.SongsModel>) {
+        likedTracks = songs.mapTo(HashSet(songs.size)) { it.spotifyTrackId }
+    }
+
+    private val worker = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "spotishit-playback-cache").apply { isDaemon = true }
+    }
+    private val sweepScheduled = AtomicBoolean(false)
+
+    /** The media cache, created on first use. */
+    fun cache(context: Context): SimpleCache {
+        instance?.let { return it }
+        synchronized(this) {
+            instance?.let { return it }
+            val app = context.applicationContext
+            appContext = app
+            ListeningSignals.initialize(app)
+            val directory = File(app.noBackupFilesDir, "media")
+            val legacy = File(app.cacheDir, "media")
+            val folder = if (legacy.isDirectory && !directory.exists() && !legacy.renameTo(directory)) legacy else directory
+            limitCache = CacheSettings.limitBytes(app)
+            val created = SmartCacheEvictor(
+                limitBytes = { (limitCache - externalBytes).coerceAtLeast(CacheSettings.MIN_LIMIT_BYTES / 2) },
+                valueOf = { key -> spotifyIdOf(key)?.let(ListeningSignals::affinityFast) ?: 0.0 },
+                isProtected = ::isProtectedKey,
+                keepIntro = { key -> spotifyIdOf(key) in likedTracks },
+            )
+            val cache = SimpleCache(folder, created, StandaloneDatabaseProvider(app))
+            evictor = created
+            instance = cache
+            scheduleSweep(5_000L)
+            worker.scheduleWithFixedDelay({ runCatching { sweep(app) } }, 10, 10, TimeUnit.MINUTES)
+            Log.i(TAG, "media cache ready: ${CacheSettings.format(cache.cacheSpace)} in ${cache.keys.size} songs")
+            return cache
+        }
+    }
+
+    /** The write sink used for every cached stream, with [FRAGMENT_BYTES] files. */
+    fun sinkFactory(cache: SimpleCache): CacheDataSink.Factory =
+        CacheDataSink.Factory().setCache(cache).setFragmentSize(FRAGMENT_BYTES)
+
+    // ------------------------------------------------------------------------------------
+    // Keys
+    // ------------------------------------------------------------------------------------
+
+    /**
+     * The media cache key of an extension stream. It matches the key playback uses, so bytes
+     * warmed ahead are read when the song is played.
+     */
+    fun extensionKey(providerId: String, tier: String, canonicalTrack: String, asset: String): String {
+        // Earlier YouTube matches may have been accepted on duration alone.
+        val matcherVersion = if (providerId == ProviderDefaults.YOUTUBE_ID) "match-v2:" else ""
+        return "extension|$providerId|$tier|$canonicalTrack|$matcherVersion$asset"
+    }
+
+    /** Deterministic asset tag for a seekable-FD stream served by an external extension. */
+    fun externalAssetKey(providerId: String, tier: String, trackId: String): String =
+        "ext|$providerId|$trackId|$tier"
+
+    /**
+     * Finds a cached asset tag under [keyPrefix], checking [preferredAsset] first and otherwise
+     * scanning any cached asset stored for the same provider, tier and canonical track.
+     */
+    internal fun cachedExtensionAsset(
+        keys: Set<String>,
+        keyPrefix: String,
+        preferredAsset: String?,
+        isUsable: (String) -> Boolean,
+    ): String? {
+        if (!preferredAsset.isNullOrBlank()) {
+            val preferredKey = keyPrefix + preferredAsset
+            if (isUsable(preferredKey)) return preferredAsset
+        }
+        return keys.asSequence()
+            .filter { it.startsWith(keyPrefix) && it.length > keyPrefix.length }
+            .firstOrNull(isUsable)
+            ?.removePrefix(keyPrefix)
+    }
+
+    /** The Spotify track id named in [key], or null. */
+    fun spotifyIdOf(key: String): String? = SPOTIFY_ID.find(key)?.groupValues?.get(1)
+
+    /** Contiguous bytes cached from the start of [key]. */
+    fun cachedPrefixBytes(context: Context, key: String): Long =
+        runCatching { cache(context).getCachedLength(key, 0L, Long.MAX_VALUE).coerceAtLeast(0L) }.getOrDefault(0L)
+
+    /** The total length recorded for [key], or -1 when unknown. */
+    fun contentLength(context: Context, key: String): Long =
+        runCatching { ContentMetadata.getContentLength(cache(context).getContentMetadata(key)) }.getOrDefault(-1L)
+
+    /** True when every byte of [key] is cached. */
+    fun isFullyCached(context: Context, key: String): Boolean {
+        val length = contentLength(context, key)
+        return length > 0L && cachedPrefixBytes(context, key) >= length
+    }
+
+    /** Returns Spotify track IDs that currently have a complete cached stream on disk. */
+    fun completeSpotifyTrackIds(context: Context): Set<String> {
+        val cache = runCatching { cache(context) }.getOrNull() ?: return emptySet()
+        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        val out = HashSet<String>()
+        for (key in keys) {
+            if (!key.startsWith("extension|") || key.startsWith("extension|${ProviderDefaults.RETIRED_OCTAVE_ID}|")) continue
+            val id = spotifyIdOf(key) ?: continue
+            if (id !in out && isFullyCached(context, key)) {
+                out.add(id)
+            }
+        }
+        return out
+    }
+
+    /** Records the total length of [key] when it was learned outside the cache. */
+    fun recordContentLength(context: Context, key: String, length: Long) {
+        recordStreamMetadata(context, key, length)
+    }
+
+    /** Records total length and audio stream attributes in SimpleCache metadata for restart reuse. */
+    fun recordStreamMetadata(
+        context: Context,
+        key: String,
+        length: Long,
+        mimeType: String? = null,
+        qualityLabel: String? = null,
+        container: String? = null,
+    ) {
+        val hasExtras = !mimeType.isNullOrBlank() || !qualityLabel.isNullOrBlank() || !container.isNullOrBlank()
+        if (length <= 0L && !hasExtras) return
+        runCatching {
+            val cache = cache(context)
+            val meta = cache.getContentMetadata(key)
+            val mutations = ContentMetadataMutations()
+            var changed = false
+            if (length > 0L && ContentMetadata.getContentLength(meta) != length) {
+                ContentMetadataMutations.setContentLength(mutations, length)
+                changed = true
+            }
+            if (!mimeType.isNullOrBlank() && meta.get(META_MIME, "") != mimeType) {
+                mutations.set(META_MIME, mimeType)
+                changed = true
+            }
+            if (!qualityLabel.isNullOrBlank() && meta.get(META_QUALITY, "") != qualityLabel) {
+                mutations.set(META_QUALITY, qualityLabel)
+                changed = true
+            }
+            if (!container.isNullOrBlank() && meta.get(META_CONTAINER, "") != container) {
+                mutations.set(META_CONTAINER, container)
+                changed = true
+            }
+            if (changed) {
+                cache.applyContentMetadataMutations(key, mutations)
+            }
+        }
+    }
+
+    /** Returns persisted MIME type recorded for [key], or null. */
+    fun streamMimeType(context: Context, key: String): String? =
+        runCatching { cache(context).getContentMetadata(key).get(META_MIME, "")?.takeIf { it.isNotBlank() } }.getOrNull()
+
+    /** Returns persisted quality label recorded for [key], or null. */
+    fun streamQualityLabel(context: Context, key: String): String? =
+        runCatching { cache(context).getContentMetadata(key).get(META_QUALITY, "")?.takeIf { it.isNotBlank() } }.getOrNull()
+
+    /** Returns persisted container format recorded for [key], or null. */
+    fun streamContainer(context: Context, key: String): String? =
+        runCatching { cache(context).getContentMetadata(key).get(META_CONTAINER, "")?.takeIf { it.isNotBlank() } }.getOrNull()
+
+    /**
+     * Removes redundant unprotected cache entries for [spotifyTrackId] from other providers or
+     * quality tiers once [keepKey] holds a complete copy on disk.
+     */
+    fun evictDuplicateProviders(context: Context, spotifyTrackId: String?, keepKey: String) {
+        val id = spotifyTrackId?.takeIf { it.length == 22 } ?: return
+        val cache = runCatching { cache(context) }.getOrNull() ?: return
+        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        var removed = 0
+        for (key in keys) {
+            if (key == keepKey || !key.startsWith("extension|")) continue
+            if (spotifyIdOf(key) != id) continue
+            if (key in protectedKeys) continue
+            if (runCatching { cache.removeResource(key); true }.getOrDefault(false)) {
+                removed++
+            }
+        }
+        if (removed > 0) {
+            Log.i(TAG, "removed $removed duplicate cached copies for track=$id")
+        }
+    }
+
+    /**
+     * Removes [key] when the length of the stream about to be played differs from the length
+     * recorded with the cached bytes. Different lengths mean a different file, and mixing its
+     * bytes with the cached ones would corrupt playback.
+     */
+    fun dropIfDifferentFile(context: Context, key: String, streamLength: Long): Boolean {
+        if (streamLength <= 0L) return false
+        val known = contentLength(context, key)
+        if (known <= 0L || known == streamLength) return false
+        Log.w(TAG, "cached copy of $key has length $known, stream has $streamLength; removing it")
+        runCatching { cache(context).removeResource(key) }
+        return true
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Protection
+    // ------------------------------------------------------------------------------------
+
+    /** Keeps [key] from eviction until [release] is called with it. */
+    fun protect(key: String?) {
+        if (!key.isNullOrBlank()) protectedKeys.add(key)
+    }
+
+    fun release(key: String?) {
+        if (!key.isNullOrBlank()) protectedKeys.remove(key)
+    }
+
+    /**
+     * Keeps every cached copy of the songs in [spotifyIds] from eviction for [forMs], for the
+     * song playing now and the next songs in the queue.
+     */
+    fun protectTracks(spotifyIds: Collection<String>, forMs: Long = 45 * 60_000L) {
+        val until = System.currentTimeMillis() + forMs
+        for (id in spotifyIds) if (id.isNotBlank()) protectedTracks[id] = until
+    }
+
+    private fun isProtectedKey(key: String): Boolean {
+        if (key in protectedKeys) return true
+        val id = spotifyIdOf(key) ?: return false
+        val until = protectedTracks[id] ?: return false
+        if (System.currentTimeMillis() < until) return true
+        protectedTracks.remove(id, until)
+        return false
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Limit, usage and cleanup
+    // ------------------------------------------------------------------------------------
+
+    /** Cache usage for Settings. */
+    data class Usage(val mediaBytes: Long, val introBytes: Long, val copyBytes: Long, val songs: Int) {
+        val totalBytes: Long get() = mediaBytes + introBytes + copyBytes
+    }
+
+    fun usage(context: Context): Usage {
+        val app = context.applicationContext
+        val cache = cache(app)
+        val copyDir = copyFolder(app)
+        val copySongs = copyDir.listFiles(::isCopyFile)?.size ?: 0
+        return Usage(
+            mediaBytes = runCatching { cache.cacheSpace }.getOrDefault(0L),
+            introBytes = folderBytes(introFolder(app)),
+            copyBytes = folderBytes(copyDir),
+            songs = runCatching { cache.keys.size }.getOrDefault(0) + copySongs,
+        )
+    }
+
+    /** Applies a changed limit: recomputes the budget and trims the cache if needed. */
+    fun onLimitChanged(context: Context) {
+        val app = context.applicationContext
+        worker.execute { runCatching { sweep(app) } }
+    }
+
+    /**
+     * Brings the whole cache under its limit. Playback copies are removed lowest score first
+     * when the folders outside the media cache take more than their share; the media cache is
+     * then trimmed by its evictor to what remains.
+     */
+    fun sweep(context: Context) {
+        val app = context.applicationContext
+        val cache = cache(app)
+        val media = runCatching { cache.cacheSpace }.getOrDefault(0L)
+        var intros = folderBytes(introFolder(app))
+        var copies = folderBytes(copyFolder(app))
+        if (!BuildConfig.IS_TV) CacheSettings.refreshAutomaticLimit(app, media + intros + copies)
+        val limit = CacheSettings.effectiveLimitBytes(app, media + intros + copies)
+        limitCache = limit
+        // Playback copies come from a rate-limited source and are the most expensive songs to
+        // fetch again, so they may use up to 60 % of the budget and are trimmed last.
+        val copyBudget = (limit * 0.6).toLong()
+        // Copies are trimmed only beyond their share; the media cache gives way to them first.
+        if (copies > copyBudget) {
+            copies -= trimCopies(app, copies - copyBudget)
+        }
+        externalBytes = intros + copies
+        runCatching { evictor?.trim(cache) }
+        Log.i(
+            TAG,
+            "sweep: media=${CacheSettings.format(runCatching { cache.cacheSpace }.getOrDefault(0L))} " +
+                "intros=${CacheSettings.format(intros)} copies=${CacheSettings.format(copies)} " +
+                "limit=${CacheSettings.format(limit)}",
+        )
+    }
+
+    /** Schedules [sweep] after [delayMs], coalescing repeated requests. */
+    fun scheduleSweep(delayMs: Long = 30_000L) {
+        val app = appContext ?: return
+        if (!sweepScheduled.compareAndSet(false, true)) return
+        runCatching {
+            worker.schedule({
+                sweepScheduled.set(false)
+                runCatching { sweep(app) }
+            }, delayMs, TimeUnit.MILLISECONDS)
+        }.onFailure { sweepScheduled.set(false) }
+    }
+
+    /**
+     * Removes every cached song that is not playing or about to play. Downloads are untouched.
+     * When [forgetHistory] is true the listening history the cache learns from is cleared too.
+     */
+    fun clear(context: Context, forgetHistory: Boolean) {
+        val app = context.applicationContext
+        val cache = cache(app)
+        for (key in runCatching { cache.keys.toList() }.getOrDefault(emptyList())) {
+            if (isProtectedKey(key)) continue
+            runCatching { cache.removeResource(key) }
+        }
+        introFolder(app).listFiles()?.forEach { file -> if (file.name.endsWith(".intro")) file.delete() }
+        val cutoff = System.currentTimeMillis() - 5 * 60_000L
+        copyFolder(app).listFiles()?.forEach { file ->
+            if (isCopyFile(file) && file.lastModified() < cutoff) file.delete()
+        }
+        if (forgetHistory) ListeningSignals.clear()
+        PredictiveCache.cancelAll()
+        externalBytes = folderBytes(introFolder(app)) + folderBytes(copyFolder(app))
+        notifyCacheUpdated()
+        Log.i(TAG, "cleared playback cache (history cleared=$forgetHistory)")
+    }
+
+    private fun trimCopies(context: Context, excessBytes: Long): Long {
+        if (excessBytes <= 0L) return 0L
+        val now = System.currentTimeMillis()
+        val files = copyFolder(context).listFiles(::isCopyFile).orEmpty()
+        val ranked = files
+            // A copy written in the last half hour may still be in use.
+            .filter { now - it.lastModified() > 30 * 60_000L }
+            .map { file ->
+                val songId = copySongId(file.name)
+                val spotifyId = runCatching { getSpotifyCachedInfo(context, songId)?.song?.spotifyTrackId }.getOrNull().orEmpty()
+                val protected = spotifyId.isNotBlank() && (protectedTracks[spotifyId] ?: 0L) > now
+                // Fetching a copy again needs a rate-limited license request, so every copy keeps a
+                // base value well above an unplayed song and its listening score counts double.
+                val value = COPY_BASE_VALUE + if (spotifyId.isBlank()) 0.0 else 2.0 * ListeningSignals.affinity(spotifyId, now)
+                Triple(file, value, protected)
+            }
+            .filterNot { it.third }
+            .sortedBy { it.second / (it.first.length().toDouble() / SmartCacheEvictor.MB).coerceAtLeast(1.0) }
+        var freed = 0L
+        for ((file, _, _) in ranked) {
+            if (freed >= excessBytes) break
+            val size = file.length()
+            if (file.delete()) freed += size
+        }
+        if (freed > 0L) Log.i(TAG, "removed ${CacheSettings.format(freed)} of playback copies")
+        return freed
+    }
+
+    private const val COPY_BASE_VALUE = 3.0
+    private const val META_MIME = "spotishit_mime"
+    private const val META_QUALITY = "spotishit_quality"
+    private const val META_CONTAINER = "spotishit_container"
+
+    internal fun isCopyFile(file: File): Boolean =
+        file.isFile && (file.name.endsWith(".wav") || file.name.endsWith(".m4a"))
+
+    internal fun copySongId(fileName: String): String =
+        fileName.removeSuffix(".wav").removeSuffix(".m4a")
+
+    private fun introFolder(context: Context) = File(context.cacheDir, "ext-intros")
+
+    private fun copyFolder(context: Context) = File(context.noBackupFilesDir, "spotify_playback_cache")
+
+    private fun folderBytes(folder: File): Long =
+        folder.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+}

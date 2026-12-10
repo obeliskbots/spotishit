@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in Spotishit does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. Security issues go through private reporting instead (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Spotishit version
+      description: Settings → About.
+      placeholder: "2.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: flavor
+    attributes:
+      label: App
+      options:
+        - Phone
+        - Android TV
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and Android version
+      placeholder: "Galaxy S25, Android 15"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: extensions
+    attributes:
+      label: Extensions involved
+      description: If the problem is about playback, list the installed extensions and your play order. Settings → Extensions → (extension) → Debug console → Share report gives a report you can attach.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Remove account names, tokens and other personal data before you attach anything.
