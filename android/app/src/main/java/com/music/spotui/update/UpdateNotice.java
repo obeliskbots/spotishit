@@ -45,6 +45,11 @@ import org.json.JSONObject;
  * Checks the published release feed and offers a newer version as a themed card in the Home feed.
  * The card is hidden while the installed version is current, and a dismissed version stays hidden
  * until the feed publishes a newer one.
+ *
+ * The feed may list one direct download per build under "downloads", keyed by {@link #buildKey()}
+ * ("phone-arm64", "phone-armv7", "tv-arm64", "tv-armv7"). The card opens the link for the build
+ * that is running, so a 32-bit installation is offered the 32-bit APK; without a link for this
+ * build it opens the download page.
  */
 public final class UpdateNotice {
     static final String FEED = "https://obeliskbots.us/spotishit/version.json";
@@ -55,6 +60,7 @@ public final class UpdateNotice {
     static final long REVEAL_DELAY = 650L;
     private static final String PREFS = "spotishit_update";
     private static final String DISMISSED = "dismissed";
+    private static final String DOWNLOAD = "download";
     private static final int SURFACE = 0xff202b2f, RAISED = 0xff2b363a, TEXT = 0xffc8ecfa, TEXT2 = 0xff829aa5, HIGH = 0xffff5364;
     private static Handler main;
     private static WeakReference<Activity> host = new WeakReference<>(null);
@@ -212,17 +218,19 @@ public final class UpdateNotice {
         final String source = feed;
         new Thread(new Runnable() {
             public void run() {
-                String latest = null;
+                String[] result = null;
                 try {
-                    latest = fetch(source);
+                    result = fetch(source);
                 } catch (Throwable ignored) {
                 }
-                final String found = latest;
+                final String found = result == null ? null : result[0];
+                final String download = result == null ? null : result[1];
                 handler().post(new Runnable() {
                     public void run() {
                         running = false;
                         if (found != null && FEED.equals(source)) {
-                            prefs(app).edit().putString("latest", found).putLong("checked", System.currentTimeMillis()).apply();
+                            prefs(app).edit().putString("latest", found).putString(DOWNLOAD, download == null ? "" : download)
+                                    .putLong("checked", System.currentTimeMillis()).apply();
                         }
                         schedule();
                         Activity a = host.get();
@@ -235,7 +243,20 @@ public final class UpdateNotice {
         }, "SpotishitUpdate").start();
     }
 
-    private static String fetch(String source) throws Exception {
+    /** Names the running build: form factor and whether the process runs 64-bit or 32-bit code. */
+    static String buildKey() {
+        return (com.music.spotui.BuildConfig.IS_TV ? "tv" : "phone") + "-" + (android.os.Process.is64Bit() ? "arm64" : "armv7");
+    }
+
+    /** Accepts only an https link, so the card never opens an unexpected scheme from the feed. */
+    static String safeDownload(String url) {
+        if (url == null) return null;
+        String trimmed = url.trim();
+        return trimmed.startsWith("https://") ? trimmed : null;
+    }
+
+    /** Returns the feed's version and the download link for this build (null when absent). */
+    private static String[] fetch(String source) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(source).openConnection();
         try {
             c.setConnectTimeout(8000);
@@ -247,8 +268,14 @@ public final class UpdateNotice {
                 return null;
             }
             try (InputStream in = c.getInputStream()) {
-                String v = new JSONObject(new String(read(in, 16384), StandardCharsets.UTF_8)).optString("version", "").trim();
-                return valid(v) ? v : null;
+                JSONObject json = new JSONObject(new String(read(in, 16384), StandardCharsets.UTF_8));
+                String v = json.optString("version", "").trim();
+                if (!valid(v)) {
+                    return null;
+                }
+                JSONObject downloads = json.optJSONObject("downloads");
+                String link = downloads == null ? null : safeDownload(downloads.optString(buildKey(), null));
+                return new String[] {v, link};
             }
         } finally {
             c.disconnect();
@@ -440,7 +467,8 @@ public final class UpdateNotice {
 
         private void open() {
             try {
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(PAGE));
+                String link = prefs(context).getString(DOWNLOAD, "");
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(link == null || link.isEmpty() ? PAGE : link));
                 if (!(context instanceof Activity)) {
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 }
