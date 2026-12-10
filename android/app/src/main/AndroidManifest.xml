@@ -48,6 +48,10 @@
             <category android:name="android.intent.category.DEFAULT"/>
             <data android:mimeType="*/*"/>
         </intent>
+        <!-- Lets the DJ find the installed text-to-speech engines for the phone voice. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
+        </intent>
     </queries>
 
     <application

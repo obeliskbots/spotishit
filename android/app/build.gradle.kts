@@ -126,13 +126,17 @@ if (bundleDjVoice) {
     }
     android.sourceSets.getByName("mobile").assets.srcDir(layout.buildDirectory.dir("generated/dj-voice/assets"))
     tasks.named("preBuild").configure { dependsOn(syncDjVoiceAssets) }
+} else {
+    // Without the bundled voice, the mobile flavor still ships the ONNX Runtime Java classes,
+    // but its native libraries come from the downloadable DJ voice pack (DjVoicePack), so they
+    // are left out of the APK.
+    android.packaging.jniLibs.excludes += setOf("**/libonnxruntime.so", "**/libonnxruntime4j_jni.so")
 }
 
 dependencies {
+    // Pinned: DjVoicePack initialises this exact binding version for downloaded voice packs.
     compileOnly("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
-    if (bundleDjVoice) {
-        add("mobileImplementation", "com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
-    }
+    add("mobileImplementation", "com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
 
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.compose.runtime:runtime-livedata")

@@ -28,7 +28,7 @@ Run these commands from the `android/` directory. Add `--offline` once dependenc
 
 ## Optional Features
 
-- On-device DJ voice (`spotishit.bundleDjVoice`): disabled by default (`gradle.properties`) and always excluded from the `tv` flavor. Pass `-Pspotishit.bundleDjVoice=true` to bundle ONNX Runtime and KittenTTS 2 Pico assets into the `mobile` flavor, or place the voice pack files in the app's `files/dj-voice/` directory at runtime.
+- On-device DJ voice (`spotishit.bundleDjVoice`): disabled by default (`gradle.properties`) and always excluded from the `tv` flavor. Without it, the `mobile` flavor ships only the ONNX Runtime Java classes; users can download the KittenTTS 2 Pico voice pack (models plus ONNX Runtime native libraries, pinned by SHA-256 in `DjVoicePack`) from DJ settings, and the DJ uses the phone's text-to-speech engine until then. Pass `-Pspotishit.bundleDjVoice=true` to bundle the pack into the APK instead.
 
 ## Signing
 

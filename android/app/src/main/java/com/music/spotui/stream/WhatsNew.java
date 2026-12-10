@@ -29,7 +29,7 @@ import android.widget.TextView;
 
 /** Shows the notes for this release once as a full-screen themed page. */
 public final class WhatsNew {
-    static final String VERSION = "2.0.0";
+    static final String VERSION = "2.0.1";
     static final String SINCE = "1.8.739";
     static final String SOURCE_URL = "https://github.com/obeliskbots";
     private static final String PREFS = "spotishit_whats_new";
@@ -61,6 +61,9 @@ public final class WhatsNew {
     };
 
     static final String[][] SECTIONS = {
+        {"🎙️", "DJ voice is back in 2.0.1",
+            "The DJ speaks with your phone's voice again, with no download needed",
+            "Download the KittenTTS 2 Pico voice in DJ settings for the on-device DJ voices"},
         {"⚡", "Instant playback",
             "Smart Cache keeps the songs you play most ready to start, up to 5 GB by default",
             "The next song, your queue and the rows on screen are prepared ahead of time",

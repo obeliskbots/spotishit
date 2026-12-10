@@ -34,6 +34,10 @@ final class DjSettingsPage {
     private Dialog dialog;
     private TextView voiceStatus;
     private TextView voicePick;
+    private TextView engineButton;
+    private TextView packStatus;
+    private TextView packButton;
+    private boolean downloading;
 
     DjSettingsPage(DjKit kit, DjEngine engine) {
         this.k = kit;
@@ -120,11 +124,22 @@ final class DjSettingsPage {
 
         root.addView(k.section("Voice and preview"));
         LinearLayout voice = k.card();
-        voice.addView(k.plain("KittenTTS 2 Pico · English · On this device", 13, k.muted));
+        voice.addView(k.plain("Voice engine", 13, k.muted));
+        engineButton = k.button(engineLabel(), k.raised, k.text);
+        engineButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        voice.addView(engineButton, k.wide(4));
+        engineButton.setOnClickListener(v -> pickEngine());
+        packStatus = k.plain("", 13, k.muted);
+        packStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        voice.addView(packStatus, k.wide(8));
+        packButton = k.button("Download voice", k.raised, k.text);
+        voice.addView(packButton, k.wide(8));
+        packButton.setOnClickListener(v -> packAction());
         voicePick = k.button(label(), k.raised, k.text);
         voicePick.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        voice.addView(voicePick, k.wide(4));
+        voice.addView(voicePick, k.wide(8));
         voicePick.setOnClickListener(v -> pickVoice());
+        refreshEngine();
         TextView test = k.button("Preview voice", DjKit.RED, 0xffffffff);
         voice.addView(test, k.wide(10));
         voiceStatus = k.plain("", 13, k.muted);
@@ -169,15 +184,104 @@ final class DjSettingsPage {
                 }).show();
     }
 
+    private String engineLabel() {
+        return (s.voiceEngine() == DjSettings.ENGINE_PHONE ? "Phone voice" : "KittenTTS 2 Pico") + "  ›";
+    }
+
+    private void pickEngine() {
+        String[] names = {Lang.t("KittenTTS 2 Pico (on device, English)"), Lang.t("Phone voice (Android text-to-speech)")};
+        Lang.title(new AlertDialog.Builder(k.activity), "Voice engine")
+                .setSingleChoiceItems(names, s.voiceEngine(), (d, which) -> {
+                    s.put("voiceEngine", which);
+                    d.dismiss();
+                    refreshEngine();
+                }).show();
+    }
+
+    /** Shows the KittenTTS pack state and the voice picker for the selected engine. */
+    private void refreshEngine() {
+        Lang.setText(engineButton, engineLabel());
+        boolean kitten = s.voiceEngine() == DjSettings.ENGINE_KITTEN;
+        boolean classes = DjVoicePack.runtimeClassesPresent();
+        boolean ready = DjOfflineVoice.isAvailable(k.activity);
+        voicePick.setVisibility(kitten && ready ? View.VISIBLE : View.GONE);
+        packStatus.setVisibility(kitten ? View.VISIBLE : View.GONE);
+        packButton.setVisibility(View.GONE);
+        if (!kitten || downloading) {
+            return;
+        }
+        packStatus.setTextColor(k.muted);
+        if (ready && DjVoicePack.bundledRuntime(k.activity)) {
+            Lang.setText(packStatus, "Included with this build.");
+        } else if (ready) {
+            Lang.setText(packStatus, "Voice pack installed · " + megabytes(DjVoicePack.installedBytes(k.activity)) + ".");
+            Lang.setText(packButton, "Remove voice pack");
+            packButton.setVisibility(View.VISIBLE);
+        } else if (!classes || DjVoicePack.abi() == null) {
+            Lang.setText(packStatus, "KittenTTS is not available on this device. The phone voice is used instead.");
+        } else {
+            Lang.setText(packStatus, "Not downloaded yet. The phone voice is used until you download it.");
+            Lang.setText(packButton, "Download voice · " + megabytes(DjVoicePack.downloadSize()));
+            packButton.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private static String megabytes(long bytes) {
+        return String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0);
+    }
+
+    private void packAction() {
+        if (downloading) {
+            return;
+        }
+        if (DjOfflineVoice.isAvailable(k.activity)) {
+            DjVoicePack.remove(k.activity);
+            toast("Voice pack removed. The phone voice is used until you download it again.");
+            refreshEngine();
+            return;
+        }
+        downloading = true;
+        packButton.setVisibility(View.GONE);
+        packStatus.setTextColor(k.muted);
+        Lang.setText(packStatus, "Downloading voice pack…");
+        Dialog page = dialog;
+        android.content.Context app = k.activity.getApplicationContext();
+        Thread worker = new Thread(() -> {
+            String failure = null;
+            try {
+                DjVoicePack.download(app, (done, total) -> k.activity.runOnUiThread(() -> {
+                    if (page.isShowing()) {
+                        Lang.setText(packStatus, "Downloading voice pack… " + (int) (done * 100 / Math.max(1, total)) + "%");
+                    }
+                }));
+            } catch (Exception error) {
+                android.util.Log.w(DjSource.TAG, "DJ voice pack download failed", error);
+                failure = error.getMessage();
+            }
+            String message = failure;
+            k.activity.runOnUiThread(() -> {
+                downloading = false;
+                if (!page.isShowing()) {
+                    return;
+                }
+                refreshEngine();
+                if (message != null) {
+                    packStatus.setTextColor(k.accent);
+                    Lang.setText(packStatus, "Couldn’t download the voice pack. Check your connection and try again.");
+                    packButton.setVisibility(View.VISIBLE);
+                } else {
+                    toast("KittenTTS voice is ready.");
+                }
+            });
+        }, "dj-voice-download");
+        worker.start();
+    }
+
     private void preview() {
         Dialog page = dialog;
         TextView feedback = voiceStatus;
         feedback.setVisibility(View.VISIBLE);
-        if (!DjOfflineVoice.isAvailable(k.activity)) {
-            feedback.setTextColor(k.accent);
-            Lang.setText(feedback, "Offline DJ voice pack is not installed in this build.");
-            return;
-        }
+        boolean kitten = DjVoice.usesKitten(k.activity, s);
         feedback.setTextColor(k.muted);
         Lang.setText(feedback, "Preparing a voice preview…");
         String name = DjEngine.listenerName();
@@ -190,7 +294,8 @@ final class DjSettingsPage {
                 if (!page.isShowing()) {
                     return;
                 }
-                Lang.setText(feedback, ok ? "Playing offline preview." : "Couldn’t render the offline voice.");
+                Lang.setText(feedback, ok ? (kitten ? "Playing KittenTTS preview." : "Playing phone voice preview.")
+                        : "Couldn’t render the DJ voice. Check that a text-to-speech engine is installed.");
                 feedback.setTextColor(ok ? k.muted : k.accent);
                 if (ok) {
                     DjVoice.play(out, null);

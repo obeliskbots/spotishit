@@ -75,6 +75,15 @@ final class DjSettings {
         return prefs.getBoolean("voice", true);
     }
 
+    /** KittenTTS when its pack is installed, else the phone voice. */
+    static final int ENGINE_KITTEN = 0;
+    /** The phone's installed text-to-speech engine. */
+    static final int ENGINE_PHONE = 1;
+
+    int voiceEngine() {
+        return prefs.getInt("voiceEngine", ENGINE_KITTEN) == ENGINE_PHONE ? ENGINE_PHONE : ENGINE_KITTEN;
+    }
+
     int localVoice() {
         return Math.max(0, Math.min(DjOfflineVoice.NAMES.length - 1, prefs.getInt("localVoice", 0)));
     }

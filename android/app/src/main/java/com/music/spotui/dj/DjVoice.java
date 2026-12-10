@@ -36,8 +36,23 @@ final class DjVoice {
     private DjVoice() {
     }
 
+    /** True when the next announcement will use KittenTTS rather than the phone's voice. */
+    static boolean usesKitten(Context context, DjSettings settings) {
+        return settings.voiceEngine() != DjSettings.ENGINE_PHONE
+                && DjOfflineVoice.isAvailable(context.getApplicationContext());
+    }
+
+    /**
+     * Renders an announcement to a WAV file. KittenTTS is used when it is selected
+     * and installed; the phone's text-to-speech engine is used otherwise and as the
+     * fallback when KittenTTS fails.
+     */
     static boolean render(Context context, DjSettings settings, String text, File out) {
-        return DjOfflineVoice.render(context.getApplicationContext(), settings, text, out);
+        Context app = context.getApplicationContext();
+        if (usesKitten(app, settings) && DjOfflineVoice.render(app, settings, text, out)) {
+            return true;
+        }
+        return DjPhoneVoice.render(app, settings, text, out);
     }
 
     private static Object player() {

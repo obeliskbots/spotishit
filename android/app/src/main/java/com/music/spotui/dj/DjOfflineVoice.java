@@ -38,7 +38,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
 
-/** Synthesizes short English DJ announcements with the bundled KittenTTS model. */
+/** Synthesizes short English DJ announcements with the KittenTTS model, bundled or downloaded. */
 final class DjOfflineVoice {
     static final String[] NAMES = {"Otis", "Eleanor", "Frank", "Edith"};
     private static final int RATE = 24000;
@@ -81,9 +81,7 @@ final class DjOfflineVoice {
         if (context == null) {
             return false;
         }
-        try {
-            Class.forName("ai.onnxruntime.OrtEnvironment");
-        } catch (Throwable ignored) {
+        if (!DjVoicePack.runtimeAvailable(context)) {
             return false;
         }
         File localModel = new File(new File(context.getFilesDir(), "dj-voice"), "pico.onnx");
@@ -112,6 +110,7 @@ final class DjOfflineVoice {
                 release.cancel(false);
             }
             if (current == null) {
+                DjVoicePack.loadRuntime(context);
                 current = new DjOfflineVoice(context);
             }
             byte[] wav = current.synthesize(text.substring(0, Math.min(650, text.length())),
