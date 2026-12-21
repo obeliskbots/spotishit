@@ -1178,7 +1178,7 @@ class OrpheonProvider(
         metadata: AudioMetadata,
         callback: IDownloadCallback,
     ) {
-        val builder = Request.Builder().url(url).header("User-Agent", "Spotishit/1.3.2")
+        val builder = Request.Builder().url(url).header("User-Agent", "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME}")
         for ((name, value) in headers) runCatching { builder.header(name, value) }
         val call = downloadClient.newCall(builder.build())
         activeDownloads[requestId] = call

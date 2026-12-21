@@ -251,7 +251,7 @@ class DeferredStreamDataSource(
         @JvmStatic
         fun isSourceUnavailable(error: Throwable?): Boolean =
             generateSequence(error) { it.cause }.take(12).any { it is SourceUnavailableException }
-        const val USER_AGENT = "Spotishit/1.3.2"
+        const val USER_AGENT = "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME}"
 
         /** Brief delay before starting lookahead so the cached intro gets first CPU/IO priority. */
         const val DEFAULT_EARLY_DELAY_MS = 150L

@@ -57,7 +57,8 @@ android {
         minSdk = 29
         targetSdk = 34
         versionCode = 15
-        versionName = "1.3.2"
+        // The release number, as shown in Settings and in the names of the published APKs.
+        versionName = file("src/main/assets/spotishit-release").readText().trim()
         buildConfigField("String", "SPICY_LYRICS_CLIENT_KEY", "\"$spicyLyricsClientKey\"")
         buildConfigField("String", "LASTFM_API_KEY", "\"$lastfmApiKey\"")
         buildConfigField("String", "LASTFM_SECRET", "\"$lastfmSecret\"")

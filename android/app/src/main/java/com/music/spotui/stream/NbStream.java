@@ -46,12 +46,12 @@ public final class NbStream {
 
     static String bearer() { return PlaybackDownloadAuth.streamSnapshot(); }
 
+    /**
+     * The client version named in this source's requests. It is a constant of that protocol and
+     * does not follow the app's release number.
+     */
     static String versionName(Context context) {
-        try {
-            return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName;
-        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
-            return "1.3.2";
-        }
+        return "1.3.2";
     }
 
     static Object call(Object target, String name) throws Exception {

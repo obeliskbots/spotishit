@@ -29,7 +29,7 @@ android {
         minSdk = 30
         targetSdk = 34
         versionCode = 15
-        versionName = "1.3.2"
+        versionName = rootProject.file("app/src/main/assets/spotishit-release").readText().trim()
     }
 
     sourceSets.getByName("main").java.srcDir("shared")

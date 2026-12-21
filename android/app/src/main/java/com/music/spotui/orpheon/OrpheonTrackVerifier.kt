@@ -106,7 +106,7 @@ object OrpheonTrackVerifier {
         val rangeEnd = (probeBytes.coerceAtLeast(4096) - 1).toLong()
         val reqBuilder = Request.Builder()
             .url(url)
-            .header("User-Agent", "Spotishit/1.3.2")
+            .header("User-Agent", "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME}")
             .header("Range", "bytes=0-$rangeEnd")
         for ((name, value) in headers) {
             if (name.equals("range", ignoreCase = true)) continue
@@ -339,7 +339,7 @@ object OrpheonTrackVerifier {
         if (startByte < 0L || endByteInclusive < startByte || maxBytes <= 0) return null
         val reqBuilder = Request.Builder()
             .url(url)
-            .header("User-Agent", "Spotishit/1.3.2")
+            .header("User-Agent", "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME}")
             .header("Range", "bytes=$startByte-$endByteInclusive")
         for ((name, value) in headers) {
             if (name.equals("range", ignoreCase = true)) continue

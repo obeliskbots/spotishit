@@ -119,7 +119,7 @@ object OrpheonInstaller {
         val request = Request.Builder()
             .url("https://api.github.com/repos/$owner/$repo/releases/latest")
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Spotishit/1.3.2")
+            .header("User-Agent", "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME}")
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
@@ -144,7 +144,7 @@ object OrpheonInstaller {
     }.getOrDefault(false)
 
     private fun download(client: OkHttpClient, url: String, target: File) {
-        val request = Request.Builder().url(url).header("User-Agent", "Spotishit/1.3.2").build()
+        val request = Request.Builder().url(url).header("User-Agent", "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME}").build()
         client.newCall(request).execute().use { response ->
             require(response.isSuccessful) { "The address answered HTTP ${response.code}" }
             val body = response.body ?: error("The address returned no file")
