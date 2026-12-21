@@ -15,27 +15,19 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
@@ -45,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -83,12 +77,9 @@ import com.music.spotui.ui.navigation.MyNavHost
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
-import com.music.spotui.ui.navigation.bottomChromeInset
-import com.music.spotui.ui.navigation.extensionDetailRoute
+import com.music.spotui.ui.navigation.extensionPageId
+import com.music.spotui.ui.navigation.openExtensionPage
 import com.music.spotui.ui.navigation.playlistRoute
-import com.music.spotui.ui.theme.AppPalette
-import com.music.spotui.ui.theme.ZiroSurfaceRaised
-import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.widget.WidgetLinks
 import com.music.spotui.update.LocalNoticePill
 import com.music.spotui.update.NoticePill
@@ -98,11 +89,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.IOException
-import java.util.UUID
 
 /** Screens on which Vibes particles and decorations are never drawn. */
 private val VIBE_FREE_ROUTES = setOf(
@@ -190,7 +176,9 @@ fun App(
         val target = extensionsRoute ?: return@LaunchedEffect
         if (navBackStackEntry == null) return@LaunchedEffect
         onExtensionsRouteConsumed()
-        navController.navigate(target)
+        // An extension page opened from outside the app gets the store beneath it as well.
+        val pageId = extensionPageId(target)
+        if (pageId != null) navController.openExtensionPage(pageId) else navController.navigate(target)
     }
 
     LaunchedEffect(tvPairUri, navBackStackEntry) {
@@ -198,6 +186,20 @@ fun App(
         if (navBackStackEntry == null) return@LaunchedEffect
         onTvPairUriConsumed()
         navController.navigate(com.music.spotui.ui.navigation.tvCompanionRoute(uri))
+    }
+
+    // Extensions that need the listener (a key, a sign-in, a check) mark the Home avatar and the
+    // Extensions entry; the list follows the store's installed extensions. A browser check an
+    // extension waits for is first run out of sight, so it is shown only if it needs the listener.
+    // The same listings name the sources in Now Playing's quality badge (SourceColors).
+    LaunchedEffect(extensionViewModel) {
+        com.music.spotui.extensions.ExtensionIssues.load(context)
+        com.music.spotui.quality.SourceColors.load(context)
+        extensionViewModel.store.state.collect {
+            com.music.spotui.extensions.AutomaticChecks.runDue(context, it.installed)
+            com.music.spotui.extensions.ExtensionIssues.update(it.installed)
+            com.music.spotui.quality.SourceColors.updateInstalled(it.installed)
+        }
     }
 
     LaunchedEffect(extensionViewModel) {
@@ -215,13 +217,22 @@ fun App(
                     Lang.t("Sign in"),
                 ) {
                     if (!extensionViewModel.store.startSignIn(event.extensionId)) {
-                        navController.navigate(extensionDetailRoute(event.extensionId))
+                        navController.openExtensionPage(event.extensionId)
                     }
                 }
 
                 ExtensionEvent.PlaybackUnavailable -> com.music.spotui.update.AppNotice.error(
                     Lang.t("Couldn't play this track"),
                 )
+
+                ExtensionEvent.NoSourceOnDevice -> com.music.spotui.update.AppNotice.show(
+                    Lang.t("The license service declined this phone, so Direct can't play here. Add a source extension to play songs."),
+                    com.music.spotui.update.AppNoticeKind.WARNING,
+                    8_000L,
+                    Lang.t("Extensions"),
+                ) {
+                    navController.navigate(Routes.Extensions.route)
+                }
 
                 is ExtensionEvent.MoreAccountsSuggested -> com.music.spotui.update.AppNotice.show(
                     langFormat("{} hit its limit. Add an account so extensions can take turns.", event.extensionName),
@@ -240,7 +251,6 @@ fun App(
     // The profile panel holds its account and refresh callback in memory only.
     com.music.spotui.ui.HiddenUiRelease.KeepWhile(profilePanelOpen, "profile panel")
     var profilePanelAccount by remember { mutableStateOf(AccountModel()) }
-    var profilePanelRefresh by remember { mutableStateOf<() -> Unit>({}) }
 
     BackHandler(enabled = profilePanelOpen) {
         profilePanelOpen = false
@@ -267,13 +277,6 @@ fun App(
     val scaledDensity = remember(baseDensity, overlayState.textScale) {
         Density(baseDensity.density, baseDensity.fontScale * overlayState.textScale)
     }
-    // Observe overlay palette fields so Compose screens re-read ThemeStore cleanly on toggle.
-    @Suppress("UNUSED_VARIABLE")
-    val overlayThemeRevision = Triple(
-        overlayState.accentArgb,
-        overlayState.backgroundArgb,
-        overlayState.surfaceArgb,
-    )
     CompositionLocalProvider(
         LocalBottomChrome provides bottomChrome,
         LocalDensity provides scaledDensity,
@@ -315,19 +318,22 @@ fun App(
                 },
                 onExtensions = {
                     profilePanelOpen = false
-                    navController.navigate(Routes.Extensions.route)
+                    // With one extension to fix its page opens over the store, so Back leads to
+                    // the store; with several, the Installed tab lists them first.
+                    val issues = com.music.spotui.extensions.ExtensionIssues.dotIssues.value
+                    when (issues.size) {
+                        0 -> navController.navigate(Routes.Extensions.route)
+                        1 -> navController.openExtensionPage(issues[0].id)
+                        else -> navController.navigate("${Routes.Extensions.route}?filter=installed")
+                    }
                 },
                 onHistory = {
                     profilePanelOpen = false
                     navController.navigate(Routes.History.route)
                 },
-                onReplay = {
+                onCatchup = {
                     profilePanelOpen = false
-                    navController.navigate(Routes.Replay.route)
-                },
-                onRefresh = {
-                    profilePanelOpen = false
-                    profilePanelRefresh()
+                    navController.navigate(Routes.Catchup.route)
                 },
                 onAbout = {
                     profilePanelOpen = false
@@ -340,7 +346,11 @@ fun App(
                     com.music.spotui.stream.SettingsHome.startAt("Account")
                     navController.navigate(Routes.Settings.route)
                 },
-                modifier = Modifier.width(panelWidth),
+                // While a sheet opened from the panel covers it, the panel is left out of the
+                // accessibility tree, as the content region is by CoveredBySheets.
+                modifier = Modifier.width(panelWidth).then(
+                    if (sheetCover.open) Modifier.clearAndSetSemantics { } else Modifier,
+                ),
             )
         }
         Box(
@@ -374,9 +384,8 @@ fun App(
                             navHostController = navController,
                             bottomBarState = bottomBarState,
                             bottomBarPlayerState = bottomBarPlayerState,
-                            onOpenProfilePanel = { account, onRefresh ->
+                            onOpenProfilePanel = { account ->
                                 profilePanelAccount = account
-                                profilePanelRefresh = onRefresh
                                 profilePanelOpen = true
                             },
                         )
@@ -396,10 +405,18 @@ fun App(
                     } else {
                         Modifier.navigationBarsPadding()
                     }
+                    // Messages shown in their own window, above dialogs and sheets, use the same
+                    // height as this pill.
+                    val chromePx = with(LocalDensity.current) { chromeHeight.roundToPx() }
+                    SideEffect { com.music.spotui.update.AppNotice.hostInsetPx = chromePx }
                     NoticePill(
                         Modifier.align(Alignment.BottomCenter).then(inset)
                             .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                     )
+                }
+
+                if (route == Routes.Player.route) {
+                    SideEffect { com.music.spotui.update.AppNotice.hostInsetPx = 0 }
                 }
 
                 if (route == Routes.Home.route) {
@@ -421,9 +438,6 @@ fun App(
                 }
             }
 
-            // Sheets that screens open through AppModalBottomSheet, above everything else.
-            com.music.spotui.ui.components.InWindowSheetHost(sheetCover)
-
             // The scrim covers only the content region, so a tap on the visible
             // strip beside the panel closes it. It is drawn after the content.
             if (profilePanelOpen) {
@@ -441,6 +455,11 @@ fun App(
             }
         }
 
+        // Sheets that screens and the profile panel open through AppModalBottomSheet, above
+        // everything else. The host sits outside the content region, which slides aside while the
+        // panel is open, so a sheet opened from the panel (Data saver) covers the whole window and
+        // stays reachable instead of being drawn beside the panel under the scrim.
+        com.music.spotui.ui.components.InWindowSheetHost(sheetCover)
     }
     }
 
@@ -503,38 +522,9 @@ private suspend fun stageUriAndOpen(
     uri: Uri,
     store: com.music.spotui.extensions.ExtensionStore,
 ) {
-    val displayName = resolveUriDisplayName(context, uri)
+    val displayName = com.music.spotui.ui.extensions.ExtensionFiles.displayName(context, uri)
     val staged = withContext(Dispatchers.IO) {
-        runCatching {
-            val stagingDir = File(context.cacheDir, "external-install").apply { mkdirs() }
-            val dest = File(stagingDir, "bundle-${UUID.randomUUID()}.sxt")
-            val input = when {
-                uri.scheme.equals("file", ignoreCase = true) -> {
-                    val path = uri.path ?: throw IOException("Extension file could not be read.")
-                    FileInputStream(File(path))
-                }
-                else -> context.contentResolver.openInputStream(uri)
-                    ?: throw IOException("Extension file could not be read.")
-            }
-            input.use { src ->
-                FileOutputStream(dest).use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    var total = 0L
-                    val maxBytes = 50L * 1024L * 1024L
-                    while (true) {
-                        val n = src.read(buf)
-                        if (n < 0) break
-                        total += n
-                        if (total > maxBytes) {
-                            throw IOException("Extension file is too large.")
-                        }
-                        out.write(buf, 0, n)
-                    }
-                    out.flush()
-                }
-            }
-            dest
-        }
+        runCatching { com.music.spotui.ui.extensions.ExtensionFiles.stage(context, uri) }
     }
     staged.fold(
         onSuccess = { file ->
@@ -547,20 +537,6 @@ private suspend fun stageUriAndOpen(
             )
         },
     )
-}
-
-private fun resolveUriDisplayName(context: Context, uri: Uri): String? {
-    if (uri.scheme.equals("content", ignoreCase = true)) {
-        runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) return c.getString(idx)?.takeIf { it.isNotBlank() }
-                }
-            }
-        }
-    }
-    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 }
 
 /** The route that a widget tap opens, or null when the tap only brings the app to the front. */

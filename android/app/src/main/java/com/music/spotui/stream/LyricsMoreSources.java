@@ -110,12 +110,6 @@ public final class LyricsMoreSources {
         }
     }
 
-    static int enabledCount() {
-        int count = 0;
-        for (String id : IDS) if (enabled(id)) count++;
-        return count;
-    }
-
     // ---- LyricsPlus ------------------------------------------------------------------------
 
     static JSONObject lyricsPlus(LyricsProviders.Meta meta, String isrc) throws Exception {

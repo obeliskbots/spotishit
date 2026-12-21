@@ -52,7 +52,6 @@ import androidx.navigation.NavController
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
-import com.music.spotui.R
 import com.music.spotui.data.preferences.HistoryEntry
 import com.music.spotui.data.preferences.clearListeningHistory
 import com.music.spotui.data.preferences.getListeningHistory
@@ -215,8 +214,9 @@ private fun HistoryRow(entry: HistoryEntry, onRemove: () -> Unit) {
                 .clip(LookUi.round(4f)),
             model = entry.image,
             contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
+            requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
+            failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+            loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
             contentDescription = "",
         )
         Column(

@@ -103,7 +103,7 @@ object ListeningRecorder {
 
         ListeningStats.record(enriched(song), step, counts)
 
-        if (++samplesSinceFlush >= FLUSH_EVERY) {
+        if (++samplesSinceFlush >= FLUSH_EVERY || counts) {
             samplesSinceFlush = 0
             ListeningStats.flush()
         }
@@ -172,8 +172,14 @@ object ListeningRecorder {
     /** How near the start of the track a jump back must land to count as a restart. */
     private const val RESTART_WINDOW_MS = 15_000L
 
-    /** Six ticks, about half a minute of listening between disk writes. */
-    private const val FLUSH_EVERY = 6
+    /**
+     * Twenty-four ticks, about two minutes of listening between disk writes. Each write copies the
+     * whole open month on the sampler's thread and serialises it to a file, so it is kept rare.
+     * A play is written as soon as it counts, pausing or stopping writes at once (see
+     * [onStopped]), and the Replay page writes before it reads, so if the process ends only the
+     * listening minutes of the last two minutes can be lost.
+     */
+    private const val FLUSH_EVERY = 24
 
     @Volatile
     private var appContext: Context? = null

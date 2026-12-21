@@ -143,6 +143,10 @@ class LikedSongsViewModel @Inject constructor(
         currentSongState.replaceQueueByUser(songs, SpotifyPlaybackContext.likedSongs())
     }
 
+    /** Adds rows loaded after playback started from Liked Songs; see [CurrentSongState.followLoadedList]. */
+    fun followLoadedRows(songs: List<SongsModel>): Boolean =
+        currentSongState.followLoadedList(songs, SpotifyPlaybackContext.likedSongs())
+
     fun startOrdered(songs: List<SongsModel>): SongsModel? =
         currentSongState.startOrdered(songs, SpotifyPlaybackContext.likedSongs())
 

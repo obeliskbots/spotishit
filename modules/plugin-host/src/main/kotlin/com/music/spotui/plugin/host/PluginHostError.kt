@@ -10,7 +10,6 @@
  */
 package com.music.spotui.plugin.host
 
-import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.PluginError
 
 /**
@@ -166,20 +165,6 @@ sealed class PluginHostError {
         override val userMessage: String? = null
     }
 
-    /** Converts this host error to a wire [PluginError] suitable for propagation. */
-    fun toPluginError(): PluginError = when (this) {
-        is PluginReported -> pluginError
-        is NotApproved, is CertificateMismatch, is CapabilityDenied, is DangerousModeNotApproved ->
-            PluginError(code = PluginContract.ErrorCode.ERROR_HOST_REJECTED, message = message, userMessage = userMessage)
-        is Timeout, is RemoteDead, is BindingFailed ->
-            PluginError(code = PluginContract.ErrorCode.ERROR_NETWORK, message = message, retryable = true, userMessage = userMessage)
-        is Cancelled ->
-            PluginError(code = PluginContract.ErrorCode.ERROR_CANCELLED, message = message, userMessage = userMessage)
-        is PinnedUnavailable ->
-            PluginError(code = PluginContract.ErrorCode.ERROR_NOT_FOUND, message = message, userMessage = userMessage)
-        else ->
-            PluginError(code = PluginContract.ErrorCode.ERROR_UNKNOWN, message = message, userMessage = userMessage)
-    }
 }
 
 /**

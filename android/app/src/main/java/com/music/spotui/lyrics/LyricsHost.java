@@ -67,18 +67,40 @@ public final class LyricsHost extends Service {
                 final boolean inline = data.readInt() != 0;
                 final IBinder callback = data.readStrongBinder();
                 final Object[] result = new Object[2];
+                final boolean[] abandoned = new boolean[1];
                 final CountDownLatch done = new CountDownLatch(1);
                 main.post(() -> {
-                    try { Session session = create(token, display, width, height, inline, callback); result[0] = session.id; result[1] = session.host.getSurfacePackage(); }
+                    Session session = null;
+                    try {
+                        session = create(token, display, width, height, inline, callback);
+                        SurfaceControlViewHost.SurfacePackage surface = session.host.getSurfacePackage();
+                        synchronized (result) {
+                            if (!abandoned[0]) { result[0] = session.id; result[1] = surface; session = null; }
+                            else if (surface != null) surface.release();
+                        }
+                    }
                     catch (Throwable error) { Log.w("SpicyRenderer", "Separate lyric surface unavailable: " + error.getClass().getSimpleName()); }
-                    finally { done.countDown(); }
+                    finally {
+                        // A session whose id is not handed to the caller (the caller stopped
+                        // waiting, or its surface could not be read) is closed, so its web view
+                        // and surface host do not stay open until the service is unbound.
+                        if (session != null) close(session.id);
+                        done.countDown();
+                    }
                 });
-                try { done.await(8, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+                boolean answered = false;
+                try { answered = done.await(8, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+                final Integer sessionId;
+                final SurfaceControlViewHost.SurfacePackage transfer;
+                synchronized (result) {
+                    if (!answered && result[0] == null) abandoned[0] = true;
+                    sessionId = (Integer) result[0];
+                    transfer = (SurfaceControlViewHost.SurfacePackage) result[1];
+                }
                 reply.writeNoException();
-                reply.writeInt(result[0] == null ? -1 : (Integer) result[0]);
-                if (result[1] != null) {
+                reply.writeInt(sessionId == null ? -1 : sessionId);
+                if (transfer != null) {
                     reply.writeInt(1);
-                    SurfaceControlViewHost.SurfacePackage transfer = (SurfaceControlViewHost.SurfacePackage) result[1];
                     try { transfer.writeToParcel(reply, 0); }
                     finally { transfer.release(); }
                 }
@@ -131,55 +153,62 @@ public final class LyricsHost extends Service {
         Display display = ((DisplayManager) getSystemService(DISPLAY_SERVICE)).getDisplay(displayId);
         if (display == null || token == null || callback == null) throw new IllegalStateException("display");
         final Session session = new Session(next++, callback);
-        session.host = new SurfaceControlViewHost(this, display, token);
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0x00000000);
-        if (inline) {
-            final float radius = 25 * getResources().getDisplayMetrics().density;
-            root.setOutlineProvider(new ViewOutlineProvider() {
-                public void getOutline(View view, android.graphics.Outline outline) { outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius); }
-            });
-            root.setClipToOutline(true);
-        }
-        WebView web = new WebView(this);
-        session.web = web;
-        web.setBackgroundColor(0x00000000);
-        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        web.setVerticalScrollBarEnabled(false);
-        web.setHorizontalScrollBarEnabled(false);
-        WebSettings settings = web.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(false);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setBlockNetworkLoads(true);
-        settings.setTextZoom(100);
-        settings.setSupportZoom(false);
-        web.addJavascriptInterface(new Bridge(session), "Spotishit");
-        web.setWebViewClient(new WebViewClient() {
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return true; }
-            public void onPageFinished(WebView view, String url) { if (session.web == view) session.send(READY, null, 0, false); }
-            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                if (session.web == view) { session.send(GONE, null, 0, false); main.post(() -> close(session.id)); }
-                return true;
-            }
-            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                String url = request.getUrl().toString();
-                if (url.startsWith("file:///android_asset/spicy/") && !url.startsWith("file:///android_asset/spicy/art/") || url.startsWith("data:")) return null;
-                return session.fetch(url);
-            }
-        });
-        web.setWebChromeClient(new WebChromeClient() {
-            public boolean onConsoleMessage(ConsoleMessage message) {
-                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) Log.w("SpicyRenderer", message.message());
-                return true;
-            }
-        });
-        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        session.host.setView(root, Math.max(1, width), Math.max(1, height));
+        // The session is registered before anything is made for it, so that a failure part way
+        // through is undone by close(), which releases whatever was made.
         sessions.put(session.id, session);
         com.music.spotui.stream.PlaybackProfile.acquire();
-        web.loadUrl("file:///android_asset/spicy/index.html");
+        try {
+            session.host = new SurfaceControlViewHost(this, display, token);
+            FrameLayout root = new FrameLayout(this);
+            root.setBackgroundColor(0x00000000);
+            if (inline) {
+                final float radius = 25 * getResources().getDisplayMetrics().density;
+                root.setOutlineProvider(new ViewOutlineProvider() {
+                    public void getOutline(View view, android.graphics.Outline outline) { outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius); }
+                });
+                root.setClipToOutline(true);
+            }
+            WebView web = new WebView(this);
+            session.web = web;
+            web.setBackgroundColor(0x00000000);
+            web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            web.setVerticalScrollBarEnabled(false);
+            web.setHorizontalScrollBarEnabled(false);
+            WebSettings settings = web.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(false);
+            settings.setAllowFileAccess(false);
+            settings.setAllowContentAccess(false);
+            settings.setBlockNetworkLoads(true);
+            settings.setTextZoom(100);
+            settings.setSupportZoom(false);
+            web.addJavascriptInterface(new Bridge(session), "Spotishit");
+            web.setWebViewClient(new WebViewClient() {
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return true; }
+                public void onPageFinished(WebView view, String url) { if (session.web == view) session.send(READY, null, 0, false); }
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    if (session.web == view) { session.send(GONE, null, 0, false); main.post(() -> close(session.id)); }
+                    return true;
+                }
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    String url = request.getUrl().toString();
+                    if (url.startsWith("file:///android_asset/spicy/") && !url.startsWith("file:///android_asset/spicy/art/") || url.startsWith("data:")) return null;
+                    return session.fetch(url);
+                }
+            });
+            web.setWebChromeClient(new WebChromeClient() {
+                public boolean onConsoleMessage(ConsoleMessage message) {
+                    if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) Log.w("SpicyRenderer", message.message());
+                    return true;
+                }
+            });
+            root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+            session.host.setView(root, Math.max(1, width), Math.max(1, height));
+            web.loadUrl("file:///android_asset/spicy/index.html");
+        } catch (Throwable error) {
+            close(session.id);
+            throw error;
+        }
         return session;
     }
 
@@ -192,7 +221,9 @@ public final class LyricsHost extends Service {
         if (web != null) {
             try { web.removeJavascriptInterface("Spotishit"); web.stopLoading(); web.destroy(); } catch (Throwable ignored) { }
         }
-        try { session.host.release(); } catch (Throwable ignored) { }
+        if (session.host != null) {
+            try { session.host.release(); } catch (Throwable ignored) { }
+        }
         com.music.spotui.stream.PlaybackProfile.release();
     }
 

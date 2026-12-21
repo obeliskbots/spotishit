@@ -33,6 +33,13 @@ public final class LocalShuffle {
     private static List<Object> original;
     private static List<Object> ours;
     private static Object savedContext;
+    /**
+     * Set by [keep] when a screen sent the shuffled list again: the list it published and the song
+     * that was current then. The next song notification reads and clears them, so a row picked
+     * from that screen right after starts a new shuffle (see [onSong]).
+     */
+    private static List<Object> keptList;
+    private static int keptSongId = -1;
 
     private LocalShuffle() {
     }
@@ -230,6 +237,195 @@ public final class LocalShuffle {
         }
     }
 
+    /**
+     * Takes a list a screen sends as the queue while shuffle is on. Screens send their whole list
+     * again when the listener presses play or pause on a list that is already playing, picks one
+     * of its rows, or when more of the list has loaded. When [list] is the list being shuffled (it
+     * holds the current song and shares at least half of the shorter of the two lists), the
+     * shuffled order is kept: the songs already played stay before the current song, songs no
+     * longer in the list are dropped, and songs new to the list are placed at random positions
+     * among the songs still to come. Without this the queue took the list's own order while the
+     * selected position still counted in the shuffled one, and the next song came from the
+     * unshuffled list.
+     *
+     * @return true when the queue was set here; false when the caller should set [list] itself.
+     */
+    @SuppressWarnings("unchecked")
+    public static boolean keep(Object state, List<?> list, Object context) {
+        try {
+            if (state == null || list == null || list.isEmpty() || current() == OFF) {
+                return false;
+            }
+            if (com.music.spotui.stream.PlaybackQueue.active(state) || !owns(state)) {
+                return false;
+            }
+            List<Object> queue = queue(state);
+            int id = songId(state);
+            int at = queue == null ? -1 : indexFor(state, queue, id);
+            if (at < 0) {
+                return false;
+            }
+            Merge result = mergeKeepingOrder(queue, at, (List<Object>) list, id, RANDOM);
+            if (result == null) {
+                return false;
+            }
+            List<Object> merged = result.list;
+            int index = result.index;
+            synchronized (LOCK) {
+                original = new ArrayList<Object>(list);
+                ours = merged;
+                keptList = merged;
+                keptSongId = id;
+                if (context != null) {
+                    savedContext = context;
+                }
+            }
+            publish(state, merged, index, true);
+            // The queue state ignores a list equal to the one it holds and keeps that object, so
+            // the list it holds after the write is the one this tracker owns.
+            List<Object> now = queue(state);
+            if (now != null && now != merged) {
+                synchronized (LOCK) {
+                    if (ours == merged) {
+                        ours = now;
+                    }
+                    if (keptList == merged) {
+                        keptList = now;
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable error) {
+            Log.w(TAG, "keep failed: " + error);
+            return false;
+        }
+    }
+
+    /** A queue built by [mergeKeepingOrder] and the position of the current song in it. */
+    static final class Merge {
+        final List<Object> list;
+        final int index;
+
+        Merge(List<Object> list, int index) {
+            this.list = list;
+            this.index = index;
+        }
+    }
+
+    /**
+     * The shuffled [queue] (current song at [at]) brought up to date with [list], or null when
+     * [list] is another list: it does not hold the song [currentId], or less than half of the
+     * shorter list is shared. Songs are matched by id, copy for copy, and the copies from [list]
+     * are used, so new metadata is taken. Songs only in [list] are inserted at random positions
+     * after the current song.
+     */
+    static Merge mergeKeepingOrder(List<Object> queue, int at, List<Object> list, int currentId, Random random) {
+        java.util.Map<Integer, java.util.ArrayDeque<Object>> fresh = new java.util.HashMap<Integer, java.util.ArrayDeque<Object>>();
+        List<Object> unknown = new ArrayList<Object>();
+        for (Object item : list) {
+            Song song = Song.of(item);
+            if (song == null) {
+                unknown.add(item);
+                continue;
+            }
+            java.util.ArrayDeque<Object> copies = fresh.get(song.id);
+            if (copies == null) {
+                copies = new java.util.ArrayDeque<Object>();
+                fresh.put(song.id, copies);
+            }
+            copies.add(item);
+        }
+        if (!fresh.containsKey(currentId)) {
+            return null;
+        }
+        List<Object> played = new ArrayList<Object>();
+        List<Object> upcoming = new ArrayList<Object>();
+        int shared = 0;
+        for (int i = 0; i < queue.size(); i++) {
+            Song song = Song.of(queue.get(i));
+            java.util.ArrayDeque<Object> copies = song == null ? null : fresh.get(song.id);
+            if (copies == null || copies.isEmpty()) {
+                continue;
+            }
+            shared++;
+            (i <= at ? played : upcoming).add(copies.poll());
+        }
+        if (shared * 2 < Math.min(list.size(), queue.size())) {
+            return null;
+        }
+        List<Object> added = new ArrayList<Object>();
+        for (Object item : list) {
+            Song song = Song.of(item);
+            java.util.ArrayDeque<Object> copies = song == null ? null : fresh.get(song.id);
+            if (copies != null && !copies.isEmpty() && copies.peek() == item) {
+                added.add(copies.poll());
+            }
+        }
+        added.addAll(unknown);
+        for (Object item : added) {
+            upcoming.add(random.nextInt(upcoming.size() + 1), item);
+        }
+        List<Object> out = new ArrayList<Object>(played.size() + upcoming.size());
+        out.addAll(played);
+        out.addAll(upcoming);
+        // The current song is the last of the songs already played; when the list holds fewer
+        // copies of it than the queue did, its first copy is used.
+        int index = -1;
+        for (int i = played.size() - 1; i >= 0 && index < 0; i--) {
+            Song song = Song.of(played.get(i));
+            if (song != null && song.id == currentId) {
+                index = i;
+            }
+        }
+        if (index < 0) {
+            index = indexOf(out, currentId);
+        }
+        return new Merge(out, index);
+    }
+
+    /**
+     * Shuffles the queue again: the current song stays where it is and every other song of the
+     * list, including the ones already played, follows in a new random order. Used by the
+     * "Shuffle again" item of the shuffle menus. Returns false when shuffle is off or nothing is
+     * queued.
+     */
+    public static boolean reshuffle() {
+        try {
+            if (current() == OFF) {
+                return false;
+            }
+            Object state = state();
+            List<Object> queue = state == null ? null : queue(state);
+            if (queue == null || queue.isEmpty()) {
+                return false;
+            }
+            int id = songId(state);
+            List<Object> base;
+            synchronized (LOCK) {
+                base = original;
+            }
+            List<Object> source = base != null && indexOf(base, id) >= 0 ? base : queue;
+            List<Object> shuffled = mixed(source, id);
+            synchronized (LOCK) {
+                if (original == null) {
+                    original = new ArrayList<Object>(queue);
+                }
+                ours = shuffled;
+                keptList = null;
+                keptSongId = -1;
+            }
+            publish(state, shuffled, Math.max(0, indexOf(shuffled, id)), true);
+            if (current() == SMART) {
+                SmartPicker.kick(state);
+            }
+            Log.i(TAG, "reshuffled " + shuffled.size());
+            return true;
+        } catch (Throwable error) {
+            Log.w(TAG, "reshuffle failed: " + error);
+            return false;
+        }
+    }
+
     static List<Object> mixed(List<Object> source, int firstId) {
         List<Object> rest = new ArrayList<Object>();
         Object first = null;
@@ -372,6 +568,8 @@ public final class LocalShuffle {
             base = original;
             original = null;
             ours = null;
+            keptList = null;
+            keptSongId = -1;
         }
         SmartPicker.reset();
         if (base == null || queue.isEmpty()) {
@@ -399,7 +597,33 @@ public final class LocalShuffle {
                     PlayHistory.started(Song.of(queue.get(at)));
                 }
             }
+            List<Object> kept;
+            int keptFrom;
+            synchronized (LOCK) {
+                kept = keptList;
+                keptFrom = keptSongId;
+                keptList = null;
+                keptSongId = -1;
+            }
             if (com.music.spotui.stream.PlaybackQueue.active(state) || current() == OFF || queue == null || queue.isEmpty()) {
+                return;
+            }
+            if (kept != null && kept == queue && id != keptFrom && !selectedHolds(state, queue, id)) {
+                // A row picked on the screen that sent its list again: the screen gives the row's
+                // position in its own list, which in the shuffled queue holds another song. As a
+                // new start of the list, the picked song plays first and the rest is shuffled anew.
+                List<Object> base;
+                synchronized (LOCK) {
+                    base = original;
+                }
+                List<Object> next = mixed(base != null && indexOf(base, id) >= 0 ? base : queue, id);
+                synchronized (LOCK) {
+                    ours = next;
+                }
+                publish(state, next, Math.max(0, indexOf(next, id)), true);
+                if (current() == SMART) {
+                    SmartPicker.kick(state);
+                }
                 return;
             }
             if (!owns(state)) {
@@ -444,6 +668,20 @@ public final class LocalShuffle {
         }
     }
 
+    /** True when the selected index of [state] holds the song [songId] in [list]. */
+    private static boolean selectedHolds(Object state, List<Object> list, int songId) {
+        Object value = Refl.stateValue(Refl.call(state, "getSongIndex"));
+        if (!(value instanceof Number)) {
+            return false;
+        }
+        int at = ((Number) value).intValue();
+        if (at < 0 || at >= list.size()) {
+            return false;
+        }
+        Song song = Song.of(list.get(at));
+        return song != null && song.id == songId;
+    }
+
     private static boolean grows(List<Object> before, List<Object> after) {
         Set<Integer> ids = new HashSet<Integer>();
         for (Object item : after) {
@@ -474,12 +712,16 @@ public final class LocalShuffle {
                 synchronized (LOCK) {
                     original = source == null ? null : new ArrayList<Object>(source);
                     ours = now;
+                    keptList = null;
+                    keptSongId = -1;
                 }
             } else if (current() != OFF) {
                 synchronized (LOCK) {
                     mode = OFF;
                     original = null;
                     ours = null;
+                    keptList = null;
+                    keptSongId = -1;
                 }
                 save(OFF);
                 SmartPicker.reset();

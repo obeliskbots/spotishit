@@ -58,6 +58,14 @@ public final class PlaybackPlaylistUi {
         catch (Throwable ignored) { return false; }
     }
     public static Object field(Object modifier) {
+        return focusTracked(compact(modifier));
+    }
+
+    /**
+     * Reports the focus of the field [modifier] belongs to, like [field], without changing its
+     * size or shape. Used by fields that lay themselves out, such as the playlist find bar.
+     */
+    public static Object focusTracked(Object modifier) {
         Scene scene = CURRENT.get(); if (scene == null) { return modifier; }
         try {
             if (scene.listener == null) {
@@ -66,7 +74,7 @@ public final class PlaybackPlaylistUi {
                     PlaybackReflect.call(scene.focus, "setValue", focused); return PlaybackReflect.unit();
                 });
             }
-            return PlaybackReflect.stat("androidx.compose.ui.focus.FocusChangedModifierKt", "onFocusChanged", compact(modifier), scene.listener);
+            return PlaybackReflect.stat("androidx.compose.ui.focus.FocusChangedModifierKt", "onFocusChanged", modifier, scene.listener);
         } catch (Throwable ignored) { return modifier; }
     }
     static final float FIELD_DP = 56f;

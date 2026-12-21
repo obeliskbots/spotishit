@@ -58,7 +58,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
@@ -90,8 +89,8 @@ import com.music.spotui.stream.SleepTimer
 import com.music.spotui.stream.SoundFx
 import com.music.spotui.ui.components.AppModalBottomSheet
 import com.music.spotui.ui.components.ResilientArtworkImage
+import com.music.spotui.ui.components.verticalFadingEdges
 import com.music.spotui.ui.navigation.showRoute
-import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -105,16 +104,37 @@ private val Subdued = Color(0xFFB3B3B3)
 private val Unread = Color.White.copy(alpha = 0.42f)
 
 /**
- * The playback position of the episode, read every [intervalMs] while it plays and twice a
- * second while it is paused, so a seek made elsewhere still shows.
+ * The playback position of the episode, extrapolated locally every [intervalMs] while playing and
+ * resynced from [SongPlayer] on state/position changes and every 5 s to correct drift. While
+ * paused, the loop stops and updates only when [SongPlayer.positionMs] or [playing] changes.
  */
 @Composable
 private fun rememberEpisodePosition(playing: Boolean, intervalMs: Long = 90L): Long {
-    var position by remember { mutableLongStateOf(SongPlayer.getCurrentPosition().coerceAtLeast(0L)) }
+    val clock = remember { com.music.spotui.ui.components.PlaybackProgressClock() }
+    var position by remember {
+        mutableLongStateOf(com.music.spotui.podcast.InsertedAds.toCatalogMs(SongPlayer.getCurrentPosition().coerceAtLeast(0L)))
+    }
+    val playingNow by androidx.compose.runtime.rememberUpdatedState(playing)
+    fun publish(now: Long = android.os.SystemClock.uptimeMillis()) {
+        val next = com.music.spotui.podcast.InsertedAds.toCatalogMs(clock.positionAt(now))
+        if (next != position) position = next
+    }
+    LaunchedEffect(clock) {
+        SongPlayer.positionMs.collect {
+            clock.syncFromPlayer(playingNow)
+            publish()
+        }
+    }
     LaunchedEffect(playing, intervalMs) {
-        while (true) {
-            position = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
-            delay(if (playing) intervalMs else maxOf(intervalMs, 500L))
+        clock.syncFromPlayer(playing)
+        publish()
+        while (playing) {
+            com.music.spotui.ui.components.visibleDelay(intervalMs)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (clock.needsDriftResync(now, 5_000L)) {
+                clock.syncFromPlayer(playing, now)
+            }
+            publish(now)
         }
     }
     return position
@@ -148,21 +168,7 @@ fun EpisodeCaptions(transcript: Transcript, playing: Boolean, modifier: Modifier
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(top = 12.dp, bottom = 120.dp),
-        modifier = modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                // Lines fade out at the top and bottom edges of the caption area.
-                drawRect(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.06f to Color.Black,
-                        0.82f to Color.Black,
-                        1f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            },
+        modifier = modifier.verticalFadingEdges(topFraction = 0.06f, bottomFraction = 0.18f),
     ) {
         itemsIndexed(lines, key = { index, line -> "${line.startMs}:$index" }) { index, line ->
             val read = when {
@@ -191,7 +197,7 @@ fun EpisodeCaptions(transcript: Transcript, playing: Boolean, modifier: Modifier
                         indication = null,
                         role = Role.Button,
                     ) {
-                        SongPlayer.seekTo(line.startMs)
+                        SongPlayer.seekTo(com.music.spotui.podcast.InsertedAds.toFileMs(line.startMs))
                         heldUntil = 0L
                     }
                     .padding(horizontal = 24.dp, vertical = 6.dp),
@@ -272,7 +278,7 @@ private fun ChaptersSheet(chapters: List<Chapter>, onDismiss: () -> Unit) {
             LazyColumn(Modifier.heightIn(max = 520.dp)) {
                 itemsIndexed(chapters) { _, chapter ->
                     ChapterRow(chapter, chapter == current) {
-                        SongPlayer.seekTo(chapter.startMs)
+                        SongPlayer.seekTo(com.music.spotui.podcast.InsertedAds.toFileMs(chapter.startMs))
                         if (!SongPlayer.isPlaying()) SongPlayer.play()
                         onDismiss()
                     }
@@ -405,9 +411,10 @@ fun EpisodeSleepButton() {
     var open by remember { mutableStateOf(false) }
     var on by remember { mutableStateOf(SleepTimer.mode() != SleepTimer.OFF) }
     LaunchedEffect(open) {
-        while (true) {
+        on = SleepTimer.mode() != SleepTimer.OFF
+        while (on) {
+            com.music.spotui.ui.components.visibleDelay(1_000L)
             on = SleepTimer.mode() != SleepTimer.OFF
-            delay(1_000L)
         }
     }
     val tint = if (on) com.music.spotui.ui.theme.AppPalette else Color.White
@@ -803,7 +810,7 @@ private fun ChaptersCard(extras: EpisodeNow.Extras) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.Button) {
-                        SongPlayer.seekTo(chapter.startMs)
+                        SongPlayer.seekTo(com.music.spotui.podcast.InsertedAds.toFileMs(chapter.startMs))
                         if (!SongPlayer.isPlaying()) SongPlayer.play()
                     }
                     .padding(vertical = 8.dp),

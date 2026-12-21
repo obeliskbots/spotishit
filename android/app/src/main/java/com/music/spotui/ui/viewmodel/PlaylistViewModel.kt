@@ -88,6 +88,9 @@ class PlaylistViewModel @Inject constructor(
     /** Replaces the queue with [songs] minus rows that carry no metadata. Unavailable rows stay queued and are passed over during playback. */
     fun updateQueue(songs: List<SongsModel>) = currentSongState.replaceQueueByUser(PlaybackTransitionGuard.withoutBlankRows(songs))
 
+    /** Adds rows loaded after playback started from this playlist; see [CurrentSongState.followLoadedList]. */
+    fun followLoadedRows(songs: List<SongsModel>) = currentSongState.followLoadedList(PlaybackTransitionGuard.withoutBlankRows(songs))
+
     fun startOrdered(songs: List<SongsModel>): SongsModel? =
         currentSongState.startOrdered(songs, SpotifyPlaybackContext.playlist(playlistKey ?: ""))
 
@@ -170,8 +173,46 @@ class PlaylistViewModel @Inject constructor(
         }
         songsRefreshJob = viewModelScope.launch(Dispatchers.IO) {
             repository.providePlaylistSongs(playlistId).collect {
-                withContext(Dispatchers.Main.immediate) { if (Api.HomeCache.generation() == generation) _songs.value = it }
+                withContext(Dispatchers.Main.immediate) {
+                    if (Api.HomeCache.generation() == generation) _songs.value = withRecentEdits(playlistId, it)
+                }
             }
         }
+    }
+
+    /** A change made in the app to the songs of [playlistId], with when it was made. */
+    private class LocalEdit(val playlistId: String, val at: Long, val edit: (List<SongsModel>) -> List<SongsModel>)
+
+    private val recentEdits = ArrayList<LocalEdit>()
+
+    /**
+     * Shows a change made in the app to the songs of [playlistId] (a new order, songs taken out)
+     * at once, before the playlist service confirms it. A list read meanwhile, which can predate
+     * the change, gets the same change for [LOCAL_EDIT_WINDOW_MS]; the edits are written so that
+     * applying one twice gives the same list. With [reset] the earlier changes to the playlist
+     * are no longer applied to lists read later, as when a change is taken back. Runs on the main
+     * thread.
+     */
+    fun applyLocalEdit(playlistId: String, reset: Boolean = false, edit: (List<SongsModel>) -> List<SongsModel>) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        recentEdits.removeAll { now - it.at > LOCAL_EDIT_WINDOW_MS || (reset && it.playlistId == playlistId) }
+        recentEdits += LocalEdit(playlistId, now, edit)
+        if (playlistKey != playlistId) return
+        val shown = (_songs.value as? Response.Success)?.data ?: return
+        _songs.value = Response.Success(edit(shown))
+    }
+
+    private fun withRecentEdits(playlistId: String, value: Response<List<SongsModel>>): Response<List<SongsModel>> {
+        if (recentEdits.isEmpty() || value !is Response.Success) return value
+        val now = android.os.SystemClock.elapsedRealtime()
+        recentEdits.removeAll { now - it.at > LOCAL_EDIT_WINDOW_MS }
+        var rows = value.data
+        for (local in recentEdits) if (local.playlistId == playlistId) rows = local.edit(rows)
+        return if (rows === value.data) value else Response.Success(rows)
+    }
+
+    private companion object {
+        /** How long a change made in the app is applied again to lists read after it. */
+        const val LOCAL_EDIT_WINDOW_MS = 30_000L
     }
 }

@@ -351,6 +351,7 @@ class BundleDiscoverySource(
                 signInRuntimeUrl = m.signInRuntimeUrl,
                 signInCapture = m.signInCapture,
                 signInHint = m.signInHint,
+                setup = m.setup,
             )
         }
 }

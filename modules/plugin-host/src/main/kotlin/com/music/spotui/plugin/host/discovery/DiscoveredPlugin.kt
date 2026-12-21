@@ -12,6 +12,7 @@ package com.music.spotui.plugin.host.discovery
 
 import android.content.ComponentName
 import com.music.spotui.plugin.api.PluginContract
+import com.music.spotui.plugin.host.bundle.ExtensionSetup
 
 /**
  * Static descriptor for an installed Spotishit plugin discovered via `PackageManager`
@@ -62,6 +63,8 @@ data class DiscoveredPlugin(
     val listenerSites: Boolean = false,
     /** Whether the bundle declared that it returns lossless audio (manifest `lossless`); null when not declared. */
     val declaresLossless: Boolean? = null,
+    /** What the listener has to do before the bundle serves audio (manifest `setup`); null when nothing. */
+    val setup: ExtensionSetup? = null,
 ) {
     /** Android service [ComponentName] used for explicit binding. */
     val componentName: ComponentName

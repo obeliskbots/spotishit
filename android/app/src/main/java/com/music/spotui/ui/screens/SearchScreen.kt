@@ -12,8 +12,6 @@
 package com.music.spotui.ui.screens
 
 import com.music.spotui.ui.navigation.bottomChromeInset
-import android.os.Build
-import android.util.Log
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,8 +68,6 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.R
 import com.music.spotui.local.LocalGroupRow
-import com.music.spotui.local.LocalGroupRowDivider
-import com.music.spotui.local.LocalGroupSectionHeader
 import com.music.spotui.local.LocalGroupSheet
 import com.music.spotui.local.LocalGroupedCard
 import com.music.spotui.local.LocalLibraryStore
@@ -94,7 +89,6 @@ import com.music.spotui.data.preferences.LikeToggle
 import com.music.spotui.data.preferences.isSongLiked
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.play.LikeBus
-import com.music.spotui.ui.components.Loader
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
@@ -124,6 +118,10 @@ fun SearchScreen(navController: NavController) {
     if (!modes.spotify) {
         LocalSearchScreen(navController = navController)
         return
+    }
+
+    LaunchedEffect(context) {
+        com.music.spotui.data.api.BrowseTileImages.warmNetworkIfNeeded(context)
     }
 
     val searchViewModel : SearchViewModel = hiltViewModel()
@@ -506,18 +504,8 @@ private fun LocalSearchScreen(navController: NavController) {
                 val recent = snapshot.recentlyAdded.take(5)
                 if (recent.isNotEmpty()) {
                     item {
-                        LocalGroupedCard {
-                            LocalGroupSectionHeader(
-                                title = Lang.t("Recently added"),
-                                countText = Lang.t("Local"),
-                            )
-                            recent.forEachIndexed { i, song ->
-                                if (i > 0) LocalGroupRowDivider()
-                                LocalSongRow(
-                                    song = song,
-                                    onClick = { playLocalSongs(recent, i, playerViewModel, context) },
-                                )
-                            }
+                        LocalSectionCard(Lang.t("Recently added"), recent, countText = Lang.t("Local")) { i, song ->
+                            LocalSongRow(song = song, onClick = { playLocalSongs(recent, i, playerViewModel, context) })
                         }
                     }
                 }
@@ -535,76 +523,46 @@ private fun LocalSearchScreen(navController: NavController) {
             } else {
                 if (matchingSongs.isNotEmpty()) {
                     item {
-                        LocalGroupedCard {
-                            LocalGroupSectionHeader(
-                                title = Lang.t("Songs"),
-                                countText = matchingSongs.size.toString(),
-                            )
-                            matchingSongs.forEachIndexed { i, song ->
-                                if (i > 0) LocalGroupRowDivider()
-                                LocalSongRow(
-                                    song = song,
-                                    onClick = { playLocalSongs(matchingSongs, i, playerViewModel, context) },
-                                )
-                            }
+                        LocalSectionCard(Lang.t("Songs"), matchingSongs, countText = matchingSongs.size.toString()) { i, song ->
+                            LocalSongRow(song = song, onClick = { playLocalSongs(matchingSongs, i, playerViewModel, context) })
                         }
                     }
                 }
                 if (matchingAlbums.isNotEmpty()) {
                     item {
-                        LocalGroupedCard {
-                            LocalGroupSectionHeader(
-                                title = Lang.t("Albums"),
-                                countText = matchingAlbums.size.toString(),
+                        LocalSectionCard(Lang.t("Albums"), matchingAlbums, countText = matchingAlbums.size.toString()) { _, album ->
+                            LocalGroupRow(
+                                title = album.name,
+                                subtitle = "${album.artist} · ${localCountLabel("{} songs", album.songs.size)}",
+                                artUri = album.artUri,
+                                onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
                             )
-                            matchingAlbums.forEachIndexed { i, album ->
-                                if (i > 0) LocalGroupRowDivider()
-                                LocalGroupRow(
-                                    title = album.name,
-                                    subtitle = "${album.artist} · ${Lang.t("{} songs").replace("{}", album.songs.size.toString())}",
-                                    artUri = album.artUri,
-                                    onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
-                                )
-                            }
                         }
                     }
                 }
                 if (matchingArtists.isNotEmpty()) {
                     item {
-                        LocalGroupedCard {
-                            LocalGroupSectionHeader(
-                                title = Lang.t("Artists"),
-                                countText = matchingArtists.size.toString(),
+                        LocalSectionCard(Lang.t("Artists"), matchingArtists, countText = matchingArtists.size.toString()) { _, artist ->
+                            val count = localCountLabel("{} songs", artist.songs.size)
+                            LocalGroupRow(
+                                title = artist.name,
+                                subtitle = count,
+                                artUri = artist.artUri,
+                                circleArt = true,
+                                onClick = { sheetState = Triple(artist.name, count, artist.songs) },
                             )
-                            matchingArtists.forEachIndexed { i, artist ->
-                                if (i > 0) LocalGroupRowDivider()
-                                LocalGroupRow(
-                                    title = artist.name,
-                                    subtitle = Lang.t("{} songs").replace("{}", artist.songs.size.toString()),
-                                    artUri = artist.artUri,
-                                    circleArt = true,
-                                    onClick = { sheetState = Triple(artist.name, Lang.t("{} songs").replace("{}", artist.songs.size.toString()), artist.songs) },
-                                )
-                            }
                         }
                     }
                 }
                 if (matchingFolders.isNotEmpty()) {
                     item {
-                        LocalGroupedCard {
-                            LocalGroupSectionHeader(
-                                title = Lang.t("Folders"),
-                                countText = matchingFolders.size.toString(),
+                        LocalSectionCard(Lang.t("Folders"), matchingFolders, countText = matchingFolders.size.toString()) { _, folder ->
+                            LocalGroupRow(
+                                title = folder.name,
+                                subtitle = localCountLabel("{} songs", folder.songs.size),
+                                artUri = folder.songs.firstNotNullOfOrNull { it.albumArtUri },
+                                onClick = { sheetState = Triple(folder.name, folder.path, folder.songs) },
                             )
-                            matchingFolders.forEachIndexed { i, folder ->
-                                if (i > 0) LocalGroupRowDivider()
-                                LocalGroupRow(
-                                    title = folder.name,
-                                    subtitle = Lang.t("{} songs").replace("{}", folder.songs.size.toString()),
-                                    artUri = folder.songs.firstNotNullOfOrNull { it.albumArtUri },
-                                    onClick = { sheetState = Triple(folder.name, folder.path, folder.songs) },
-                                )
-                            }
                         }
                     }
                 }
@@ -681,8 +639,8 @@ fun RecentItemRow(
                 .clip(LookUi.round(if (item.type == "artist") 100f else 6f)),
             model = item.image,
             contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
+            failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+            loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
             contentDescription = "",
         )
         Column(
@@ -773,8 +731,8 @@ fun SearchSongRow(
                     .clip(LookUi.round(6f)),
                 model = song.coverUri,
                 contentScale = ContentScale.Crop,
-                failure = placeholder(R.drawable.placeholder),
-                loading = placeholder(R.drawable.placeholder),
+                failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                 contentDescription = "",
             )
             Column {
@@ -784,7 +742,7 @@ fun SearchSongRow(
                     songId = song.id,
                     // Episode URLs carry no Spotify track id, so they show no
                     // track subtitle at all.
-                    subtitle = if (song.url.startsWith("episode:")) "" else (song.spotifyTrackId ?: ""),
+                    subtitle = if (song.url.startsWith("episode:")) "" else song.spotifyTrackId,
                     isCurrent = song.id == searchViewModel.currentSongId.value,
                     isPlaying = searchViewModel.currentSongPlayingState.value,
                     color = Color.White,
@@ -830,7 +788,15 @@ fun SearchSectionHeader(title: String) {
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-fun SearchShowRow(show: com.music.spotui.data.entity.PodcastModel, onClick: () -> Unit) {
+private fun SearchMediaRow(
+    coverUri: String,
+    title: String,
+    subtitle: String,
+    cornerRadius: Float = 6f,
+    titleMaxLines: Int = Int.MAX_VALUE,
+    subtitleMaxLines: Int = 1,
+    onClick: () -> Unit,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -839,96 +805,63 @@ fun SearchShowRow(show: com.music.spotui.data.entity.PodcastModel, onClick: () -
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { onClick() },
+                onClick = onClick,
+            ),
     ) {
         GlideImage(
             requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
             modifier = Modifier
                 .padding(0.dp, 0.dp, 10.dp, 0.dp)
                 .size(48.dp)
-                .clip(LookUi.round(6f)),
-            model = show.coverUri,
+                .clip(LookUi.round(cornerRadius)),
+            model = coverUri,
             contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
+            failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+            loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
             contentDescription = "",
         )
         Column {
-            Text(text = show.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(
-                text = "Podcast" + (if (show.publisher.isNotBlank()) " • ${show.publisher}" else ""),
-                color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1,
-            )
+            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = titleMaxLines)
+            Text(subtitle, color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = subtitleMaxLines)
         }
     }
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+fun SearchShowRow(show: com.music.spotui.data.entity.PodcastModel, onClick: () -> Unit) {
+    SearchMediaRow(
+        coverUri = show.coverUri,
+        title = show.name,
+        subtitle = "Podcast" + (if (show.publisher.isNotBlank()) " • ${show.publisher}" else ""),
+        titleMaxLines = 1,
+        onClick = onClick,
+    )
+}
+
 @Composable
 fun SearchArtistRow(artist: com.music.spotui.data.entity.ArtistsModel, onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(16.dp, 8.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() },
-    ) {
-        GlideImage(
-            requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
-            modifier = Modifier
-                .padding(0.dp, 0.dp, 10.dp, 0.dp)
-                .size(48.dp)
-                .clip(LookUi.round(100f)),
-            model = artist.coverUri,
-            contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
-            contentDescription = "",
-        )
-        Column {
-            Text(text = artist.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(text = "Artist", color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
-    }
+    SearchMediaRow(
+        coverUri = artist.coverUri,
+        title = artist.name,
+        subtitle = "Artist",
+        cornerRadius = 100f,
+        subtitleMaxLines = Int.MAX_VALUE,
+        onClick = onClick,
+    )
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 fun SearchAlbumRow(album: com.music.spotui.data.entity.AlbumsModel, onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(16.dp, 8.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() },
-    ) {
-        GlideImage(
-            requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
-            modifier = Modifier
-                .padding(0.dp, 0.dp, 10.dp, 0.dp)
-                .size(48.dp)
-                .clip(LookUi.round(6f)),
-            model = album.coverUri,
-            contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
-            contentDescription = "",
-        )
-        Column {
-            Text(text = album.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(text = "Album • ${album.artists}", color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-        }
-    }
+    SearchMediaRow(
+        coverUri = album.coverUri,
+        title = album.name,
+        subtitle = "Album • ${album.artists}",
+        onClick = onClick,
+    )
 }
 
 /** Spotify's "Browse all" categories: name + tile colour + the search query it runs. */
-private val browseCategories: List<Triple<String, Color, String>> = listOf(
+internal val browseCategories: List<Triple<String, Color, String>> = listOf(
     Triple("Music", Color(0xFFDC148C), "Top hits"),
     Triple("Podcasts", Color(0xFF1E3264), "Podcast"),
     Triple("Made For You", Color(0xFF8768A8), "Discover weekly"),

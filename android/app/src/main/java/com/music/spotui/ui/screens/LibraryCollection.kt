@@ -119,9 +119,13 @@ internal fun LibraryCollection(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (pinnedHeader != null) {
-            item(key = "pinned-group", span = { GridItemSpan(maxLineSpan) }) { pinnedHeader() }
+            item(key = "pinned-group", contentType = "pinned-header", span = { GridItemSpan(maxLineSpan) }) { pinnedHeader() }
         }
-        itemsIndexed(items, key = { _, item -> item.stableKey }) { index, item ->
+        itemsIndexed(
+            items = items,
+            key = { _, item -> item.stableKey },
+            contentType = { _, _ -> if (grid) "grid" else "list" },
+        ) { index, item ->
             val key = item.stableKey
             val dragging = draggedKey == key
             val placement = if (editing && !dragging) {

@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
-import com.music.spotui.R
 import com.music.spotui.podcast.ShowInfo
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
@@ -115,8 +114,9 @@ internal fun LibraryPodcastSection(
                         model = show.cover,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        failure = placeholder(R.drawable.placeholder),
-                        loading = placeholder(R.drawable.placeholder),
+                        requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
+                        failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                        loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                         modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(LookUi.round(8f)),
                     )
                     Spacer(Modifier.height(8.dp))
@@ -144,8 +144,9 @@ internal fun LibraryPodcastSection(
                         model = show.cover,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        failure = placeholder(R.drawable.placeholder),
-                        loading = placeholder(R.drawable.placeholder),
+                        requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
+                        failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                        loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                         modifier = Modifier.size(56.dp).clip(LookUi.round(8f)),
                     )
                     Column(Modifier.weight(1f).padding(start = 11.dp, end = 6.dp)) {

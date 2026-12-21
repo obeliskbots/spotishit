@@ -14,12 +14,8 @@ package com.music.spotui.ui.create
 import android.view.WindowManager
 import com.music.spotui.stream.Lang
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,6 +29,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -62,7 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -122,10 +118,15 @@ object CreateFlow {
      * suggested name the way the official clients do ("My playlist #6").
      */
     fun openMenu(existingNames: List<String>) {
+        defaultName = suggestedName(existingNames)
+        menu = true
+    }
+
+    /** The name suggested for a new playlist, numbered after [existingNames] ("My playlist #6"). */
+    fun suggestedName(existingNames: List<String>): String {
         val numbered = Regex("^my playlist #(\\d+)$", RegexOption.IGNORE_CASE)
         val highest = existingNames.mapNotNull { numbered.find(it.trim())?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull()
-        defaultName = "My playlist #${(highest ?: existingNames.size) + 1}"
-        menu = true
+        return "My playlist #${(highest ?: existingNames.size) + 1}"
     }
 
     /** Opens the AI playlist screen directly, for example from the DJ sheet. */
@@ -258,13 +259,20 @@ internal fun glowColor(): Color {
 // ── Choice overlay ─────────────────────────────────────────────────────
 
 /**
- * The overlay shown by the add button: a card at the bottom of the screen with the two ways to
- * create a playlist. The page behind stays as it is; a tap anywhere outside the card closes it.
+ * Floating bottom card dialog that slides up over the active screen and closes smoothly when
+ * dismissed or when [closeAndRun] is invoked by a child row.
  */
 @Composable
-private fun CreateMenu(onPlaylist: () -> Unit, onAi: () -> Unit, onImport: () -> Unit, onDismiss: () -> Unit) {
+internal fun BottomCardDialog(
+    containerColor: Color,
+    scrimAlpha: Float = 0f,
+    shadowElevation: androidx.compose.ui.unit.Dp = 24.dp,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.(closeAndRun: (() -> Unit) -> Unit) -> Unit,
+) {
     var shown by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val scrim by animateFloatAsState(if (shown) scrimAlpha else 0f, tween(180), label = "bottom-card-scrim")
     LaunchedEffect(Unit) { shown = true }
     fun close(then: () -> Unit) {
         if (!shown) return
@@ -282,6 +290,7 @@ private fun CreateMenu(onPlaylist: () -> Unit, onAi: () -> Unit, onImport: () ->
         Box(
             Modifier
                 .fillMaxSize()
+                .then(if (scrim > 0f) Modifier.background(Color.Black.copy(alpha = scrim)) else Modifier)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                     close(onDismiss)
                 },
@@ -297,36 +306,47 @@ private fun CreateMenu(onPlaylist: () -> Unit, onAi: () -> Unit, onImport: () ->
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
-                        .shadow(28.dp, RoundedCornerShape(22.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                        .shadow(shadowElevation, RoundedCornerShape(22.dp), ambientColor = Color.Black, spotColor = Color.Black)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(CardColor)
+                        .background(containerColor)
                         .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(22.dp))
                         // Taps on the card itself do not close it.
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .padding(vertical = 10.dp),
                 ) {
-                    MenuRow(
-                        title = "Playlist",
-                        subtitle = "Create a playlist with songs",
-                        icon = { NoteGlyph(Modifier.size(30.dp)) },
-                        onClick = { close(onPlaylist) },
-                    )
-                    MenuRow(
-                        title = "AI playlist",
-                        subtitle = "Describe it and get a playlist from your taste",
-                        badge = true,
-                        icon = { SparkleGlyph(Modifier.size(28.dp), Color.White) },
-                        onClick = { close(onAi) },
-                    )
-                    MenuRow(
-                        title = Lang.t("Import from file"),
-                        subtitle = Lang.t("Turn a CSV export from another service into a playlist"),
-                        icon = { ImportGlyph(Modifier.size(28.dp)) },
-                        onClick = { close(onImport) },
-                    )
+                    content(::close)
                 }
             }
         }
+    }
+}
+
+/**
+ * The overlay shown by the add button: a card at the bottom of the screen with the ways to
+ * create a playlist. The page behind stays as it is; a tap anywhere outside the card closes it.
+ */
+@Composable
+private fun CreateMenu(onPlaylist: () -> Unit, onAi: () -> Unit, onImport: () -> Unit, onDismiss: () -> Unit) {
+    BottomCardDialog(containerColor = CardColor, shadowElevation = 28.dp, onDismiss = onDismiss) { close ->
+        MenuRow(
+            title = "Playlist",
+            subtitle = "Create a playlist with songs",
+            icon = { NoteGlyph(Modifier.size(30.dp)) },
+            onClick = { close(onPlaylist) },
+        )
+        MenuRow(
+            title = "AI playlist",
+            subtitle = "Describe it and get a playlist from your taste",
+            badge = true,
+            icon = { SparkleGlyph(Modifier.size(28.dp), Color.White) },
+            onClick = { close(onAi) },
+        )
+        MenuRow(
+            title = Lang.t("Import from file"),
+            subtitle = Lang.t("Turn a CSV export from another service into a playlist"),
+            icon = { ImportGlyph(Modifier.size(28.dp)) },
+            onClick = { close(onImport) },
+        )
     }
 }
 @Composable
@@ -458,7 +478,7 @@ private fun NoteGlyph(modifier: Modifier) {
  * suggested name is selected and the keyboard opens at once, so typing replaces it.
  */
 @Composable
-private fun NamePlaylistScreen(initial: String, onCreated: (String, String) -> Unit, onDismiss: () -> Unit) {
+internal fun NamePlaylistScreen(initial: String, onCreated: (String, String) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current

@@ -44,6 +44,18 @@ object SpectrumCheck {
     /** Power above the last bit's noise that counts as content: 10 dB. */
     private const val CONTENT_ABOVE_FLOOR = 10.0
 
+    /** Smallest fall within about 700 Hz that counts as a step (see [findStep]), in dB. */
+    const val STEP_DB = 12.0
+
+    /** Steps are looked for up to this frequency, the lowest top that can confirm a CD-band file, in Hz. */
+    const val STEP_UNTIL_HZ = 20_500
+
+    /** Rise of the noise above its lowest point near the top of the band that marks shaped noise, in dB. */
+    const val NOISE_RISE_DB = 8.0
+
+    /** Highest level above the last bit's flat noise at which that lowest point still counts as noise, in dB. */
+    private const val NOISE_LOW_DB = 30.0
+
     /** Measurements of one analysed stretch of audio. */
     data class Report(
         val sampleRate: Int,
@@ -61,6 +73,18 @@ object SpectrumCheck {
         val topHz: Int,
         /** Bits per sample that carry information; lower than [bitsPerSample] for padded audio. */
         val usedBits: Int,
+        /**
+         * A sharp fall in level below [STEP_UNTIL_HZ] in a file of up to 48 kHz that is not a clean
+         * cut-off because something quieter continues above it (see [findStep]), or null.
+         */
+        val stepHz: Int? = null,
+        /** How far the level falls at [stepHz], in dB. */
+        val stepDb: Double = 0.0,
+        /**
+         * Where noise that rises toward the top of the band begins in a file of up to 48 kHz, or
+         * null when there is none (see [risingNoiseFrom]). [topHz] does not count that noise.
+         */
+        val noiseFromHz: Int? = null,
     )
 
     /** Collects windows of decoded audio and turns them into a [Report]. */
@@ -175,20 +199,31 @@ object SpectrumCheck {
             // quantization noise of the stored bit depth, as it appears in this transform (both
             // channels, Hann window). Audio decoded from a lossy file has only that noise above its
             // cut-off.
-            val step = 1.0 / (1L shl (bitsPerSample - 1)).toDouble()
-            val floorPerBin = 2 * (step * step / 4) * size * 0.375
-            var top = 0
-            for (b in bands - 1 downTo 0) {
+            val lsb = 1.0 / (1L shl (bitsPerSample - 1)).toDouble()
+            val floorPerBin = 2 * (lsb * lsb / 4) * size * 0.375
+            // Each band's mean power relative to that flat noise, in dB.
+            val aboveFloor = DoubleArray(bands)
+            for (b in 0 until bands) {
                 val from = (b * bandHz / binHz).toInt().coerceIn(1, bins - 1)
                 val until = (((b + 1) * bandHz) / binHz).toInt().coerceIn(from + 1, bins)
                 var sum = 0.0
                 for (k in from until until) sum += absolute[k]
-                val mean = sum / (until - from) / loudWindows
-                if (mean >= floorPerBin * CONTENT_ABOVE_FLOOR) {
+                aboveFloor[b] = 10 * log10(sum / (until - from) / loudWindows / floorPerBin + 1e-30)
+            }
+            // Shaped dither, added when audio is reduced to 16 bits, rises toward the top of the
+            // band and can stand well above the flat noise. Above a lossy encoder's cut-off it is
+            // all there is, so it is not counted as content (see risingNoiseFrom).
+            val cdBand = sampleRate <= 50_000
+            val noiseFrom = if (cdBand) risingNoiseFrom(aboveFloor, bandHz) else null
+            val searchUntil = noiseFrom?.let { it / bandHz } ?: bands
+            var top = 0
+            for (b in searchUntil - 1 downTo 0) {
+                if (aboveFloor[b] >= 10 * log10(CONTENT_ABOVE_FLOOR)) {
                     top = (b + 1) * bandHz
                     break
                 }
             }
+            val step = if (cdBand) findStep(level, bandHz) else null
             return Report(
                 sampleRate = sampleRate,
                 bitsPerSample = bitsPerSample,
@@ -199,8 +234,107 @@ object SpectrumCheck {
                 cliffDb = cliff?.second ?: 0.0,
                 topHz = top,
                 usedBits = usedBits,
+                stepHz = step?.first,
+                stepDb = step?.second ?: 0.0,
+                noiseFromHz = noiseFrom,
             )
         }
+    }
+
+    /**
+     * Finds a step: a fall of at least [STEP_DB] within about 700 Hz between 12 kHz and
+     * [STEP_UNTIL_HZ], after which the level stays at least [STEP_DB] - 3 dB lower for the next
+     * 1.5 kHz.
+     * [level] holds band levels [bandHz] wide. Returns the frequency of the step and the size of
+     * the fall, or null.
+     *
+     * A lossy encoder's low-pass filter leaves such a step. [findCliff] only reports cut-offs
+     * above which nothing but the last bit's noise remains; a step is also found when something
+     * quieter fills the band above the filter, such as clipping or limiting applied after the
+     * audio was decoded, or shaped dither. Recordings that were never lossy roll off far more
+     * gradually than 12 dB in 700 Hz below 20.5 kHz.
+     */
+    internal fun findStep(level: DoubleArray, bandHz: Int): Pair<Int, Double>? {
+        val bands = level.size
+        val edgeGuard = 200 / bandHz + 1
+        val span = (500 / bandHz).coerceAtLeast(2)
+        val gap = (100 / bandHz).coerceAtLeast(1)
+        val last = min(STEP_UNTIL_HZ / bandHz, bands - edgeGuard - span - gap)
+        var best = -1
+        var bestDrop = 0.0
+        var bestBelow = 0.0
+        var bestAfter = 0.0
+        for (c in (12_000 / bandHz)..last) {
+            val below = median(level, c - gap - span, c - gap)
+            val after = median(level, c + gap, c + gap + span)
+            val drop = below - after
+            if (drop < STEP_DB) continue
+            // The level must stay down: a dip that recovers within 1.5 kHz is part of the music.
+            val reach = min(c + 1_500 / bandHz, bands - edgeGuard)
+            var stays = true
+            var b = c + gap
+            while (b + span <= reach) {
+                if (median(level, b, b + span) > below - (STEP_DB - 3.0)) {
+                    stays = false
+                    break
+                }
+                b++
+            }
+            if (!stays) continue
+            if (drop > bestDrop) {
+                best = c
+                bestDrop = drop
+                bestBelow = below
+                bestAfter = after
+            }
+        }
+        if (best < 0) return null
+        val middle = (bestBelow + bestAfter) / 2
+        var edge = best
+        for (b in min(bands - 1, best + gap + span) downTo max(0, best - gap - span)) {
+            if (level[b] >= middle) {
+                edge = b + 1
+                break
+            }
+        }
+        return edge * bandHz to bestDrop
+    }
+
+    /**
+     * Finds noise that rises toward the top of the band. [aboveFloor] holds band levels [bandHz]
+     * wide in dB above the last bit's flat noise. Between 14 kHz and the top, the lowest point of
+     * the levels (smoothed over 500 Hz) must lie within [NOISE_LOW_DB] of that noise, and from
+     * there the levels must rise by at least [NOISE_RISE_DB] to a highest point in the top 3 kHz
+     * of the band. Music falls toward the top of the band; shaped dither rises. Returns the
+     * frequency of the lowest point, or null.
+     */
+    internal fun risingNoiseFrom(aboveFloor: DoubleArray, bandHz: Int): Int? {
+        val bands = aboveFloor.size
+        val span = (500 / bandHz).coerceAtLeast(2)
+        val first = 14_000 / bandHz
+        val last = bands - (200 / bandHz + 1) - span
+        if (last - first < 2 * span) return null
+        var lowBand = -1
+        var low = Double.POSITIVE_INFINITY
+        for (b in first..last) {
+            val value = median(aboveFloor, b, b + span)
+            if (value < low) {
+                low = value
+                lowBand = b
+            }
+        }
+        if (lowBand < 0 || low > NOISE_LOW_DB) return null
+        var peak = Double.NEGATIVE_INFINITY
+        var peakBand = -1
+        for (b in lowBand + 1..last) {
+            val value = median(aboveFloor, b, b + span)
+            if (value > peak) {
+                peak = value
+                peakBand = b
+            }
+        }
+        val topRegion = bands - 3_000 / bandHz
+        return if (peakBand >= topRegion && peak >= low + NOISE_RISE_DB) lowBand * bandHz else null
     }
 
     /**

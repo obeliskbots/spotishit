@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -84,7 +85,8 @@ private enum class ListPhase { IDLE, RUNNING, DONE, ERROR }
  * faint ring; while the panel saves [songs] the ring fills with the list's progress and the
  * arrow drops in a loop; a saved list shows the done mark, and a list download that ended with
  * failures shows the error mark until it is retried. [downloaded] is the screen's own check of
- * the saved files. [onClick] opens the download panel.
+ * the saved files. [onClick] opens the download panel. [ringAlpha] is the strength of the idle
+ * ring relative to the arrow.
  */
 @Composable
 fun ListDownloadButton(
@@ -96,6 +98,7 @@ fun ListDownloadButton(
     size: Dp = 34.dp,
     idleTint: Color = ZiroTextSecondary,
     accent: Color = ZiroRed,
+    ringAlpha: Float = 0.55f,
 ) {
     val batch = DownloadActivity.batch.value
     val urls = remember(songs) { songs.mapNotNullTo(HashSet(songs.size)) { song -> song.url.takeIf { it.isNotBlank() } } }
@@ -146,7 +149,7 @@ fun ListDownloadButton(
             when (shown) {
                 ListPhase.IDLE -> Canvas(Modifier.size(size)) {
                     val stroke = strokeFor(this.size.minDimension)
-                    ring(tint.copy(alpha = 0.55f * tint.alpha), stroke)
+                    ring(tint.copy(alpha = ringAlpha * tint.alpha), stroke)
                     arrow(tint, center, this.size.minDimension * 0.34f, stroke)
                 }
                 ListPhase.RUNNING -> RunningRing(size, fraction, tint, dropArrow = true)
@@ -176,8 +179,7 @@ fun TrackDownloadMark(
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
 ) {
-    val state = remember(url) { DownloadActivity.row(url) }
-    val row = state.value
+    val row = DownloadActivity.row(url).value
     val mark = when (row?.phase) {
         DownloadActivity.Phase.QUEUED -> RowMark.QUEUED
         DownloadActivity.Phase.RUNNING -> RowMark.RUNNING
@@ -234,32 +236,45 @@ fun TrackDownloadMark(
 @Composable
 private fun RunningRing(size: Dp, progress: Float, color: Color, dropArrow: Boolean) {
     val known = progress >= 0f
-    val shown by animateFloatAsState(
+    val shown = animateFloatAsState(
         if (known) progress.coerceIn(0.02f, 1f) else 0.02f,
         tween(300),
         label = "download progress",
     )
-    val loop = rememberInfiniteTransition(label = "download loop")
-    val turn by loop.animateFloat(
-        0f, 360f,
-        infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
-        label = "download turn",
-    )
-    val drop by loop.animateFloat(
-        0f, 1f,
-        infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Restart),
-        label = "download drop",
-    )
-    Canvas(Modifier.size(size)) {
+    val animateLoop = rememberAnimationsActive() && (!known || dropArrow)
+    val turnState: androidx.compose.runtime.State<Float>?
+    val dropState: androidx.compose.runtime.State<Float>?
+    if (animateLoop) {
+        val loop = rememberInfiniteTransition(label = "download loop")
+        turnState = if (!known) {
+            loop.animateFloat(
+                0f, 360f,
+                infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+                label = "download turn",
+            )
+        } else null
+        dropState = if (dropArrow) {
+            loop.animateFloat(
+                0f, 1f,
+                infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Restart),
+                label = "download drop",
+            )
+        } else null
+    } else {
+        turnState = null
+        dropState = null
+    }
+    Canvas(Modifier.size(size).graphicsLayer()) {
         val side = this.size.minDimension
         val stroke = strokeFor(side)
         ring(color.copy(alpha = 0.22f * color.alpha), stroke)
         if (known) {
-            arc(color, -90f, 360f * shown, stroke)
+            arc(color, -90f, 360f * shown.value, stroke)
         } else {
-            rotate(turn) { arc(color, -90f, 80f, stroke) }
+            rotate(turnState?.value ?: 0f) { arc(color, -90f, 80f, stroke) }
         }
-        if (dropArrow) {
+        if (dropArrow && dropState != null) {
+            val drop = dropState.value
             val travel = side * 0.07f
             val alpha = when {
                 drop < 0.15f -> drop / 0.15f

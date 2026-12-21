@@ -115,7 +115,7 @@ class CarTree(
         parentId == CarIds.HOME -> home()
         parentId == CarIds.LIBRARY -> library()
         parentId == CarIds.PLAYLISTS -> libraryEntries()
-            .filter { it.isPlaylist && it.spotifyId != Api.LIKED_SONGS_ID && it.spotifyId != Api.DOWNLOADS_ID }
+            .filter { it.isPlaylist && it.spotifyId != Api.LIKED_SONGS_ID && it.spotifyId != Api.DOWNLOADS_ID && it.spotifyId != Api.CACHED_ID }
             .map { entryFolder(it, null) }
         parentId == CarIds.ALBUMS -> libraryEntries().filter { !it.isPlaylist }.map { entryFolder(it, null) }
         parentId == CarIds.ARTISTS -> followedArtists()
@@ -153,7 +153,8 @@ class CarTree(
         val entries = async { libraryEntries() }
         val feed = async { withTimeoutOrNull(LOAD_TIMEOUT_MS) { lastSuccess(repository.provideHomeFeed()) } }
         val out = ArrayList<MediaItem>()
-        entries.await().take(HOME_RECENTS).forEach { out += entryFolder(it, "Recents") }
+        // The Cached shortcut has no folder in the car; it is a phone list of cached songs.
+        entries.await().filter { it.spotifyId != Api.CACHED_ID }.take(HOME_RECENTS).forEach { out += entryFolder(it, "Recents") }
         feed.await()?.sections.orEmpty()
             .filter { section -> section.title.isNotBlank() && section.items.any { homeFolder(it, null) != null } }
             .take(HOME_SHELVES)
@@ -322,7 +323,7 @@ class CarTree(
         if (text.isEmpty()) return emptyList()
         val out = ArrayList<MediaItem>()
         libraryEntries()
-            .filter { it.spotifyId != Api.DOWNLOADS_ID && CarVoice.score(text, it.name) >= 70 }
+            .filter { it.spotifyId != Api.DOWNLOADS_ID && it.spotifyId != Api.CACHED_ID && CarVoice.score(text, it.name) >= 70 }
             .sortedByDescending { CarVoice.score(text, it.name) }
             .take(SEARCH_GROUP)
             .forEach { out += entryFolder(it, "In your library") }
@@ -411,7 +412,7 @@ class CarTree(
     }
 
     private suspend fun playlistNamed(name: String, shuffle: Boolean, minimum: Int): Start? {
-        val playlists = libraryEntries().filter { it.isPlaylist && it.spotifyId != Api.DOWNLOADS_ID }
+        val playlists = libraryEntries().filter { it.isPlaylist && it.spotifyId != Api.DOWNLOADS_ID && it.spotifyId != Api.CACHED_ID }
         val index = CarVoice.best(name, playlists.map { it.name }, minimum)
         if (index < 0) return null
         val entry = playlists[index]

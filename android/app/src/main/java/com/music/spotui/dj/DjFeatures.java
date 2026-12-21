@@ -79,19 +79,6 @@ final class DjFeatures {
         return Math.sqrt(sum / DIMS);
     }
 
-    double tagOverlap(DjFeatures other) {
-        if (tags.isEmpty() || other.tags.isEmpty()) {
-            return 0;
-        }
-        int shared = 0;
-        for (String tag : tags) {
-            if (other.tags.contains(tag)) {
-                shared++;
-            }
-        }
-        return (double) shared / Math.sqrt((double) tags.size() * other.tags.size());
-    }
-
     static DjFeatures blend(List<DjFeatures> items, List<Double> weights) {
         double[] sum = new double[DIMS];
         double total = 0;

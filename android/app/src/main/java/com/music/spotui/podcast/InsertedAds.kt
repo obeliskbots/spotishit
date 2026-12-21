@@ -239,6 +239,47 @@ object InsertedAds {
     }
 
     /**
+     * The inserted parts found in the file of the episode that plays now, in file time, or an
+     * empty list when the episode plays the catalog copy (which has none) or nothing was found.
+     */
+    private fun currentRanges(): List<LongRange> {
+        val query = com.music.spotui.di.SongPlayer.currentRequest
+        if (!query.startsWith("episode:") || com.music.spotui.di.SongPlayer.currentSource != "Podcast") return emptyList()
+        return found[query.removePrefix("episode:").substringBefore('?')].orEmpty()
+    }
+
+    /**
+     * Converts a position in the playing episode's file to the episode's catalog time, which the
+     * transcript and chapters use: the inserted parts before it are left out, and a position inside
+     * one counts as the point where it starts.
+     */
+    @JvmStatic
+    fun toCatalogMs(fileMs: Long): Long = toCatalogMs(fileMs, currentRanges())
+
+    /** Converts a catalog time (a transcript line or a chapter) to the position in the playing file. */
+    @JvmStatic
+    fun toFileMs(catalogMs: Long): Long = toFileMs(catalogMs, currentRanges())
+
+    internal fun toCatalogMs(fileMs: Long, ranges: List<LongRange>): Long {
+        var removed = 0L
+        for (range in ranges.sortedBy { it.first }) {
+            if (range.first >= fileMs) break
+            removed += minOf(fileMs, range.last) - range.first
+        }
+        return (fileMs - removed).coerceAtLeast(0L)
+    }
+
+    internal fun toFileMs(catalogMs: Long, ranges: List<LongRange>): Long {
+        var position = catalogMs
+        for (range in ranges.sortedBy { it.first }) {
+            if (range.first > position) break
+            // A catalog time at or after an inserted part's start lies after that part in the file.
+            position += range.last - range.first
+        }
+        return position
+    }
+
+    /**
      * The listener chose Undo on a skipped part: it plays, in this episode and wherever it is
      * found later, and the library entries that matched it are dropped.
      */

@@ -58,8 +58,10 @@ License.
 
 ## Download
 
-Signed release builds are published at **[obeliskbots.us/spotishit](https://obeliskbots.us/spotishit)**.
-The app checks that page for updates and offers new versions from Home.
+Signed release builds are published at **[obeliskbots.us/spotishit](https://obeliskbots.us/spotishit)**
+and on [GitHub Releases](https://github.com/obeliskbots/spotishit/releases), with SHA-256 hashes and the
+signing certificate fingerprint. Each release is tagged at the commit it was built from.
+The app checks obeliskbots.us for updates and offers new versions from Home.
 
 | Build | Devices |
 | --- | --- |

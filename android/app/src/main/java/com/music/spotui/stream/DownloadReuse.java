@@ -184,7 +184,28 @@ public final class DownloadReuse {
         if (callback != null) PlaybackReflect.call(callback, "invoke", saved);
     }
 
-    static Object call(Object value, String name) throws Exception { return value.getClass().getMethod(name).invoke(value); }
+    static Object call(Object value, String name) throws Exception {
+        Class<?> type = value.getClass();
+        java.util.concurrent.ConcurrentHashMap<String, java.lang.reflect.Method> methods = GETTERS.get(type);
+        if (methods == null) {
+            methods = new java.util.concurrent.ConcurrentHashMap<>();
+            java.util.concurrent.ConcurrentHashMap<String, java.lang.reflect.Method> raced = GETTERS.putIfAbsent(type, methods);
+            if (raced != null) methods = raced;
+        }
+        java.lang.reflect.Method method = methods.get(name);
+        if (method == null) {
+            method = type.getMethod(name);
+            methods.put(name, method);
+        }
+        return method.invoke(value);
+    }
+
+    /**
+     * Public no-argument methods found by [call], by class and name. Playback code reads song
+     * fields this way several times a second near the end of a track, so each lookup is kept.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, java.util.concurrent.ConcurrentHashMap<String, java.lang.reflect.Method>> GETTERS =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     static String text(Object value, String name) throws Exception {
         Object result = call(value, name);

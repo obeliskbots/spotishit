@@ -12,9 +12,6 @@ package com.music.spotui.stream
 
 import android.content.Context
 import com.music.spotui.data.preferences.StreamQuality
-import com.music.spotui.data.preferences.getCellularQuality
-import com.music.spotui.data.preferences.getDownloadQuality
-import com.music.spotui.data.preferences.getWifiQuality
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.host.registry.ProviderCandidate
 import com.music.spotui.plugin.host.registry.ProviderCapability
@@ -197,25 +194,6 @@ internal object QualityOrder {
         if (on) edit.remove(Tune.sourceKey(wifi, kind)) else edit.putBoolean(Tune.sourceKey(wifi, kind), false)
         edit.apply()
     }
-
-    /** Number of songs that have a source of their own (pinned from the Now Playing menu). */
-    @JvmStatic
-    fun pinnedSongs(context: Context): Int = Tune.count(context, "pin:")
-
-    /**
-     * Where the order of [tier] is used now: "Wi-Fi" and "Mobile data" for playing, from the two
-     * streaming quality settings, or "Downloads" from the Download quality setting.
-     */
-    @JvmStatic
-    fun usedBy(context: Context, downloads: Boolean, tier: String): List<String> =
-        if (downloads) {
-            listOfNotNull("Downloads".takeIf { PluginRoutes.tierFor(getDownloadQuality(context)) == tier })
-        } else {
-            listOfNotNull(
-                "Wi-Fi".takeIf { PluginRoutes.tierFor(getWifiQuality(context)) == tier },
-                "Mobile data".takeIf { PluginRoutes.tierFor(getCellularQuality(context)) == tier },
-            )
-        }
 
     /** The tier the order screen opens on: the one used on the current network, or by downloads. */
     @JvmStatic

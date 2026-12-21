@@ -301,6 +301,9 @@ object DirectPrefetch {
         val message = generateSequence(error) { it.cause }.mapNotNull { it.message }.joinToString(" | ")
         val status = HTTP_STATUS.find(message)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         val now = System.currentTimeMillis()
+        // Entries whose retry time has passed are dropped, so the table holds only tracks that are
+        // still waiting and does not keep one entry for every track that ever failed.
+        failedUntil.values.removeIf { it <= now }
         when (status) {
             429 -> {
                 count("rate-limited")

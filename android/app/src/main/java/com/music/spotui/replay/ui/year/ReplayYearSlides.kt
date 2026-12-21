@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,7 +42,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -65,10 +63,8 @@ import com.music.spotui.replay.compat.trp
 import com.music.spotui.replay.compat.trs
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -332,7 +328,7 @@ private fun CoverWall(year: ReplayYear, start: Long, modifier: Modifier) {
  * (its W900 falls back to that), which is too light for the one word the
  * story opens on.
  */
-private val YearDigits = FontFamily(Font(R.font.montserrat_black, FontWeight.W900))
+private val YearDigits = FontFamily(com.music.spotui.ui.theme.montserratFont(FontWeight.W900, 900))
 
 private val WALL_COVER = 96.dp
 private val WALL_GAP = 10.dp

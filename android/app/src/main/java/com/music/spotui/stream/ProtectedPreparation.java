@@ -148,26 +148,24 @@ final class ProtectedPreparation {
     }
 
     static Entry request(final Context context, final String str, final long j, final String str2, final Consumer<String> consumer, final Consumer<String> consumer2, boolean z) {
-        long j2;
+        Entry runHere = null;
         Map<String, Entry> map = ENTRIES;
         synchronized (map) {
             long jElapsedRealtime = SystemClock.elapsedRealtime();
             Iterator<Entry> it = map.values().iterator();
             while (it.hasNext()) {
                 Entry next = it.next();
-                if (next.baseline.equals(str2)) {
-                    j2 = jElapsedRealtime;
-                    if (!reusable(next.begun, next.completed, next.result.isDone(), next.success, jElapsedRealtime)) {
-                    }
-                    jElapsedRealtime = j2;
-                } else {
-                    j2 = jElapsedRealtime;
+                boolean sameBearer = next.baseline.equals(str2);
+                // A preparation made with the same bearer that is still running, or that succeeded
+                // within the last minute, stays available, so the request below can reuse it.
+                if (sameBearer && reusable(next.begun, next.completed, next.result.isDone(), next.success, jElapsedRealtime)) {
+                    continue;
                 }
                 it.remove();
-                if (!next.baseline.equals(str2)) {
+                // A preparation made with another bearer is stopped; one with this bearer finishes.
+                if (!sameBearer) {
                     next.result.cancel(true);
                 }
-                jElapsedRealtime = j2;
             }
             long j3 = jElapsedRealtime;
             String str3 = str + "/" + j;
@@ -199,15 +197,20 @@ final class ProtectedPreparation {
                                 map4.values().remove(entry2);
                                 consumer.accept("preload skipped: playback preparation already busy");
                             }
-                        } else {
-                            entry2.result.run();
+                            return entry2;
                         }
-                        return entry2;
+                        runHere = entry2;
+                        break;
                     }
                 }
                 map3.remove(map3.keySet().iterator().next());
             }
         }
+        // With both workers busy, a playback request loads its asset on the calling thread. The
+        // load waits on the network, so it runs after the lock is released: other requests, some
+        // made on the main thread, are not held up, and they can reuse this entry while it runs.
+        runHere.result.run();
+        return runHere;
     }
 
     static /* synthetic */ Result lambda$request$5(Consumer consumer, Consumer consumer2, String str, long j, final String str2, final Context context, Entry entry) throws Exception {

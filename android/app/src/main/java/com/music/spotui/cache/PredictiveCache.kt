@@ -64,8 +64,8 @@ import kotlinx.coroutines.runBlocking
  * Screen and playlist work fetches up to [PLAYLIST_INTRO_BYTES] per song. [BackgroundBudget] limits
  * speculative tiers: screen and page work stops while the screen is off, in Data Saver or on
  * low battery, and covers fewer rows in Battery Saver. Predictions need an unmetered network
- * and the screen on. Whole
- * favourites need an unmetered network and the screen on or a charger. Newer screen offers
+ * and the screen on, and on phones with little memory or few cores also a charger. Whole
+ * favourites need an unmetered network and a charger. Newer screen offers
  * replace older ones that have not started. Two workers run at most, only one of them on a whole
  * song, and both pause while a tapped song is being prepared.
  *
@@ -148,8 +148,6 @@ object PredictiveCache {
     private var lastInteractiveMs = 0L
     @Volatile
     private var currentSpotifyId: String? = null
-
-    private val stats = ConcurrentHashMap<String, AtomicLong>()
 
     private class Task(val job: Job) : Runnable, Comparable<Task> {
         override fun run() = execute(job)
@@ -249,7 +247,7 @@ object PredictiveCache {
         if (!BackgroundBudget.allows(conditions, BackgroundBudget.Work.CONTEXT)) return
         val playlist = contextId == "liked" || contextId.startsWith("playlist:")
         val introCount = if (playlist && !com.music.spotui.BuildConfig.IS_TV) {
-            playlistIntroCount(conditions, songs.size, visited || contextId == "liked", CacheSettings.limitBytes(context))
+            playlistIntroCount(conditions, songs.size, visited || contextId == "liked", CacheSettings.songBudgetBytes(context))
         } else {
             BackgroundBudget.visibleRows(conditions, if (ListeningSignals.contextVisits(contextId) >= 2.5) 30 else 8)
         }
@@ -289,23 +287,45 @@ object PredictiveCache {
         }
     }
 
+    /**
+     * Where a Liked Songs list came from: the list held in memory (compared by identity and not
+     * kept alive by this record) or, when none was held, the stamp of the saved list.
+     */
+    private class LikedSource(list: List<SongsModel>?, private val stamp: String) {
+        private val list = list?.let { java.lang.ref.WeakReference(it) }
+
+        fun sameAs(other: LikedSource): Boolean = stamp == other.stamp && list?.get() === other.list?.get()
+    }
+
+    /** The source of the list last given to [PlaybackCache.retainLikedIntros]; used on the timer thread. */
+    @Volatile
+    private var retainedLiked: LikedSource? = null
+
     private fun warmLibrary(context: Context) {
         if (!enabled(context) || com.music.spotui.BuildConfig.IS_TV) return
         val api = Api(context)
         val account = api.accountCacheKey()
         if (account.isBlank()) {
             PlaybackCache.retainLikedIntros(emptyList())
+            retainedLiked = null
             return
         }
-        // The list in memory is used when present, so the saved copy is not read a second time.
-        val liked = (Api.likedSongs ?: api.feedCache.likedSongs(account)).orEmpty()
-        PlaybackCache.retainLikedIntros(liked)
         val conditions = BackgroundBudget.conditions(context)
-        if (!allowsLibraryPass(conditions) || NetworkNotice.isPoorOrOffline(context)) return
+        val passAllowed = allowsLibraryPass(conditions) && !NetworkNotice.isPoorOrOffline(context)
+        // The list in memory is used when present, so the saved copy is not read a second time.
+        // When no pass can run and the list is the one the kept intros were last taken from, the
+        // saved list is neither read nor parsed: this runs every 20 minutes.
+        val inMemory = Api.likedSongs
+        val source = LikedSource(inMemory, if (inMemory == null) api.feedCache.likedSongsStamp(account) else "")
+        if (!passAllowed && retainedLiked?.sameAs(source) == true) return
+        val liked = (inMemory ?: api.feedCache.likedSongs(account)).orEmpty()
+        PlaybackCache.retainLikedIntros(liked)
+        retainedLiked = source
+        if (!passAllowed) return
         val lowEnd = BackgroundBudget.lowEndDevice(context)
         if (lowEnd && pending.size >= LOW_END_LIBRARY_BATCH_LIMIT) return
         val generation = clearGeneration.get()
-        val limit = CacheSettings.limitBytes(context)
+        val limit = CacheSettings.songBudgetBytes(context)
         val frequentIds = ListeningSignals.frequentPlaylists()
         val lists = frequentIds.map { api.feedCache.playlistSongs(account, it).orEmpty() } + listOf(liked)
         if (!lowEnd) fillLicenceLane(context, liked, lists.dropLast(1).flatten())
@@ -654,15 +674,21 @@ object PredictiveCache {
         for (writer in running.keys) runCatching { writer.cancel() }
     }
 
-    /** Counters for diagnostics: cached, skipped, failed. */
-    fun statsSummary(): String = stats.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value.get()}" }
-
     // ------------------------------------------------------------------------------------
     // Scheduling
     // ------------------------------------------------------------------------------------
 
+    /**
+     * Whether songs may be cached ahead: the switches are on and the storage limit leaves the
+     * cached songs at least [MIN_PREFETCH_BUDGET_BYTES], so what is cached ahead is not removed
+     * again at once.
+     */
     private fun enabled(context: Context): Boolean =
-        CacheSettings.smartPrefetch(context) && com.music.spotui.data.preferences.isSpotifyPlaybackCacheEnabled(context)
+        CacheSettings.smartPrefetch(context) && com.music.spotui.data.preferences.isSpotifyPlaybackCacheEnabled(context) &&
+            CacheSettings.songBudgetBytes(context) >= MIN_PREFETCH_BUDGET_BYTES
+
+    /** The smallest song budget (see [CacheSettings.songBudgetBytes]) at which songs are cached ahead. */
+    private const val MIN_PREFETCH_BUDGET_BYTES: Long = 64L * 1024L * 1024L
 
     private fun enqueue(song: SongsModel, tier: Tier, wholeSong: Boolean, batch: Long, index: Int, visibleGen: Long = 0L): Boolean {
         // While the TV can reach its paired phone, the phone resolves and caches songs; the TV
@@ -737,7 +763,7 @@ object PredictiveCache {
             if (isStaleVisible(job) || instantPending[job.key] !== job) return
             if (isDownloaded(context, job.song) || downloadedPathForQuery(context, job.song.url) != null) return
             if (findSpotifyCachedPath(context, job.song, 32L * 1024L) != null) return
-            val route = instantRouteFor(context, job.song) ?: return
+            val route = instantRouteFor(context, job.song, job.tier) ?: return
             val id = "${job.song.spotifyTrackId}|instant"
             if (activeTracks.putIfAbsent(id, false) != null) return
             try {
@@ -758,7 +784,7 @@ object PredictiveCache {
      * has nothing ready, or null. Only sources ahead of Direct are considered, matching the
      * dispatcher's instant start.
      */
-    private fun instantRouteFor(context: Context, song: SongsModel): Route.External? {
+    private fun instantRouteFor(context: Context, song: SongsModel, tierWork: Tier): Route.External? {
         if (!PluginRoutes.streamRouted()) return null
         val tier = PluginRoutes.playbackTier(context)
         if (PluginRoutes.pinFor(context, song) != PluginRoutes.Pin.None) return null
@@ -789,6 +815,7 @@ object PredictiveCache {
             if (!BackgroundBudget.mayStartExternalForPrefetch(context) &&
                 !host.bindingManager.isBound(external.pluginId)
             ) return null
+            if (!ExtensionPacing.tryStart(row.providerId, urgencyOf(tierWork))) return null
             return Route.External(row.providerId, tier, descriptor)
         }
         return null
@@ -880,6 +907,17 @@ object PredictiveCache {
         val descriptor = PluginRoutes.descriptor(song, tier, pinned = false)
         val host = PluginRoutes.host()
         val spread = SpotifyAccountPool.spreadPrefetch(context)
+        // Speculative work (rows on screen, opened pages, predictions, library and favourites) may
+        // start only the first external extension in the order. Any other extension is used only
+        // while it already runs, so caching ahead never starts a second extension process; the
+        // next song and the queue may start the extension that will serve them.
+        val firstExternalId = rows.firstOrNull { row ->
+            row.providerId != ProviderDefaults.DIRECT_ID &&
+                !row.providerId.startsWith(OrpheonRuntime.PROVIDER_PREFIX) &&
+                row.providerId !in excluded &&
+                !(pinnedId == null && host?.dispatcher?.isKnownUnavailable(row.providerId, descriptor) == true)
+        }?.providerId
+        val startsOnlyFirst = tierWork != Tier.NEXT && tierWork != Tier.QUEUE
         for (row in rows) {
             if (row.providerId in excluded || row.providerId in skip) continue
             if (row.providerId == ProviderDefaults.DIRECT_ID) {
@@ -897,6 +935,10 @@ object PredictiveCache {
                     // cacheable source in the order is used.
                     lastRouteReason.set("${row.providerId} is paused")
                     continue
+                }
+                if (!ExtensionPacing.tryStart(row.providerId, urgencyOf(tierWork))) {
+                    lastRouteReason.set("paced")
+                    return null
                 }
                 return Route.Orpheon(provider, row.providerId, tier, descriptor)
             }
@@ -923,6 +965,12 @@ object PredictiveCache {
                 lastRouteReason.set("external-deferred")
                 return null
             }
+            if (startsOnlyFirst && row.providerId != firstExternalId && !host.bindingManager.isBound(external.pluginId)) {
+                // A later source that is not running is left for a tap; Direct or a running
+                // source further down the order may still take the song.
+                lastRouteReason.set("external-deferred")
+                continue
+            }
             val usesHostAccount = external.hostAccounts.isNotEmpty()
             // External plugins backed by a user account (such as NoteBurner) are cached ahead for
             // songs that are likely to be played soon: the queue, the rows on screen and the first
@@ -945,14 +993,27 @@ object PredictiveCache {
                 lastRouteReason.set("external-deferred")
                 return null
             }
+            // Songs cached ahead are spaced out per extension, so a long list does not send a
+            // burst of requests to one extension's server (see ExtensionPacing).
+            if (!ExtensionPacing.tryStart(row.providerId, urgencyOf(tierWork))) {
+                lastRouteReason.set("paced")
+                return null
+            }
             return Route.External(row.providerId, tier, descriptor)
         }
         return null
     }
 
+    /** The spacing a song cached for [tier] gets from [ExtensionPacing]. */
+    internal fun urgencyOf(tier: Tier): ExtensionPacing.Urgency = when (tier) {
+        Tier.NEXT -> ExtensionPacing.Urgency.NEXT
+        Tier.QUEUE -> ExtensionPacing.Urgency.QUEUE
+        Tier.VISIBLE, Tier.CONTEXT -> ExtensionPacing.Urgency.NEARBY
+        Tier.PREDICT, Tier.LIBRARY, Tier.DEEP -> ExtensionPacing.Urgency.FAR
+    }
+
     private fun count(name: String, job: Job? = null) {
-        stats.getOrPut(name) { AtomicLong() }.incrementAndGet()
-        if (job != null && name != "hit" && name != "external-deferred" && name != "direct-only") {
+        if (job != null && name != "hit" && name != "external-deferred" && name != "direct-only" && name != "paced") {
             Log.i(TAG, "predictive cache ${job.tier} '${job.song.title}': $name")
         }
     }
@@ -992,7 +1053,7 @@ object PredictiveCache {
             }
             val route = routeFor(context, job.song, job.tier) ?: run {
                 val reason = lastRouteReason.get() ?: "no stream source"
-                if (reason == "external-deferred" || reason == "direct-only") {
+                if (reason == "external-deferred" || reason == "direct-only" || reason == "paced") {
                     count(reason)
                 } else {
                     count("unrouted ($reason)", job)

@@ -19,14 +19,19 @@
  *
  *  - keeps every media element of the page muted, so only Spotishit is heard and the page never
  *    asks Android for audio focus (Chromium requests focus only for media that can be heard);
- *  - names the page's playback device "__DEVICE_NAME__" and reports its device id;
+ *  - names the page's playback device "__DEVICE_NAME__", registers it without volume control
+ *    (so a Spotify app on the phone does not take the volume keys for it), and reports its id;
  *  - forwards the Spotify Connect player commands that reach the page from other devices, so
  *    Spotishit's player can follow them;
  *  - reports the page player's state, and runs pause, resume and seek on the page player;
- *  - while "Leave out advertisements" is on (shortAds), plays an advertisement item that the
- *    player has scheduled at the highest playback rate the browser allows, still muted, so the
- *    page reaches the real track sooner, and reports whether the player's queue holds an
- *    advertisement item (PageAdFilter uses this to let that item's own requests through).
+ *  - plays songs at the speed Spotishit plays at (the rate command, 0.5x to 2x), so the page keeps
+ *    step with what the listener hears;
+ *  - while "Leave out advertisements" is on (shortAds), changes each track-playback reply so a
+ *    song whose end leads to an advertisement item leads to the song after it instead (see
+ *    withoutAds), plays an advertisement item that the player starts anyway at the highest
+ *    playback rate the browser allows, still muted, so the page reaches the real track sooner,
+ *    and reports whether the player's queue holds an advertisement item (PageAdFilter uses this
+ *    to let that item's own requests through).
  *
  * Host -> page: window.__spPlayCount.run({cmd, ...})
  * Page -> host: one JSON string per message through window.SpotishitPlayCount.postMessage:
@@ -52,8 +57,11 @@
     if (seenMedia.length > 8) seenMedia.shift();
   };
   var adNow = false;
+  // The speed Spotishit plays at, set by the rate command. Songs play at it on the page too, so the
+  // page keeps step with what the listener hears; the host sends 1 while it replays missed plays.
+  var musicRate = 1;
 
-  // An advertisement item plays at AD_RATE; every element changed here returns to its normal rate
+  // An advertisement item plays at AD_RATE; every element changed here returns to the music rate
   // as soon as the player shows a track again.
   var fastIfAd = function (el) {
     try {
@@ -61,14 +69,27 @@
       if (el.playbackRate !== AD_RATE) { el.__spRate = true; el.playbackRate = AD_RATE; }
     } catch (e) { /* the element keeps its rate */ }
   };
+  // Gives an element the rate it should have now: AD_RATE for a shortened advertisement, otherwise
+  // the music rate. The default rate is set as well, because loading a new source resets an
+  // element's rate to its default rate.
+  var applyRate = function (el) {
+    try {
+      if (!el) return;
+      if (shortAds && adNow) { fastIfAd(el); return; }
+      if (musicRate !== 1) {
+        el.__spRate = true;
+        if (el.defaultPlaybackRate !== musicRate) el.defaultPlaybackRate = musicRate;
+        if (el.playbackRate !== musicRate) el.playbackRate = musicRate;
+      } else if (el.__spRate) {
+        el.__spRate = false;
+        el.defaultPlaybackRate = 1;
+        el.playbackRate = 1;
+      }
+    } catch (e) { /* the element keeps its rate */ }
+  };
   var refreshRates = function () {
     var elements = seenMedia.concat(Array.prototype.slice.call(document.querySelectorAll("audio,video")));
-    elements.forEach(function (el) {
-      try {
-        if (shortAds && adNow) fastIfAd(el);
-        else if (el.__spRate) { el.__spRate = false; el.playbackRate = 1; }
-      } catch (e) { /* not a usable element */ }
-    });
+    elements.forEach(applyRate);
   };
   var setAdNow = function (value) {
     if (adNow === value) return;
@@ -94,6 +115,47 @@
     document.addEventListener("visibilitychange", function (e) { e.stopImmediatePropagation(); }, true);
   } catch (e) { /* the real values stay */ }
 
+  // Because the page counts as visible, Chromium would lay out, paint and animate the Web Player's
+  // interface at the display's refresh rate, and drive that from Spotishit's main thread, although
+  // nothing of it is ever drawn. The document is therefore not rendered at all, CSS animations are
+  // off, and animation-frame callbacks run at most twice a second. Media and timers are unaffected.
+  try {
+    var unrendered = document.createElement("style");
+    unrendered.textContent = "html,body{display:none!important}" +
+      "*,*::before,*::after{animation:none!important;transition:none!important}";
+    (document.head || document.documentElement).appendChild(unrendered);
+    window.requestAnimationFrame = function (callback) {
+      return window.setTimeout(function () { callback(performance.now()); }, 500);
+    };
+    window.cancelAnimationFrame = function (id) { window.clearTimeout(id); };
+  } catch (e) { /* the page renders normally */ }
+
+  // Some tracks come with a short looping video that the Web Player shows beside the track. The
+  // page is never on screen, so it reports that it cannot play video codecs: the player then
+  // neither downloads nor decodes those videos, and no hardware video decoder runs for the whole
+  // track. Track audio arrives as audio-only streams (for example audio/mp4 with mp4a) and is
+  // unaffected.
+  try {
+    var VIDEO_CODEC = /\b(avc[13]|hev1|hvc1|vp0?[89]|av01|dvh[1e])/i;
+    var declined = false;
+    var isVideo = function (type) { return VIDEO_CODEC.test(String(type)); };
+    var decline = function () { if (!declined) { declined = true; log("video streams declined"); } };
+    var supported = MediaSource.isTypeSupported;
+    MediaSource.isTypeSupported = function (type) {
+      if (isVideo(type)) { decline(); return false; }
+      return supported.call(MediaSource, type);
+    };
+    var addSourceBuffer = MediaSource.prototype.addSourceBuffer;
+    MediaSource.prototype.addSourceBuffer = function (type) {
+      if (isVideo(type)) { decline(); throw new DOMException("Video is not played on this page", "NotSupportedError"); }
+      return addSourceBuffer.apply(this, arguments);
+    };
+    var canPlayType = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (type) {
+      return isVideo(type) ? "" : canPlayType.apply(this, arguments);
+    };
+  } catch (e) { log("video guard not installed: " + e); }
+
   // ---- inaudible media -------------------------------------------------------------------
 
   try {
@@ -118,8 +180,8 @@
       get: function () { return !!this.__spMuted; },
       set: function (v) { this.__spMuted = !!v; quiet(this); }
     });
-    proto.play = function () { quiet(this); rememberMedia(this); fastIfAd(this); return play.apply(this, arguments); };
-    document.addEventListener("playing", function (e) { if (e.target instanceof HTMLMediaElement) { quiet(e.target); fastIfAd(e.target); } }, true);
+    proto.play = function () { quiet(this); rememberMedia(this); applyRate(this); return play.apply(this, arguments); };
+    document.addEventListener("playing", function (e) { if (e.target instanceof HTMLMediaElement) { quiet(e.target); applyRate(e.target); } }, true);
     document.addEventListener("volumechange", function (e) { if (e.target instanceof HTMLMediaElement) quiet(e.target); }, true);
     document.addEventListener("timeupdate", function (e) { if (adNow && e.target instanceof HTMLMediaElement) fastIfAd(e.target); }, true);
   } catch (e) { log("media guard not installed: " + e); }
@@ -133,9 +195,13 @@
     post({ t: "device", id: id, name: name || DEVICE_NAME });
   };
 
-  // The page registers its playback device with a JSON body that carries the device id and the
-  // name other Spotify apps show. Only the name is changed. The id is reported once Spotify has
-  // accepted the registration, because commands for a device it does not know yet are refused.
+  // The page registers its playback device with a JSON body that carries the device id, the
+  // name other Spotify apps show and what the device can do. The name is changed, and the device
+  // is registered without volume control: its audio is muted, and a Spotify app on the same phone
+  // that shows the device as playing would otherwise take the phone's volume keys for that
+  // device's volume instead of leaving them to the music the listener hears. The id is reported
+  // once Spotify has accepted the registration, because commands for a device it does not know
+  // yet are refused.
   var registering = "";
   var rename = function (url, body) {
     if (typeof body !== "string" || body.charAt(0) !== "{") return body;
@@ -146,17 +212,102 @@
       var device = json && json.device;
       if (!device) return body;
       if (device.device_id) registering = device.device_id;
+      var changed = false;
       if (typeof device.name === "string" && device.name !== DEVICE_NAME) {
         device.name = DEVICE_NAME;
-        return JSON.stringify(json);
+        changed = true;
       }
+      var caps = device.capabilities;
+      if (caps && typeof caps === "object") {
+        if (caps.change_volume !== false) {
+          caps.change_volume = false;
+          changed = true;
+        }
+        log("device registered without volume control (" + Object.keys(caps).join(",") + ")");
+      }
+      if (changed) return JSON.stringify(json);
     } catch (e) { /* the body is left unchanged */ }
     return body;
   };
 
   // A track-playback reply carries the player's queue ("state_machine"). Whether it names an
-  // advertisement item is reported to the host; the reply itself is passed on unchanged.
+  // advertisement item is reported to the host.
   var AD_HINT = /"AD"|spotify:ad:|"is_advertisement"\s*:\s*"?true|"ad_id"\s*:\s*"[^"]/;
+
+  // A track of the state machine that is an advertisement item: content_type "AD", or metadata
+  // that marks it (is_advertisement true, a spotify:ad: uri, an ad_id). A song whose title merely
+  // contains "ad" is not one.
+  var isAdTrack = function (track) {
+    if (!track || typeof track !== "object") return false;
+    if (track.content_type === "AD") return true;
+    var meta = track.metadata;
+    if (!meta || typeof meta !== "object") return false;
+    if (String(meta.is_advertisement).toLowerCase() === "true") return true;
+    if (typeof meta.uri === "string" && meta.uri.indexOf("spotify:ad:") === 0) return true;
+    return typeof meta.ad_id === "string" && meta.ad_id.trim() !== "";
+  };
+
+  // While "Leave out advertisements" is on, the reply's state machine is changed before the Web
+  // Player reads it: a song state whose "advance" (what follows when the song ends) leads to an
+  // advertisement item takes its "skip_next" target instead, when that target is a song. The
+  // player then goes from one song to the next one, as Spotishit does, and the page keeps
+  // following Spotishit's songs. Advertisement states themselves are left in place. The rule is
+  // adapted from Revera's bridge/AdBlock.kt (caruno-git/Revera, GPL-3.0). Returns the text
+  // unchanged when nothing applies or the reply cannot be read.
+  var withoutAds = function (text) {
+    if (!shortAds || typeof text !== "string" || text.indexOf('"state_machine"') < 0 || !AD_HINT.test(text)) return text;
+    try {
+      var root = JSON.parse(text);
+      var machine = root && root.state_machine;
+      var tracks = machine && machine.tracks;
+      var states = machine && machine.states;
+      if (!Array.isArray(tracks) || !Array.isArray(states)) return text;
+      var number = function (value) {
+        var n = typeof value === "number" ? value : parseInt(value, 10);
+        return isNaN(n) ? null : n;
+      };
+      var isAdState = function (i) {
+        var state = i === null ? null : states[i];
+        var t = state && number(state.track);
+        return t !== null && t !== undefined && isAdTrack(tracks[t]);
+      };
+      var changed = 0;
+      for (var i = 0; i < states.length; i++) {
+        var state = states[i];
+        if (!state || typeof state !== "object" || isAdState(i)) continue;
+        var ways = state.transitions;
+        if (!ways || !ways.advance || !ways.skip_next) continue;
+        var advance = number(ways.advance.state_index);
+        var skip = number(ways.skip_next.state_index);
+        if (advance === null || skip === null || !isAdState(advance) || isAdState(skip)) continue;
+        ways.advance = ways.skip_next;
+        changed++;
+      }
+      if (!changed) return text;
+      log("advertisement item left out of the player's queue (" + changed + ")");
+      return JSON.stringify(root);
+    } catch (e) {
+      return text;
+    }
+  };
+
+  // Gives the page a track-playback reply whose state machine withoutAds changed. Headers that
+  // describe the original body's length or encoding are not copied to the new body.
+  var replyWithoutAds = function (result) {
+    return result.then(function (response) {
+      if (!shortAds || !response || !response.ok) return response;
+      return response.clone().text().then(function (text) {
+        var changed = withoutAds(text);
+        if (changed === text) return response;
+        var headers = new Headers();
+        response.headers.forEach(function (value, name) {
+          var key = name.toLowerCase();
+          if (key !== "content-length" && key !== "content-encoding") headers.append(name, value);
+        });
+        return new Response(changed, { status: response.status, statusText: response.statusText, headers: headers });
+      }).catch(function () { return response; });
+    });
+  };
   var queueAd = null;
   var watchQueue = function (result) {
     result.then(function (response) {
@@ -186,6 +337,7 @@
         }
       } catch (e) { /* sent as the page asked */ }
       var result = ownFetch.call(this, input, init);
+      if (/\/track-playback\//.test(String(url))) result = replyWithoutAds(result);
       if (/\/track-playback\/v1\/devices\/[^/?]+\/state/.test(String(url))) watchQueue(result);
       if (registration) {
         var id = registering;
@@ -264,9 +416,11 @@
   };
 
   var localActive = null;
+  // Reads whether this page is Spotify Connect's active device. The answer arrives
+  // asynchronously; the returned promise settles once localActive holds it.
   var readActive = function () {
-    if (!services || !services.devices || typeof services.devices.getDevices !== "function") return;
-    Promise.resolve(services.devices.getDevices()).then(function (list) {
+    if (!services || !services.devices || typeof services.devices.getDevices !== "function") return Promise.resolve();
+    return Promise.resolve(services.devices.getDevices()).then(function (list) {
       var me = (list || []).find(function (d) { return d && d.isLocal; });
       if (!me) return;
       localActive = !!me.isActive;
@@ -300,6 +454,20 @@
     post(state);
   };
 
+  // Sends the player state once the active device has been read again, so that a state never
+  // carries the reading from before a start or a takeover. When the device list does not answer
+  // within 400 ms the state is sent with the last reading.
+  var refresh = function (force) {
+    var sent = false;
+    var send = function () {
+      if (sent) return;
+      sent = true;
+      pushState(force);
+    };
+    readActive().then(send, send);
+    setTimeout(send, 400);
+  };
+
   var commands = {
     pause: function () { return services.player.pause(); },
     resume: function () { return services.player.resume(); },
@@ -310,10 +478,17 @@
       var target = [harmony && harmony._streamer, harmony].find(function (t) { return t && typeof t.setMediaPlaybackQuality === "function"; });
       return target ? target.setMediaPlaybackQuality({ audio: "low" }) : null;
     },
-    state: function () { readActive(); pushState(true); return true; },
+    state: function () { refresh(true); return true; },
     adMode: function (a) {
       shortAds = !!a.on;
       refreshRates();
+      return true;
+    },
+    rate: function (a) {
+      var value = Number(a.rate);
+      musicRate = value >= 0.5 && value <= 2 ? value : 1;
+      refreshRates();
+      log("songs play at " + musicRate + "x");
       return true;
     }
   };
@@ -339,14 +514,14 @@
     }
     try {
       var events = services.player.getEvents && services.player.getEvents();
-      if (events && typeof events.addListener === "function") events.addListener("update", function () { pushState(false); });
+      if (events && typeof events.addListener === "function") events.addListener("update", function () { refresh(false); });
     } catch (e) { /* polled below */ }
-    readActive();
     post({ t: "ready" });
-    pushState(true);
-    // While an advertisement item shows, its state is sent again every 2 s so the host can tell
-    // how long the item has held the page.
-    setInterval(function () { readActive(); pushState(adNow); }, 2000);
+    refresh(true);
+    // Every 2 s the active device is read again and a changed state is sent. While an
+    // advertisement item shows, its state is sent every time so the host can tell how long the
+    // item has held the page.
+    setInterval(function () { refresh(adNow); }, 2000);
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();

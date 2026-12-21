@@ -54,19 +54,6 @@ class OrpheonPackageStore(context: Context) {
         installEntries(entries, source)
     }
 
-    /** Installs a package that is already unpacked in [folder]. */
-    fun installDirectory(folder: File, source: String = folder.name): Result<OrpheonPackage> = runCatching {
-        val manifestFile = File(folder, "manifest.json")
-        require(manifestFile.isFile) { "The folder has no manifest.json" }
-        val manifest = OrpheonManifest.parse(manifestFile.readText())
-            ?: error("manifest.json is not a valid Orpheon manifest")
-        require(File(folder, manifest.main).isFile) { "The package has no ${manifest.main}" }
-        val target = writeTarget(manifest.id)
-        folder.copyRecursively(target, overwrite = true)
-        File(target, "source.txt").writeText(source)
-        read(target) ?: error("The package could not be read after installing")
-    }
-
     /** Removes the package and its private storage. Settings are kept for a later reinstall. */
     fun remove(id: String) {
         root.resolve(id).deleteRecursively()

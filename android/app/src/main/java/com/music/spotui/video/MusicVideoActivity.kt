@@ -72,7 +72,6 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.screens.MusicVideoSurface
 import com.music.spotui.ui.screens.VideoCornerControls
 import com.music.spotui.ui.screens.VideoQualityDialog
-import kotlinx.coroutines.delay
 
 /**
  * The music video on the whole screen, in landscape. It shows the same picture as Now Playing
@@ -125,7 +124,7 @@ private fun FullscreenVideo(onExit: () -> Unit) {
             duration = clock?.duration?.takeIf { it > 0L } ?: active.videoDurationMs
             playing = clock?.isPlaying == true
             if (controls && playing && !dragging && !choosing && SystemClock.uptimeMillis() - touchedAt > CONTROLS_HIDE_MS) controls = false
-            delay(250L)
+            com.music.spotui.ui.components.visibleDelay(250L)
         }
     }
     fun touched() {

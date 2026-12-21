@@ -81,8 +81,22 @@ public final class NetworkNotice {
 
     public static void initialize(Context context) {
         appContext = context.getApplicationContext();
+        com.music.spotui.net.DataMode.init(appContext);
+        com.music.spotui.net.DataMode.addListener(NetworkNotice::dataModeChanged);
         register(appContext);
         refreshConnectivity();
+    }
+
+    /**
+     * Called after the listener switches Offline mode on or off. Listeners that wait for the
+     * connection to return (playback retry, catch-up work) run as they would after a real loss
+     * or return of the connection, and the published state is refreshed on the main thread.
+     */
+    private static void dataModeChanged() {
+        ConnectivitySnapshot snap = lastSnapshot;
+        if (snap == null && manager != null) snap = readConnectivitySnapshot(manager);
+        if (snap != null) notifyConnectivityChange(snap);
+        handler().post(NetworkNotice::evaluateAndPublish);
     }
 
     public static void attach(Activity activity) {
@@ -119,6 +133,7 @@ public final class NetworkNotice {
     }
 
     public static boolean isOffline(Context context) {
+        if (com.music.spotui.net.DataMode.offlineNow()) return true;
         ConnectivitySnapshot snapshot = lastSnapshot;
         if (snapshot != null) return snapshot.getOffline();
         ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
@@ -177,7 +192,7 @@ public final class NetworkNotice {
     }
 
     private static void notifyConnectivityChange(ConnectivitySnapshot snap) {
-        boolean validatedOnline = !snap.getOffline();
+        boolean validatedOnline = !snap.getOffline() && !com.music.spotui.net.DataMode.offlineNow();
         boolean wasOnline = lastSnapshotValidatedOnline;
         lastSnapshotValidatedOnline = validatedOnline;
         if (validatedOnline && !wasOnline) {
@@ -193,20 +208,9 @@ public final class NetworkNotice {
         }
     }
 
-    /** Preserved for compatibility with existing callers; the Compose banner renders the notice. */
-    public static Object navModifier(Object modifier) {
-        return modifier;
-    }
-
     public static void playbackStartRequested(long token, String songTitle, boolean isLocal) {
         long now = SystemClock.elapsedRealtime();
         ENGINE.onPlaybackStartRequested(token, songTitle == null ? "" : songTitle, isLocal, now);
-        scheduleEvaluation(0L);
-    }
-
-    public static void playbackStartTick(long token, boolean active, String songTitle) {
-        long now = SystemClock.elapsedRealtime();
-        ENGINE.onPlaybackStartTick(token, active, songTitle == null ? "" : songTitle, now);
         scheduleEvaluation(0L);
     }
 
@@ -373,6 +377,13 @@ public final class NetworkNotice {
             stuck = false;
             slowSourceOnly = false;
         }
+        boolean manualOffline = com.music.spotui.net.DataMode.offlineNow();
+        if (manualOffline) {
+            state = NetworkState.OFFLINE;
+            reason = "offline_mode";
+            stuck = false;
+            slowSourceOnly = false;
+        }
 
         if (state != lastLoggedState || !reason.equals(lastLoggedReason)) {
             Log.i(TAG, "state=" + lastLoggedState + "->" + state + " reason=" + reason + " stuck=" + stuck
@@ -389,14 +400,14 @@ public final class NetworkNotice {
         NetworkNoticeStore.publish(new NetworkBannerState(
                 state,
                 reason,
-                snapshot != null && snapshot.getOffline(),
+                manualOffline || (snapshot != null && snapshot.getOffline()),
                 connectivityGeneration(),
                 savedSongsAvailable,
                 slowSourceOnly
         ));
 
-        Long retryMs = eval.getRetryAfterMs();
-        if (activeStarted && externalPreparing && !stuck) {
+        Long retryMs = manualOffline ? null : eval.getRetryAfterMs();
+        if (!manualOffline && activeStarted && externalPreparing && !stuck) {
             retryMs = retryMs == null ? 500L : Math.min(retryMs, 500L);
         }
         if (retryMs != null && retryMs > 0L) {

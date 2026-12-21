@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<!--
+  Discord's brand mark, shown on the Home card that links to the project's Discord server.
+  The outline follows the public Simple Icons path for the mark, written with absolute
+  coordinates. Its arcs keep their flags separated by spaces, because Android's vector parser
+  misreads SVG's compact flag form ("0 00-.08"). The very small corner arcs are written as
+  straight segments, which look the same at icon sizes. White, tinted by the view that shows it.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20.317,4.3698 A19.7913,19.7913 0 0 0 15.4319,2.8546 L15.3534,2.8917 C15.1424,3.267 14.9087,3.7565 14.7451,4.1412 C12.9004,3.865 11.0651,3.865 9.2583,4.1412 C9.0947,3.7479 8.8525,3.267 8.6406,2.8917 L8.5621,2.8547 A19.7363,19.7363 0 0 0 3.6769,4.3697 L3.6448,4.3974 C0.5334,9.0458 -0.319,13.5799 0.0992,18.0578 L0.1304,18.1139 C2.1832,19.6215 4.1717,20.5367 6.1233,21.1433 L6.2075,21.1157 C6.6691,20.4853 7.0806,19.8205 7.4335,19.1215 L7.3919,19.0158 C6.7391,18.7682 6.1176,18.4663 5.5197,18.1235 L5.5121,17.9958 C5.6379,17.9015 5.7638,17.8035 5.8839,17.7044 L5.9615,17.6939 C9.8893,19.4872 14.1415,19.4872 18.0229,17.6939 L18.1014,17.7034 C18.2216,17.8024 18.3474,17.9015 18.4742,17.9958 L18.4676,18.1234 A12.2986,12.2986 0 0 1 16.5946,19.0148 L16.5539,19.1215 C16.9143,19.8195 17.3258,20.4843 17.7789,21.1147 L17.8631,21.1433 C19.8241,20.5366 21.8126,19.6214 23.8654,18.1139 L23.8967,18.0587 C24.3971,12.8817 23.0585,8.3848 20.3482,4.3983 Z M8.02,15.3312 C6.8375,15.3312 5.8631,14.2455 5.8631,12.9122 C5.8631,11.579 6.8186,10.4933 8.0201,10.4933 C9.2309,10.4933 10.1958,11.5885 10.1769,12.9123 C10.1769,14.2455 9.2214,15.3312 8.02,15.3312 Z M15.9948,15.3312 C14.8123,15.3312 13.8379,14.2455 13.8379,12.9122 C13.8379,11.579 14.7933,10.4933 15.9948,10.4933 C17.2056,10.4933 18.1705,11.5885 18.1516,12.9123 C18.1516,14.2455 17.2056,15.3312 15.9948,15.3312 Z" />
+</vector>

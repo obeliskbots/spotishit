@@ -123,13 +123,15 @@ class LockGlowWallpaperService : WallpaperService() {
         private val frame = Runnable { draw() }
 
         /**
-         * While the wallpaper is visible and music plays, the position is asked for again every few
-         * seconds, so the lyrics stay with the audio after buffering or a change of speed.
+         * While the wallpaper shows the lock screen and music plays, the position is asked for again
+         * every few seconds, so the lyrics stay with the audio after buffering or a change of speed.
+         * The home screen shows no lyrics, so there the state arrives only with the publisher's own
+         * updates (at least every 30 seconds while playing), which keeps it current.
          */
         private val sync = object : Runnable {
             override fun run() {
                 if (!visible) return
-                if (playing) pull()
+                if (playing && onLockScreen()) pull()
                 handler.postDelayed(this, LockGlowPublisher.VISIBLE_SYNC_MS)
             }
         }
@@ -515,9 +517,6 @@ class LockGlowWallpaperService : WallpaperService() {
             val position = if (playing) positionMs + ((now - atMs) * speed).toLong() else positionMs
             return position - appOffsetMs - offsetMs
         }
-
-        private fun withAlpha(color: Int, alpha: Float): Int =
-            Color.argb((alpha.coerceIn(0f, 1f) * 230).toInt(), Color.red(color), Color.green(color), Color.blue(color))
     }
 
     private companion object {

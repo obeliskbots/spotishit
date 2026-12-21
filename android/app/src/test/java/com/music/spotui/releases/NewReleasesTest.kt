@@ -25,6 +25,27 @@ class NewReleasesTest {
         Release(id, "Name $id", type, date, "", "artist", "Artist")
 
     @Test
+    fun theFeedAnnouncesUnseenReleasesFromTheLastWeek() {
+        val feed = listOf(
+            release("today", "2026-12-10"),
+            release("five", "2026-12-05T00:00:00Z"),
+            release("old", "2026-11-20"),
+            release("seen", "2026-12-09"),
+            release("future", "2026-12-12"),
+            release("year", "2026"),
+        )
+        val found = NewReleases.feedReleases(feed, setOf("seen"), today, firstCheck = false)
+        assertEquals(listOf("today", "five"), found.map { it.id })
+    }
+
+    @Test
+    fun theFirstFeedCheckAnnouncesOnlyTodayAndYesterday() {
+        val feed = listOf(release("today", "2026-12-10"), release("yesterday", "2026-12-09"), release("five", "2026-12-05"))
+        val found = NewReleases.feedReleases(feed, emptySet(), today, firstCheck = true)
+        assertEquals(listOf("today", "yesterday"), found.map { it.id })
+    }
+
+    @Test
     fun firstCheckOfAnArtistOnlyRecords() {
         val found = NewReleases.newReleases(null, listOf(release("a", "2026-12-09")), today)
         assertTrue(found.isEmpty())

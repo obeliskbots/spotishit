@@ -27,8 +27,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -75,11 +73,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -108,6 +104,7 @@ import com.music.spotui.vibes.BarButton
 import com.music.spotui.vibes.ChoiceRow
 import com.music.spotui.vibes.ChoiceTile
 import com.music.spotui.vibes.Kit
+import com.music.spotui.vibes.KitSliderTrack
 import com.music.spotui.vibes.KitSwitch
 import com.music.spotui.vibes.KitText
 import com.music.spotui.vibes.Segmented
@@ -752,7 +749,7 @@ private fun SourcesPage(state: StudioUiState, actions: StudioActions) {
     var serializedStatus by remember(track) { mutableStateOf(actions.ttmlStatus()) }
     LaunchedEffect(track) {
         while (true) {
-            delay(500)
+            com.music.spotui.ui.components.visibleDelay(500L)
             serializedStatus = actions.ttmlStatus()
         }
     }
@@ -1110,53 +1107,18 @@ private fun SliderItem(
             KitText(Lang.t(title), 15.5.sp, modifier = Modifier.weight(1f))
             KitText(format(shown), 14.5.sp, color = Kit.Muted)
         }
-        // A thin track with a round white thumb, as in the Settings screens.
-        BoxWithConstraints(Modifier.fillMaxWidth().height(40.dp)) {
-            val widthPx = constraints.maxWidth.toFloat()
-            val density = LocalDensity.current
-            val thumb = 26.dp
-            val thumbPx = with(density) { thumb.toPx() }
-            fun at(x: Float) = ((x - thumbPx / 2) / (widthPx - thumbPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
-            fun finish() {
+        KitSliderTrack(
+            fraction = (shown - range.first).toFloat() / span,
+            height = 40.dp,
+            label = Lang.t(title),
+            stateText = format(shown),
+            onFraction = { dragging = snap(it) },
+            onFinish = {
                 val last = dragging
                 dragging = null
                 if (last != null && last != saved) change(last)
-            }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(widthPx) { detectTapGestures { dragging = snap(at(it.x)); finish() } }
-                    .pointerInput(widthPx) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragging = snap(at(it.x)) },
-                            onDragEnd = { finish() },
-                            onDragCancel = { finish() },
-                        ) { input, _ ->
-                            input.consume()
-                            dragging = snap(at(input.position.x))
-                        }
-                    }
-                    .semantics { contentDescription = Lang.t(title); stateDescription = format(shown) },
-            ) {
-                val fraction = (shown - range.first).toFloat() / span
-                Canvas(Modifier.fillMaxSize()) {
-                    val y = size.height / 2
-                    val line = 4.dp.toPx()
-                    val x = thumbPx / 2 + fraction * (size.width - thumbPx)
-                    drawLine(Kit.TrackOff, Offset(thumbPx / 2, y), Offset(size.width - thumbPx / 2, y), line, StrokeCap.Round)
-                    drawLine(Kit.Accent, Offset(thumbPx / 2, y), Offset(x, y), line, StrokeCap.Round)
-                }
-                Box(
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .offset(x = with(density) { (fraction * (widthPx - thumbPx)).toDp() })
-                        .size(thumb)
-                        .shadow(3.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(Color.White),
-                )
-            }
-        }
+            },
+        )
     }
 }
 

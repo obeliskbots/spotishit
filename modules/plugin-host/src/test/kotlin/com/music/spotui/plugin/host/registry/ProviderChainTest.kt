@@ -566,6 +566,71 @@ class ProviderChainTest {
         }
     }
 
+    @Test
+    fun hedgedRoutingStartsNoThirdExtensionWhileTwoLookupsRun() = runBlocking {
+        val first = TestPluginFixtures.discoveredPlugin("plugin.first", displayName = "First")
+        val second = TestPluginFixtures.discoveredPlugin("plugin.second", displayName = "Second")
+        val third = TestPluginFixtures.discoveredPlugin("plugin.third", displayName = "Third")
+        val secondStarted = CompletableDeferred<Unit>()
+        val finishFirst = CountDownLatch(1)
+        val finishSecond = CountDownLatch(1)
+        val firstFixture = ExampleTonePluginFixtureBinder(
+            pluginId = first.pluginId,
+            matchResultOverride = { MatchResult(matched = true) },
+            streamResultOverride = { _, _ ->
+                check(finishFirst.await(5, TimeUnit.SECONDS))
+                StreamResult(
+                    status = PluginContract.StreamStatus.OK,
+                    transportType = PluginContract.TransportType.URL,
+                    streamUrl = "https://example.invalid/first",
+                )
+            },
+        )
+        val secondFixture = ExampleTonePluginFixtureBinder(
+            pluginId = second.pluginId,
+            matchResultOverride = {
+                secondStarted.complete(Unit)
+                check(finishSecond.await(5, TimeUnit.SECONDS))
+                MatchResult(matched = false)
+            },
+        )
+        val harness = Harness(
+            plugins = listOf(first, second, third),
+            fixtures = mapOf(
+                first.componentName to firstFixture,
+                second.componentName to secondFixture,
+                third.componentName to okStreamFixture(third.pluginId),
+            ),
+            builtIns = emptyList(),
+            ordering = ProviderOrderingStore(InMemoryProviderOrderingStorage()).apply {
+                setProviderOrder(ProviderCapability.STREAM, listOf(first.pluginId, second.pluginId, third.pluginId))
+            },
+            timeoutConfig = HostTimeoutConfig(extensionHedgeDelayMs = 100L),
+        )
+        harness.dispatcher.maxParallelLookups = 2
+        try {
+            val resolving = async(Dispatchers.IO) {
+                harness.dispatcher.resolvePlayback(
+                    TrackDescriptor("t1", preferredQuality = PluginContract.Quality.LOSSLESS),
+                    interactiveTap = true,
+                ).getOrNull()
+            }
+            withTimeout(2_000L) { secondStarted.await() }
+            // Several stagger times pass while the first two still work: the third waits.
+            Thread.sleep(500L)
+            assertEquals(0, harness.bindCount(third.componentName))
+            // The second finds nothing, so the third joins at once and answers first.
+            finishSecond.countDown()
+            val resolved = withTimeout(3_000L) { resolving.await() }
+            assertEquals(third.pluginId, resolved?.providerId)
+            assertEquals(1, harness.bindCount(third.componentName))
+        } finally {
+            finishFirst.countDown()
+            finishSecond.countDown()
+            harness.close()
+        }
+    }
+
     /** An in-app lossless extension that answers after [delayMs] and counts its lookups. */
     private fun inAppLosslessSource(id: String, delayMs: Long, asked: MutableList<String>): BuiltInProvider =
         object : BuiltInProvider {

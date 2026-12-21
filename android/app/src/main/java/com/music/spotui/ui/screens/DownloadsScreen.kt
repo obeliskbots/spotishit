@@ -20,24 +20,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,16 +36,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,7 +52,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -77,22 +61,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -103,72 +79,108 @@ import com.music.spotui.data.preferences.getListeningHistory
 import com.music.spotui.data.preferences.recognitionRevision
 import com.music.spotui.di.ArtworkBackfill
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.downloads.ButtonStyle
-import com.music.spotui.downloads.DownloadButton
+import com.music.spotui.di.SpotifyShuffleMode
+import com.music.spotui.di.SpotifyWebPlayer
 import com.music.spotui.downloads.DownloadColors
 import com.music.spotui.downloads.DownloadDeletion
 import com.music.spotui.downloads.DownloadSources
 import com.music.spotui.downloads.DownloadText
-import com.music.spotui.downloads.GroupDivider
-import com.music.spotui.downloads.SourceTally
 import com.music.spotui.downloads.ThinBar
 import com.music.spotui.downloads.formatBytes
-import com.music.spotui.downloads.losslessLine
 import com.music.spotui.downloads.sourceLine
 import com.music.spotui.local.LocalLibraryStore
+import com.music.spotui.queue.QueueTools
 import com.music.spotui.stream.DownloadRecognition
 import com.music.spotui.stream.DownloadRecognitionRules
 import com.music.spotui.stream.Lang
-import com.music.spotui.ui.components.BeatReactiveTrackTitle
+import com.music.spotui.ui.components.MenuGlyphs
+import com.music.spotui.ui.components.MenuOption
+import com.music.spotui.ui.components.MenuOptionRows
+import com.music.spotui.ui.components.MenuSheetHeader
+import com.music.spotui.ui.components.OptionsMenuSheet
 import com.music.spotui.ui.components.ResilientArtworkImage
+import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.navigation.bottomChromeInset
+import com.music.spotui.ui.theme.ZiroRed
+import com.music.spotui.ui.theme.ZiroSurface
+import com.music.spotui.ui.theme.ZiroSurfaceRaised
+import com.music.spotui.ui.theme.ZiroTextPrimary
+import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.update.AppNotice
 import com.music.spotui.update.AppNoticeKind
 import com.music.spotui.update.NetworkNoticeStore
 import com.music.spotui.update.NetworkSavedSongs
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/*
- * The Downloads page. It uses the fixed true-black palette and grouped rows of the Settings
- * screens (SettingsKit), whose layout follows BitChord (GPL-3.0, credited in NOTICE.md): a large
- * title that moves into the top bar on scroll, Play and Shuffle, the songs being saved, a group
- * naming the extension that saved each file (each row filters the list), the songs, and a Manage
- * group. Holding a song, or tapping Select, starts choosing songs to remove; a bar at the bottom
- * removes them after a second tap.
+/** The saved songs with the size and last change time of each file, and their total size. */
+private class SavedLibrary(
+    val entries: List<Pair<SongsModel, String>>,
+    val sizes: Map<String, Long>,
+    val modified: Map<String, Long>,
+) {
+    val bytes: Long = sizes.values.sum()
+}
+
+/**
+ * The last lists the Downloaded page read, kept for the life of the process. The page starts from
+ * them when it opens again, for example on returning from Now Playing, and reads the files again
+ * in the background. Starting with the songs already listed lets the list return to its saved
+ * scroll position: a list that is first laid out with no songs moves its position to the top.
  */
+private object DownloadedMemory {
+    @Volatile var library: SavedLibrary? = null
+    @Volatile var covers: Map<String, String> = emptyMap()
+    @Volatile var sources: Map<String, DownloadSources.Source> = emptyMap()
+    @Volatile var formats: Map<String, String> = emptyMap()
+}
 
-/** The saved songs and their total size on disk. */
-private class SavedLibrary(val entries: List<Pair<SongsModel, String>>, val bytes: Long)
+/** The key the Downloaded page's sort choice is stored under. */
+private const val DOWNLOADS_SORT_ID = "downloaded"
 
-/** Filter value for songs saved before sources were recorded. */
-private const val EARLIER = "\u0000earlier"
+/** The quality rank a true lossless file starts at; higher ranks mean more bits or a higher rate. */
+private const val TRUE_LOSSLESS = 1_000_000
 
-/** The Downloads page: every saved song, which extension saved it, and ways to remove them. */
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * The Downloaded page, laid out like a playlist: the green header with the song count and size,
+ * shuffle and play, and the Sort, Extension and Select chips, which stay under the top bar as the
+ * list scrolls; pulling down at the top opens the find field. Songs being saved show above the
+ * list with their progress, and each row names the extension that saved the file and its quality.
+ * The ⋮ control holds the duplicate finder and Delete all downloads; Select mode removes the
+ * chosen downloads, adds them to a playlist or queues them.
+ */
 @Composable
 fun DownloadsScreen(navController: NavController) {
     val playerViewModel: PlayerViewModel = hiltViewModel()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Saved songs, read off the main thread and again when the recognised files change, a
-    // download finishes or songs are removed. The previous list stays on screen meanwhile.
+    // Saved songs with each file's size and change time, read off the main thread and again when
+    // the recognised files change, a download finishes or songs are removed. The previous list
+    // stays on screen meanwhile.
     val recognitionRev = recognitionRevision().collectAsState().value
     var reload by remember { mutableIntStateOf(0) }
-    val library by produceState<SavedLibrary?>(null, recognitionRev, reload) {
+    val library by produceState(DownloadedMemory.library, recognitionRev, reload) {
         value = withContext(Dispatchers.IO) {
             val entries = getDownloadedEntries(context)
-            SavedLibrary(entries, entries.sumOf { File(it.second).let { f -> if (f.isFile) f.length() else 0L } })
-        }
+            val sizes = HashMap<String, Long>(entries.size * 2)
+            val modified = HashMap<String, Long>(entries.size * 2)
+            for ((_, path) in entries) {
+                val file = File(path)
+                if (file.isFile) {
+                    sizes[path] = file.length()
+                    modified[path] = file.lastModified()
+                }
+            }
+            SavedLibrary(entries, sizes, modified)
+        }.also { DownloadedMemory.library = it }
     }
     val downloads = library?.entries.orEmpty()
-    val localCovers by produceState(emptyMap<String, String>(), downloads) {
+    val localCovers by produceState(DownloadedMemory.covers, downloads) {
         val entries = downloads
         value = withContext(Dispatchers.IO) {
             val history by lazy { getListeningHistory(context) }
@@ -180,12 +192,26 @@ fun DownloadsScreen(navController: NavController) {
                     }
                 }
             }
-        }
+        }.also { DownloadedMemory.covers = it }
     }
     // Which source saved each file, read again when a record or a file check arrives.
     val sourcesRevision = DownloadSources.revision.intValue
-    val sources by produceState(emptyMap<String, DownloadSources.Source>(), sourcesRevision) {
-        value = withContext(Dispatchers.IO) { DownloadSources.all(context) }
+    val sources by produceState(DownloadedMemory.sources, sourcesRevision) {
+        value = withContext(Dispatchers.IO) { DownloadSources.all(context) }.also { DownloadedMemory.sources = it }
+    }
+    // The format of each file without a source record. Telling AAC from ALAC reads the start of
+    // the file, so it is done here off the main thread instead of while a row is composed.
+    val formats by produceState(DownloadedMemory.formats, downloads, sources) {
+        val entries = downloads
+        val known = sources
+        value = withContext(Dispatchers.IO) {
+            buildMap {
+                for ((song, path) in entries) {
+                    ensureActive()
+                    if (known[song.url] == null) DownloadSources.formatOfFile(path)?.let { put(path, it.first) }
+                }
+            }
+        }.also { DownloadedMemory.formats = it }
     }
     var inProgress by remember { mutableStateOf(SongPlayer.downloadingSnapshot()) }
     LaunchedEffect(Unit) {
@@ -195,33 +221,70 @@ fun DownloadsScreen(navController: NavController) {
             // A download leaving the list means it finished, so the saved list is read again.
             if (snap.size != inProgress.size) reload++
             inProgress = snap
-            com.music.spotui.ui.components.visibleDelay(400)
+            // Progress moves every 400 ms while something downloads; otherwise a new download only
+            // needs to appear, so the list is looked at less often.
+            com.music.spotui.ui.components.visibleDelay(if (snap.isEmpty()) 1_500 else 400)
         }
     }
 
-    val tally = remember(downloads, sources) { SourceTally.of(downloads.map { it.first.url }, sources) }
-    var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    val shown = remember(downloads, sources, filter) {
-        when (val f = filter) {
-            null -> downloads
-            EARLIER -> downloads.filter { sources[it.first.url] == null }
-            else -> downloads.filter { sources[it.first.url]?.name == f }
+    // One entry per saved file, with what the sort orders, the filter and the rows need. The keys
+    // stay unique even if the same file appears twice: a repeated key makes the list fail as soon
+    // as both rows are composed at once.
+    val nameColor = ZiroTextPrimary
+    val files = remember(library) {
+        val lib = library
+        if (lib == null) emptyMap() else uniqueKeys(lib.entries.map { it.second }).zip(lib.entries).toMap()
+    }
+    val entries = remember(files, sources, formats, localCovers, nameColor) {
+        val lib = library ?: return@remember emptyList()
+        files.map { (key, file) ->
+            val (song, path) = file
+            val source = sources[song.url]
+            val cover = localCovers[path]
+            LocalEntry(
+                song = if (song.coverUri.isBlank() && cover != null) song.copy(coverUri = cover) else song,
+                key = key,
+                extension = source?.name,
+                quality = downloadQuality(source, formats[path]),
+                sizeBytes = lib.sizes[path] ?: 0L,
+                addedAt = source?.savedAt?.takeIf { it > 0L } ?: lib.modified[path] ?: 0L,
+                detail = source?.let { sourceLine(it, nameColor) } ?: formats[path]?.let { AnnotatedString(it) },
+            )
         }
+    }
+
+    val queryState = rememberSaveable { mutableStateOf("") }
+    var sort by remember { mutableStateOf(LocalSortStore.load(context, DOWNLOADS_SORT_ID)) }
+    var filter by rememberSaveable { mutableStateOf<String?>(null) }
+    val query = queryState.value
+    val shown = remember(entries, filter, query, sort) {
+        sortLocalEntries(filterLocalEntries(byExtension(entries, filter), query), sort)
     }
     // A filter whose songs were all removed falls back to every download.
-    LaunchedEffect(shown.isEmpty(), filter) { if (shown.isEmpty() && filter != null && downloads.isNotEmpty()) filter = null }
-    val shownSongs = remember(shown) { shown.map { it.first } }
+    LaunchedEffect(entries, filter) {
+        if (filter != null && entries.isNotEmpty() && byExtension(entries, filter).isEmpty()) filter = null
+    }
+    val shownSongs = remember(shown) { shown.map { it.song } }
 
+    // Select mode, as on playlists: rows show check boxes, and the checked songs can be added to
+    // a playlist, queued or removed from the phone.
     var selecting by remember { mutableStateOf(false) }
-    val selected = remember { mutableStateListOf<String>() }
-    var removing by remember { mutableStateOf(false) }
+    val checked = remember { mutableStateMapOf<String, Boolean>() }
+    val selectAnim = remember { Animatable(0f) }
+    LaunchedEffect(selecting) {
+        selectAnim.animateTo(if (selecting) 1f else 0f, tween(if (selecting) 180 else 140, easing = PageEase))
+    }
+    val selectionShown by remember { derivedStateOf { selecting || selectAnim.value > 0f } }
     fun endSelection() {
         selecting = false
-        selected.clear()
+        checked.clear()
     }
     BackHandler(enabled = selecting) { endSelection() }
+    val checkedEntries: () -> List<LocalEntry> = { shown.filter { checked[it.key] == true } }
 
-    fun removeSongs(targets: List<DownloadDeletion.Target>, after: () -> Unit = {}) {
+    var removing by remember { mutableStateOf(false) }
+    fun removeEntries(chosen: List<LocalEntry>, after: () -> Unit = {}) {
+        val targets = chosen.mapNotNull { entry -> files[entry.key]?.let { (song, path) -> DownloadDeletion.Target(song, path) } }
         if (removing || targets.isEmpty()) return
         removing = true
         DownloadDeletion.remove(context, { targets.filterNot { it.path.startsWith("content://") } }) { removed ->
@@ -237,7 +300,7 @@ fun DownloadsScreen(navController: NavController) {
         }
     }
 
-    // ── Duplicate finder (unchanged behaviour, restyled dialog) ──
+    // The duplicate finder: it keeps the best copy of each song and asks before deleting files.
     var scanningDuplicates by remember { mutableStateOf(false) }
     var duplicateGroups by remember { mutableStateOf<List<DownloadRecognitionRules.DuplicateGroup>?>(null) }
     var pendingRemoveGroups by remember { mutableStateOf<List<DownloadRecognitionRules.DuplicateGroup>>(emptyList()) }
@@ -354,7 +417,7 @@ fun DownloadsScreen(navController: NavController) {
 
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     menuSong?.let { sel ->
-        com.music.spotui.ui.components.SongOptionsSheet(
+        SongOptionsSheet(
             song = sel,
             navController = navController,
             context = context,
@@ -365,683 +428,359 @@ fun DownloadsScreen(navController: NavController) {
         )
     }
 
-    fun coverOf(song: SongsModel, path: String): String = song.coverUri.ifBlank {
-        localCovers[path].orEmpty().ifBlank {
-            if (song.id == playerViewModel.currentSongId.value) playerViewModel.currentSongCoverUri.value else ""
+    var sortOpen by remember { mutableStateOf(false) }
+    if (sortOpen) {
+        LocalSortSheet(LocalSortField.entries, sort, onSelect = {
+            sort = it
+            LocalSortStore.save(context, DOWNLOADS_SORT_ID, it)
+            sortOpen = false
+        }, onDismiss = { sortOpen = false })
+    }
+    var filterOpen by remember { mutableStateOf(false) }
+    if (filterOpen) {
+        ExtensionFilterSheet(entries, filter, "Saved earlier", onSelect = {
+            filter = it
+            endSelection()
+            filterOpen = false
+        }, onDismiss = { filterOpen = false })
+    }
+    // Removing downloads deletes files, so it is confirmed first: the chosen songs, or all of them.
+    var confirmRemove by remember { mutableStateOf<List<LocalEntry>?>(null) }
+    confirmRemove?.let { chosen ->
+        val all = chosen.size == entries.size
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            containerColor = ZiroSurfaceRaised,
+            title = {
+                Text(
+                    when {
+                        all -> Lang.t("Delete all downloads?")
+                        chosen.size == 1 -> Lang.t("Remove 1 download?")
+                        else -> Lang.t("Remove {} downloads?").replace("{}", chosen.size.toString())
+                    },
+                    color = ZiroTextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    Lang.t("The files are deleted from this phone. Your playlists and Liked Songs stay as they are."),
+                    color = ZiroTextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = null
+                    removeEntries(chosen) { endSelection() }
+                }) { Text(Lang.t(if (all) "Delete" else "Remove"), color = ZiroRed, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemove = null }) { Text(Lang.t("Cancel"), color = ZiroTextPrimary) }
+            },
+        )
+    }
+    var choosingFor by remember { mutableStateOf<List<SongsModel>?>(null) }
+    choosingFor?.let { chosen ->
+        AddToPlaylistSheet(songs = chosen, fromId = null, fromRows = emptyList(), onDismiss = {
+            choosingFor = null
+            endSelection()
+        })
+    }
+
+    val lossless = remember(entries) { entries.count { it.quality >= TRUE_LOSSLESS } }
+    val countText = when {
+        library == null -> Lang.t("Reading your downloads…")
+        entries.isEmpty() -> Lang.t("No downloads yet")
+        else -> buildString {
+            append(songCount(entries.size))
+            append(" · ").append(formatBytes(library?.bytes ?: 0L))
+            if (lossless > 0) append(" · ").append(Lang.t("{} lossless").replace("{}", lossless.toString()))
+        }
+    }
+    var manageOpen by remember { mutableStateOf(false) }
+    if (manageOpen) {
+        OptionsMenuSheet(
+            onDismiss = { manageOpen = false },
+            header = {
+                MenuSheetHeader(cover = "", title = Lang.t("Downloaded"), subtitle = countText, artwork = {
+                    Box(Modifier.fillMaxSize().background(DownloadedLook.top), contentAlignment = Alignment.Center) {
+                        Icon(MenuGlyphs.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
+                })
+            },
+        ) {
+            MenuOptionRows(
+                buildList {
+                    add(MenuOption(MenuGlyphs.Copies, Lang.t("Find duplicate downloads"), enabled = !scanningDuplicates) {
+                        if (LocalLibraryStore.hasAudioPermission(context)) startDuplicateScan()
+                        else audioPermissionLauncher.launch(LocalLibraryStore.audioPermission())
+                    })
+                    if (entries.isNotEmpty()) {
+                        add(MenuOption(MenuGlyphs.Trash, Lang.t("Delete all downloads"), enabled = !removing) { confirmRemove = entries })
+                    }
+                },
+                onDismiss = { manageOpen = false },
+            )
         }
     }
 
-    fun playFrom(index: Int) {
-        val (song, path) = shown.getOrNull(index) ?: return
-        playerViewModel.updateQueue(shownSongs)
-        SongPlayer.playSong(song.url, context)
-        playerViewModel.updateSongState(coverOf(song, path), song.title, song.singer, true, song.id, index, "Downloaded")
+    val shuffleState = remember {
+        mutableStateOf(SpotifyWebPlayer.spotifyShuffleMode.takeUnless { it == SpotifyShuffleMode.UNKNOWN } ?: SpotifyShuffleMode.OFF)
     }
-
-    fun shufflePlay() {
-        val first = playerViewModel.startShuffled(shownSongs) ?: return
-        val path = shown.firstOrNull { it.first.id == first.id }?.second.orEmpty()
-        SongPlayer.playSong(first.url, context)
-        playerViewModel.updateSongState(coverOf(first, path), first.title, first.singer, true, first.id, 0, "Downloaded")
+    val toolScroll = rememberScrollState()
+    val tools = buildList {
+        add(PlaylistTool(sort.label(), PlaylistGlyphs.Sort) { sortOpen = true })
+        if (entries.any { it.extension != null }) {
+            val label = when (val f = filter) {
+                null -> Lang.t("Filter")
+                UNKNOWN_EXTENSION -> Lang.t("Saved earlier")
+                else -> f
+            }
+            add(PlaylistTool(label, MenuGlyphs.Filter, on = filter != null) { filterOpen = true })
+        }
+        if (entries.isNotEmpty()) {
+            add(PlaylistTool(Lang.t("Select"), PlaylistGlyphs.Select, on = selecting) { if (selecting) endSelection() else selecting = true })
+        }
     }
 
     val connection by NetworkNoticeStore.state.collectAsState()
     var loadingSavedQueue by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    val density = LocalDensity.current
-    val collapsed by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 ||
-                listState.firstVisibleItemScrollOffset > with(density) { 46.dp.toPx() }
-        }
-    }
+    val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val findReveal = rememberFindBarReveal(listState, queryState)
+    val paletteState = remember { mutableStateOf(DownloadedLook.palette) }
+    val collapse = rememberPlaylistCollapse(listState, "downloads-header")
     val bottomInset = bottomChromeInset()
+    val leadItems = 2 + if (inProgress.isEmpty()) 0 else inProgress.size + 1
+    PreloadTrackRowArtwork(listState, shownSongs, headerRows = leadItems)
+    val currentId = playerViewModel.currentSongId.value
+    val playing = shownSongs.any { it.id == currentId } && playerViewModel.currentSongPlayingState.value
+    val play: () -> Unit = { playOrToggleCollection(playerViewModel, shownSongs, "Downloaded", context) }
 
-    Box(Modifier.fillMaxSize().background(DownloadColors.Background)) {
+    Box(Modifier.fillMaxSize().background(pageBackground())) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = bottomInset + if (selecting) 84.dp else 24.dp),
+            modifier = Modifier.fillMaxSize().nestedScroll(findReveal.connection),
+            contentPadding = PaddingValues(bottom = bottomInset),
         ) {
-            item(key = "title") {
-                Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 52.dp, start = 20.dp, end = 20.dp)) {
-                    DownloadText("Downloads", 34.sp, weight = FontWeight.Bold)
-                    val loaded = library
-                    if (loaded != null && downloads.isNotEmpty()) {
-                        val count = if (downloads.size == 1) Lang.t("1 song") else Lang.t("{} songs").replace("{}", downloads.size.toString())
-                        DownloadText(
-                            "$count · ${formatBytes(loaded.bytes)} · ${Lang.t("on this phone")}",
-                            14.sp,
-                            color = DownloadColors.Muted,
-                            modifier = Modifier.padding(top = 2.dp),
+            playlistFindBarItem(reveal = findReveal, queryState = queryState, paletteState = paletteState, topColor = DownloadedLook.top)
+            item(key = "downloads-header") {
+                CollectionHeader(
+                    collapse = collapse,
+                    title = Lang.t("Downloaded"),
+                    countText = countText,
+                    look = DownloadedLook,
+                    tools = tools,
+                    toolScroll = toolScroll,
+                ) {
+                    if (shown.isNotEmpty()) {
+                        PlaylistControlRow(
+                            songs = shownSongs,
+                            downloaded = true,
+                            playing = playing,
+                            shuffleMode = shuffleState.value,
+                            onShuffleModeChange = { mode ->
+                                SpotifyWebPlayer.setSpotifyShuffleMode(mode)
+                                shuffleState.value = mode
+                            },
+                            onDownload = {},
+                            onShare = {},
+                            onPlay = play,
+                            collapse = collapse,
+                            showShare = false,
+                            showDownload = false,
                         )
+                    } else {
+                        Spacer(Modifier.height(48.dp))
                     }
                 }
             }
-
-            if (shown.isNotEmpty()) {
-                item(key = "play") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        DownloadButton("Play", ButtonStyle.PRIMARY, Modifier.weight(1f), enabled = !selecting) { playFrom(0) }
-                        DownloadButton("Shuffle", ButtonStyle.SECONDARY, Modifier.weight(1f), enabled = !selecting) { shufflePlay() }
-                    }
-                }
-            } else if (library != null && connection.hasSavedSongs) {
-                item(key = "play-saved") {
-                    DownloadButton(
-                        if (loadingSavedQueue) "Checking…" else "Play songs saved for offline",
-                        ButtonStyle.SECONDARY,
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp),
-                        enabled = !loadingSavedQueue,
-                    ) {
-                        loadingSavedQueue = true
-                        scope.launch {
-                            try {
-                                NetworkSavedSongs.playSavedSongs(context, playerViewModel)
-                            } finally {
-                                loadingSavedQueue = false
-                            }
-                        }
-                    }
-                }
-            }
-
             if (inProgress.isNotEmpty()) {
-                item(key = "downloading-header") { GroupHeader("Downloading") }
-                itemsIndexed(inProgress, key = { _, it -> "dl:" + it.first.url }) { index, (song, pct) ->
-                    Box(Modifier.groupCell(index == 0, index == inProgress.lastIndex)) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ResilientArtworkImage(
-                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)),
-                                url = song.coverUri,
-                                compact = true,
-                            )
-                            Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                                DownloadText(song.title, 15.sp, weight = FontWeight.Medium)
-                                Row(Modifier.padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    ThinBar(pct.coerceIn(0, 100) / 100f, Modifier.weight(1f))
-                                    DownloadText(
-                                        if (pct in 1..100) "$pct%" else Lang.t("Starting"),
-                                        12.sp,
-                                        color = DownloadColors.Muted,
-                                        modifier = Modifier.padding(start = 10.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (index != inProgress.lastIndex) Box(Modifier.padding(horizontal = 16.dp).background(DownloadColors.Group)) { GroupDivider(68.dp) }
+                item(key = "downloading-header") { SectionTitle(Lang.t("Downloading")) }
+                itemsIndexed(inProgress, key = { i, item -> "dl:" + item.first.url + "#" + i }) { _, (song, pct) ->
+                    DownloadingRow(song, pct)
                 }
             }
-
-            if (!tally.isEmpty) {
-                item(key = "sources-header") { GroupHeader("Saved by") }
-                val rows = buildList {
-                    add(Triple<String?, String, Int>(null, Lang.t("All downloads"), downloads.size))
-                    tally.bySource.forEach { (name, count) -> add(Triple(name, name, count)) }
-                    if (tally.unknown > 0) add(Triple(EARLIER, Lang.t("Earlier"), tally.unknown))
-                }
-                itemsIndexed(rows, key = { _, it -> "src:" + (it.first ?: "all") }) { index, (value, label, count) ->
-                    val detail = when (value) {
-                        null -> null
-                        EARLIER -> Lang.t("Saved before sources were recorded")
-                        else -> sourceDetail(value, downloads, sources)
-                    }
-                    FilterRow(
-                        label = label,
-                        detail = detail,
-                        count = count,
-                        selected = filter == value,
-                        first = index == 0,
-                        last = index == rows.lastIndex,
-                    ) {
-                        filter = value
-                        endSelection()
-                    }
-                }
-                if (tally.lossless > 0 || tally.lossy > 0) {
-                    item(key = "sources-note") {
-                        DownloadText(
-                            losslessLine(tally),
-                            12.5.sp,
-                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
-                        )
-                    }
-                }
-            }
-
-            if (shown.isNotEmpty()) {
-                item(key = "songs-header") {
-                    val title = when (val f = filter) {
-                        null -> Lang.t("Songs")
-                        EARLIER -> Lang.t("Earlier")
-                        else -> f
-                    }
-                    GroupHeader(title)
-                }
-                itemsIndexed(shown, key = { _, it -> "song:" + it.second }) { index, (song, path) ->
-                    val isSelected = path in selected
-                    SongRow(
-                        song = song,
-                        cover = coverOf(song, path),
-                        source = sources[song.url],
-                        path = path,
-                        isCurrent = song.id == playerViewModel.currentSongId.value,
-                        isPlaying = playerViewModel.currentSongPlayingState.value,
-                        selecting = selecting,
-                        selected = isSelected,
-                        first = index == 0,
-                        last = index == shown.lastIndex,
-                        onClick = {
-                            if (selecting) {
-                                if (isSelected) selected.remove(path) else selected.add(path)
-                            } else {
-                                playFrom(index)
-                            }
-                        },
-                        onLongClick = {
-                            if (!selecting) selecting = true
-                            if (!isSelected) selected.add(path)
-                        },
-                        onMore = { menuSong = song },
+            if (shown.isEmpty() && query.isNotBlank()) {
+                item(key = "no-results") {
+                    Text(
+                        Lang.t("No downloads match ‘{}’").replace("{}", query),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 28.dp),
+                        color = ZiroTextSecondary,
+                        fontSize = 14.sp,
                     )
                 }
             }
-
-            if (library != null && downloads.isEmpty() && inProgress.isEmpty()) {
-                item(key = "empty") { EmptyDownloads() }
+            items(count = shown.size, key = { "song:" + shown[it].key }) { index ->
+                val entry = shown[index]
+                val rowChecked = if (selectionShown) checked[entry.key] == true else null
+                val cardModifier = if (rowChecked == true) {
+                    val above = index > 0 && checked[shown[index - 1].key] == true
+                    val below = index < shown.lastIndex && checked[shown[index + 1].key] == true
+                    Modifier.checkedCard(above, below)
+                } else {
+                    Modifier
+                }
+                Box(cardModifier) {
+                    TrackListRow(
+                        index = index,
+                        song = entry.song,
+                        isCurrent = entry.song.id == currentId,
+                        playing = playerViewModel.currentSongPlayingState.value,
+                        onPlay = { playCollectionFrom(playerViewModel, shownSongs, index, "Downloaded", context) },
+                        onQueue = { playerViewModel.addToQueue(entry.song) },
+                        onRestart = {
+                            val all = entries.map { it.song }
+                            playCollectionFrom(playerViewModel, all, all.indexOfFirst { it.id == entry.song.id }.coerceAtLeast(0), "Downloaded", context)
+                        },
+                        onMenu = { menuSong = entry.song },
+                        isDownloaded = true,
+                        selected = rowChecked,
+                        selectReveal = { selectAnim.value },
+                        onSelect = { if (checked[entry.key] == true) checked.remove(entry.key) else checked[entry.key] = true },
+                        detail = entry.detail,
+                        prefetch = false,
+                    )
+                }
             }
-
-            if (library != null) {
-                item(key = "manage") {
-                    Column {
-                        GroupHeader("Manage")
-                        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp)).background(DownloadColors.Group)) {
-                            ActionRow(
-                                title = if (scanningDuplicates) "Looking for duplicates…" else "Find duplicate downloads",
-                                detail = "Keeps the best copy of each song",
-                                color = DownloadColors.Text,
-                                enabled = !scanningDuplicates,
-                            ) {
-                                if (LocalLibraryStore.hasAudioPermission(context)) startDuplicateScan()
-                                else audioPermissionLauncher.launch(LocalLibraryStore.audioPermission())
-                            }
-                            if (downloads.isNotEmpty()) {
-                                GroupDivider(16.dp)
-                                ConfirmActionRow(
-                                    title = "Delete all downloads",
-                                    confirm = Lang.t("Tap again to delete {} songs").replace("{}", downloads.size.toString()),
-                                    busy = removing,
-                                ) {
-                                    removeSongs(downloads.map { DownloadDeletion.Target(it.first, it.second) }) { endSelection() }
+            if (library != null && entries.isEmpty() && inProgress.isEmpty()) {
+                item(key = "empty") {
+                    EmptyCollection(
+                        title = Lang.t("No downloads yet"),
+                        text = Lang.t("Open a playlist or an album and tap the download button. Saved songs play without a connection."),
+                        action = if (connection.hasSavedSongs) {
+                            Lang.t(if (loadingSavedQueue) "Checking…" else "Play songs saved for offline")
+                        } else {
+                            null
+                        },
+                    ) {
+                        if (!loadingSavedQueue) {
+                            loadingSavedQueue = true
+                            scope.launch {
+                                try {
+                                    NetworkSavedSongs.playSavedSongs(context, playerViewModel)
+                                } finally {
+                                    loadingSavedQueue = false
                                 }
                             }
                         }
-                        DownloadText(
-                            "Removing a download deletes the file from this phone. Your playlists and Liked Songs stay as they are.",
-                            12.5.sp,
-                            color = DownloadColors.Muted,
-                            maxLines = 3,
-                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
-                        )
                     }
                 }
             }
         }
-
-        TopBar(
-            collapsed = collapsed,
-            selecting = selecting,
-            canSelect = shown.isNotEmpty(),
+        PinnedToolChips(collapse, tools, DownloadedLook.chip, toolScroll)
+        PlaylistTopBar(
+            collapse = collapse,
+            title = Lang.t("Downloaded"),
+            palette = DownloadedLook.palette,
+            playing = playing,
             onBack = { if (selecting) endSelection() else navController.navigateUp() },
-            onSelect = { if (selecting) endSelection() else selecting = true },
+            onPlay = if (shown.isEmpty()) null else play,
+            onMore = { manageOpen = true },
+            barGradient = DownloadedLook.bar,
         )
-
-        AnimatedVisibility(
-            visible = selecting,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset - 4.dp),
-            enter = slideInVertically(tween(260)) { it / 2 } + fadeIn(tween(200)),
-            exit = slideOutVertically(tween(200)) { it / 2 } + fadeOut(tween(160)),
-        ) {
-            SelectionBar(
-                count = selected.size,
-                allSelected = selected.size == shown.size && shown.isNotEmpty(),
-                busy = removing,
-                onSelectAll = {
-                    if (selected.size == shown.size) {
-                        selected.clear()
-                    } else {
-                        selected.clear()
-                        selected.addAll(shown.map { it.second })
-                    }
-                },
-                onDelete = {
-                    val chosen = selected.toSet()
-                    removeSongs(shown.filter { it.second in chosen }.map { DownloadDeletion.Target(it.first, it.second) }) { endSelection() }
-                },
-                onCancel = { endSelection() },
-            )
-        }
-    }
-}
-
-/** "SpotiFLAC" source detail: how many of its files are lossless, for example "12 lossless · 2 lossy". */
-private fun sourceDetail(
-    name: String,
-    downloads: List<Pair<SongsModel, String>>,
-    sources: Map<String, DownloadSources.Source>,
-): String? {
-    var lossless = 0
-    var lossy = 0
-    for ((song, _) in downloads) {
-        val source = sources[song.url] ?: continue
-        if (source.name != name) continue
-        if (source.trueLossless) lossless++ else lossy++
-    }
-    return when {
-        lossless > 0 && lossy > 0 -> "$lossless ${Lang.t("lossless")} · $lossy ${Lang.t("lossy")}"
-        lossless > 0 -> Lang.t("Lossless")
-        lossy > 0 -> Lang.t("Lossy")
-        else -> null
-    }
-}
-
-/** One cell of a rounded group in the list: the top cell rounds its top corners, the last its bottom. */
-private fun Modifier.groupCell(first: Boolean, last: Boolean): Modifier {
-    val r = 12.dp
-    val shape = RoundedCornerShape(
-        topStart = if (first) r else 0.dp,
-        topEnd = if (first) r else 0.dp,
-        bottomStart = if (last) r else 0.dp,
-        bottomEnd = if (last) r else 0.dp,
-    )
-    return this.fillMaxWidth().padding(horizontal = 16.dp).clip(shape).background(DownloadColors.Group)
-}
-
-/** A heading in small capitals above a group, with an optional green action on the right. */
-@Composable
-private fun GroupHeader(text: String, action: String? = null, onAction: () -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 26.dp, bottom = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        DownloadText(Lang.t(text).uppercase(), 12.5.sp, color = DownloadColors.Muted, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        if (action != null) {
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onAction)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                DownloadText(Lang.t(action), 14.sp, color = DownloadColors.Accent, weight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-/** The pinned top bar: back, the title once the large title has scrolled away, and Select or Done. */
-@Composable
-private fun TopBar(
-    collapsed: Boolean,
-    selecting: Boolean,
-    canSelect: Boolean,
-    onBack: () -> Unit,
-    onSelect: () -> Unit,
-) {
-    val fill by animateFloatAsState(if (collapsed || selecting) 1f else 0f, tween(180), label = "top bar")
-    Column(Modifier.fillMaxWidth().background(DownloadColors.Background.copy(alpha = fill))) {
-        Box(Modifier.fillMaxWidth().statusBarsPadding().height(48.dp)) {
-            Row(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 6.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onBack)
-                    .semantics { contentDescription = Lang.t(if (selecting) "Cancel" else "Back") }
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!selecting) {
-                    Canvas(Modifier.size(20.dp)) { drawBackChevron(DownloadColors.Accent) }
-                    DownloadText("Back", 16.sp, color = DownloadColors.Accent, modifier = Modifier.padding(start = 2.dp))
-                } else {
-                    DownloadText("Cancel", 16.sp, color = DownloadColors.Accent, modifier = Modifier.padding(start = 6.dp))
-                }
-            }
-            // The count is shown in the selection bar at the bottom, so the title stays fixed.
-            val title = Lang.t(if (selecting) "Select songs" else "Downloads")
-            DownloadText(
-                title,
-                16.sp,
-                weight = FontWeight.SemiBold,
-                modifier = Modifier.align(Alignment.Center).alpha(if (selecting) 1f else fill),
-            )
-            if (canSelect || selecting) {
-                Box(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 8.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onSelect)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
-                    DownloadText(if (selecting) "Done" else "Select", 16.sp, color = DownloadColors.Accent, weight = if (selecting) FontWeight.SemiBold else FontWeight.Normal)
-                }
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(0.6.dp).alpha(fill).background(DownloadColors.Line))
-    }
-}
-
-/** A row of the "Saved by" group: a source with its song count; the chosen one has a check mark. */
-@Composable
-private fun FilterRow(
-    label: String,
-    detail: String?,
-    count: Int,
-    selected: Boolean,
-    first: Boolean,
-    last: Boolean,
-    onClick: () -> Unit,
-) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    Column(Modifier.groupCell(first, last).background(if (pressed) DownloadColors.Raised else Color.Transparent)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(interactionSource = source, indication = null, role = Role.RadioButton, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = if (detail == null) 13.dp else 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                if (selected) Canvas(Modifier.size(16.dp)) { drawCheck(DownloadColors.Accent) }
-            }
-            Column(Modifier.padding(start = 10.dp).weight(1f)) {
-                DownloadText(label, 16.sp)
-                if (detail != null) DownloadText(detail, 12.5.sp, color = DownloadColors.Muted, modifier = Modifier.padding(top = 1.dp))
-            }
-            DownloadText(count.toString(), 15.sp, color = DownloadColors.Muted)
-        }
-        if (!last) GroupDivider(48.dp)
-    }
-}
-
-/** A saved song: cover, title, artist and the source line; a check circle while choosing songs. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SongRow(
-    song: SongsModel,
-    cover: String,
-    source: DownloadSources.Source?,
-    path: String,
-    isCurrent: Boolean,
-    isPlaying: Boolean,
-    selecting: Boolean,
-    selected: Boolean,
-    first: Boolean,
-    last: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onMore: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val tint by animateColorAsState(
-        when {
-            pressed -> DownloadColors.Raised
-            selected -> DownloadColors.Accent.copy(alpha = 0.10f)
-            else -> Color.Transparent
-        },
-        tween(140),
-        label = "row",
-    )
-    val line: AnnotatedString? = remember(source, path) {
-        if (source != null) sourceLine(source)
-        else DownloadSources.formatOfFile(path)?.let { AnnotatedString(it.first) }
-    }
-    Column(Modifier.groupCell(first, last).background(tint)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .combinedClickable(interactionSource = interaction, indication = null, onClick = onClick, onLongClick = onLongClick)
-                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AnimatedVisibility(
-                visible = selecting,
-                enter = fadeIn(tween(160)) + scaleIn(tween(200), initialScale = 0.6f),
-                exit = fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.6f),
-            ) {
-                Box(Modifier.padding(end = 12.dp)) { CheckCircle(selected) }
-            }
-            ResilientArtworkImage(
-                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)),
-                url = cover,
-                compact = true,
-            )
-            Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                BeatReactiveTrackTitle(
-                    text = song.title,
-                    songId = song.id,
-                    subtitle = null,
-                    isCurrent = isCurrent,
-                    isPlaying = isPlaying,
-                    color = if (isCurrent) DownloadColors.Accent else DownloadColors.Text,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    playingColor = DownloadColors.Accent,
-                    maxLines = 1,
-                )
-                if (song.singer.isNotBlank()) {
-                    DownloadText(song.singer, 13.sp, color = DownloadColors.Muted, modifier = Modifier.padding(top = 1.dp))
-                }
-                if (line != null) DownloadText(line, 12.sp, modifier = Modifier.padding(top = 2.dp))
-            }
-            if (!selecting) {
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onMore)
-                        .semantics { contentDescription = Lang.t("More options") },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Canvas(Modifier.size(18.dp)) { drawMoreDots(DownloadColors.Muted) }
-                }
-            } else {
-                Spacer(Modifier.width(12.dp))
-            }
-        }
-        if (!last) GroupDivider(if (selecting) 104.dp else 72.dp)
-    }
-}
-
-/** The round check of a song row while choosing songs: an empty ring, or a green disc with a tick. */
-@Composable
-private fun CheckCircle(checked: Boolean) {
-    val fill by animateColorAsState(if (checked) DownloadColors.Accent else Color.Transparent, tween(140), label = "check")
-    Box(
-        Modifier
-            .size(24.dp)
-            .clip(CircleShape)
-            .background(fill)
-            .border(1.6.dp, if (checked) DownloadColors.Accent else DownloadColors.Faint, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (checked) Canvas(Modifier.size(13.dp)) { drawCheck(Color.Black, stroke = size.minDimension * 0.17f) }
-    }
-}
-
-/** A row of the Manage group that runs an action. */
-@Composable
-private fun ActionRow(title: String, detail: String?, color: Color, enabled: Boolean, onClick: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(if (pressed) DownloadColors.Raised else Color.Transparent)
-            .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        DownloadText(title, 16.sp, color = color.copy(alpha = if (enabled) 1f else 0.6f))
-        if (detail != null) DownloadText(detail, 12.5.sp, color = DownloadColors.Muted, modifier = Modifier.padding(top = 1.dp))
+        ListFastScroller(
+            listState = listState,
+            rows = shown.size,
+            leadItems = leadItems,
+            top = PLAYLIST_BAR_CLEARANCE,
+            bottom = bottomInset,
+        )
+        PlaylistSelectionBar(
+            visible = selecting && checked.isNotEmpty(),
+            color = DownloadedLook.chip,
+            canRemove = !removing,
+            onClose = { endSelection() },
+            onAddToPlaylist = { choosingFor = checkedEntries().map { it.song }.filter { it.spotifyTrackId.isNotBlank() } },
+            onAddToQueue = {
+                QueueTools.announce(QueueTools.addToQueue(context, playerViewModel, checkedEntries().map { it.song }), next = false)
+                endSelection()
+            },
+            onRemove = { confirmRemove = checkedEntries() },
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset),
+        )
     }
 }
 
 /**
- * A red row that asks for a second tap: the first tap changes its text to [confirm] for four
- * seconds, and a second tap in that time runs [onConfirm].
+ * How good a saved file is, for the Quality order: a lossless file the check did not contradict
+ * ranks above a lossless container with a warning, which ranks above any lossy file; within each,
+ * more bits, a higher sample rate or a higher bit rate rank higher. A file without a source record
+ * is ranked by its format alone.
  */
-@Composable
-private fun ConfirmActionRow(title: String, confirm: String, busy: Boolean, onConfirm: () -> Unit) {
-    var armed by remember { mutableStateOf(false) }
-    LaunchedEffect(armed) {
-        if (armed) {
-            delay(4_000)
-            armed = false
-        }
-    }
-    val text = when {
-        busy -> Lang.t("Removing…")
-        armed -> confirm
-        else -> Lang.t(title)
-    }
-    ActionRow(title = text, detail = null, color = DownloadColors.Danger, enabled = !busy) {
-        if (armed) {
-            armed = false
-            onConfirm()
-        } else {
-            armed = true
-        }
-    }
+private fun downloadQuality(source: DownloadSources.Source?, format: String?): Int = when {
+    source == null -> if (format != null && LOSSLESS_FORMAT.containsMatchIn(format)) TRUE_LOSSLESS / 2 else 0
+    source.trueLossless -> TRUE_LOSSLESS + source.bitDepth * 10_000 + source.sampleRateHz / 100
+    source.lossless -> TRUE_LOSSLESS / 2 + source.bitDepth * 10_000 + source.sampleRateHz / 100
+    else -> source.kbps
 }
 
-/** The floating bar shown while choosing songs: Select all, the count, and Delete (two taps). */
+/** Format names of lossless files, for files without a source record. */
+private val LOSSLESS_FORMAT = Regex("(?i)flac|alac|wav|aiff")
+
+/** A small heading inside the list, such as "Downloading". */
 @Composable
-private fun SelectionBar(
-    count: Int,
-    allSelected: Boolean,
-    busy: Boolean,
-    onSelectAll: () -> Unit,
-    onDelete: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    var armed by remember { mutableStateOf(false) }
-    LaunchedEffect(armed, count) {
-        if (armed) {
-            delay(4_000)
-            armed = false
-        }
-    }
-    LaunchedEffect(count) { if (count == 0) armed = false }
-    val deleteFill by animateColorAsState(if (armed) DownloadColors.Danger else Color.Transparent, tween(160), label = "delete")
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+        color = ZiroTextPrimary,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold,
+    )
+}
+
+/** A song being saved: its cover, its title and a progress bar with the percentage. */
+@Composable
+private fun DownloadingRow(song: SongsModel, pct: Int) {
     Row(
-        Modifier
-            .padding(horizontal = 12.dp)
-            .fillMaxWidth()
-            .height(56.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(DownloadColors.Group)
-            .border(0.8.dp, DownloadColors.Line, RoundedCornerShape(16.dp))
-            .padding(horizontal = 6.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 20.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BarAction(if (allSelected) "Select none" else "Select all", DownloadColors.Accent, onClick = onSelectAll)
-        DownloadText(
-            when {
-                busy -> Lang.t("Removing…")
-                count == 1 -> Lang.t("1 selected")
-                else -> Lang.t("{} selected").replace("{}", count.toString())
-            },
-            14.sp,
-            color = DownloadColors.Text,
-            weight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+        ResilientArtworkImage(
+            modifier = Modifier.size(TrackRowCoverSize).clip(RoundedCornerShape(5.dp)),
+            url = song.coverUri,
+            compact = true,
         )
-        Box(
-            Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(deleteFill)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    enabled = count > 0 && !busy,
-                    role = Role.Button,
-                ) {
-                    if (armed) {
-                        armed = false
-                        onDelete()
-                    } else {
-                        armed = true
-                    }
-                }
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-        ) {
-            DownloadText(
-                if (armed) Lang.t("Delete {}?").replace("{}", count.toString()) else Lang.t("Delete"),
-                15.sp,
-                color = when {
-                    armed -> Color.White
-                    count > 0 && !busy -> DownloadColors.Danger
-                    else -> DownloadColors.Faint
-                },
-                weight = FontWeight.SemiBold,
-            )
-        }
-        Box(
-            Modifier
-                .padding(start = 2.dp)
-                .size(40.dp)
-                .clip(CircleShape)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onCancel)
-                .semantics { contentDescription = Lang.t("Cancel") },
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(Modifier.size(12.dp)) { drawCross(DownloadColors.Muted) }
+        Column(Modifier.padding(start = 13.dp).weight(1f)) {
+            Text(song.title, color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ThinBar(pct.coerceIn(0, 100) / 100f, Modifier.weight(1f), color = ZiroRed)
+                Text(
+                    if (pct in 1..100) "$pct%" else Lang.t("Starting"),
+                    modifier = Modifier.padding(start = 10.dp),
+                    color = ZiroTextSecondary,
+                    fontSize = 12.sp,
+                )
+            }
         }
     }
 }
 
-/** A green or grey text button inside the selection bar. */
+/** Shown when a list kept on the phone is empty: a title, where to start, and an optional action. */
 @Composable
-private fun BarAction(text: String, color: Color, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-    ) {
-        DownloadText(text, 15.sp, color = color, weight = FontWeight.SemiBold)
-    }
-}
-
-/** Shown when nothing is saved: a download glyph and where to start. */
-@Composable
-private fun EmptyDownloads() {
+internal fun EmptyCollection(title: String, text: String, action: String? = null, onAction: () -> Unit = {}) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 36.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(72.dp).clip(CircleShape).background(DownloadColors.Group), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.size(30.dp)) { drawDownloadGlyph(DownloadColors.Accent) }
+        Text(title, color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(text, modifier = Modifier.padding(top = 6.dp), color = ZiroTextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
+        if (action != null) {
+            Box(
+                Modifier
+                    .padding(top = 18.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(ZiroTextPrimary)
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text(action, color = pageBackground(), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
         }
-        DownloadText("No downloads yet", 20.sp, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 16.dp))
-        DownloadText(
-            "Open a playlist or an album and tap the download button. Saved songs play without a connection.",
-            14.sp,
-            color = DownloadColors.Muted,
-            maxLines = 3,
-            modifier = Modifier.padding(top = 6.dp),
-        )
     }
 }
 
-/** The duplicate finder's result: what is kept and removed in each group, in the page's colours. */
+/** The duplicate finder's result: what is kept and removed in each group, in the theme's colours. */
 @Composable
 private fun DuplicateDialog(
     groups: List<DownloadRecognitionRules.DuplicateGroup>,
@@ -1052,7 +791,7 @@ private fun DuplicateDialog(
     val totalReclaim = groups.sumOf { it.reclaimBytes }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = DownloadColors.Group,
+        containerColor = ZiroSurfaceRaised,
         shape = RoundedCornerShape(16.dp),
         title = { DownloadText("Duplicate downloads", 18.sp, weight = FontWeight.SemiBold) },
         text = {
@@ -1063,11 +802,11 @@ private fun DuplicateDialog(
                 DownloadText(
                     "${groups.size} ${Lang.t("songs")} · $totalRemove ${Lang.t("extra files")} · ${formatBytes(totalReclaim)}",
                     13.sp,
-                    color = DownloadColors.Muted,
+                    color = ZiroTextSecondary,
                 )
                 groups.forEach { group ->
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(DownloadColors.Raised).padding(10.dp),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ZiroSurface).padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         DownloadText(
@@ -1104,7 +843,7 @@ private fun DuplicateDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(Lang.t("Cancel"), color = DownloadColors.Muted) }
+            TextButton(onClick = onDismiss) { Text(Lang.t("Cancel"), color = ZiroTextSecondary) }
         },
     )
 }
@@ -1119,51 +858,15 @@ private fun qualityOf(file: DownloadRecognitionRules.AudioCandidate): String {
     return (if (quality.isNotEmpty()) ", $quality" else "") + (if (file.folderName.isNotEmpty()) ", ${file.folderName}" else "")
 }
 
-private fun DrawScope.drawBackChevron(color: Color) {
-    val w = size.width
-    val h = size.height
-    val path = Path().apply {
-        moveTo(w * 0.62f, h * 0.16f)
-        lineTo(w * 0.28f, h * 0.5f)
-        lineTo(w * 0.62f, h * 0.84f)
+/**
+ * Returns [keys] with every repeat made unique by a suffix, so a list keyed by them never holds
+ * the same key twice. The first occurrence keeps its key.
+ */
+internal fun uniqueKeys(keys: List<String>): List<String> {
+    val seen = HashMap<String, Int>(keys.size * 2)
+    return keys.map { key ->
+        val count = seen[key] ?: 0
+        seen[key] = count + 1
+        if (count == 0) key else "$key#$count"
     }
-    drawPath(path, color, style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-}
-
-private fun DrawScope.drawCheck(color: Color, stroke: Float = size.minDimension * 0.14f) {
-    val w = size.width
-    val h = size.height
-    val path = Path().apply {
-        moveTo(w * 0.12f, h * 0.54f)
-        lineTo(w * 0.40f, h * 0.80f)
-        lineTo(w * 0.90f, h * 0.22f)
-    }
-    drawPath(path, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-}
-
-private fun DrawScope.drawMoreDots(color: Color) {
-    val r = size.minDimension * 0.09f
-    val y = size.height / 2f
-    for (x in listOf(0.18f, 0.5f, 0.82f)) drawCircle(color, r, Offset(size.width * x, y))
-}
-
-private fun DrawScope.drawCross(color: Color) {
-    val s = size.minDimension
-    val stroke = s * 0.16f
-    drawLine(color, Offset(0f, 0f), Offset(s, s), stroke, StrokeCap.Round)
-    drawLine(color, Offset(s, 0f), Offset(0f, s), stroke, StrokeCap.Round)
-}
-
-private fun DrawScope.drawDownloadGlyph(color: Color) {
-    val w = size.width
-    val h = size.height
-    val stroke = w * 0.1f
-    drawLine(color, Offset(w * 0.5f, h * 0.08f), Offset(w * 0.5f, h * 0.66f), stroke, StrokeCap.Round)
-    val head = Path().apply {
-        moveTo(w * 0.24f, h * 0.42f)
-        lineTo(w * 0.5f, h * 0.68f)
-        lineTo(w * 0.76f, h * 0.42f)
-    }
-    drawPath(head, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    drawLine(color, Offset(w * 0.16f, h * 0.9f), Offset(w * 0.84f, h * 0.9f), stroke, StrokeCap.Round)
 }

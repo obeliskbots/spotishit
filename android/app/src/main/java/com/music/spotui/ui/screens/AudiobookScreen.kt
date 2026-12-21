@@ -148,7 +148,7 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
     var tint by remember { mutableStateOf(Color(0xFF3A3A3A)) }
     val backdrop by animateColorAsState(tint, tween(500), label = "book-tint")
     LaunchedEffect(cover) {
-        if (cover.isNotBlank()) Palette().extractSecondColorFromCoverUrl(context, cover) { tint = it }
+        if (cover.isNotBlank()) Palette().extractTintColor(context, cover) { tint = it }
     }
 
     val entries = remember(free, revision) {

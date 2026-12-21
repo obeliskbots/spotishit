@@ -77,8 +77,8 @@ class ConnectPlayerBridge(
         }
         val state = SongPlayer.currentState()
         val queue = state?.queue?.value.orEmpty()
-        val song = (PlaybackQueue.snapshot(null).current as? SongsModel)
-            ?: queue.getOrNull(state?.songIndex?.value ?: -1)
+        // Read from the player state, not the queue snapshot, because this runs for every sample.
+        val song = com.music.spotui.queue.QueueTools.selectedSong(queue, state?.songIndex?.value ?: -1, state?.songId?.value)
         val provider = SongPlayer.currentSource
         val playing = SongPlayer.isPlaying() || SpotifyWebPlayer.isPlaying
         val trackId = song?.spotifyTrackId?.takeIf { TrackUri.isValidTrackId(it) }

@@ -17,7 +17,7 @@ import org.junit.Test
 class CacheSettingsLimitTest {
 
     private val gb = CacheSettings.GB
-    private val mb = 1024L * 1024L
+    private val mb = CacheSettings.MB
 
     private fun limit(totalGb: Long, freeMb: Long, usedMb: Long = 0L): Long =
         CacheSettings.automaticLimitBytes(CacheSettings.Volume(freeMb * mb, totalGb * gb), usedMb * mb)
@@ -44,14 +44,51 @@ class CacheSettingsLimitTest {
     @Test
     fun nearlyFullDeviceGoesBelowTwoGigabytes() {
         assertEquals(1L * gb, limit(totalGb = 32, freeMb = 2 * 1024))
-        assertEquals(512L * mb, limit(totalGb = 16, freeMb = 1600))
-        assertEquals(256L * mb, limit(totalGb = 16, freeMb = 1100))
-        assertEquals(256L * mb, limit(totalGb = 16, freeMb = 100))
+        assertEquals(500L * mb, limit(totalGb = 16, freeMb = 1600))
+        assertEquals(250L * mb, limit(totalGb = 16, freeMb = 1100))
+        assertEquals(250L * mb, limit(totalGb = 16, freeMb = 100))
     }
 
     @Test
     fun cachedSongsCountAsRoomSoTheLimitDoesNotShrinkAsTheCacheFills() {
         // A 64 GB phone with 4.5 GB cached and 3 GB free keeps 5 GB.
         assertEquals(5L * gb, limit(totalGb = 64, freeMb = 3 * 1024, usedMb = 4608))
+    }
+
+    @Test
+    fun limitsSavedInBinaryUnitsReadAsTheSizeThatWasChosen() {
+        val gib = 1024L * 1024L * 1024L
+        // "1 GB" saved by 2.1 was 1,073,741,824 bytes and showed as 1.1 GB.
+        assertEquals(1L * gb, CacheSettings.decimalLimit(gib))
+        assertEquals(20L * gb, CacheSettings.decimalLimit(20L * gib))
+        assertEquals(250L * mb, CacheSettings.decimalLimit(256L * 1024L * 1024L))
+        assertEquals(500L * mb, CacheSettings.decimalLimit(512L * 1024L * 1024L))
+        // Decimal limits, including typed ones, stay as they are.
+        assertEquals(1L * gb, CacheSettings.decimalLimit(1L * gb))
+        assertEquals(750L * mb, CacheSettings.decimalLimit(750L * mb))
+        assertEquals(4_000L * gb, CacheSettings.decimalLimit(4_000L * gb))
+    }
+
+    @Test
+    fun typedLimitsAreRead() {
+        assertEquals(750L * mb, CacheSettings.parseLimit("750", gigabytes = false))
+        assertEquals(1500L * mb, CacheSettings.parseLimit("1.5", gigabytes = true))
+        assertEquals(2500L * mb, CacheSettings.parseLimit("2,5 GB", gigabytes = false))
+        assertEquals(800L * mb, CacheSettings.parseLimit(" 800mb ", gigabytes = true))
+        assertEquals(1_000L * gb, CacheSettings.parseLimit("1t", gigabytes = false))
+        assertEquals(1333L * mb, CacheSettings.parseLimit("1.3333", gigabytes = true))
+        assertEquals(-1L, CacheSettings.parseLimit("", gigabytes = true))
+        assertEquals(-1L, CacheSettings.parseLimit("0", gigabytes = true))
+        assertEquals(-1L, CacheSettings.parseLimit("-3", gigabytes = true))
+        assertEquals(-1L, CacheSettings.parseLimit("lots", gigabytes = true))
+        assertEquals(-1L, CacheSettings.parseLimit("1.2.3", gigabytes = true))
+    }
+
+    @Test
+    fun limitsAreShownExactly() {
+        assertEquals("5 GB", CacheSettings.formatLimit(5L * gb))
+        assertEquals("1.25 GB", CacheSettings.formatLimit(1250L * mb))
+        assertEquals("12.5 GB", CacheSettings.formatLimit(12_500L * mb))
+        assertEquals("750 MB", CacheSettings.formatLimit(750L * mb))
     }
 }

@@ -98,4 +98,24 @@ class LibriVoxParseTest {
         assertEquals("Hound of the Baskervilles", FreeAudiobooks.cleanTitle("Hound of the Baskervilles (version 5 dramatic reading)"))
         assertEquals("Frankenstein; or The Modern Prometheus (1818)", FreeAudiobooks.cleanTitle("Frankenstein; or The Modern Prometheus (1818)"))
     }
+
+    @Test
+    fun repeatedOrMissingChapterNumbersAreRenumbered() {
+        val json = """
+            {"books":[{"id":"9","title":"Collection","sections":[
+              {"section_number":"","title":"Preface","listen_url":"https://archive.org/a.mp3","playtime":"10"},
+              {"section_number":"x","title":"Notes","listen_url":"https://archive.org/b.mp3","playtime":"10"},
+              {"section_number":"1","title":"One","listen_url":"https://archive.org/c.mp3","playtime":"10"}
+            ]}]}
+        """.trimIndent()
+        val chapters = LibriVox.parseBooks(json).single().chapters
+        assertEquals(listOf(1, 2, 3), chapters.map { it.number })
+        assertEquals(listOf("Preface", "Notes", "One"), chapters.map { it.title })
+    }
+
+    @Test
+    fun distinctChapterNumbersAreKept() {
+        val chapters = LibriVox.parseBooks(answer).single().chapters
+        assertEquals(listOf(1, 2), chapters.map { it.number })
+    }
 }

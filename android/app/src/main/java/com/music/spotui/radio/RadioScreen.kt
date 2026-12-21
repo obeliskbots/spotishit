@@ -193,7 +193,9 @@ fun RadioScreen(navController: NavController) {
                     shown.loading && shown.stations.isEmpty() -> item { Spinner() }
                     shown.failed -> item { Message(Lang.t("Couldn't search stations"), Lang.t("Try again")) { vm.search(shown.title) } }
                     shown.stations.isEmpty() -> item { Message(Lang.t("No stations found"), null, null) }
-                    else -> items(shown.stations, key = { "r:" + it.id }) { station ->
+                    // Station lists come from extensions and may repeat an entry; lazy lists refuse
+                    // a repeated key, so each list shows one row per key.
+                    else -> items(shown.stations.distinctBy { it.id }, key = { "r:" + it.id }) { station ->
                         StationRow(station, isCurrent(pluginId, station), playing) { play(station, shown.stations) }
                     }
                 }
@@ -213,7 +215,7 @@ fun RadioScreen(navController: NavController) {
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(recent, key = { "p:" + it.pluginId + "/" + it.station.id }) { item ->
+                                items(recent.distinctBy { it.pluginId + "/" + it.station.id }, key = { "p:" + it.pluginId + "/" + it.station.id }) { item ->
                                     StationTile(item.station, isCurrent(item.pluginId, item.station), playing) {
                                         play(item.station, recent.filter { it.pluginId == item.pluginId }.map { it.station }, item.pluginId)
                                     }
@@ -224,8 +226,8 @@ fun RadioScreen(navController: NavController) {
                     if (current.sections.isEmpty()) {
                         item { Message(Lang.t("No stations found"), Lang.t("Try again")) { vm.reload() } }
                     }
-                    current.sections.forEach { section ->
-                        item(key = "s:" + section.id + section.title) {
+                    current.sections.forEachIndexed { index, section ->
+                        item(key = "s:$index:" + section.id + section.title) {
                             SectionTitle(section.title)
                             if (section.kind == PluginContract.Radio.SECTION_TAGS) {
                                 Tags(section.tags) { vm.openTag(it) }
@@ -234,7 +236,7 @@ fun RadioScreen(navController: NavController) {
                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    items(section.stations, key = { it.id }) { station ->
+                                    items(section.stations.distinctBy { it.id }, key = { it.id }) { station ->
                                         StationTile(station, isCurrent(pluginId, station), playing) { play(station, section.stations) }
                                     }
                                 }

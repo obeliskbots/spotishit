@@ -42,7 +42,12 @@ class PlayCountRulesTest {
         assertEquals("not signed in to Spotify", reason(signedIn = false))
         assertEquals("no Spotify track", reason(trackId = null))
         assertEquals("already played by the Spotify web player", reason(provider = "Spotify web"))
-        assertTrue(reason(speed = 1.25f)!!.startsWith("playback speed"))
+        // The page follows speeds from 0.5x to 2x; only speeds outside that range keep it idle.
+        assertEquals(null, reason(speed = 1.25f))
+        assertEquals(null, reason(speed = 0.5f))
+        assertEquals(null, reason(speed = 2f))
+        assertTrue(reason(speed = 2.5f)!!.startsWith("playback speed"))
+        assertTrue(reason(speed = 0.25f)!!.startsWith("playback speed"))
         assertEquals("offline", reason(online = false))
         assertEquals("Data Saver is on", reason(dataSaver = true))
         assertEquals("this WebView cannot host the page", reason(supported = false))
@@ -83,6 +88,16 @@ class PlayCountRulesTest {
         assertFalse(
             "waited long enough",
             PlayCountRules.waitForAd(adShowing = true, adSince = 1_000L, now = 1_000L + PlayCountRules.AD_WAIT_MS),
+        )
+    }
+
+    @Test
+    fun aPausedAdvertisementItemIsResumedAtMostEveryFewSeconds() {
+        assertTrue("never resumed", PlayCountRules.resumeAd(now = 5_000L, lastResumedAt = 0L))
+        assertFalse("just resumed", PlayCountRules.resumeAd(now = 6_000L, lastResumedAt = 5_000L))
+        assertTrue(
+            "gap over",
+            PlayCountRules.resumeAd(now = 5_000L + PlayCountRules.AD_RESUME_GAP_MS, lastResumedAt = 5_000L),
         )
     }
 }

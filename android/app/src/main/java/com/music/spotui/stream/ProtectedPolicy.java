@@ -31,10 +31,6 @@ final class ProtectedPolicy {
         return str2.startsWith("MP4_") || str2.startsWith("AAC_");
     }
 
-    static boolean canStart(boolean z, boolean z2, long j, long j2) {
-        return z && z2 && duration(j, j2);
-    }
-
     private ProtectedPolicy() {
     }
 }

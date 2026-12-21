@@ -15,8 +15,8 @@ import android.content.Context;
 
 /**
  * Makes ONNX Runtime usable for on-device models other than the DJ voice, such as karaoke's vocal
- * separation. Builds without a bundled runtime take it from the DJ voice pack, which is downloaded
- * once and shared.
+ * separation. Builds without a bundled runtime download it once as its own small pack, which the
+ * DJ voice shares.
  */
 public final class OnnxRuntimeLoader {
 
@@ -38,15 +38,10 @@ public final class OnnxRuntimeLoader {
         return DjVoicePack.runtimeAvailable(context);
     }
 
-    /** Bytes the runtime download takes, or 0 when none is needed. */
-    public static long downloadBytes(Context context) {
-        return ready(context) ? 0L : DjVoicePack.downloadSize();
-    }
-
     /** Downloads the runtime when needed and loads it. Worker thread only. */
     public static void ensure(Context context, Progress progress) throws Exception {
         if (!DjVoicePack.runtimeAvailable(context)) {
-            DjVoicePack.download(context, (done, total) -> {
+            DjVoicePack.downloadRuntime(context, (done, total) -> {
                 if (progress != null) progress.update(done, total);
             });
         }

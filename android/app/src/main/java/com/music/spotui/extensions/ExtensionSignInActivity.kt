@@ -250,14 +250,7 @@ class ExtensionSignInActivity : Activity() {
             broker.putString(ExtensionStorage.KEY_AUTH_DONE_URL, url)
             broker.reloadFromDisk()
             host.bindingManager.clearStatus(extensionId)
-            scope.launch {
-                host.bindingManager.notifyHostAuthenticationChanged(
-                    serviceId = extensionId,
-                    expiresAtEpochMs = 0L,
-                    signedOut = false,
-                )
-                onAuthUpdated?.invoke(extensionId)
-            }
+            scope.launch { deliverSignIn(host, extensionId) }
         }
         setResult(RESULT_OK)
         finish()
@@ -321,38 +314,86 @@ class ExtensionSignInActivity : Activity() {
         /**
          * Sends the value the sign-in page stores under a local storage key to the grant bridge,
          * when the page writes it or when a usable value from an earlier visit is already there.
-         * A stored JSON object counts only when its `session` is not empty and its `expires`
-         * (seconds) is more than a minute away.
+         *
+         * - A stored JSON object counts only when its `session` is not empty and its `expires`
+         *   (seconds) is more than a minute away.
+         * - A JSON Web Token (with or without JSON quotes around it) counts only when its payload
+         *   can be read, names a user (`sub`), is not an anonymous session and, when it has an
+         *   end time (`exp`), ends more than a minute from now.
+         * - The values `null` and `undefined` never count.
+         *
+         * A value is forwarded only after it has stayed the same for a short settle time. A page
+         * that creates an account often stores a first session and replaces it moments later,
+         * for example after the account is confirmed; forwarding the first one closed the window
+         * with a session the service then refused.
          */
         private const val STORAGE_CAPTURE_JS = """
 (function () {
   var prefix = __DONE_PREFIX__;
   var key = __KEY__;
+  var SETTLE_MS = 1500;
   var sent = false;
+  var pending = null;
+  var timer = null;
+  function jwtPayload(text) {
+    var parts = text.split('.');
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return null;
+    try {
+      var b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      var o = JSON.parse(atob(b64));
+      return o && typeof o === 'object' ? o : null;
+    } catch (e) { return null; }
+  }
   function usable(value) {
     if (!value) return false;
-    try {
-      var o = JSON.parse(value);
-      if (o && typeof o === 'object') {
-        if (!o.session) return false;
-        if (o.expires && o.expires * 1000 < Date.now() + 60000) return false;
-      }
-    } catch (e) {}
+    var text = String(value).trim();
+    if (!text || text === 'null' || text === 'undefined') return false;
+    var parsed;
+    try { parsed = JSON.parse(text); } catch (e) { parsed = undefined; }
+    if (parsed && typeof parsed === 'object') {
+      if (!parsed.session) return false;
+      if (parsed.expires && parsed.expires * 1000 < Date.now() + 60000) return false;
+      return true;
+    }
+    if (typeof parsed === 'string') text = parsed.trim();
+    if (!text) return false;
+    if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(text)) {
+      var claims = jwtPayload(text);
+      if (!claims) return false;
+      if (!claims.sub) return false;
+      if (claims.is_anonymous === true || claims.role === 'anon') return false;
+      if (claims.exp && claims.exp * 1000 < Date.now() + 60000) return false;
+    }
     return true;
   }
-  function forward(value) {
+  function send() {
+    timer = null;
     try {
-      if (!sent && usable(value) && window.SpotiflacGrant) {
-        sent = true;
-        window.SpotiflacGrant.postMessage(prefix + '?session=' + encodeURIComponent(String(value)));
-      }
+      var current = window.localStorage.getItem(key);
+      if (sent || current !== pending || !usable(current) || !window.SpotiflacGrant) return;
+      sent = true;
+      window.SpotiflacGrant.postMessage(prefix + '?session=' + encodeURIComponent(String(current)));
     } catch (e) {}
   }
+  function forward(value) {
+    if (sent) return;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (!usable(value)) { pending = null; return; }
+    pending = String(value);
+    timer = setTimeout(send, SETTLE_MS);
+  }
   try {
-    var original = Storage.prototype.setItem;
+    var originalSet = Storage.prototype.setItem;
     Storage.prototype.setItem = function (k, v) {
-      var result = original.apply(this, arguments);
-      try { if (this === window.localStorage && k === key) forward(v); } catch (e) {}
+      var result = originalSet.apply(this, arguments);
+      try { if (this === window.localStorage && k === key) forward(window.localStorage.getItem(key)); } catch (e) {}
+      return result;
+    };
+    var originalRemove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (k) {
+      var result = originalRemove.apply(this, arguments);
+      try { if (this === window.localStorage && k === key) forward(null); } catch (e) {}
       return result;
     };
   } catch (e) {}
@@ -503,6 +544,27 @@ class ExtensionSignInActivity : Activity() {
 
         @Volatile
         internal var onAuthUpdated: ((String) -> Unit)? = null
+
+        /**
+         * Hands a sign-in result that was just stored to extension [id]. Only a running extension
+         * hears about it, so one that is not running is started first: it then takes the result
+         * as it starts and reports its new status, instead of at its next use. The store shows
+         * the new state as soon as that status arrives.
+         */
+        internal suspend fun deliverSignIn(host: com.music.spotui.plugin.host.PluginHost, id: String) {
+            if (!host.bindingManager.isBound(id)) {
+                host.catalog.findById(id)?.let { plugin ->
+                    runCatching { host.bindingManager.acquireSession(plugin, foreground = true) }
+                        .onFailure { Log.w(TAG, "$id: could not start the extension after sign-in", it) }
+                }
+            }
+            host.bindingManager.notifyHostAuthenticationChanged(
+                serviceId = id,
+                expiresAtEpochMs = 0L,
+                signedOut = false,
+            )
+            onAuthUpdated?.invoke(id)
+        }
 
         fun createIntent(
             context: Context,

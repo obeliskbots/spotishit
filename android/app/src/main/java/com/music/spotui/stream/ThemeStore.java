@@ -115,7 +115,7 @@ public final class ThemeStore {
         if (overlayAccent != null) {
             active[6] = overlayAccent;
         }
-        if (c != null && amoled(c)) active = black(active);
+        if (c != null && (amoled(c) || com.music.spotui.power.PowerMode.extreme(c))) active = black(active);
     }
     public static void setExtensionOverlay(Context c, Integer bg, Integer surface, Integer accent) {
         overlayBg = bg;

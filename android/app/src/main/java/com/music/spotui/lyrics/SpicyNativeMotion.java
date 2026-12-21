@@ -485,7 +485,6 @@ public final class SpicyNativeMotion {
 
         // Layout coordinates populated by the Android canvas layout pass.
         public float layoutX;
-        public float layoutY;
         public float layoutWidth;
         public float trackLeft;
         public int visualLine;

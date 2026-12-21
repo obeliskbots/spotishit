@@ -15,7 +15,6 @@ package com.music.spotui.ui.tv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -53,7 +51,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -86,7 +83,6 @@ import com.music.spotui.data.entity.SearchResults
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.RecentItem
 import com.music.spotui.data.preferences.addRecentItem
-import com.music.spotui.data.preferences.clearRecentItems
 import com.music.spotui.data.preferences.getRecentItems
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.tvsync.PhoneDownloadCatalog
@@ -114,6 +110,19 @@ private sealed class TvSearchRow {
 }
 
 /**
+ * [results] with at most one entry per list key in each list. Lazy lists refuse a repeated key,
+ * and the catalog can return two entries that share one (two editions of an album with the same
+ * name and artists, for example), which would end the screen with an error.
+ */
+private fun distinctRows(results: SearchResults): SearchResults = results.copy(
+    songs = results.songs.distinctBy { TvSearchRow.Song(it).key },
+    artists = results.artists.distinctBy { TvSearchRow.Artist(it).key },
+    albums = results.albums.distinctBy { TvSearchRow.Album(it).key },
+    shows = results.shows.distinctBy { "p:${it.id.ifBlank { it.name }}" },
+    episodes = results.episodes.distinctBy { "e:${it.id}:${it.url}" },
+)
+
+/**
  * Interleaves songs, artists and albums the same way the phone does: two songs, then an artist,
  * then an album, so the list reads by relevance while songs stay prominent.
  */
@@ -129,28 +138,6 @@ private fun mixResults(results: SearchResults): List<TvSearchRow> {
     }
     return out
 }
-
-/** "Browse all" categories shared with the phone: name, tile colour and the catalogue query. */
-private val tvBrowseCategories: List<Triple<String, Color, String>> = listOf(
-    Triple("Music", Color(0xFFDC148C), "Top hits"),
-    Triple("Podcasts", Color(0xFF1E3264), "Podcast"),
-    Triple("Made For You", Color(0xFF8768A8), "Discover weekly"),
-    Triple("New Releases", Color(0xFFE8115B), "New releases"),
-    Triple("Pop", Color(0xFF8D67AB), "Pop"),
-    Triple("Hip-Hop", Color(0xFF477D95), "Hip hop"),
-    Triple("Rock", Color(0xFFE61E32), "Rock"),
-    Triple("Latin", Color(0xFFE1118C), "Latin"),
-    Triple("Country", Color(0xFFD84000), "Country"),
-    Triple("R&B", Color(0xFFBA5D07), "R&B"),
-    Triple("K-Pop", Color(0xFF148A08), "K-pop"),
-    Triple("Indie", Color(0xFF608108), "Indie"),
-    Triple("Dance/Electronic", Color(0xFF056952), "Electronic dance"),
-    Triple("Metal", Color(0xFF777777), "Metal"),
-    Triple("Chill", Color(0xFF1E3264), "Chill"),
-    Triple("Charts", Color(0xFF8C1932), "Top charts"),
-    Triple("Workout", Color(0xFF777777), "Workout"),
-    Triple("Jazz", Color(0xFF503750), "Jazz"),
-)
 
 /**
  * TV Search, modelled on the phone's Search page.
@@ -231,7 +218,8 @@ fun TvSearchScreen(
         }
     }
 
-    val results = (resultsResp as? Response.Success)?.data ?: SearchResults()
+    val found = (resultsResp as? Response.Success)?.data ?: SearchResults()
+    val results = remember(found) { distinctRows(found) }
     val mixed = remember(results) { mixResults(results) }
 
     LaunchedEffect(results.songs) {
@@ -674,7 +662,7 @@ private fun TvSearchBar(
 /** The "Browse all" categories, shown while nothing is typed, as on the phone's Search page. */
 @Composable
 private fun TvBrowseAll(onOpenCategory: (String, String) -> Unit) {
-    val rows = remember { tvBrowseCategories.chunked(5) }
+    val rows = remember { com.music.spotui.ui.screens.browseCategories.chunked(5) }
     LazyColumn(
         contentPadding = PaddingValues(bottom = 40.dp),
         modifier = Modifier.fillMaxSize(),

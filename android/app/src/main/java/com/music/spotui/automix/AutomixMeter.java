@@ -191,12 +191,6 @@ public final class AutomixMeter {
         return true;
     }
 
-    /** Returns true when the current run has been placed at [startMs]. */
-    public boolean placedAt(long startMs) { return anchoredRun == runId && anchorMs == startMs; }
-
-    /** Number of measured steps in the current run. */
-    public int runHops() { return hops; }
-
     /** Start of the current run on the song's timeline, or {@link #UNKNOWN}. */
     public long runStartMs() { return anchoredRun == runId ? anchorMs : UNKNOWN; }
 

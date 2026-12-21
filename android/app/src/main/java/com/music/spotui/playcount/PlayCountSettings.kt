@@ -39,8 +39,9 @@ object PlayCountSettings {
 
     /**
      * "Leave out advertisements": the hidden page declines advertising and tracker requests where
-     * that is safe and ends advertisement items that are scheduled anyway quickly, muted
-     * ([PageAdFilter], `assets/playcount/page.js`). On by default.
+     * that is safe, has its songs lead to the next song rather than to an advertisement item, and
+     * ends advertisement items that start anyway quickly, muted ([PageAdFilter],
+     * `assets/playcount/page.js`). On by default.
      */
     @JvmStatic
     fun leaveOutAds(context: Context): Boolean =

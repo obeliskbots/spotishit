@@ -15,7 +15,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.spotui.data.api.Api
-import com.music.spotui.data.api.NavigationContentPrefetcher
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistsModel
@@ -41,7 +40,6 @@ import javax.inject.Inject
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val repository: AppRepository,
-    private val navigationPrefetcher: NavigationContentPrefetcher,
 ) : ViewModel() {
 
     private val _albums: MutableStateFlow<Response<List<AlbumsModel>>> = MutableStateFlow(
@@ -74,6 +72,14 @@ class HomeViewModel @Inject constructor(
         val appContext = context.applicationContext
         likedWarmJob = viewModelScope.launch(Dispatchers.IO) {
             delay(1_200L)
+            // Liked Songs is not on Home itself. A phone with little memory or few cores warms it
+            // only while a song plays, when an extension is already running, so opening Home
+            // starts no extension process there.
+            if (com.music.spotui.cache.BackgroundBudget.lowEndDevice(appContext) &&
+                !SongPlayer.playingOrStarting()
+            ) {
+                return@launch
+            }
             val cached = runCatching { repository.getCachedLikedSongs() }.getOrNull().orEmpty()
             if (cached.isNotEmpty()) {
                 // Only the first rows are warmed, so only they are registered.
@@ -130,14 +136,39 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    private var fallbackStarted = false
+
+    /** Loads fallback album and artist feeds when the main Home feed is unavailable or empty. */
+    fun ensureFallbackLoaded(force: Boolean = false) {
+        if (!force && fallbackStarted && _artists.value !is Response.Error && _albums.value !is Response.Error) return
+        fallbackStarted = true
+        artistRefresh?.cancel()
+        albumRefresh?.cancel()
+        artistRefresh = fetchArtists(force)
+        albumRefresh = fetchAlbums(force)
+    }
+
+    /**
+     * Loads the new releases for the New releases block on Home, once per Home load. The list is
+     * cached per account, so a later open shows it before the network answers.
+     */
+    fun ensureNewReleases() {
+        if (newReleasesStarted && _albums.value !is Response.Error) return
+        newReleasesStarted = true
+        if (albumRefresh?.isActive == true) return
+        albumRefresh = fetchAlbums(false)
+    }
+
+    private var newReleasesStarted = false
+
     private fun load(force: Boolean) {
         lastRefreshStartedAt = System.currentTimeMillis()
         homeRefresh?.cancel()
         artistRefresh?.cancel()
         albumRefresh?.cancel()
+        fallbackStarted = false
+        newReleasesStarted = false
         homeRefresh = fetchHome(force)
-        artistRefresh = fetchArtists(force)
-        albumRefresh = fetchAlbums(force)
     }
 
     // Each load keeps only answers given while the account data generation it started under is
@@ -152,7 +183,15 @@ class HomeViewModel @Inject constructor(
 
     private fun fetchHome(force: Boolean): Job = viewModelScope.launch(Dispatchers.IO) {
         val generation = Api.HomeCache.generation()
-        repository.provideHomeFeed(force).collect { publishIfCurrent(generation) { _home.value = it } }
+        repository.provideHomeFeed(force).collect { result ->
+            publishIfCurrent(generation) {
+                _home.value = result
+                val emptySuccess = result is Response.Success && result.data.sections.isEmpty()
+                if (result is Response.Error || emptySuccess) {
+                    ensureFallbackLoaded(force)
+                }
+            }
+        }
     }
 
     private fun fetchArtists(force: Boolean): Job = viewModelScope.launch(Dispatchers.IO) {

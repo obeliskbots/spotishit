@@ -13,14 +13,17 @@ package com.music.spotui.ui.notification
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import com.bumptech.glide.RequestManager
-import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.music.spotui.lyrics.SpicyArt
 import com.music.spotui.stream.NowArtwork
 import com.music.spotui.stream.PlaybackArtwork
 import com.music.spotui.update.NetworkNotice
+import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Loads the cover of a track for the media session, the lock screen and the home screen
@@ -70,22 +73,27 @@ object SessionCover {
         return decode(manager, uri, cacheOnly = false, px)
     }
 
+    /**
+     * Decodes [model] (a file, encoded image bytes, or an image address that the image loader
+     * fetches into its disk cache) into one software bitmap no larger than [px] on its longest
+     * edge. Images are never enlarged. The image loader only supplies the encoded file: decoding
+     * through it as well left each decoded cover in its bitmap pool after the copy handed to the
+     * caller, which kept an unused 2 MB bitmap per cover in memory.
+     */
     private fun decode(manager: RequestManager, model: Any, cacheOnly: Boolean, px: Int): Bitmap? {
-        // A software bitmap: a hardware one would need the graphics renderer for its upload and
-        // for the copy below, which starts a GPU context in a process whose screen is hidden.
-        // The caller keeps its own copy, so the decoded image is not added to the memory cache,
-        // where each 720 px cover held 2 MB that no screen showed.
-        val target = manager.asBitmap()
+        if (model is ByteArray) return decodeBounded(px) { options -> BitmapFactory.decodeByteArray(model, 0, model.size, options) }
+        if (model is File) return decodeBounded(px) { options -> BitmapFactory.decodeFile(model.path, options) }
+        // The download-only request keeps the encoded image in the disk cache, as the app's own
+        // screens do; its default low priority is raised so the cover does not wait behind them.
+        val target = manager.downloadOnly()
             .load(model)
-            .disallowHardwareConfig()
-            .skipMemoryCache(true)
-            .diskCacheStrategy(if (model is ByteArray) DiskCacheStrategy.NONE else DiskCacheStrategy.ALL)
+            .priority(com.bumptech.glide.Priority.NORMAL)
             .onlyRetrieveFromCache(cacheOnly)
             .timeout(SOCKET_TIMEOUT_MS)
-            .submit(px, px)
+            .submit()
         return try {
-            val bitmap = target.get(if (cacheOnly) CACHE_WAIT_S else NETWORK_WAIT_S, TimeUnit.SECONDS)
-            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            val file = target.get(if (cacheOnly) CACHE_WAIT_S else NETWORK_WAIT_S, TimeUnit.SECONDS)
+            decodeBounded(px) { options -> BitmapFactory.decodeFile(file.path, options) }
         } catch (interrupted: InterruptedException) {
             throw interrupted
         } catch (_: Throwable) {
@@ -93,5 +101,31 @@ object SessionCover {
         } finally {
             runCatching { manager.clear(target) }
         }
+    }
+
+    /**
+     * Runs [decoder] once for the image size and once for the pixels, sampling the image down by
+     * a power of two while it stays at least [px] on its longest edge, then scaling the remainder
+     * down to [px] when needed.
+     */
+    private fun decodeBounded(px: Int, decoder: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        decoder(bounds)
+        val longest = max(bounds.outWidth, bounds.outHeight)
+        if (longest <= 0) return null
+        var sample = 1
+        while (longest / (sample * 2) >= px) sample *= 2
+        val decoded = decoder(BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val decodedLongest = max(decoded.width, decoded.height)
+        if (decodedLongest <= px) return decoded
+        val scale = px.toFloat() / decodedLongest
+        val scaled = Bitmap.createScaledBitmap(
+            decoded,
+            (decoded.width * scale).roundToInt().coerceAtLeast(1),
+            (decoded.height * scale).roundToInt().coerceAtLeast(1),
+            true,
+        )
+        if (scaled !== decoded) decoded.recycle()
+        return scaled
     }
 }

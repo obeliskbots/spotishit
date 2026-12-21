@@ -17,12 +17,14 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +50,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -292,6 +296,7 @@ internal fun StoreBottomBar(
                     tween(180),
                     label = "tab fill",
                 )
+                val tabView = androidx.compose.ui.platform.LocalView.current
                 val ink by animateColorAsState(
                     if (active) StorePalette.Accent else StorePalette.TextSecondary,
                     tween(180),
@@ -304,7 +309,10 @@ internal fun StoreBottomBar(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             role = Role.Tab,
-                        ) { onSelect(tab) }
+                        ) {
+                            storeTick(tabView)
+                            onSelect(tab)
+                        }
                         .semantics { contentDescription = Lang.t(tab.label) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -428,7 +436,13 @@ internal fun StorePill(
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(110), label = "pill press")
+    // A springy press: the pill sinks quickly and settles back with a slight bounce.
+    val scale by animateFloatAsState(
+        if (pressed && enabled) 0.94f else 1f,
+        androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 1100f),
+        label = "pill press",
+    )
+    val view = androidx.compose.ui.platform.LocalView.current
     val fill = if (primary) StorePalette.Accent else StorePalette.Raised
     val ink = when {
         primary -> Color.Black
@@ -441,7 +455,10 @@ internal fun StorePill(
             .heightIn(min = if (large) 48.dp else 34.dp)
             .clip(if (large) RoundedCornerShape(14.dp) else CircleShape)
             .background(fill.copy(alpha = if (!enabled) 0.45f else if (pressed) 0.82f else 1f))
-            .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button) {
+                if (primary) storeConfirm(view) else storeTick(view)
+                onClick()
+            }
             .padding(horizontal = if (large) 20.dp else 18.dp, vertical = if (large) 12.dp else 7.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -653,6 +670,81 @@ internal fun categoryOf(listing: ExtensionListing): String? {
         ExtensionFeature.Look in listing.features -> Lang.t("Look")
         ExtensionFeature.Blocks in listing.features -> Lang.t("Blocks")
         else -> null
+    }
+}
+
+/**
+ * A frosted glass card for notices such as extensions that need the listener: a faint wash of
+ * [tint] over the dark surface, a glow from the top corner, a soft highlight along the top edge
+ * and a rim that is brightest at the top, like light caught in the edge of a pane of glass.
+ */
+@Composable
+internal fun StoreGlassCard(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(tint.copy(alpha = 0.15f), tint.copy(alpha = 0.06f), Color.White.copy(alpha = 0.035f)),
+                ),
+            )
+            .drawWithCache {
+                val stroke = 1.dp.toPx()
+                val radius = CornerRadius(22.dp.toPx() - stroke / 2f)
+                val glow = Brush.radialGradient(
+                    listOf(tint.copy(alpha = 0.20f), Color.Transparent),
+                    center = Offset(size.width * 0.12f, 0f),
+                    radius = size.width * 0.75f,
+                )
+                val shine = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.09f), Color.Transparent),
+                    endY = minOf(size.height, 64.dp.toPx()),
+                )
+                val rim = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.34f), tint.copy(alpha = 0.24f), Color.White.copy(alpha = 0.05f)),
+                )
+                onDrawWithContent {
+                    drawRect(glow)
+                    drawRect(shine)
+                    drawContent()
+                    drawRoundRect(
+                        rim,
+                        topLeft = Offset(stroke / 2f, stroke / 2f),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = radius,
+                        style = Stroke(stroke),
+                    )
+                }
+            }
+            .padding(18.dp),
+        content = content,
+    )
+}
+
+/** A small see-through pill with a light rim, for the quieter actions on a [StoreGlassCard]. */
+@Composable
+internal fun StoreGlassPill(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    Box(
+        modifier
+            .heightIn(min = 34.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.07f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+            .clickable(role = Role.Button) {
+                storeTick(view)
+                onClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        StoreText(text, 13.5.sp, color = StorePalette.TextPrimary.copy(alpha = 0.86f), weight = FontWeight.Medium)
     }
 }
 

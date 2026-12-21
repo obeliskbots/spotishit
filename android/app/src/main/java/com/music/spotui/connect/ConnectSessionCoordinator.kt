@@ -407,19 +407,9 @@ class ConnectSessionCoordinator(
         }
     }
 
-    fun reconnectNow() {
-        executor.execute {
-            tokenProvider.clearRejection()
-            val enabled = effectiveEnabled()
-            val token = if (enabled) tokenProvider.currentToken()?.accessToken else null
-            val effects = stateMachine.forceReconnect(
-                enabled = enabled,
-                token = token,
-                nowMs = clockElapsedMs(),
-            )
-            applyConnectionEffects(effects)
-            publishStatus()
-        }
+    /** Checks again whether the connection should be open, for example after Offline mode changed. */
+    fun reevaluate() {
+        executor.execute { evaluateConnection(clockElapsedMs()) }
     }
 
     fun getRemoteDevices(): List<ConnectDevice> {
@@ -466,6 +456,43 @@ class ConnectSessionCoordinator(
             val activeId = ClusterParser.parseWebApiActiveDeviceId(root) ?: return null
             if (activeId in ownIds) return null
             devices.firstOrNull { it.deviceId == activeId }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Whether a device other than this phone's own (its Connect device, observer and play count
+     * page) is playing on the account right now, from the Connect cluster or else the Web API player
+     * state. Null when neither could be read. Spotify Catchup asks this before it plays, so that it never takes playback
+     * away from another device. Call off the main thread.
+     */
+    /** Whether [id] is one of this phone's devices ([ownIds]). Any thread. */
+    fun isOwnDevice(id: String): Boolean = id in ownIds
+
+    fun otherDevicePlaying(): Boolean? {
+        val token = tokenProvider.currentToken() ?: return null
+        // The Connect cluster read is tried first: it is the request this coordinator already
+        // makes for device lists, and the Web API player state is limited to fewer requests.
+        val mark = accountMark.get()
+        val cluster = fetchObserverCluster(token)
+        if (cluster != null && keepCluster(mark, cluster)) {
+            val activeId = cluster.activeDeviceId ?: return false
+            return activeId !in ownIds && cluster.activePlaying
+        }
+        return try {
+            val response = httpClient.requestJson(
+                method = "GET",
+                url = ConnectHttpClient.WEB_API_PLAYER_BASE,
+                token = token,
+                includeClientToken = false,
+            )
+            // 204: no device is active on the account.
+            if (response.code == 204) return false
+            if (!response.isSuccess) return null
+            val root = JsonCodec.parseObjectOrNull(String(response.body, StandardCharsets.UTF_8)) ?: return false
+            val activeId = ClusterParser.parseWebApiActiveDeviceId(root) ?: return false
+            activeId !in ownIds && root.optBoolean("is_playing")
         } catch (_: Throwable) {
             null
         }
@@ -764,10 +791,13 @@ class ConnectSessionCoordinator(
             pauseRemote(currentRemote.deviceId)
         }
 
+        // Samples arrive each second, or every five seconds while a song plays on without changes
+        // (ConnectManager.STEADY_SAMPLE_INTERVAL_MS). A longer gap, for example while the process
+        // was not running, counts as at most MAX_SAMPLE_GAP_MS of playing time.
         val elapsed = if (lastSampleElapsedMs == 0L) {
             0L
         } else {
-            (nowMs - lastSampleElapsedMs).coerceIn(0L, 3_000L)
+            (nowMs - lastSampleElapsedMs).coerceIn(0L, MAX_SAMPLE_GAP_MS)
         }
         lastSampleElapsedMs = nowMs
 
@@ -1290,6 +1320,12 @@ class ConnectSessionCoordinator(
         const val IDLE_INACTIVE_DELAY_MS: Long = 10_000L
         const val DEALER_PING_INTERVAL_MS: Long = 30_000L
         const val ACTIVE_REFRESH_INTERVAL_MS: Long = 45_000L
+
+        /**
+         * The longest time between two playback samples that is counted in full, a little more
+         * than the steady sample interval of ConnectManager plus scheduling delays.
+         */
+        const val MAX_SAMPLE_GAP_MS: Long = 7_000L
         private const val MAX_LOG_ENTRIES = 60
     }
 }

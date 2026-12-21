@@ -235,7 +235,9 @@ final class ProtectedNativeComparison {
                             mediaExtractor2.release();
                         } catch (Throwable unused7) {
                         }
+                        // A finished reading gives the reader back, as every other exit does.
                         if (zTryAcquire) {
+                            READER.release();
                         }
                     } catch (Throwable thCaught) {
                         z = zTryAcquire;

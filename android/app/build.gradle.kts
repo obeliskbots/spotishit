@@ -319,7 +319,6 @@ dependencies {
     add("mobileImplementation", "com.google.android.gms:play-services-wearable:19.0.0")
 
     implementation("androidx.core:core-ktx:1.18.0")
-    implementation("androidx.compose.runtime:runtime-livedata")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation(platform("androidx.compose:compose-bom:2025.09.00"))

@@ -19,6 +19,7 @@ import android.graphics.PixelFormat
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
@@ -233,6 +234,15 @@ object AppNotice {
             }
         }
     }
+
+    /**
+     * Distance in pixels from the bottom of the screen to the top of the main screen's bottom
+     * chrome (the Now Playing bar and the navigation bar), or 0 when the main screen shows no
+     * chrome. Messages drawn in their own window, above a dialog or sheet, sit at this height so
+     * every message appears in the same place, just above the Now Playing bar.
+     */
+    @Volatile
+    internal var hostInsetPx: Int = 0
 
     /** Registers the view that draws the main screen's pill. */
     internal fun attachHost(view: View) {
@@ -491,7 +501,17 @@ private class NoticeOverlay(val activity: Activity, private val item: AppNotice.
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (20 * density).toInt()
+            // The pill sits where the main screen draws it: above the Now Playing bar, or above
+            // the navigation bar when the main screen shows no bottom chrome. The window is laid
+            // out over the whole screen so the offset is measured from the screen's bottom edge.
+            val navigation = navigationInset(activity)
+            val chrome = AppNotice.hostInsetPx
+            if (Build.VERSION.SDK_INT >= 30) {
+                fitInsetsTypes = 0
+                y = if (chrome > 0) chrome else navigation + (12 * density).toInt()
+            } else {
+                y = if (chrome > 0) (chrome - navigation).coerceAtLeast(0) else (12 * density).toInt()
+            }
             title = "Spotishit notice"
             windowAnimations = 0
         }
@@ -503,6 +523,16 @@ private class NoticeOverlay(val activity: Activity, private val item: AppNotice.
         }.getOrElse {
             owner.stop()
             false
+        }
+    }
+
+    private fun navigationInset(activity: Activity): Int {
+        val insets = activity.window?.decorView?.rootWindowInsets ?: return 0
+        return if (Build.VERSION.SDK_INT >= 30) {
+            insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsetBottom
         }
     }
 

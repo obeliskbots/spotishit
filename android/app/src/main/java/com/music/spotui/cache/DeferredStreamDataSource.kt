@@ -51,6 +51,13 @@ class DeferredStreamDataSource(
     private val early: EarlyLookup? = null,
 ) : DataSource {
 
+    /**
+     * The provider answered but gave no usable stream for the rest of the song: it returned
+     * nothing, or a stream that differs from the cached copy. The player treats this as a
+     * failure of that source and continues the song from the next one.
+     */
+    class SourceUnavailableException(message: String) : IOException(message)
+
     /** A current stream address (or bridged local/FD data source) and its headers. */
     data class Resolved(
         val url: String = "",
@@ -75,11 +82,11 @@ class DeferredStreamDataSource(
             early?.take() ?: resolver()
         } catch (error: Throwable) {
             throw IOException("Could not resolve a stream for $label", error)
-        } ?: throw IOException("No stream available for $label")
+        } ?: throw SourceUnavailableException("No stream available for $label")
         if (expectedLength > 0L && resolved.contentLength > 0L && resolved.contentLength != expectedLength) {
             runCatching { resolved.onClose?.invoke() }
             onLengthMismatch()
-            throw IOException("Stream for $label no longer matches the cached copy")
+            throw SourceUnavailableException("Stream for $label no longer matches the cached copy")
         }
         Log.i(
             TAG,
@@ -239,6 +246,11 @@ class DeferredStreamDataSource(
 
     companion object {
         private const val TAG = "PlaybackCache"
+
+        /** True when [error] or one of its causes is a [SourceUnavailableException]. */
+        @JvmStatic
+        fun isSourceUnavailable(error: Throwable?): Boolean =
+            generateSequence(error) { it.cause }.take(12).any { it is SourceUnavailableException }
         const val USER_AGENT = "Spotishit/1.3.2"
 
         /** Brief delay before starting lookahead so the cached intro gets first CPU/IO priority. */

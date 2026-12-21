@@ -340,11 +340,13 @@ internal object WidgetLayoutRules {
         val hours = total / 3600
         val minutes = (total % 3600) / 60
         val seconds = total % 60
-        return if (hours > 0) {
-            String.format(java.util.Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            String.format(java.util.Locale.ROOT, "%d:%02d", minutes, seconds)
-        }
+        // Built by hand: this runs on the UI thread every second while widgets show progress, and
+        // String.format parses its pattern on every call.
+        val out = StringBuilder(8)
+        if (hours > 0) out.append(hours).append(':').append(if (minutes < 10) "0" else "")
+        out.append(minutes).append(':')
+        if (seconds < 10) out.append('0')
+        return out.append(seconds).toString()
     }
 
     /** Progress on a 0..1000 scale, the range the layouts' progress bars use. */

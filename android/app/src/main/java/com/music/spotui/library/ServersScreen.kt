@@ -490,7 +490,9 @@ private fun Browser(
                         )
                     }
                 }
-                items(items, key = { it.id }) { item ->
+                // Extensions can list an item twice (a playlist that holds a song twice, for
+                // example); lazy lists refuse a repeated key, so one row is shown per item.
+                items(items.distinctBy { it.id }, key = { it.id }) { item ->
                     if (item.isTrack) {
                         val current = (ServerLibrary.queryOf(pluginId, item.id).hashCode() and 0x7fffffff) == currentId
                         TrackRow(item, current, current && playing) { vm.play(context, tracks, item) }

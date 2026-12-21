@@ -64,6 +64,9 @@ internal object WidgetRules {
     /** Id the Library uses for the offline downloads row, which the widget does not show. */
     const val DOWNLOADED_ID = "downloaded-offline"
 
+    /** Id the Library uses for the Cached row, which the widget does not show either. */
+    const val CACHED_ID = "cached-offline"
+
     /** Name of the Liked Songs tile, before translation. */
     const val LIKED_NAME = "Liked Songs"
 
@@ -166,7 +169,7 @@ internal object WidgetRules {
 
     /** True for the rows the Library keeps pinned to its top. */
     fun isPinnedRow(id: String, name: String): Boolean =
-        id == LIKED_ID || id == DOWNLOADED_ID || name == "DJ" || name == "Listening history"
+        id == LIKED_ID || id == DOWNLOADED_ID || id == CACHED_ID || name == "DJ" || name == "Listening history"
 
     /** The Liked Songs tile, which is always the first tile. */
     fun likedSongs(): WidgetShortcut = WidgetShortcut(LIKED_ID, WidgetLinks.KIND_LIKED, LIKED_NAME, "")
@@ -178,7 +181,7 @@ internal object WidgetRules {
      */
     fun sortedShortcuts(items: List<WidgetShortcut>): List<WidgetShortcut> =
         items
-            .filter { it.id != LIKED_ID && it.id != DOWNLOADED_ID }
+            .filter { it.id != LIKED_ID && it.id != DOWNLOADED_ID && it.id != CACHED_ID }
             .distinctBy { Triple(it.kind, it.id, it.name) }
             .sortedWith(compareByDescending<WidgetShortcut> { it.pinned }.thenByDescending { it.recent })
             .take(MAX_STORED)

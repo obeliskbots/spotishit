@@ -11,7 +11,6 @@
 
 package com.music.spotui.di
 
-import com.music.spotui.data.entity.SongsModel
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
@@ -31,7 +30,6 @@ import kotlin.math.max
 object SpotifyPlaybackGuard {
     private val routeCommands = setOf("playTrack", "playTrackSilent", "playEpisode", "continueContext")
     private val playableKinds = setOf("track", "episode")
-    private val spotifyTrackId = Regex("[A-Za-z0-9]{22}")
     private val adMetadata = Regex(
         "(?i)^(?:advertisement|advertising\\s+message|sponsored(?:\\s+(?:message|content))?|paid\\s+promotion)(?:\\s+(?:from|by)\\s+.+)?$",
     )
@@ -563,30 +561,6 @@ object SpotifyPlaybackGuard {
     /** True when the page load succeeded, the browser is not parked, and the URI is on `open.spotify.com`. */
     fun isSpotifyPageReady(loadSucceeded: Boolean, browserParked: Boolean, observedUri: String): Boolean =
         loadSucceeded && !browserParked && observedUri.startsWith("https://open.spotify.com/")
-
-    /**
-     * Reports whether a route command may be dispatched. The command must be a route command and the
-     * controls must be available. `continueContext` needs a valid playlist id. The other commands
-     * need the route kind (`episode` for playEpisode, otherwise `track`) and id to match the command id.
-     */
-    fun canDispatchRouteCommand(
-        type: String,
-        commandId: String,
-        routeKind: String,
-        routeId: String,
-        controlsAvailable: Boolean,
-    ): Boolean {
-        if (!isRouteCommand(type) || !controlsAvailable) return false
-        if (type == "continueContext") return spotifyTrackId.matches(commandId)
-        val expectedKind = if (type == "playEpisode") "episode" else "track"
-        return routeKind == expectedKind && routeId == commandId
-    }
-
-    /** Returns the first song in [queue] whose Spotify track id is [spotifyId], or null when the id is blank or absent. */
-    fun completedTrack(queue: List<SongsModel>, spotifyId: String): SongsModel? {
-        if (spotifyId.isBlank()) return null
-        return queue.firstOrNull { it.spotifyTrackId == spotifyId }
-    }
 
     /**
      * Reports whether playback is a mismatched route that should be corrected automatically. It must

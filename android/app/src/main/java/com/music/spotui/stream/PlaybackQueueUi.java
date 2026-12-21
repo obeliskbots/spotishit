@@ -11,7 +11,6 @@
 
 package com.music.spotui.stream;
 
-import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -31,7 +30,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.PopupMenu;
-import android.widget.PopupWindow;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -41,7 +39,6 @@ import java.util.List;
 public final class PlaybackQueueUi {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static WeakReference<Object> navigation = new WeakReference<>(null);
-    private static PopupWindow notice;
     private PlaybackQueueUi() { }
     public static void bindNav(Object nav) { navigation = new WeakReference<>(nav); }
     private static final class Factory {
@@ -59,10 +56,6 @@ public final class PlaybackQueueUi {
         PlaybackReflect.stat("androidx.compose.ui.viewinterop.AndroidView_androidKt", "AndroidView", factory.create, base, update, composer, 0, 0);
         PlaybackReflect.call(composer, "endReplaceGroup");
     }
-    private static Activity activity() {
-        try { Object value = ((WeakReference<?>) PlaybackReflect.field(Class.forName("com.music.spotui.stream.PlaybackAccounts"), "foreground")).get(); return value instanceof Activity ? (Activity) value : null; }
-        catch (Throwable ignored) { return null; }
-    }
     private static int dp(Context context, float value) { return Math.round(context.getResources().getDisplayMetrics().density * value); }
     private static GradientDrawable shape(int color, int radius) { GradientDrawable shape = new GradientDrawable(); shape.setColor(color); shape.setCornerRadius(radius); return shape; }
     private static TextView text(Context context, String value, int size, int color, boolean bold) {
@@ -74,18 +67,24 @@ public final class PlaybackQueueUi {
         try { Object route = PlaybackReflect.call(PlaybackReflect.owner("com.music.spotui.ui.navigation.Routes$" + page), "getRoute"); PlaybackReflect.stat("androidx.navigation.NavController", "navigate$default", nav, route, null, null, 6, null); }
         catch (Throwable ignored) { }
     }
+    /** Additions not yet announced; several made at once are announced together. */
+    private static int unannounced;
+    private static final Runnable ANNOUNCE = () -> {
+        int count = unannounced; unannounced = 0;
+        if (count <= 0) { return; }
+        String text = count == 1 ? Lang.t("Added to queue") : Lang.t("Added {} songs to the queue").replace("{}", String.valueOf(count));
+        com.music.spotui.update.AppNotice.show(text, com.music.spotui.update.AppNoticeKind.SUCCESS,
+            com.music.spotui.update.AppNotice.SHORT_MS, Lang.t("Open"), () -> { Object nav = navigation.get(); if (nav != null) { open(nav, "Queue"); } });
+    };
+    /**
+     * Confirms an addition to the queue with the app's notice pill, which sits above the Now
+     * Playing bar. Its Open button shows the queue page. Additions made within a moment of each
+     * other (a whole selection) are announced once, with their number.
+     */
     public static void added() {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(PlaybackQueueUi::added); return; }
-        Activity owner = activity(); if (owner == null || owner.isDestroyed() || owner.isFinishing()) { return; }
-        try {
-            if (notice != null) { notice.dismiss(); }
-            LinearLayout body = new LinearLayout(owner); body.setGravity(Gravity.CENTER_VERTICAL); body.setPadding(dp(owner, 16), dp(owner, 6), dp(owner, 8), dp(owner, 6)); body.setBackground(shape(0xff30434b, dp(owner, 14)));
-            TextView label = text(owner, "Added to queue", 14, 0xffecf4f7, true); body.addView(label, new LinearLayout.LayoutParams(0, dp(owner, 44), 1)); label.setGravity(Gravity.CENTER_VERTICAL);
-            TextView button = text(owner, "Open", 14, ThemeStore.map(0xffc8ecfa), true); button.setGravity(Gravity.CENTER); body.addView(button, new LinearLayout.LayoutParams(dp(owner, 64), dp(owner, 44)));
-            PopupWindow popup = new PopupWindow(body, owner.getResources().getDisplayMetrics().widthPixels - dp(owner, 32), ViewGroup.LayoutParams.WRAP_CONTENT, false); popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); popup.setElevation(dp(owner, 8));
-            button.setOnClickListener(view -> { popup.dismiss(); Object nav = navigation.get(); if (nav != null) { open(nav, "Queue"); } });
-            popup.showAtLocation(owner.getWindow().getDecorView(), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, dp(owner, 128)); notice = popup; MAIN.postDelayed(() -> { if (notice == popup) { popup.dismiss(); notice = null; } }, 3500);
-        } catch (Throwable ignored) { }
+        unannounced++;
+        MAIN.removeCallbacks(ANNOUNCE); MAIN.postDelayed(ANNOUNCE, 150);
     }
     private static final class QueueView extends FrameLayout implements PlaybackQueue.Listener {
         final Object nav;

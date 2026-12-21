@@ -19,11 +19,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -49,10 +52,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,20 +72,24 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -92,8 +101,11 @@ import com.music.spotui.stream.SeekStudio
 import com.music.spotui.stream.ThemeFiles
 import com.music.spotui.stream.ThemeStore
 import com.music.spotui.ui.theme.AppSans
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Names of the ready-made Home glow colours, in the order of [HomeGlow.presets]. */
 private val GLOW_NAMES = listOf(
@@ -210,11 +222,21 @@ private fun OtherPreviewChip(tab: Int, onClick: () -> Unit) {
 /** The dot the preview shows on each part that can be tapped, with its ring growing and fading. */
 @Composable
 internal fun PulsingDot(modifier: Modifier) {
-    val pulse = rememberInfiniteTransition(label = "Dot")
-    val wave by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "Wave")
-    Canvas(modifier) {
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    val wave = if (active) {
+        rememberInfiniteTransition(label = "Dot").animateFloat(
+            0f,
+            1f,
+            infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart),
+            label = "Wave",
+        )
+    } else null
+    Canvas(modifier.graphicsLayer()) {
         val r = size.minDimension / 2
-        drawCircle(Kit.Accent.copy(alpha = 0.45f * (1f - wave)), r * (0.35f + 0.65f * wave))
+        val w = wave?.value
+        if (w != null) {
+            drawCircle(Kit.Accent.copy(alpha = 0.45f * (1f - w)), r * (0.35f + 0.65f * w))
+        }
         drawCircle(Color.Black.copy(alpha = 0.35f), r * 0.34f)
         drawCircle(Color.White, r * 0.24f)
     }
@@ -285,6 +307,144 @@ internal fun PartPanel(part: Part, editor: Editor, palette: IntArray, look: Look
                 Part.LIKE -> LikeChoices(editor)
                 Part.SEEK -> SeekChoices(editor, palette)
                 Part.BUTTONS -> ButtonChoices(editor, palette)
+                Part.LAYOUT -> LayoutChoices(editor)
+                Part.CHIPS -> ChipChoices(editor, palette)
+            }
+        }
+    }
+}
+
+/**
+ * The Home layout part: the same editor as Customize Home on the Home screen. Each change goes
+ * through [Editor.change], so Undo and Cancel put the old arrangement back.
+ */
+@Composable
+private fun LayoutChoices(editor: Editor) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    com.music.spotui.home.HomeModules.init(context)
+    val arrangement by com.music.spotui.home.HomeModules.state.collectAsState()
+    com.music.spotui.home.HomeLayoutEditor(
+        arrangement = arrangement,
+        onChange = { next -> editor.change { com.music.spotui.home.HomeModules.save(context, next) } },
+    )
+}
+
+/**
+ * The Filter chips part: the looks of the All, Music, Podcasts, Audiobooks and Wrapped buttons at
+ * the top of Home. Each style is shown as a small picture of the real bar in the colours being
+ * edited. Picking one moves the preview's chosen chip on by one, so the style's motion shows at
+ * once; the chips on the preview can also be tapped.
+ */
+@Composable
+private fun ChipChoices(editor: Editor, palette: IntArray) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val chosen = Vibes.saved.chips
+    val colors = com.music.spotui.home.ChipColors.of(palette)
+    val count = remember { previewFacets().size }
+    val demo = remember {
+        com.music.spotui.home.filterChipItems(
+            listOf(
+                com.music.spotui.ui.screens.HomeFacet.ALL,
+                com.music.spotui.ui.screens.HomeFacet.MUSIC,
+                com.music.spotui.ui.screens.HomeFacet.PODCASTS,
+                com.music.spotui.ui.screens.HomeFacet.WRAPPED,
+            ),
+        )
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ChipStyle.entries.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                pair.forEach { style ->
+                    ChipStyleTile(style, style == chosen, colors, demo, Modifier.weight(1f)) {
+                        if (style != chosen) {
+                            editor.change { Vibes.edit(context) { it.copy(chips = style) } }
+                            // The chosen chip moves on once the new style is drawn, so its
+                            // selection motion plays on the preview.
+                            scope.launch {
+                                delay(160)
+                                editor.ui.chipPick = (editor.ui.chipPick + 1) % count.coerceAtLeast(1)
+                            }
+                        }
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** One chip style: a live picture of the bar and its name. */
+@Composable
+private fun ChipStyleTile(
+    style: ChipStyle,
+    selected: Boolean,
+    colors: com.music.spotui.home.ChipColors,
+    demo: List<com.music.spotui.home.FilterChipItem>,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.96f else 1f, spring(dampingRatio = 0.6f, stiffness = 900f), label = "Press")
+    val ring by animateFloatAsState(if (selected) 1f else 0f, tween(180), label = "Ring")
+    Column(
+        modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = Lang.t(style.label)
+                this.selected = selected
+                stateDescription = Lang.t(if (selected) "Selected" else "Not selected")
+            },
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(62.dp)
+                .border(2.dp, Kit.Accent.copy(alpha = ring), RoundedCornerShape(16.dp))
+                .padding(4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.background),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            ScaledDown(0.74f, Modifier.fillMaxWidth()) {
+                com.music.spotui.home.FilterChipBar(
+                    items = demo,
+                    selected = 1,
+                    onSelect = {},
+                    style = style,
+                    colors = colors,
+                    modifier = Modifier.fillMaxWidth(),
+                    edgePadding = 10.dp,
+                    enabled = false,
+                )
+            }
+        }
+        Row(Modifier.padding(start = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selected) CheckDot(Modifier.padding(end = 5.dp), size = 14.dp)
+            KitText(Lang.t(style.label), 13.sp, color = if (selected) Kit.Text else Kit.Muted, weight = FontWeight.SemiBold)
+        }
+    }
+}
+
+/**
+ * Lays [content] out as if this element were 1 / [scale] times as wide, then draws it scaled down
+ * to fit, so a small tile can show a full-size piece of the interface.
+ */
+@Composable
+private fun ScaledDown(scale: Float, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { measurables, constraints ->
+        val wide = if (constraints.hasBoundedWidth) (constraints.maxWidth / scale).roundToInt() else Constraints.Infinity
+        val placeable = measurables.first().measure(Constraints(maxWidth = wide))
+        layout((placeable.width * scale).roundToInt(), (placeable.height * scale).roundToInt()) {
+            placeable.placeWithLayer(0, 0) {
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0f, 0f)
             }
         }
     }
@@ -731,54 +891,46 @@ private fun KitSlider(
             KitText(label, 13.5.sp, modifier = Modifier.weight(1f))
             KitText(format(shown.coerceIn(0f, 1f)), 13.sp, color = Kit.Muted)
         }
-        // A thin track with a round white thumb, as in iOS settings, in place of the Material slider.
-        BoxWithConstraints(Modifier.fillMaxWidth().height(36.dp)) {
-            val widthPx = constraints.maxWidth.toFloat()
-            val thumb = 26.dp
-            val density = LocalDensity.current
-            val thumbPx = with(density) { thumb.toPx() }
-            fun at(x: Float) = ((x - thumbPx / 2) / (widthPx - thumbPx)).coerceIn(0f, 1f)
-            fun finish() {
+        KitSliderTrack(
+            fraction = shown,
+            height = 36.dp,
+            label = label,
+            onFraction = { v -> dragging = v; move(v) },
+            onFinish = {
                 val last = dragging
                 dragging = null
                 commit()
                 if (last != null) finished(last)
-            }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(widthPx) { detectTapGestures { dragging = at(it.x); move(at(it.x)); finish() } }
-                    .pointerInput(widthPx) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragging = at(it.x); move(at(it.x)) },
-                            onDragEnd = { finish() },
-                            onDragCancel = { finish() },
-                        ) { change, _ ->
-                            change.consume()
-                            dragging = at(change.position.x)
-                            move(at(change.position.x))
-                        }
-                    }
-                    .semantics { contentDescription = label },
-            ) {
-                val fraction = shown.coerceIn(0f, 1f)
-                Canvas(Modifier.fillMaxSize()) {
-                    val y = size.height / 2
-                    val line = 4.dp.toPx()
-                    val x = thumbPx / 2 + fraction * (size.width - thumbPx)
-                    drawLine(Kit.TrackOff, Offset(thumbPx / 2, y), Offset(size.width - thumbPx / 2, y), line, StrokeCap.Round)
-                    drawLine(Kit.Accent, Offset(thumbPx / 2, y), Offset(x, y), line, StrokeCap.Round)
-                }
-                Box(
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .offset(x = with(density) { (fraction * (widthPx - thumbPx)).toDp() })
-                        .size(thumb)
-                        .shadow(3.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(Color.White),
-                )
-            }
+            },
+        )
+    }
+}
+
+@Composable
+private fun LookBarSampleRow(
+    editor: Editor,
+    palette: IntArray,
+    look: Looks.Look,
+    key: Int,
+    values: List<Int>,
+    labels: (Int) -> String,
+    selected: Int,
+    initial: Int = 0,
+    mini: Boolean = false,
+    zoom: Boolean = false,
+) {
+    val context = LocalContext.current
+    ChoiceRow(values, initial = initial) { v ->
+        val sample = remember(look, v) { look.copy("").set(key, v.toFloat()) }
+        ChoiceTile(
+            labels(v),
+            v == selected,
+            onClick = { editor.change { Appearance.editLook(context) { it.set(key, v.toFloat()) } } },
+            width = 80.dp,
+            height = 80.dp,
+            fill = Color(palette[0]),
+        ) {
+            Canvas(Modifier.fillMaxSize()) { drawBars(sample, palette, nav = true, mini = mini, zoom = zoom) }
         }
     }
 }
@@ -787,33 +939,12 @@ private fun KitSlider(
 private fun MiniChoices(editor: Editor, palette: IntArray, look: Looks.Look) {
     val context = LocalContext.current
     val classic = look.classic()
-    val shape = if (classic) Looks.CARD else look.i(Looks.MINI_SHAPE)
     SectionHeader(Lang.t("Shape"))
-    ChoiceRow(listOf(Looks.CARD, Looks.PILL, Looks.DOCK)) { v ->
-        val sample = remember(look, v) { look.copy("").set(Looks.MINI_SHAPE, v.toFloat()) }
-        ChoiceTile(Lang.t(listOf("Card", "Pill", "Docked")[v]), v == shape, onClick = {
-            editor.change { Appearance.editLook(context) { it.set(Looks.MINI_SHAPE, v.toFloat()) } }
-        }, width = 80.dp, height = 80.dp, fill = Color(palette[0])) {
-            Canvas(Modifier.fillMaxSize()) { drawBars(sample, palette, nav = true, mini = true) }
-        }
-    }
+    LookBarSampleRow(editor, palette, look, Looks.MINI_SHAPE, listOf(Looks.CARD, Looks.PILL, Looks.DOCK), { Lang.t(listOf("Card", "Pill", "Docked")[it]) }, if (classic) Looks.CARD else look.i(Looks.MINI_SHAPE), mini = true)
     SectionHeader(Lang.t("Look"))
     val material = if (classic) Looks.CLEAR else look.i(Looks.MINI_MATERIAL)
-    ChoiceRow(MATERIAL_NAMES.indices.toList(), initial = material) { m ->
-        val sample = remember(look, m) { look.copy("").set(Looks.MINI_MATERIAL, m.toFloat()) }
-        ChoiceTile(Lang.t(MATERIAL_NAMES[m]), m == material, onClick = {
-            editor.change { Appearance.editLook(context) { it.set(Looks.MINI_MATERIAL, m.toFloat()) } }
-        }, width = 80.dp, height = 80.dp, fill = Color(palette[0])) {
-            Canvas(Modifier.fillMaxSize()) { drawBars(sample, palette, nav = true, mini = true) }
-        }
-    }
+    LookBarSampleRow(editor, palette, look, Looks.MINI_MATERIAL, MATERIAL_NAMES.indices.toList(), { Lang.t(MATERIAL_NAMES[it]) }, material, initial = material, mini = true)
     Spacer(Modifier.height(10.dp))
-    val sweep = classic || look.i(Looks.MINI_SWEEP) == 1
-    KitGroup {
-        SwitchRow(Lang.t("Moving light around the edge"), Lang.t("A light runs around the mini player while music plays."), sweep) { on ->
-            editor.change { Appearance.editLook(context) { it.set(Looks.MINI_SWEEP, if (on) 1f else 0f) } }
-        }
-    }
     SectionHeader(Lang.t("Snow on top"))
     WordChips(SnowCap.entries, Vibes.saved.snow, { Lang.t(it.label) }) { v -> editor.change { Vibes.setSnow(context, v) } }
     ExpandableSection(editor, "fine-mini", Lang.t("Fine-tune")) {
@@ -850,36 +981,14 @@ private fun TabChoices(editor: Editor, palette: IntArray, look: Looks.Look) {
     }
     Note(Lang.t("A ready-made style also sets the mini player, corners and font."))
     SectionHeader(Lang.t("Shape"))
-    val layout = if (classic) Looks.DOCKED else look.i(Looks.NAV_LAYOUT)
-    ChoiceRow(listOf(Looks.DOCKED, Looks.FLOATING, Looks.SPLIT)) { v ->
-        val sample = remember(look, v) { look.copy("").set(Looks.NAV_LAYOUT, v.toFloat()) }
-        ChoiceTile(Lang.t(listOf("Docked", "Floating", "Split")[v]), v == layout, onClick = {
-            editor.change { Appearance.editLook(context) { it.set(Looks.NAV_LAYOUT, v.toFloat()) } }
-        }, width = 80.dp, height = 80.dp, fill = Color(palette[0])) {
-            Canvas(Modifier.fillMaxSize()) { drawBars(sample, palette, nav = true, mini = false) }
-        }
-    }
+    LookBarSampleRow(editor, palette, look, Looks.NAV_LAYOUT, listOf(Looks.DOCKED, Looks.FLOATING, Looks.SPLIT), { Lang.t(listOf("Docked", "Floating", "Split")[it]) }, if (classic) Looks.DOCKED else look.i(Looks.NAV_LAYOUT))
     SectionHeader(Lang.t("Look"))
     val material = if (classic) Looks.CLEAR else look.i(Looks.NAV_MATERIAL)
-    ChoiceRow(MATERIAL_NAMES.indices.toList(), initial = material) { m ->
-        val sample = remember(look, m) { look.copy("").set(Looks.NAV_MATERIAL, m.toFloat()) }
-        ChoiceTile(Lang.t(MATERIAL_NAMES[m]), m == material, onClick = {
-            editor.change { Appearance.editLook(context) { it.set(Looks.NAV_MATERIAL, m.toFloat()) } }
-        }, width = 80.dp, height = 80.dp, fill = Color(palette[0])) {
-            Canvas(Modifier.fillMaxSize()) { drawBars(sample, palette, nav = true, mini = false) }
-        }
-    }
+    LookBarSampleRow(editor, palette, look, Looks.NAV_MATERIAL, MATERIAL_NAMES.indices.toList(), { Lang.t(MATERIAL_NAMES[it]) }, material, initial = material)
     SectionHeader(Lang.t("Current tab"))
     val indicator = if (classic) Looks.NONE else look.i(Looks.NAV_INDICATOR)
     val markers = Looks.KEYS[Looks.NAV_INDICATOR].options
-    ChoiceRow(markers.indices.toList(), initial = indicator) { v ->
-        val sample = remember(look, v) { look.copy("").set(Looks.NAV_INDICATOR, v.toFloat()) }
-        ChoiceTile(Lang.t(markers[v]), v == indicator, onClick = {
-            editor.change { Appearance.editLook(context) { it.set(Looks.NAV_INDICATOR, v.toFloat()) } }
-        }, width = 80.dp, height = 80.dp, fill = Color(palette[0])) {
-            Canvas(Modifier.fillMaxSize()) { drawBars(sample, palette, nav = true, mini = false, zoom = true) }
-        }
-    }
+    LookBarSampleRow(editor, palette, look, Looks.NAV_INDICATOR, markers.indices.toList(), { Lang.t(markers[it]) }, indicator, initial = indicator, zoom = true)
     Spacer(Modifier.height(10.dp))
     KitGroup {
         SwitchRow(Lang.t("Bouncy tabs"), Lang.t("Tab icons hop when you switch tabs."), Vibes.saved.tabBounce) { on ->
@@ -1405,9 +1514,19 @@ private fun DrawScope.drawPartIcon(part: Part) {
             drawLine(white, Offset(w * 0.04f, w * 0.5f), Offset(w * 0.56f, w * 0.5f), stroke.width, StrokeCap.Round)
             drawCircle(white, w * 0.16f, Offset(w * 0.56f, w * 0.5f))
         }
+        Part.LAYOUT -> {
+            drawRoundRect(white, Offset(w * 0.06f, w * 0.08f), Size(w * 0.38f, w * 0.38f), CornerRadius(w * 0.08f))
+            drawRoundRect(white, Offset(w * 0.56f, w * 0.08f), Size(w * 0.38f, w * 0.38f), CornerRadius(w * 0.08f), style = stroke)
+            drawRoundRect(white, Offset(w * 0.06f, w * 0.56f), Size(w * 0.88f, w * 0.36f), CornerRadius(w * 0.08f))
+        }
         Part.BUTTONS -> {
             drawCircle(white, w * 0.46f)
             drawPath(Path().apply { moveTo(w * 0.4f, w * 0.3f); lineTo(w * 0.72f, w * 0.5f); lineTo(w * 0.4f, w * 0.7f); close() }, Color.Black)
+        }
+        Part.CHIPS -> {
+            // Two filter pills: the chosen one filled, the other outlined.
+            drawRoundRect(white, Offset(0f, w * 0.3f), Size(w * 0.46f, w * 0.4f), CornerRadius(w * 0.2f))
+            drawRoundRect(white, Offset(w * 0.56f, w * 0.3f), Size(w * 0.42f, w * 0.4f), CornerRadius(w * 0.2f), style = Stroke(width = w * 0.09f))
         }
     }
 }

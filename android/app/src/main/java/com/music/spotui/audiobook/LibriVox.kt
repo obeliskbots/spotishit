@@ -72,6 +72,19 @@ data class LibriVoxBook(
  */
 object LibriVox {
     private const val TAG = "SpotishitAudiobooks"
+
+    /**
+     * Gives the chapters of one book distinct numbers. A chapter is found by its number when it
+     * is played and when its progress is read, and the book page keys its rows by it, so two
+     * chapters with one number would play the same file and stop the page. A section without a
+     * readable number is read as 0, and some recordings repeat a number. When any number repeats,
+     * the chapters are numbered 1, 2, 3 in their listed order; otherwise the catalog's numbers are
+     * kept, so stored progress still matches.
+     */
+    internal fun uniqueNumbers(chapters: List<LibriVoxChapter>): List<LibriVoxChapter> {
+        if (chapters.mapTo(HashSet()) { it.number }.size == chapters.size) return chapters
+        return chapters.mapIndexed { index, chapter -> chapter.copy(number = index + 1) }
+    }
     private const val API = "https://librivox.org/api/feed/audiobooks/"
     private const val USER_AGENT = "Spotishit audiobook player"
     private const val SUMMARY_FIELDS = "{id,title,description,language,totaltimesecs,authors,url_iarchive,url_zip_file,url_librivox,url_text_source}"
@@ -150,7 +163,7 @@ object LibriVox {
                     it.optString("display_name").trim().takeIf { name -> name.isNotBlank() }
                 },
             )
-        }.sortedBy { it.number }
+        }.sortedBy { it.number }.let(::uniqueNumbers)
         return LibriVoxBook(
             id = id,
             title = title,

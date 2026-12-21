@@ -57,6 +57,11 @@ object BackgroundBudget {
         val lowEnd: Boolean = false,
         /** The heat level from [ThermalGuard], [ThermalGuard.NONE] when the phone is cool. */
         val heat: Int = ThermalGuard.NONE,
+        /**
+         * True when the listener chose Battery saver or Extreme in Spotishit's settings
+         * ([com.music.spotui.power.PowerMode]); caching for what is on screen then waits for a tap.
+         */
+        val appSaver: Boolean = false,
     ) {
         /**
          * True when the device asks apps to save energy, the battery is low and unplugged, or the
@@ -90,10 +95,15 @@ object BackgroundBudget {
         Work.NEXT -> true
         Work.QUEUE -> (!conditions.lowEnd || conditions.screenOn) && conditions.heat < ThermalGuard.CRITICAL
         Work.VISIBLE, Work.CONTEXT -> conditions.screenOn && !conditions.lowBattery && !conditions.dataSaver &&
-            conditions.heat < ThermalGuard.HOT
-        Work.PREDICT -> conditions.screenOn && conditions.unmetered && !conditions.saving
-        Work.DEEP -> conditions.unmetered && !conditions.saving &&
-            (conditions.screenOn || (conditions.charging && !conditions.lowEnd))
+            !conditions.appSaver && conditions.heat < ThermalGuard.HOT
+        // Songs predicted from history are fetched while nothing asks for them, so a phone with
+        // little memory or few cores does this only on a charger. Whole favourites are larger
+        // downloads and are fetched only on a charger on every phone, so they never warm a phone
+        // that runs on its battery.
+        Work.PREDICT -> conditions.screenOn && conditions.unmetered && !conditions.saving &&
+            (!conditions.lowEnd || conditions.charging)
+        Work.DEEP -> conditions.unmetered && !conditions.saving && conditions.charging &&
+            (conditions.screenOn || !conditions.lowEnd)
     }
 
     /** Whether [work] may run under the current device conditions. */
@@ -195,11 +205,14 @@ object BackgroundBudget {
             screenOn = runCatching { power?.isInteractive }.getOrNull() ?: true,
             unmetered = !metered,
             powerSave = runCatching { power?.isPowerSaveMode }.getOrNull() ?: false,
-            dataSaver = metered && dataSaver,
+            // Android's Data Saver, Spotishit's own Data saver on a metered connection, and Offline mode.
+            dataSaver = (metered && (dataSaver || com.music.spotui.net.DataMode.mode() == com.music.spotui.net.DataMode.SAVER)) ||
+                com.music.spotui.net.DataMode.offlineNow(),
             charging = runCatching { battery?.isCharging }.getOrNull() ?: false,
             batteryPercent = percent,
             lowEnd = !com.music.spotui.BuildConfig.IS_TV && lowEndDevice(context),
             heat = ThermalGuard.level(context),
+            appSaver = com.music.spotui.power.PowerMode.saving(context),
         )
     }
 }

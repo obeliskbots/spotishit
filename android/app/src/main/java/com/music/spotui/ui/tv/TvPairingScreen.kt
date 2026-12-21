@@ -51,6 +51,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -346,17 +347,22 @@ private fun PairingCodeDigits(code: String?) {
     }
 }
 
-/** Pulsing status dot; static on low-end devices. */
+/** Pulsing status dot; static on low-end devices or while hidden. */
 @Composable
 private fun ListeningDot(ready: Boolean) {
     val color = if (ready) Color(0xFF39D98A) else Color(0xFFFFB547)
-    val alpha = if (ready && TvPerf.ambientAnimations) {
-        val transition = rememberInfiniteTransition(label = "pair-dot")
-        transition.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pair-dot-alpha").value
-    } else {
-        1f
+    val active = ready && TvPerf.ambientAnimations && com.music.spotui.ui.components.rememberAnimationsActive()
+    val alphaState = if (active) {
+        rememberInfiniteTransition(label = "pair-dot").animateFloat(
+            0.35f,
+            1f,
+            infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "pair-dot-alpha",
+        )
+    } else null
+    androidx.compose.foundation.Canvas(modifier = Modifier.size(10.dp).graphicsLayer()) {
+        drawCircle(color.copy(alpha = alphaState?.value ?: 1f))
     }
-    Box(modifier = Modifier.size(10.dp).alpha(alpha).clip(CircleShape).background(color))
 }
 
 @Composable

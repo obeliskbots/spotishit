@@ -129,6 +129,8 @@ object TrackFacts {
                 durationMs = track.durationMs.toLong(),
             )
         }
+        // Misses older than the retry time no longer matter; dropping them keeps the table small.
+        missed.values.removeIf { now - it >= MISS_RETRY_MS }
         batch.filterNot { known.containsKey(it) }.forEach { missed[it] = now }
         delay(REQUEST_SPACING_MS)
         true

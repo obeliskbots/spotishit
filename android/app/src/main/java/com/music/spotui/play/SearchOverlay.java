@@ -575,6 +575,9 @@ public final class SearchOverlay {
         chipScroll = new HorizontalScrollView(activity);
         chipScroll.setHorizontalScrollBarEnabled(false);
         chipScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        // The chips fade out at an edge where more of them wait, like the filter rows elsewhere.
+        chipScroll.setHorizontalFadingEdgeEnabled(true);
+        chipScroll.setFadingEdgeLength(dp(28));
         chipRow = new LinearLayout(activity);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         chipRow.setPadding(dp(16), dp(2), dp(8), dp(12));

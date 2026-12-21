@@ -28,7 +28,6 @@ import com.bumptech.glide.integration.compose.GlideImage
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.ui.draw.scale
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -86,6 +85,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -140,10 +140,17 @@ fun AccountsScreen(
     LaunchedEffect(Unit) {
         ProfileCache.ensure(context)
         SpotifyAccountPool.refreshProfiles(context)
-        while (true) {
-            delay(1_000)
+    }
+    // Only tick the countdown clock while at least one account is resting, and pause when hidden.
+    val latestRestEnd = remember(state.mainRestingUntilMs, state.accounts) {
+        maxOf(state.mainRestingUntilMs, state.accounts.maxOfOrNull { it.restingUntilMs } ?: 0L)
+    }
+    LaunchedEffect(latestRestEnd) {
+        while (System.currentTimeMillis() < latestRestEnd) {
+            com.music.spotui.ui.components.visibleDelay(1_000L)
             now = System.currentTimeMillis()
         }
+        now = System.currentTimeMillis()
     }
     LaunchedEffect(state.notice) {
         if (state.notice != null) {
@@ -386,20 +393,27 @@ fun AccountsScreen(
  */
 @Composable
 private fun OrbitHero(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "orbit")
-    val turn by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "orbit-turn",
-    )
-    val bob by transition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "orbit-bob",
-    )
-    val angle = turn
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    val turnState: androidx.compose.runtime.State<Float>?
+    val bobState: androidx.compose.runtime.State<Float>?
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "orbit")
+        turnState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing), RepeatMode.Restart),
+            label = "orbit-turn",
+        )
+        bobState = transition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "orbit-bob",
+        )
+    } else {
+        turnState = null
+        bobState = null
+    }
     Box(modifier = modifier.size(220.dp), contentAlignment = Alignment.Center) {
         // The ring the bubbles travel on.
         Canvas(Modifier.size(176.dp)) {
@@ -412,15 +426,19 @@ private fun OrbitHero(modifier: Modifier = Modifier) {
         DiscoBall(size = 84.dp)
         val radius = 88.dp
         for (i in 0 until 3) {
-            val radians = Math.toRadians((angle + i * 120f).toDouble())
-            val depth = ((kotlin.math.sin(radians) + 1.0) / 2.0).toFloat()
             Box(
-                modifier = Modifier
-                    .offset(
-                        x = radius * kotlin.math.cos(radians).toFloat(),
-                        y = radius * kotlin.math.sin(radians).toFloat() * 0.92f + (bob * 3f).dp,
-                    )
-                    .scale(0.82f + 0.22f * depth),
+                modifier = Modifier.graphicsLayer {
+                    val angle = turnState?.value ?: 0f
+                    val bob = bobState?.value ?: 0f
+                    val radians = Math.toRadians((angle + i * 120f).toDouble())
+                    val depth = ((kotlin.math.sin(radians) + 1.0) / 2.0).toFloat()
+                    val r = radius.toPx()
+                    translationX = r * kotlin.math.cos(radians).toFloat()
+                    translationY = r * kotlin.math.sin(radians).toFloat() * 0.92f + (bob * 3f).dp.toPx()
+                    val s = 0.82f + 0.22f * depth
+                    scaleX = s
+                    scaleY = s
+                },
             ) {
                 OrbitBubble(seed = "orbit-$i")
             }
@@ -527,9 +545,24 @@ private fun RotationPill(count: Int, modifier: Modifier = Modifier) {
     }
 }
 
-/** Bottom confirmation shown when the listener skips adding accounts. */
+/** Shared modal bottom sheet frame for account onboarding confirmations. */
 @Composable
-private fun SkipSheet(visible: Boolean, onAdd: () -> Unit, onSkip: () -> Unit, onDismiss: () -> Unit) {
+private fun AccountPromptSheet(
+    visible: Boolean,
+    title: String,
+    subtitle: String,
+    primaryLabel: String,
+    secondaryLabel: String,
+    onPrimary: () -> Unit,
+    onSecondary: () -> Unit,
+    onDismiss: () -> Unit,
+    topSpacer: Dp = 20.dp,
+    badgeSize: Dp = 56.dp,
+    badgeBrush: Brush,
+    badgeIcon: @Composable () -> Unit,
+    eyebrow: (@Composable () -> Unit)? = null,
+    footer: String? = null,
+) {
     AnimatedVisibility(visible = visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
         Box(
             Modifier
@@ -557,52 +590,52 @@ private fun SkipSheet(visible: Boolean, onAdd: () -> Unit, onSkip: () -> Unit, o
                     .padding(horizontal = 22.dp, vertical = 20.dp),
             ) {
                 Box(Modifier.width(40.dp).height(4.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.2f)))
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(topSpacer))
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(Brush.radialGradient(listOf(Color(0xFFFFB547).copy(alpha = 0.5f), Color(0xFFFFB547).copy(alpha = 0.1f)))),
-                ) {
-                    Icon(Icons.Filled.Warning, null, tint = Color(0xFFFFC56B), modifier = Modifier.size(28.dp))
-                }
+                    modifier = Modifier.size(badgeSize).clip(CircleShape).background(badgeBrush),
+                ) { badgeIcon() }
                 Spacer(Modifier.height(14.dp))
-                Text(
-                    Lang.t("Are you sure?"),
-                    color = Color.White,
-                    fontFamily = AppTitle,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 24.sp,
-                    textAlign = TextAlign.Center,
-                )
+                eyebrow?.let {
+                    it()
+                    Spacer(Modifier.height(10.dp))
+                }
+                Text(title, color = Color.White, fontFamily = AppTitle, fontWeight = FontWeight.Black, fontSize = 24.sp, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    Lang.t("With one account, songs can stall when an extension hits its limit."),
-                    color = BrandMuted,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    textAlign = TextAlign.Center,
-                )
+                Text(subtitle, color = BrandMuted, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(22.dp))
                 GlowButton(
-                    text = Lang.t("Add an account"),
-                    onClick = onAdd,
+                    text = primaryLabel,
+                    onClick = onPrimary,
                     leading = { Icon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(20.dp)) },
                 )
                 Spacer(Modifier.height(10.dp))
-                GhostButton(text = Lang.t("Skip for now"), onClick = onSkip)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    Lang.t("You can add accounts later from your profile."),
-                    color = BrandFaint,
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
+                GhostButton(text = secondaryLabel, onClick = onSecondary)
+                if (footer != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(footer, color = BrandFaint, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                }
             }
         }
     }
+}
+
+/** Bottom confirmation shown when the listener skips adding accounts. */
+@Composable
+private fun SkipSheet(visible: Boolean, onAdd: () -> Unit, onSkip: () -> Unit, onDismiss: () -> Unit) {
+    AccountPromptSheet(
+        visible = visible,
+        title = Lang.t("Are you sure?"),
+        subtitle = Lang.t("With one account, songs can stall when an extension hits its limit."),
+        primaryLabel = Lang.t("Add an account"),
+        secondaryLabel = Lang.t("Skip for now"),
+        onPrimary = onAdd,
+        onSecondary = onSkip,
+        onDismiss = onDismiss,
+        badgeBrush = Brush.radialGradient(listOf(Color(0xFFFFB547).copy(alpha = 0.5f), Color(0xFFFFB547).copy(alpha = 0.1f))),
+        badgeIcon = { Icon(Icons.Filled.Warning, null, tint = Color(0xFFFFC56B), modifier = Modifier.size(28.dp)) },
+        footer = Lang.t("You can add accounts later from your profile."),
+    )
 }
 
 private fun avatarColor(seed: String): Color {
@@ -663,6 +696,7 @@ private fun Avatar(
                 model = imageUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                 modifier = Modifier.fillMaxSize().padding(2.dp).clip(CircleShape),
             )
         }
@@ -1027,19 +1061,27 @@ private fun PrefetchCard(
     val needed = SpotifyAccountPool.SPREAD_MIN_ADDED
     val locked = added < needed
     val shape = RoundedCornerShape(26.dp)
-    val transition = rememberInfiniteTransition(label = "prefetch")
-    val shimmer by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(3_200, easing = LinearEasing), RepeatMode.Restart),
-        label = "prefetch-shimmer",
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "prefetch-pulse",
-    )
+    val animateCard = (locked || checked) && com.music.spotui.ui.components.rememberAnimationsActive()
+    val shimmerState: androidx.compose.runtime.State<Float>?
+    val pulseState: androidx.compose.runtime.State<Float>?
+    if (animateCard) {
+        val transition = rememberInfiniteTransition(label = "prefetch")
+        shimmerState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(3_200, easing = LinearEasing), RepeatMode.Restart),
+            label = "prefetch-shimmer",
+        )
+        pulseState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "prefetch-pulse",
+        )
+    } else {
+        shimmerState = null
+        pulseState = null
+    }
     val lit by animateFloatAsState(if (locked || checked) 1f else 0.45f, tween(320), label = "prefetch-lit")
     val interaction = remember { MutableInteractionSource() }
     Column(
@@ -1058,18 +1100,26 @@ private fun PrefetchCard(
             )
             .drawBehind {
                 // A light travels around the border while the card is lit.
-                val sweep = shimmer
-                val head = (sweep + 0.14f).coerceAtMost(1f)
-                drawRoundRect(
-                    brush = Brush.sweepGradient(
-                        0f to BrandRedHot.copy(alpha = 0.3f),
-                        sweep to BrandRedHot.copy(alpha = 0.3f),
-                        head to Color.White.copy(alpha = 0.9f * lit),
-                        1f to BrandRedHot.copy(alpha = 0.3f),
-                    ),
-                    cornerRadius = CornerRadius(26.dp.toPx()),
-                    style = Stroke(width = 1.5.dp.toPx()),
-                )
+                val sweep = shimmerState?.value
+                if (sweep != null) {
+                    val head = (sweep + 0.14f).coerceAtMost(1f)
+                    drawRoundRect(
+                        brush = Brush.sweepGradient(
+                            0f to BrandRedHot.copy(alpha = 0.3f),
+                            sweep to BrandRedHot.copy(alpha = 0.3f),
+                            head to Color.White.copy(alpha = 0.9f * lit),
+                            1f to BrandRedHot.copy(alpha = 0.3f),
+                        ),
+                        cornerRadius = CornerRadius(26.dp.toPx()),
+                        style = Stroke(width = 1.5.dp.toPx()),
+                    )
+                } else {
+                    drawRoundRect(
+                        color = BrandRedHot.copy(alpha = 0.3f),
+                        cornerRadius = CornerRadius(26.dp.toPx()),
+                        style = Stroke(width = 1.5.dp.toPx()),
+                    )
+                }
             }
             .clickable(interactionSource = interaction, indication = null) {
                 if (locked) onAdd() else onChange(!checked)
@@ -1081,7 +1131,11 @@ private fun PrefetchCard(
                 Box(
                     Modifier
                         .size(56.dp)
-                        .scale(0.8f + 0.2f * pulse)
+                        .graphicsLayer {
+                            val s = 0.8f + 0.2f * (pulseState?.value ?: 0.5f)
+                            scaleX = s
+                            scaleY = s
+                        }
                         .clip(CircleShape)
                         .background(Brush.radialGradient(listOf(BrandRedHot.copy(alpha = 0.6f * lit), Color.Transparent))),
                 )
@@ -1153,18 +1207,20 @@ private fun PrefetchCard(
                             .weight(1f)
                             .height(8.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(
+                            .drawBehind {
                                 when {
-                                    filled -> Brush.horizontalGradient(listOf(BrandRed, BrandRedHot))
-                                    next -> Brush.horizontalGradient(
-                                        listOf(
-                                            BrandRedHot.copy(alpha = 0.18f + 0.22f * pulse),
-                                            Color.White.copy(alpha = 0.1f),
+                                    filled -> drawRect(Brush.horizontalGradient(listOf(BrandRed, BrandRedHot)))
+                                    next -> drawRect(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                BrandRedHot.copy(alpha = 0.18f + 0.22f * (pulseState?.value ?: 0.5f)),
+                                                Color.White.copy(alpha = 0.1f),
+                                            ),
                                         ),
                                     )
-                                    else -> Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.1f), Color.White.copy(alpha = 0.1f)))
-                                },
-                            ),
+                                    else -> drawRect(Color.White.copy(alpha = 0.1f))
+                                }
+                            },
                     )
                 }
             }
@@ -1198,87 +1254,39 @@ private fun PrefetchCard(
  */
 @Composable
 private fun RecommendSheet(visible: Boolean, needs: Int, onAdd: () -> Unit, onDone: () -> Unit, onDismiss: () -> Unit) {
-    AnimatedVisibility(visible = visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.6f))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-        )
-    }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
-            exit = slideOutVertically(tween(220)) { it } + fadeOut(),
-        ) {
-            val shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+    AccountPromptSheet(
+        visible = visible,
+        title = if (needs == 1) Lang.t("Add one more account") else Lang.t("Add {} more accounts").replace("{}", needs.toString()),
+        subtitle = Lang.t("It unlocks instant starts."),
+        primaryLabel = Lang.t("Add another account"),
+        secondaryLabel = Lang.t("Done for now"),
+        onPrimary = onAdd,
+        onSecondary = onDone,
+        onDismiss = onDismiss,
+        topSpacer = 18.dp,
+        badgeSize = 60.dp,
+        badgeBrush = Brush.radialGradient(listOf(BrandRedHot.copy(alpha = 0.55f), BrandRed.copy(alpha = 0.12f))),
+        badgeIcon = { BoltGlyph(Color.White, Modifier.size(30.dp)) },
+        eyebrow = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(Color(0xFF1A0B10))
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                    .navigationBarsPadding()
-                    .padding(horizontal = 22.dp, vertical = 20.dp),
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFFFFC56B).copy(alpha = 0.12f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Box(Modifier.width(40.dp).height(4.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.2f)))
-                Spacer(Modifier.height(18.dp))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(60.dp)
-                        .clip(CircleShape)
-                        .background(Brush.radialGradient(listOf(BrandRedHot.copy(alpha = 0.55f), BrandRed.copy(alpha = 0.12f)))),
-                ) { BoltGlyph(Color.White, Modifier.size(30.dp)) }
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xFFFFC56B).copy(alpha = 0.12f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Icon(Icons.Filled.Warning, null, tint = Color(0xFFFFC56B), modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        Lang.t("Spotishit recommends").uppercase(),
-                        color = Color(0xFFFFC56B),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 1.2.sp,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
+                Icon(Icons.Filled.Warning, null, tint = Color(0xFFFFC56B), modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    if (needs == 1) Lang.t("Add one more account") else Lang.t("Add {} more accounts").replace("{}", needs.toString()),
-                    color = Color.White,
-                    fontFamily = AppTitle,
+                    Lang.t("Spotishit recommends").uppercase(),
+                    color = Color(0xFFFFC56B),
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Black,
-                    fontSize = 24.sp,
-                    textAlign = TextAlign.Center,
+                    letterSpacing = 1.2.sp,
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    Lang.t("It unlocks instant starts."),
-                    color = BrandMuted,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(22.dp))
-                GlowButton(
-                    text = Lang.t("Add another account"),
-                    onClick = onAdd,
-                    leading = { Icon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(20.dp)) },
-                )
-                Spacer(Modifier.height(10.dp))
-                GhostButton(text = Lang.t("Done for now"), onClick = onDone)
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable

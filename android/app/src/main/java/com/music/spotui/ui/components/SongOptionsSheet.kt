@@ -13,80 +13,37 @@ package com.music.spotui.ui.components
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.clickable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import com.music.spotui.R
-import androidx.compose.ui.res.vectorResource
-import kotlinx.coroutines.launch
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
-import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.play.LikeBus
-import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.PlaybackArtists
-import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
-import com.music.spotui.ui.navigation.artistRoute
-import com.music.spotui.ui.theme.AppPalette
-import com.music.spotui.ui.theme.ZiroSurface
-import com.music.spotui.ui.theme.ZiroSurfaceRaised
-import com.music.spotui.ui.theme.ZiroTextPrimary
+import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import kotlinx.coroutines.launch
 
 /**
- * Long-press context menu for a single track. Mirrors Spotify's "3-dot" sheet:
- * play next, add to queue, like/unlike, jump to artist/album, share.
+ * Long-press context menu for a single track, in the shared option sheet ([OptionsMenuSheet]):
+ * play next, add to queue, add to a playlist, like or unlike, download, sources, go to the
+ * artist or album, Spotify Code and share.
  *
  * Queue operations go through [PlayerViewModel], which mutates the shared
  * (singleton) playback queue. The like toggle persists to local prefs.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)
 @Composable
 fun SongOptionsSheet(
     song: SongsModel,
@@ -96,7 +53,6 @@ fun SongOptionsSheet(
 ) {
     val playerViewModel: com.music.spotui.ui.viewmodel.PlayerViewModel =
         androidx.hilt.navigation.compose.hiltViewModel()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var liked by remember(song.id) {
         val state = mutableStateOf(LikeBus.expect(context, song.id.toString()))
         LikeBus.bind(state)
@@ -126,6 +82,12 @@ fun SongOptionsSheet(
         }
     }
 
+    var showSources by remember { mutableStateOf(false) }
+    if (showSources) {
+        com.music.spotui.stream.SongSourcesSheet(song = song, context = context, onDismiss = { showSources = false; onDismiss() })
+        return
+    }
+
     // Spotify-style "Saved in" sheet (Liked Songs + playlists, add/remove/create).
     var showSavedIn by remember { mutableStateOf(false) }
     if (showSavedIn) {
@@ -138,228 +100,213 @@ fun SongOptionsSheet(
         return
     }
 
-    AppModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = ZiroSurface,
+    val likePending = com.music.spotui.data.api.SpotifySync.isLikePending(song.id.toString())
+    OptionsMenuSheet(
+        onDismiss = onDismiss,
+        header = {
+            MenuSheetHeader(
+                cover = song.coverUri,
+                title = song.title,
+                subtitle = song.singer,
+                subtitleModifier = PlaybackArtists.singer(song, Modifier) as Modifier,
+            )
+        },
     ) {
-        // The options scroll when the screen is too short for all of them (car head units).
-        Column(modifier = Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp, 4.dp, 16.dp, 12.dp)
+        SongMenuRow(MenuGlyphs.PlayNext, "Play next") {
+            playerViewModel.playNext(song)
+            onDismiss()
+        }
+        SongMenuRow(MenuGlyphs.AddToQueue, "Add to queue") {
+            playerViewModel.addToQueue(song)
+            onDismiss()
+        }
+        SongMenuRow(
+            MenuGlyphs.PlusCircle, "Add to playlist",
+            enabled = song.spotifyTrackId.isNotBlank(), trailingArrow = true,
+        ) {
+            showSavedIn = true
+        }
+        SongMenuRow(
+            icon = if (liked) MenuGlyphs.Checked else MenuGlyphs.PlusCircle,
+            label = if (liked) "Remove from Liked Songs" else "Add to Liked Songs",
+            iconTint = if (liked) ZiroRed else null,
+            enabled = !likePending,
+        ) {
+            // The mark changes only after the service confirms the change. The
+            // bound state is updated by LikeBus when the change is applied.
+            val target = com.music.spotui.data.preferences.LikeToggle.target(liked)
+            com.music.spotui.data.api.SpotifySync.setLiked(context, song.id, song.spotifyTrackId, target)
+        }
+        SongMenuRow(
+            icon = if (downloaded) MenuGlyphs.Downloaded else MenuGlyphs.Download,
+            label = when {
+                downloaded -> "Downloaded — remove"
+                downloadingNow -> if (downloadPct in 1..99) "Downloading… $downloadPct%" else "Downloading…"
+                failedReason != null -> failedReason.orEmpty()
+                else -> "Download"
+            },
+            iconTint = if (downloaded) ZiroRed else null,
+            enabled = !downloadingNow,
+        ) {
+            if (downloaded) {
+                // Removes the file, its index entry, its source record and its media
+                // library row; Android asks first for a file an earlier install saved.
+                com.music.spotui.downloads.DownloadDeletion.remove(
+                    context,
+                    { com.music.spotui.downloads.DownloadDeletion.targetsFor(context, listOf(song)) },
+                ) { removed ->
+                    if (removed > 0) {
+                        downloaded = false
+                        com.music.spotui.update.AppNotice.success(com.music.spotui.stream.Lang.t("Download removed"))
+                    }
+                }
+            } else {
+                downloadingNow = true
+                com.music.spotui.di.SongPlayer.downloadSong(song, context) { ok ->
+                    downloadingNow = false
+                    downloaded = ok
+                }
+            }
+        }
+        if (downloaded) {
+            // Downloads the song again in the usual Downloads order; the saved file stays until the new one replaces it.
+            SongMenuRow(
+                icon = MenuGlyphs.Download,
+                label = "Download again",
+                enabled = !downloadingNow,
             ) {
-                GlideImage(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(LookUi.round(4f)),
-                    model = song.coverUri,
-                    contentScale = ContentScale.Crop,
-                    contentDescription = ""
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(song.title, color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        text = song.singer,
-                        color = ZiroTextSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = PlaybackArtists.singer(song, Modifier) as Modifier,
+                downloadingNow = true
+                com.music.spotui.stream.SongSources.redownload(context, song, null) { ok ->
+                    downloadingNow = false
+                    downloaded = ok
+                    if (!ok) com.music.spotui.update.AppNotice.error(
+                        com.music.spotui.di.SongPlayer.lastDownloadError
+                            ?: com.music.spotui.stream.Lang.t("The download didn't finish."),
                     )
                 }
             }
-            HorizontalDivider(color = ZiroSurfaceRaised)
-
-            SongMenuRow(Icons.Default.PlayArrow, "Play next") {
-                playerViewModel.playNext(song)
-                onDismiss()
-            }
-            SongMenuRow(Icons.AutoMirrored.Filled.List, "Add to queue") {
-                playerViewModel.addToQueue(song)
-                onDismiss()
-            }
+        }
+        // Asks every source for this song and shows each answer; a source can be chosen here
+        // before the song plays, or the song downloaded from one source.
+        SongMenuRow(MenuGlyphs.Info, "Sources and quality", trailingArrow = true) {
+            showSources = true
+        }
+        if (downloaded) {
             SongMenuRow(
-                Icons.Default.Add, "Add to playlist",
-                enabled = song.spotifyTrackId.isNotBlank(), trailingArrow = true,
+                icon = MenuGlyphs.Share,
+                label = "Export to Music",
             ) {
-                showSavedIn = true
-            }
-            SongMenuRow(
-                icon = if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                label = if (liked) "Remove from Liked Songs" else "Add to Liked Songs",
-                iconTint = (if (liked) Color(AppPalette.toArgb()) else ZiroTextPrimary).copy(
-                    alpha = if (com.music.spotui.data.api.SpotifySync.isLikePending(song.id.toString())) 0.4f else 1f,
-                ),
-                enabled = !com.music.spotui.data.api.SpotifySync.isLikePending(song.id.toString()),
-            ) {
-                // The heart changes only after Spotify confirms the change. The
-                // bound state is updated by LikeBus when the change is applied.
-                val target = com.music.spotui.data.preferences.LikeToggle.target(liked)
-                com.music.spotui.data.api.SpotifySync.setLiked(context, song.id, song.spotifyTrackId, target)
-            }
-            SongMenuRow(
-                icon = if (downloaded) Icons.Default.CheckCircle else ImageVector.vectorResource(R.drawable.ic_download),
-                label = when {
-                    downloaded -> "Downloaded — remove"
-                    downloadingNow -> if (downloadPct in 1..99) "Downloading… $downloadPct%" else "Downloading…"
-                    failedReason != null -> failedReason.orEmpty()
-                    else -> "Download"
-                },
-                iconTint = if (downloaded) Color(AppPalette.toArgb()) else ZiroTextPrimary,
-                enabled = !downloadingNow,
-            ) {
-                if (downloaded) {
-                    // Removes the file, its index entry, its source record and its media
-                    // library row; Android asks first for a file an earlier install saved.
-                    com.music.spotui.downloads.DownloadDeletion.remove(
-                        context,
-                        { com.music.spotui.downloads.DownloadDeletion.targetsFor(context, listOf(song)) },
-                    ) { removed ->
-                        if (removed > 0) {
-                            downloaded = false
-                            com.music.spotui.update.AppNotice.success(com.music.spotui.stream.Lang.t("Download removed"))
-                        }
-                    }
-                } else {
-                    downloadingNow = true
-                    com.music.spotui.di.SongPlayer.downloadSong(song, context) { ok ->
-                        downloadingNow = false
-                        downloaded = ok
-                    }
-                }
-            }
-            if (downloaded) {
-                SongMenuRow(
-                    icon = ImageVector.vectorResource(R.drawable.ic_download),
-                    label = "Export to Music",
-                ) {
-                    onDismiss()
-                    // Detached scope + app context so the copy + toast survive the
-                    // sheet closing (a rememberCoroutineScope would be cancelled).
-                    val app = context.applicationContext
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        val ok = com.music.spotui.data.preferences.exportDownload(app, song)
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                            // Lang.toast localises the message like the other app toasts.
-                            com.music.spotui.stream.Lang.toast(
-                                app,
-                                if (ok) "Saved to Music/spotui" else "Export failed",
-                                android.widget.Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
-            }
-            val artist = song.singer.substringBefore(",").trim()
-            SongMenuRow(Icons.Default.Person, "Go to artist", enabled = artist.isNotBlank(), trailingArrow = true) {
-                // Resolve the exact artist (id) from the track so the name can't
-                // fuzzy-match to a different artist.
-                playerViewModel.goToArtist(song.spotifyTrackId, song.singer) { route ->
-                    navController.navigate(route)
-                }
                 onDismiss()
-            }
-            SongMenuRow(Icons.Default.Add, "Go to album", enabled = song.album.isNotBlank(), trailingArrow = true) {
-                navController.navigate(albumRoute(song.album, song.singer))
-                onDismiss()
-            }
-            val overlayState by com.music.spotui.extensions.ExtensionOverlays.state.collectAsState()
-            overlayState.songMenuActions.forEach { menuAction ->
-                SongMenuRow(Icons.Default.Add, menuAction.label) {
-                    val uri = song.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "spotify:track:$it" } ?: song.url
-                    com.music.spotui.extensions.ExtensionOverlays.recordPlay(
-                        context = context,
-                        extensionId = menuAction.extensionId,
-                        uri = uri,
-                        title = song.title,
-                    ) { count ->
+                // Detached scope + app context so the copy + toast survive the
+                // sheet closing (a rememberCoroutineScope would be cancelled).
+                val app = context.applicationContext
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    val ok = com.music.spotui.data.preferences.exportDownload(app, song)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        // Lang.toast localises the message like the other app toasts.
                         com.music.spotui.stream.Lang.toast(
-                            context.applicationContext,
-                            "Counted: ${song.title} ($count)",
+                            app,
+                            if (ok) "Saved to Music/spotui" else "Export failed",
                             android.widget.Toast.LENGTH_SHORT,
                         ).show()
                     }
-                    onDismiss()
                 }
             }
-            com.music.spotui.ui.extensions.OrpheonMenuEntries(
-                kind = "track",
-                uri = song.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "spotify:track:$it" } ?: song.url,
-                title = song.title,
-                subtitle = song.singer,
-                onDone = onDismiss,
+        }
+        val artist = song.singer.substringBefore(",").trim()
+        SongMenuRow(MenuGlyphs.Artist, "Go to artist", enabled = artist.isNotBlank(), trailingArrow = true) {
+            // Resolve the exact artist (id) from the track so the name can't
+            // fuzzy-match to a different artist.
+            playerViewModel.goToArtist(song.spotifyTrackId, song.singer) { route ->
+                navController.navigate(route)
+            }
+            onDismiss()
+        }
+        SongMenuRow(MenuGlyphs.Album, "Go to album", enabled = song.album.isNotBlank(), trailingArrow = true) {
+            navController.navigate(albumRoute(song.album, song.singer))
+            onDismiss()
+        }
+        val overlayState by com.music.spotui.extensions.ExtensionOverlays.state.collectAsState()
+        overlayState.songMenuActions.forEach { menuAction ->
+            SongMenuRow(MenuGlyphs.PlusCircle, menuAction.label) {
+                val uri = song.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "spotify:track:$it" } ?: song.url
+                com.music.spotui.extensions.ExtensionOverlays.recordPlay(
+                    context = context,
+                    extensionId = menuAction.extensionId,
+                    uri = uri,
+                    title = song.title,
+                ) { count ->
+                    com.music.spotui.stream.Lang.toast(
+                        context.applicationContext,
+                        "Counted: ${song.title} ($count)",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                onDismiss()
+            }
+        }
+        com.music.spotui.ui.extensions.OrpheonMenuEntries(
+            kind = "track",
+            uri = song.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "spotify:track:$it" } ?: song.url,
+            title = song.title,
+            subtitle = song.singer,
+            onDone = onDismiss,
+        )
+        SongMenuRow(
+            MenuGlyphs.Code,
+            "Show Spotify Code",
+            enabled = song.spotifyTrackId.isNotBlank(),
+        ) {
+            com.music.spotui.codes.SpotifyCodeState.show(
+                "spotify:track:" + song.spotifyTrackId,
+                song.title,
+                song.singer,
+                song.coverUri,
             )
-            SongMenuRow(
-                com.music.spotui.codes.SpotifyCodeIcon,
-                "Show Spotify Code",
-                enabled = song.spotifyTrackId.isNotBlank(),
-            ) {
-                com.music.spotui.codes.SpotifyCodeState.show(
-                    "spotify:track:" + song.spotifyTrackId,
-                    song.title,
-                    song.singer,
-                    song.coverUri,
-                )
-                onDismiss()
+            onDismiss()
+        }
+        SongMenuRow(MenuGlyphs.Share, "Share") {
+            // Share the track link when the id is known.
+            val shareText = song.spotifyTrackId.takeIf { it.isNotBlank() }
+                ?.let { "https://open.spotify.com/track/$it" }
+                ?: "Listening to ${song.title} by ${song.singer}"
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, shareText)
             }
-            SongMenuRow(Icons.Default.Share, "Share") {
-                // Share the real Spotify track link when we know the id.
-                val shareText = song.spotifyTrackId.takeIf { it.isNotBlank() }
-                    ?.let { "https://open.spotify.com/track/$it" }
-                    ?: "Listening to ${song.title} by ${song.singer}"
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, shareText)
-                }
-                context.startActivity(Intent.createChooser(send, "Share"))
-                onDismiss()
-            }
-            Spacer(modifier = Modifier.padding(8.dp))
+            context.startActivity(Intent.createChooser(send, "Share"))
+            onDismiss()
         }
     }
 }
 
+/** One row of the song menu, in the shared option-row layout, with an optional arrow for rows that open another sheet. */
 @Composable
 private fun SongMenuRow(
     icon: ImageVector,
     label: String,
-    iconTint: Color = ZiroTextPrimary,
+    iconTint: Color? = null,
     enabled: Boolean = true,
     trailingArrow: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Start,
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (enabled) Modifier.clickable { onClick() } else Modifier)
-            .padding(16.dp, 14.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (enabled) iconTint else ZiroTextSecondary.copy(alpha = 0.4f),
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(18.dp))
-        Text(
-            text = label,
-            color = if (enabled) ZiroTextPrimary else ZiroTextSecondary.copy(alpha = 0.4f),
-            fontSize = 15.sp,
-            modifier = Modifier.weight(1f)
-        )
-        if (trailingArrow) {
-            Icon(
-                imageVector = Icons.Default.KeyboardArrowRight,
-                contentDescription = null,
-                tint = ZiroTextSecondary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    }
+    MenuOptionRow(
+        icon = icon,
+        label = label,
+        tint = iconTint,
+        enabled = enabled,
+        trailing = if (trailingArrow) {
+            {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = ZiroTextSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else {
+            null
+        },
+        onClick = onClick,
+    )
 }

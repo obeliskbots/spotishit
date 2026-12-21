@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +67,8 @@ import androidx.compose.ui.unit.sp
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.lyrics.LyricsTrackOffsets
 import com.music.spotui.lyrics.SpicyData
+import com.music.spotui.lyrics.SpicyPerformance
+import com.music.spotui.ui.components.awaitVisible
 import com.music.spotui.ui.widget.WidgetLyrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -266,6 +269,10 @@ internal fun NowLyricStrip(
         val wordTimed = loaded.any { it.words.isNotEmpty() }
         val clock = NowLyricClock()
         while (true) {
+            if (!SpicyPerformance.analyze()) {
+                awaitVisible()
+                continue
+            }
             // Waiting for a frame keeps the loop still while Now Playing is not on screen.
             withFrameMillis { }
             val reported = currentPosition()
@@ -309,14 +316,13 @@ internal fun NowLyricStrip(
             if (shownSlot == null) return@Box
             AnimatedContent(
                 targetState = shownSlot,
-                contentKey = { it?.key },
+                contentKey = { it.key },
                 transitionSpec = {
                     (fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 3 })
                         .togetherWith(fadeOut(tween(180)) + slideOutVertically(tween(220)) { -it / 3 })
                 },
                 label = "nowLyricStrip",
             ) { item ->
-                if (item == null) return@AnimatedContent
                 Box(modifier = Modifier.fillMaxWidth().height(rowHeight), contentAlignment = Alignment.CenterStart) {
                     // Only the line on screen follows the clock; one sliding out shows as sung.
                     val current = item.key == slot?.key
@@ -369,7 +375,8 @@ private fun SweptLine(text: String, lit: State<Float>?) {
             overflow = TextOverflow.Ellipsis,
             autoSize = autoSize,
             // The bright copy is cut at the sung position when drawn, so the sweep needs no new layout.
-            modifier = Modifier.drawWithContent {
+            // Isolating it in its own graphicsLayer keeps word-sweep redraws off surrounding layers.
+            modifier = Modifier.graphicsLayer().drawWithContent {
                 val result = layout.result ?: return@drawWithContent
                 val x = sweepX(result, lit.value)
                 val rtl = text.isNotEmpty() && result.getParagraphDirection(0) == ResolvedTextDirection.Rtl
@@ -407,7 +414,7 @@ private fun sweepX(layout: TextLayoutResult, lit: Float): Float {
 /** Three dots for an intro or a long pause; with [share] they fill as the pause runs out. */
 @Composable
 private fun PauseDots(share: State<Float>?) {
-    Canvas(modifier = Modifier.size(width = 40.dp, height = 12.dp)) {
+    Canvas(modifier = Modifier.size(width = 40.dp, height = 12.dp).graphicsLayer()) {
         val radius = size.height / 2.6f
         val gap = (size.width - radius * 2) / 2f
         val passed = share?.value ?: 0f

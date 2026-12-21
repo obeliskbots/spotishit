@@ -94,17 +94,20 @@ final class ProtectedAssetLoader {
             ArrayList<String> assets = new ArrayList<>();
             int bestBitrate = Integer.MAX_VALUE;
             if (files != null) {
-                for (int i = 0; i < files.length() && i < MAX_ASSETS; i++) {
+                // Every entry is considered; only the first MAX_ASSETS are traced.
+                for (int i = 0; i < files.length(); i++) {
                     JSONObject file = files.optJSONObject(i);
                     if (file == null) {
                         continue;
                     }
                     String fileId = file.optString("file_id");
                     String format = file.optString("format");
-                    trace("asset index=" + i
-                            + " format=" + (format.matches("[A-Z0-9_]{1,48}") ? format : "unknown")
-                            + " validFileId=" + fileId.matches(FILE_ID_PATTERN)
-                            + " supported=" + ProtectedPolicy.asset(fileId, format));
+                    if (i < MAX_ASSETS) {
+                        trace("asset index=" + i
+                                + " format=" + (format.matches("[A-Z0-9_]{1,48}") ? format : "unknown")
+                                + " validFileId=" + fileId.matches(FILE_ID_PATTERN)
+                                + " supported=" + ProtectedPolicy.asset(fileId, format));
+                    }
                     if (ProtectedPolicy.asset(fileId, format)) {
                         int bitrate = Drmare.formatBitrate(format);
                         if (bitrate <= 0 || bitrate >= bestBitrate) {

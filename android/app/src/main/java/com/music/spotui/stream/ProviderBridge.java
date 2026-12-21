@@ -108,10 +108,6 @@ public interface ProviderBridge {
     default androidx.media3.datasource.DataSource.Factory wrapMediaSource(androidx.media3.datasource.DataSource.Factory upstream) { return null; }
     /** Resolves a lossless audio item for a track through a connected source plugin, or null. */
     default Lossless losslessTrack(String spotifyId, String isrc, String albumId) { return null; }
-    /** Whether a connected source plugin currently offers lossless audio. */
-    default boolean losslessAvailable() { return false; }
-    /** Asks a connected source plugin to save a lossless stream into the given file. */
-    default boolean losslessDashSave(String url, File tmpFile) { return false; }
     /** Whether downloads are currently permitted. Allowed unless a connected plugin restricts them. */
     default boolean downloadAllowed() { return true; }
     /** Tells a connected download plugin whether the current playback is from a local file. */

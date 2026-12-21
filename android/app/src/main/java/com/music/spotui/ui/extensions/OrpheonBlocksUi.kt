@@ -29,18 +29,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -77,7 +72,6 @@ import com.music.spotui.orpheon.OrpheonPlayer
 import com.music.spotui.orpheon.OrpheonRuntime
 import com.music.spotui.orpheon.OrpheonSurface
 import com.music.spotui.orpheon.OrpheonSurfaces
-import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
@@ -164,12 +158,18 @@ fun OrpheonSearchBlocks(query: String, navController: NavController) {
     }
 }
 
-/** Blocks from Orpheon extensions under the playing song's details (`trackinfo.provide`). */
+/**
+ * Blocks from Orpheon extensions under the playing song's details (`trackinfo.provide`). Only
+ * contributions with something to open or look at (cards, lists of items or pictures) are shown.
+ * A contribution made of text alone, such as a source extension's note on the order in which it
+ * asks its services, is left out: Now Playing already names the source and its quality.
+ */
 @Composable
 fun OrpheonTrackInfoBlocks(track: Map<String, Any?>?, navController: NavController) {
     if (track == null) return
     val key = track["uri"]?.toString() ?: track["title"]?.toString() ?: return
     val contributions = rememberContributions(OrpheonSurface.TRACK_INFO, key, track)
+        .filter { contribution -> contribution.blocks.any(::hasContent) }
     if (contributions.isEmpty()) return
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         for (contribution in contributions) {
@@ -185,6 +185,13 @@ fun OrpheonTrackInfoBlocks(track: Map<String, Any?>?, navController: NavControll
             }
         }
     }
+}
+
+/** Whether [block] holds something to open or look at, not text alone. */
+private fun hasContent(block: OrpheonBlock): Boolean = when (block) {
+    is OrpheonBlock.Card, is OrpheonBlock.Items, is OrpheonBlock.Image -> true
+    is OrpheonBlock.Section -> block.blocks.any(::hasContent)
+    is OrpheonBlock.Text, is OrpheonBlock.Button, is OrpheonBlock.MenuEntry -> false
 }
 
 /** Buttons from Orpheon extensions for the playing song (`player.buttons`). */
@@ -303,6 +310,7 @@ private fun Blocks(
                     model = block.url,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
                         .fillMaxWidth()
@@ -347,6 +355,7 @@ private fun CardRow(card: OrpheonBlock.Card, onClick: () -> Unit) {
                 model = card.image,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                 modifier = Modifier.size(52.dp).clip(LookUi.round(8f)),
             )
             Spacer(Modifier.width(12.dp))
@@ -378,7 +387,8 @@ private fun ItemsRow(block: OrpheonBlock.Items, onOpen: (OrpheonBlock.Item, List
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
         ) {
-            items(block.items, key = { it.uri }) { item ->
+            // Blocks come from extensions and may repeat an item; lazy lists refuse a repeated key.
+            items(block.items.distinctBy { it.uri }, key = { it.uri }) { item ->
                 Column(
                     Modifier
                         .width(128.dp)
@@ -391,6 +401,7 @@ private fun ItemsRow(block: OrpheonBlock.Items, onOpen: (OrpheonBlock.Item, List
                             model = item.image,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
+                            requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                             modifier = Modifier.size(128.dp).clip(shape),
                         )
                     } else {
@@ -430,24 +441,27 @@ private fun Pill(label: String, icon: String, onClick: () -> Unit) {
 
 /** The icon drawn for an Orpheon icon name. */
 internal fun iconFor(name: String): ImageVector = when (name) {
-    "add" -> Icons.Filled.Add
-    "album", "lyrics", "playlist", "queue" -> Icons.Filled.List
-    "artist", "mic" -> Icons.Filled.Person
+    "add" -> com.music.spotui.ui.components.MenuGlyphs.PlusCircle
+    "album" -> com.music.spotui.ui.components.MenuGlyphs.Album
+    "playlist", "queue" -> com.music.spotui.ui.components.MenuGlyphs.Queue
+    "lyrics" -> Icons.Filled.List
+    "artist", "mic" -> com.music.spotui.ui.components.MenuGlyphs.Artist
     "bolt", "bookmark", "star", "chart" -> Icons.Filled.Star
-    "check" -> Icons.Filled.Check
-    "download" -> Icons.Filled.KeyboardArrowDown
-    "edit" -> Icons.Filled.Edit
+    "check" -> com.music.spotui.ui.components.MenuGlyphs.Checked
+    "download" -> com.music.spotui.ui.components.MenuGlyphs.Download
+    "edit" -> com.music.spotui.ui.components.MenuGlyphs.Pencil
     "favorite" -> Icons.Filled.Favorite
     "headphones", "music", "play" -> Icons.Filled.PlayArrow
-    "info" -> Icons.Filled.Info
+    "info" -> com.music.spotui.ui.components.MenuGlyphs.Info
     "language", "translate" -> Icons.Filled.Place
     "link" -> Icons.Filled.Send
     "open" -> Icons.Filled.ArrowForward
-    "radio", "volume" -> Icons.Filled.Notifications
+    "radio" -> com.music.spotui.ui.components.MenuGlyphs.Radio
+    "volume" -> Icons.Filled.Notifications
     "refresh", "repeat", "shuffle" -> Icons.Filled.Refresh
     "search" -> Icons.Filled.Search
     "settings", "tune" -> Icons.Filled.Settings
-    "share" -> Icons.Filled.Share
+    "share" -> com.music.spotui.ui.components.MenuGlyphs.Share
     "timer" -> Icons.Filled.DateRange
     else -> Icons.Filled.Build
 }

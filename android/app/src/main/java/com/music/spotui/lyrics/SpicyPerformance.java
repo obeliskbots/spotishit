@@ -37,7 +37,9 @@ public final class SpicyPerformance implements ComponentCallbacks2, Runnable {
     private static WeakReference<Activity> activity=new WeakReference<Activity>(null);
     private static WeakReference<Object> pausedManager=new WeakReference<Object>(null);
     private static final SpicyPerformance RETRY=new SpicyPerformance();
-    private static final Runnable TRIM=new Runnable(){public void run(){if(analyze())return;artwork(true);SpicyArt.trim();SpicyData.trim();ResourceThumb.trim();if(!releaseArtworkMemory()){android.util.Log.i("SpicyMemory","Unused lyric caches released; decoded artwork kept for a quick return");return;}try{Glide.get(application).clearMemory();android.util.Log.i("SpicyMemory","Background artwork pools and unused lyric caches released");}catch(Throwable ignored){}}};
+    // The Home filter rows (HomeFacets) are left in memory here: they are a few kilobytes of text, and
+    // keeping them lets a filter chip open at once on return. They are dropped on memory pressure below.
+    private static final Runnable TRIM=new Runnable(){public void run(){if(analyze())return;artwork(true);SpicyArt.trim();SpicyData.trim();com.music.spotui.stream.LookUi.trimMemory();if(!releaseArtworkMemory()){android.util.Log.i("SpicyMemory","Unused lyric caches released; decoded artwork kept for a quick return");return;}try{Glide.get(application).clearMemory();android.util.Log.i("SpicyMemory","Background artwork pools and unused lyric caches released");}catch(Throwable ignored){}}};
     /**
      * Runs one renderer pass a while after the app is hidden. By then the hidden screen has
      * released its video, lyric and artwork surfaces, and the pass lets the graphics renderer
@@ -100,7 +102,13 @@ public final class SpicyPerformance implements ComponentCallbacks2, Runnable {
     /** Whether the app was last reported in front, whatever the screen state. */
     public static boolean inFront(){return visible;}
     public static boolean screenInteractive(){return interactive;}
-    public void onTrimMemory(int level){if(level>=TRIM_MEMORY_RUNNING_LOW){SpicyArt.trim();SpicyData.trim();ResourceThumb.trim();}}
-    public void onLowMemory(){SpicyArt.trim();SpicyData.trim();ResourceThumb.trim();}
+    /**
+     * Releases caches when the system reports memory pressure. Every level from RUNNING_LOW up
+     * includes UI_HIDDEN (20), which arrives each time the app goes to the background, so the Home
+     * filter rows are dropped only on real pressure: RUNNING_LOW and RUNNING_CRITICAL while in
+     * front, and MODERATE or higher while in the background.
+     */
+    public void onTrimMemory(int level){if(level>=TRIM_MEMORY_RUNNING_LOW){SpicyArt.trim();SpicyData.trim();if(level<TRIM_MEMORY_UI_HIDDEN||level>=TRIM_MEMORY_MODERATE)com.music.spotui.ui.screens.HomeFacets.trim();com.music.spotui.stream.LookUi.trimMemory();}}
+    public void onLowMemory(){SpicyArt.trim();SpicyData.trim();com.music.spotui.ui.screens.HomeFacets.trim();com.music.spotui.stream.LookUi.trimMemory();}
     public void onConfigurationChanged(Configuration configuration){}
 }

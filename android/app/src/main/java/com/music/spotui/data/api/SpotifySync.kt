@@ -17,6 +17,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.mutableStateMapOf
 import com.metrolist.spotify.Spotify
+import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.preferences.ConfirmedLike
 import com.music.spotui.data.preferences.ConfirmedLikeStore
 import com.music.spotui.data.preferences.addLikedSongId
@@ -67,8 +68,18 @@ object SpotifySync {
      */
     private val membershipCache = ConcurrentHashMap<String, MutableSet<String>>()
 
+    /**
+     * Album library states this session changed and Spotify confirmed, by album id. Kept until the
+     * account data is retired, so the album page shows the confirmed state before the Library
+     * list is read again.
+     */
+    private val albumSaved = ConcurrentHashMap<String, Boolean>()
+
     init {
-        Api.HomeCache.addRetireListener(Runnable { membershipCache.clear() })
+        Api.HomeCache.addRetireListener(Runnable {
+            membershipCache.clear()
+            albumSaved.clear()
+        })
         // An account change empties the liked state every heart reads; the account signed in now
         // gets its own back at once, and taps of the previous account stop counting as pending.
         Api.HomeCache.addRetireListener(Runnable {
@@ -457,9 +468,54 @@ object SpotifySync {
         if (liked) Spotify.addToLibrary(listOf(uri)) else Spotify.removeFromLibrary(listOf(uri))
     }
 
-    /** Saves or removes an album in the Spotify library. */
-    fun setAlbumSaved(context: Context, albumId: String, saved: Boolean) =
-        setSaved(context, albumId, "spotify:album:$albumId", saved)
+    /**
+     * Saves or removes [album] in the Spotify library. [onDone] runs on the main thread with true
+     * once Spotify confirmed the change, and with false when there is no sign-in or the request
+     * failed. A confirmed change is also applied to the in-memory Library list, and the shared
+     * library result is ended so the Library page reads the account again.
+     */
+    fun setAlbumSaved(context: Context, album: LibraryEntry, saved: Boolean, onDone: (Boolean) -> Unit = {}) {
+        val id = album.spotifyId
+        if (id.isBlank()) {
+            onDone(false)
+            return
+        }
+        val app = context.applicationContext
+        val account = Api.HomeCache.scope(app)
+        scope.launch {
+            val uri = "spotify:album:$id"
+            val ok = if (!SpotifyTokenProvider.ensureToken(app)) {
+                Log.w(TAG, "no token — skipped syncing $uri saved=$saved")
+                false
+            } else {
+                val result = if (saved) Spotify.addToLibrary(listOf(uri)) else Spotify.removeFromLibrary(listOf(uri))
+                result.fold(
+                    onSuccess = { Log.d(TAG, "synced $uri saved=$saved"); true },
+                    onFailure = { Log.w(TAG, "failed syncing $uri saved=$saved", it); false },
+                )
+            }
+            if (ok && current(app, account)) {
+                albumSaved[id] = saved
+                Api.HomeCache.editLibrary(app, account) { entries ->
+                    val rest = entries.filterNot { !it.isPlaylist && it.spotifyId == id }
+                    if (saved) rest + album else rest
+                }
+                Api.HomeCache.libraryChanged()
+            }
+            mainHandler.post { onDone(ok && current(app, account)) }
+        }
+    }
+
+    /**
+     * Whether the album [albumId] is in the Spotify library: the confirmed change of this session
+     * when there is one, otherwise the loaded Library list. Null when neither is known.
+     */
+    fun isAlbumSaved(albumId: String): Boolean? {
+        if (albumId.isBlank()) return null
+        albumSaved[albumId]?.let { return it }
+        val library = Api.HomeCache.library ?: return null
+        return library.any { !it.isPlaylist && it.spotifyId == albumId }
+    }
 
     /** Follows or unfollows an artist on Spotify. */
     fun setArtistFollowed(context: Context, artistId: String, followed: Boolean) =
@@ -541,10 +597,17 @@ object SpotifySync {
                 return@launch
             }
             val uri = "spotify:track:$trackId"
-            val refs = Spotify.playlistTracks(playlistId, limit = 100).getOrNull()
-                ?.items.orEmpty()
-                .filter { it.track?.id == trackId || it.track?.uri == uri }
-                .mapNotNull { pt -> pt.uid?.let { Spotify.PlaylistItemRef(uri = uri, uid = it) } }
+            // Every page of the playlist is read, so a song past the first hundred is found too.
+            val refs = ArrayList<Spotify.PlaylistItemRef>()
+            var offset = 0
+            while (offset < 10_000) {
+                val page = Spotify.playlistTracks(playlistId, limit = 100, offset = offset).getOrNull() ?: break
+                page.items
+                    .filter { it.track?.id == trackId || it.track?.uri == uri }
+                    .mapNotNullTo(refs) { pt -> pt.uid?.let { Spotify.PlaylistItemRef(uri = uri, uid = it) } }
+                offset += page.items.size
+                if (page.items.isEmpty() || offset >= page.total) break
+            }
             val ok = refs.isNotEmpty() &&
                 Spotify.removeTracksFromPlaylist(playlistId, refs).isSuccess
             if (ok) {

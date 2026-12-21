@@ -18,14 +18,12 @@ import com.metrolist.innertube.models.body.*
 import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.innertube.utils.sha1
 import io.ktor.client.*
-import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.*
 import io.ktor.client.plugins.*
 import io.ktor.client.plugins.compression.*
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.*
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -34,8 +32,6 @@ import java.net.Proxy
 import java.io.IOException
 import kotlinx.coroutines.delay
 import java.util.*
-import kotlin.io.encoding.Base64
-import timber.log.Timber
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
@@ -44,6 +40,16 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  */
 @OptIn(ExperimentalEncodingApi::class)
 class InnerTube {
+    companion object {
+        /**
+         * Asked before every request. The host returns false while the listener has chosen to
+         * use no internet connection; requests then fail at once with an [java.io.IOException].
+         */
+        @JvmStatic
+        @Volatile
+        var networkAllowed: () -> Boolean = { true }
+    }
+
     private var httpClient = createClient()
 
     var locale = YouTubeLocale(
@@ -89,6 +95,10 @@ class InnerTube {
 
         // Enhanced network configuration for better performance
         engine {
+            addInterceptor { chain ->
+                if (!networkAllowed()) throw java.io.IOException("Offline mode")
+                chain.proceed(chain.request())
+            }
             config {
                 // Connection pool settings for better connection reuse
                 connectionPool(
@@ -262,12 +272,6 @@ class InnerTube {
 
     suspend fun getSwJsData() = withRetry { httpClient.get("https://music.youtube.com/sw.js_data") }
 
-    
-    private suspend fun returnYouTubeDislike(videoId: String) = withRetry {
-        httpClient.get("https://returnyoutubedislikeapi.com/Votes?videoId=$videoId") {
-            contentType(ContentType.Application.Json)
-        }
-    }
 
 
 }

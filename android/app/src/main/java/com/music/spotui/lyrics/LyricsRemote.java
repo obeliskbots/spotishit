@@ -70,8 +70,14 @@ final class LyricsRemote {
         }
         public void onServiceDisconnected(ComponentName name) {
             host = null;
-            for (int i = FRAMES.size() - 1; i >= 0; i--) { Frame frame = FRAMES.valueAt(i); frame.lost(); }
-            FRAMES.clear();
+            // The binder thread reads FRAMES under its lock, so the table is copied and cleared under
+            // the same lock; the frames are told afterwards, on this thread.
+            List<Frame> lost = new ArrayList<Frame>();
+            synchronized (FRAMES) {
+                for (int i = FRAMES.size() - 1; i >= 0; i--) lost.add(FRAMES.valueAt(i));
+                FRAMES.clear();
+            }
+            for (Frame frame : lost) frame.lost();
         }
     };
     private static final Binder CALLBACK = new Binder() {
@@ -145,8 +151,23 @@ final class LyricsRemote {
         }
     }
 
+    // Whether files left in spicy-frames by an earlier run were removed in this process.
+    private static boolean framesSwept;
+
     static Frame open(Context context, boolean inline, Client client) {
         application = context.getApplicationContext();
+        if (!framesSwept) {
+            framesSwept = true;
+            // The lyrics process deletes each frame file as soon as it opens it. A file is left only
+            // when that process ended between the reply and the open; those are removed here.
+            final File folder = new File(application.getCacheDir(), "spicy-frames");
+            WORK.execute(() -> {
+                File[] files = folder.listFiles();
+                if (files == null) return;
+                long cutoff = System.currentTimeMillis() - 60_000L;
+                for (File file : files) if (file.lastModified() < cutoff) file.delete();
+            });
+        }
         Frame frame = new Frame(context, inline, client);
         users++;
         if (host == null && !binding) {

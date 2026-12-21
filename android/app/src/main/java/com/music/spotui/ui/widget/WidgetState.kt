@@ -51,9 +51,6 @@ internal object WidgetState {
     /** Path of the downscaled cover file for the current track, empty when there is none. */
     const val KEY_ART_FILE = "artFile"
 
-    /** Path of the blurred cover used by the Artwork style. */
-    const val KEY_BLUR_FILE = "blurFile"
-
     /** Top end of the widget tint. */
     const val KEY_TOP = "top"
 
@@ -84,10 +81,6 @@ internal object WidgetState {
     /** Last known position and duration, shown while paused. */
     const val KEY_POSITION = "position"
     const val KEY_DURATION = "duration"
-
-    /** Name of a playlist, album or pick that a widget tap is starting, and when the tap was. */
-    const val KEY_PENDING = "pending"
-    const val KEY_PENDING_AT = "pendingAt"
 
     private const val KEY_SHORTCUTS = "shortcuts"
 

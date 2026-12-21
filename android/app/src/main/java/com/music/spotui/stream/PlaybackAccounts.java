@@ -54,7 +54,6 @@ public final class PlaybackAccounts {
     private static volatile State state;
     private static final Map<String, Request> REQUESTS = new java.util.concurrent.ConcurrentHashMap<>();
     private static WeakReference<Activity> foreground = new WeakReference<>(null);
-    private static boolean showingSetup;
     private static String warmingRequest;
     private static String replayQuery;
     private static final ArrayList<Waiter> WAITERS = new ArrayList<>();

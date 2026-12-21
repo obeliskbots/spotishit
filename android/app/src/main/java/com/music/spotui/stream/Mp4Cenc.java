@@ -22,24 +22,20 @@ import javax.crypto.spec.SecretKeySpec;
 
 final class Mp4Cenc {
     static final int BAD = 2;
-    private static final int BUFFERED = 1;
     private static final int ENCA = 1701733217;
     private static final int FREE = 1718773093;
     private static final int FRMA = 1718775137;
     private static final int FTYP = 1718909296;
     static final int GOOD = 1;
-    private static final int HEADER = 0;
     private static final int ISO6 = 1769172790;
     private static final int ISO8 = 1769172792;
     private static final int ISOM = 1769172845;
-    private static final int MAX_BUFFERED_BOX = 8388608;
     private static final int MDAT = 3;
     private static final int MDAT_TYPE = 1835295092;
     private static final int MDIA = 1835297121;
     private static final int MINF = 1835626086;
     private static final int MOOF = 1836019558;
     private static final int MOOV = 1836019574;
-    private static final int PASSTHROUGH = 2;
     private static final int PSSH = 1886614376;
     private static final int SAIO = 1935763823;
     private static final int SAIZ = 1935763834;

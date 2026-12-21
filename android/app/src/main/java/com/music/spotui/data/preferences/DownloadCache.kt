@@ -25,7 +25,6 @@ import com.music.spotui.stream.PlaybackArtwork
 import com.music.spotui.stream.PlaybackOfflineLibrary
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.Locale
 
@@ -156,10 +155,6 @@ fun downloadedTrackIds(context: Context, songs: List<SongsModel>): Set<Int> {
 fun getIndexedDownloadEntries(context: Context): List<Pair<SongsModel, String>> =
     index(context).all().map { toSongModel(it) to it.path }
 
-/** Total size of every file in the index plus any recognized unindexed downloads. */
-fun getDownloadedBytes(context: Context): Long =
-    getDownloadedEntries(context).sumOf { File(it.second).let { f -> if (f.isFile) f.length() else 0L } }
-
 /** Every downloadable track with the file that holds it, including recognized legacy/external files. */
 fun getDownloadedEntries(context: Context): List<Pair<SongsModel, String>> {
     val indexed = getIndexedDownloadEntries(context)
@@ -168,7 +163,10 @@ fun getDownloadedEntries(context: Context): List<Pair<SongsModel, String>> {
     for (pair in indexed) {
         val f = File(pair.second)
         val canonical = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
-        seenPaths.add(canonical)
+        // Two index records can name the same file (for example after Download again kept the
+        // earlier file); the file is listed once, under the first record, so lists keyed by path
+        // never hold the same key twice.
+        if (!seenPaths.add(canonical)) continue
         merged.add(pair)
     }
     val recognized = com.music.spotui.stream.DownloadRecognition.allRecognized(context)
@@ -229,18 +227,6 @@ fun savedPlaybackPath(context: Context, song: SongsModel?, query: String): Strin
     return com.music.spotui.stream.DownloadRecognition.playbackPath(context, song, query)
 }
 
-/** Deletes every downloaded file, clears the index and returns how many entries were removed. */
-fun clearAllDownloads(context: Context): Int {
-    val index = index(context)
-    val entries = index.all()
-    entries.forEach { entry ->
-        if (entry.path.isNotBlank()) runCatching { File(entry.path).delete() }
-    }
-    index.clear()
-    index.sweep()
-    return entries.size
-}
-
 /** Moves a finished download into place through the media folder helper. */
 fun commitDownload(context: Context, song: SongsModel, tmpFile: File, outFile: File): File? =
     MusicFolder.commit(context, song, tmpFile, outFile)
@@ -264,16 +250,6 @@ fun commitDownloadPrivate(context: Context, song: SongsModel, tmpFile: File, out
         outFile
     }
     return result.getOrNull()
-}
-
-/** Copies every downloaded file into the shared Music/spotui collection. */
-fun exportDownloads(context: Context): Pair<Int, String> {
-    val entries = getDownloadedEntries(context).filter { (_, path) ->
-        path.isNotBlank() && File(path).exists()
-    }
-    if (entries.isEmpty()) return 0 to "No downloaded files to export"
-    val exported = entries.count { (song, path) -> exportFile(context, song, path) }
-    return exported to "Music/spotui"
 }
 
 /** Copies one downloaded file into the shared Music/spotui collection. */

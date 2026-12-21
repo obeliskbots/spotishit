@@ -41,7 +41,9 @@ object ArtworkBackfill {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val memoryBySid = ConcurrentHashMap<String, String>()
+    // Covers looked up this run, by Spotify track id. Every cover is also saved in preferences, so
+    // only the most recent are kept here; without a limit this gained one entry per song shown.
+    private val memoryBySid: MutableMap<String, String> = com.music.spotui.cache.RecentMap.threadSafe(500)
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
     /** Records a known non-blank cover URL for [spotifyTrackId] so later rows reuse it immediately. */

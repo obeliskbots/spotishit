@@ -25,39 +25,40 @@ import com.music.spotui.lyrics.SpicyPalette
 /**
  * Colour extraction for cover art.
  *
- * Both single-colour helpers download the image with Glide, store it for the lyrics
- * artwork cache ([SpicyArt]) and animate towards the colour that [SpicyPalette] derives
- * from the bitmap. [extractCoverPalette] instead builds a [CoverPaletteColors] set from
- * a 64 x 64 copy of the image using the androidx.palette swatches.
+ * [extractSecondColorFromCoverUrl] downloads cover artwork with Glide, stores it for the lyrics
+ * artwork cache ([SpicyArt]) and animates towards the colour that [SpicyPalette] derives from the
+ * bitmap. [extractTintColor] loads a 64 x 64 copy for tint extraction without populating [SpicyArt].
+ * [extractCoverPalette] builds a [CoverPaletteColors] set from a 64 x 64 copy using
+ * androidx.palette swatches.
  */
 class Palette {
 
     /**
-     * Loads [imageUrl] and reports its dominant colour to [onColorExtracted], animating from
-     * the previous value for the same callback.
+     * Loads a small 64 x 64 copy of [imageUrl] and reports its dominant tint colour to
+     * [onColorExtracted] without populating the lyrics backdrop artwork cache.
      */
-    fun extractFirstColorFromImageUrl(
+    fun extractTintColor(
         context: Context,
         imageUrl: String,
         onColorExtracted: (Color) -> Unit,
     ) {
-        loadArtwork(context, imageUrl, onColorExtracted)
+        loadArtwork(context, imageUrl, onColorExtracted, targetPx = TINT_PX, offerLyricsArt = false)
     }
 
     /**
-     * Loads [imageUrl] and reports the colour that [extractFirstColorFromImageUrl] would report
-     * for the same image. Both helpers use the same loading path.
+     * Loads [imageUrl], offers it to [SpicyArt] for the lyrics backdrop cache, and reports its
+     * dominant colour to [onColorExtracted], animating from the previous value for the same callback.
      */
     fun extractSecondColorFromCoverUrl(
         context: Context,
         imageUrl: String,
         onColorExtracted: (Color) -> Unit,
     ) {
-        loadArtwork(context, imageUrl, onColorExtracted)
+        loadArtwork(context, imageUrl, onColorExtracted, targetPx = SOURCE_PX, offerLyricsArt = true)
     }
 
     /**
-     * Loads [imageUrl], scales it to 64 x 64 and reports the primary, secondary and accent
+     * Loads [imageUrl] at 64 x 64 and reports the primary, secondary and accent
      * colours to [onPaletteExtracted]. Nothing is reported when no dominant swatch exists.
      */
     fun extractCoverPalette(
@@ -72,10 +73,9 @@ class Palette {
             .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
             .disallowHardwareConfig()
             .downsample(DownsampleStrategy.CENTER_INSIDE)
-            .into(object : CustomTarget<Bitmap>(SOURCE_PX, SOURCE_PX) {
+            .into(object : CustomTarget<Bitmap>(TINT_PX, TINT_PX) {
                 override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
-                    val scaled = Bitmap.createScaledBitmap(resource, 64, 64, true)
-                    androidx.palette.graphics.Palette.from(scaled).generate { palette ->
+                    androidx.palette.graphics.Palette.from(resource).generate { palette ->
                         if (palette == null) return@generate
                         val dominant = palette.dominantSwatch?.rgb ?: return@generate
                         val primary = (palette.vibrantSwatch ?: palette.darkVibrantSwatch)?.rgb ?: dominant
@@ -99,7 +99,13 @@ class Palette {
             })
     }
 
-    private fun loadArtwork(context: Context, imageUrl: String, onColorExtracted: (Color) -> Unit) {
+    private fun loadArtwork(
+        context: Context,
+        imageUrl: String,
+        onColorExtracted: (Color) -> Unit,
+        targetPx: Int,
+        offerLyricsArt: Boolean,
+    ) {
         if (imageUrl.isBlank()) return
         Glide.with(context)
             .asBitmap()
@@ -107,9 +113,11 @@ class Palette {
             .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
             .disallowHardwareConfig()
             .downsample(DownsampleStrategy.CENTER_INSIDE)
-            .into(object : CustomTarget<Bitmap>(SOURCE_PX, SOURCE_PX) {
+            .into(object : CustomTarget<Bitmap>(targetPx, targetPx) {
                 override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
-                    SpicyArt.offer(imageUrl, resource)
+                    if (offerLyricsArt) {
+                        SpicyArt.offer(imageUrl, resource)
+                    }
                     SpicyPalette.animate(onColorExtracted, SpicyPalette.fromBitmap(resource))
                 }
 
@@ -124,10 +132,12 @@ class Palette {
 
     private companion object {
         /**
-         * Largest side the cover is decoded at. The colour helpers sample a 12 x 12 grid or a
-         * 64 x 64 copy, and [SpicyArt] stores at most 512 px, so a larger decode only costs
-         * memory. The bitmap stays in software memory because its pixels are read directly.
+         * Largest side decoded when preparing artwork for [SpicyArt], which stores at most 512 px.
+         * The bitmap stays in software memory because its pixels are read directly.
          */
         const val SOURCE_PX = 512
+
+        /** Size decoded for swatch-only tint extraction, matching the 64 x 64 palette sample size. */
+        const val TINT_PX = 64
     }
 }

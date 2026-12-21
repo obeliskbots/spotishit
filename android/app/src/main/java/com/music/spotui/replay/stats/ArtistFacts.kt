@@ -101,7 +101,11 @@ object ArtistFacts {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
     private var dirty = false
+
+    /** True while a write is planned after the latest change (see [markDirty]). */
+    private val savePlanned = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
      * Bumped whenever a lookup lands.
@@ -146,15 +150,21 @@ object ArtistFacts {
             load()
             worker()
         }
-        // Writes are on a timer rather than one per answer. The cache holds
-        // every artist ever played, so rewriting it after each lookup meant a
-        // few hundred kilobytes per artist during a backfill — for a file that
-        // is only read once, at launch.
+    }
+
+    /**
+     * Notes a change and plans one write [SAVE_INTERVAL_MS] later unless one is already planned.
+     * The cache holds every artist ever played, so a write per answer would rewrite a few hundred
+     * kilobytes per artist during a backfill, for a file that is only read once, at launch.
+     * Nothing runs while no answer arrives, so no timer wakes the app with the screen off.
+     */
+    private fun markDirty() {
+        dirty = true
+        if (!savePlanned.compareAndSet(false, true)) return
         scope.launch {
-            while (true) {
-                delay(SAVE_INTERVAL_MS)
-                save()
-            }
+            delay(SAVE_INTERVAL_MS)
+            savePlanned.set(false)
+            save()
         }
     }
 
@@ -262,7 +272,7 @@ object ArtistFacts {
             browseId = hit?.id?.takeIf { it.isNotBlank() } ?: entry.browseId,
             cardAt = System.currentTimeMillis(),
         )
-        dirty = true
+        markDirty()
     }
 
     private fun fetchGenres(name: String) {
@@ -290,7 +300,7 @@ object ArtistFacts {
 
         val entry = known[key(name)] ?: StoredArtist(key = key(name))
         known[key(name)] = entry.copy(genres = genres, genresAt = System.currentTimeMillis())
-        dirty = true
+        markDirty()
     }
 
     /**

@@ -33,7 +33,7 @@ public final class SettingsIndex {
 
     // Targets: the pages SettingsHome knows how to open for a result.
     public static final String APPEARANCE = "appearance", SOUND = "sound", PLAYBACK = "playback", CONTROLS = "controls",
-            STORAGE = "storage", ACCOUNT = "account", ABOUT = "about", LANGUAGE = "language", EXTENSIONS = "extensions", TV = "tv",
+            STORAGE = "storage", BATTERY = "battery", ACCOUNT = "account", ABOUT = "about", LANGUAGE = "language", EXTENSIONS = "extensions", TV = "tv",
             VIBES = "vibes", STYLE = "style", COLOURS = "colours", GLOW = "glow", SEEK_BAR = "seek-bar", APP_ICON = "app-icon",
             WIDGETS = "widgets", LOCK_SCREEN = "lock-screen", HOME_LAYOUT = "home-layout", NOW_LAYOUT = "now-layout",
             EQUALIZER = "equalizer", EQ_DEVICES = "equalizer-devices",
@@ -41,13 +41,14 @@ public final class SettingsIndex {
             QUALITY = "quality", SOURCES = "sources", ORDER = "order", RULES = "rules", NEVER = "never",
             GESTURES = "gestures", NAVIGATION = "navigation", BACKUP = "backup", ACCOUNTS = "accounts", SYNC = "sync",
             REPLAY = "replay", SCROBBLING = "scrobbling", NEW_RELEASES = "new-releases", KEPT_DOWNLOADS = "kept-downloads",
-            PODCASTS = "podcasts", MUSIC_FOLDER = "music-folder", DOWNLOAD_QUALITY = "download-quality";
+            PODCASTS = "podcasts", MUSIC_FOLDER = "music-folder", DOWNLOAD_QUALITY = "download-quality",
+            CATCHUP = "catchup", DATA_USE = "data-use";
 
     /** Every target above, for the unit test that checks SettingsHome opens each one. */
-    static final String[] TARGETS = {APPEARANCE, SOUND, PLAYBACK, CONTROLS, STORAGE, ACCOUNT, ABOUT, LANGUAGE, EXTENSIONS, TV,
+    static final String[] TARGETS = {APPEARANCE, SOUND, PLAYBACK, CONTROLS, STORAGE, BATTERY, ACCOUNT, ABOUT, LANGUAGE, EXTENSIONS, TV,
             VIBES, STYLE, COLOURS, GLOW, SEEK_BAR, APP_ICON, WIDGETS, LOCK_SCREEN, HOME_LAYOUT, NOW_LAYOUT, EQUALIZER, EQ_DEVICES, LEVELLING, SPEED, BALANCE,
             EFFECTS, TRANSITIONS, QUALITY, SOURCES, ORDER, RULES, NEVER, GESTURES, NAVIGATION, BACKUP, ACCOUNTS, SYNC, REPLAY, SCROBBLING, NEW_RELEASES, KEPT_DOWNLOADS,
-            PODCASTS, MUSIC_FOLDER, DOWNLOAD_QUALITY};
+            PODCASTS, MUSIC_FOLDER, DOWNLOAD_QUALITY, CATCHUP, DATA_USE};
 
     /** Pages a few common words lead to, shown as suggestions when a query finds nothing. */
     static final String[] SUGGESTIONS = {"Equalizer", "Crossfade", "Widgets", "Themes", "Language", "Cache"};
@@ -88,6 +89,7 @@ public final class SettingsIndex {
 
         // The Settings home and the pages reached from the profile menu.
         b.page(appearance, APPEARANCE, "look design customise personalise interface ui");
+        b.page("Battery", BATTERY, "battery saver power saving extreme amoled smooth lag slow phone heat hot energy");
         b.page(sound, SOUND, "audio music output");
         b.page(playback, PLAYBACK, "streaming play music");
         b.page(controls, CONTROLS, "buttons gestures");
@@ -133,6 +135,7 @@ public final class SettingsIndex {
         b.page("Now Playing layout", NOW_LAYOUT, "player cards reorder hide full screen player arrange", appearance);
         b.row("Moving cover video", NOW_LAYOUT, "canvas video animated cover looping video", appearance, "Now Playing layout");
         b.row("Lyrics under the cover", NOW_LAYOUT, "lyrics line current lyric under cover strip sung line", appearance, "Now Playing layout");
+        b.row("Source and quality", NOW_LAYOUT, "red text source quality label badge bitrate codec lossless streamed hide", appearance, "Now Playing layout");
         b.row("Share and devices buttons", NOW_LAYOUT, "share connect devices", appearance, "Now Playing layout");
         b.row("Song meaning button", NOW_LAYOUT, "genius meaning lyrics explained annotations light bulb", appearance, "Now Playing layout");
         b.row("About the artist", NOW_LAYOUT, "artist bio biography", appearance, "Now Playing layout");
@@ -190,7 +193,10 @@ public final class SettingsIndex {
         b.row("Automix", TRANSITIONS, "dj mix smart transition beat blend intro outro", transitions);
         b.row("Only when shuffling", TRANSITIONS, "crossfade shuffle", transitions);
         b.row("Keep albums seamless", TRANSITIONS, "gapless album", transitions);
-        b.row("Fade style", TRANSITIONS, "crossfade curve", transitions);
+        b.row("Transition style", TRANSITIONS, "smart rise echo tape stop brake dj filter bass swap beat cut mix effect", transitions);
+        b.row("Match tempo", TRANSITIONS, "bpm beat speed sync dj", transitions);
+        b.row("Next transition", TRANSITIONS, "preview hear try", transitions);
+        b.row("Fade curve", TRANSITIONS, "crossfade curve style", transitions);
         b.row("Skip silence", TRANSITIONS, "trim silence gaps quiet", transitions);
         b.row("Bit-perfect USB output", SOUND, "dac usb hi-res hifi audiophile exclusive sample rate resampling bitperfect", sound);
         b.row("Reset sound settings", SOUND, "restore default sound", sound);
@@ -198,6 +204,7 @@ public final class SettingsIndex {
         // Playback.
         b.row("Wi-Fi quality", QUALITY, "wifi wireless media quality audio quality streaming quality bitrate lossless flac hi res 320 kbps", playback);
         b.row("Mobile data quality", QUALITY, "cellular 4g 5g lte mobile media quality data saver bitrate", playback);
+        b.page("Data use", DATA_USE, "data saver offline mode start offline limited plan metered mobile data airplane no internet", playback);
         b.page("Download quality", DOWNLOAD_QUALITY, "download quality offline saved files lossless flac 320 kbps download order", playback);
         b.row("Order", ORDER, "sources playback sources priority order source order provider order providers plugins extensions wifi mobile data turn off source", playback, "Wi-Fi quality");
         b.row("Find the best quality", DOWNLOAD_QUALITY, "best quality highest quality hi-res 24-bit flac lossless search every source download", playback, "Download quality");
@@ -253,8 +260,12 @@ public final class SettingsIndex {
         b.row("Auto-download after play", STORAGE, "download automatically offline save", storage);
         b.row("Wait for slow extensions", STORAGE, "download timeout slow extension lossless patience longer", storage);
         b.row("Cache songs on this phone", STORAGE, "persistent cache disk cache spotify cache offline", storage);
-        b.row("Playback cache", STORAGE, "cache size clear cache storage space", storage);
-        b.row("Cache limit", STORAGE, "cache size maximum", storage);
+        b.row("Storage", STORAGE, "cache size clear cache storage space user data", storage);
+        b.row("Battery saver", BATTERY, "battery power saving mode low power smooth slow phone", "Battery");
+        b.row("Extreme", BATTERY, "amoled black extreme battery mode smoothest", "Battery");
+        b.row("Follow Android's battery saver", BATTERY, "system power saving samsung low battery automatic", "Battery");
+        b.row("Let the screen sleep", BATTERY, "keep screen on awake lyrics idle display timeout", "Battery");
+        b.row("Storage limit", STORAGE, "cache limit size maximum data saver space", storage);
         b.row("Smart caching", STORAGE, "prefetch predictive cache ahead", storage);
         b.row("Keep favourites whole on Wi-Fi", STORAGE, "favorites offline cache", storage);
         b.row("Whole songs on mobile data", STORAGE, "cache mobile data", storage);
@@ -265,15 +276,16 @@ public final class SettingsIndex {
         b.row("Download new songs automatically", KEPT_DOWNLOADS, "auto download sync playlists offline new songs", kept);
         b.row("Only on Wi-Fi", KEPT_DOWNLOADS, "mobile data cellular metered downloads sync", kept);
         b.row("Sync now", KEPT_DOWNLOADS, "refresh downloaded playlists update offline", kept);
-        b.page("Replay", REPLAY, "year in review wrapped stats statistics top songs top artists minutes listening history", storage);
-        b.row("Open Replay", REPLAY, "year in review wrapped my stats top songs", storage, "Replay");
-        b.row("Artist genres", REPLAY, "genre chart last.fm lastfm tags", storage, "Replay");
-        b.row("Clear Replay history", REPLAY, "delete reset listening stats statistics", storage, "Replay");
+        b.page("Replay", REPLAY, "year in review wrapped stats statistics top songs top artists minutes listening history", account);
+        b.row("Open Replay", REPLAY, "year in review wrapped my stats top songs", account, "Replay");
+        b.row("Artist genres", REPLAY, "genre chart last.fm lastfm tags", account, "Replay");
+        b.row("Clear Replay history", REPLAY, "delete reset listening stats statistics", account, "Replay");
 
         // Account.
         b.row("Spotify", ACCOUNT, "music sources spotify library", account);
         b.row("Local", ACCOUNT, "local files music files on this phone offline", account);
         b.row("Spotify accounts", ACCOUNTS, "extra accounts add account multiple accounts", account);
+        b.row("Spotify Catchup", CATCHUP, "offline plane flight airplane weak connection missed plays catch up send later count plays history stats", account);
         b.page("Spotify Sync", SYNC, "connect devices count plays history stats scrobble", account);
         b.row("Spotify Connect", SYNC, "connect devices cast", account, "Spotify Sync");
         b.row("Count plays on Spotify", SYNC, "history stats listening play count", account, "Spotify Sync");
@@ -293,6 +305,7 @@ public final class SettingsIndex {
         // About.
         b.row("Website", ABOUT, "obeliskbots", about);
         b.row("GitHub", ABOUT, "source code open source", about);
+        b.row("Discord", ABOUT, "community server chat support", about);
         b.row("Share log", ABOUT, "debug logs diagnostics bug report troubleshooting", about);
         return b.out;
     }

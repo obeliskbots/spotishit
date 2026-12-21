@@ -52,9 +52,6 @@ object AlacReader {
 
     private class Box(val type: String, val start: Int, val body: Int, val end: Int)
 
-    private fun beU16(buf: ByteArray, pos: Int): Int =
-        ((buf[pos].toInt() and 0xFF) shl 8) or (buf[pos + 1].toInt() and 0xFF)
-
     private fun beU32(buf: ByteArray, pos: Int): Long =
         ((buf[pos].toLong() and 0xFF) shl 24) or
             ((buf[pos + 1].toLong() and 0xFF) shl 16) or
@@ -208,6 +205,12 @@ object AlacReader {
         decodeRegular(data, start, end, config, decoder, sink)
     }
 
+    /**
+     * Decodes the samples of one `moof` box whose data lies in [data]. A sample that is not
+     * completely inside `data[0, until)` ends this fragment: the bytes after it have not arrived
+     * (a stream that is still being cached, or a stretch read from the start of a file), and every
+     * later sample of the fragment lies further on. Returns false when [sink] asked to stop.
+     */
     private fun decodeMoof(
         data: ByteArray,
         moof: Box,
@@ -216,82 +219,34 @@ object AlacReader {
         decoder: PacketDecoder,
         sink: (Frame) -> Boolean,
     ): Boolean {
-        val moofChildren = children(data, moof.body, moof.end)
-        for (traf in moofChildren.filter { it.type == "traf" }) {
-            var trackId = -1L
-            var baseOffset = moof.start.toLong()
-            var defaultSize = -1L
-            var nextData = moof.start.toLong()
-            for (box in children(data, traf.body, traf.end)) {
-                when (box.type) {
-                    "tfhd" -> {
-                        val r = Reader(data, box.body, box.end)
-                        val flags = (r.u32().toInt() and 0xFFFFFF)
-                        trackId = r.u32()
-                        if (flags and 0x01 != 0) baseOffset = r.u64()
-                        if (flags and 0x02 != 0) r.u32()
-                        if (flags and 0x08 != 0) r.u32()
-                        if (flags and 0x10 != 0) defaultSize = r.u32()
-                        if (flags and 0x20 != 0) r.u32()
-                    }
-                    "trun" -> {
-                        if (trackId != -1L && trackId != config.trackId) continue
-                        val r = Reader(data, box.body, box.end)
-                        val flags = (r.u32().toInt() and 0xFFFFFF)
-                        val count = r.u32()
-                        if (count > data.size) continue
-                        var pos = if (flags and 0x01 != 0) {
-                            baseOffset + r.u32().toInt()
-                        } else {
-                            nextData
-                        }
-                        if (flags and 0x04 != 0) r.u32()
-                        var i = 0L
-                        while (i < count) {
-                            if (flags and 0x100 != 0) r.u32()
-                            val size = if (flags and 0x200 != 0) {
-                                r.u32()
-                            } else {
-                                if (defaultSize < 0L) break
-                                defaultSize
-                            }
-                            if (flags and 0x400 != 0) r.u32()
-                            if (flags and 0x800 != 0) r.u32()
-                            if (size <= 0L || size > data.size.toLong()) break
-                            val start = pos
-                            val stop = start + size
-                            pos = stop
-                            if (start < 0L || stop > data.size.toLong()) continue
-                            if (stop > until.toLong()) continue
-                            val sampleStart = start.toInt()
-                            val sampleLength = size.toInt()
-                            val decoded = try {
-                                decoder.decode(data, sampleStart, sampleLength)
-                            } catch (_: IOException) {
-                                0
-                            }
-                            if (decoded > 0) {
-                                val samples = Array(config.channels) { ch ->
-                                    decoder.channel(ch).copyOf(decoded)
-                                }
-                                val frame = Frame(
-                                    offset = sampleStart,
-                                    length = sampleLength,
-                                    sampleRate = config.sampleRate,
-                                    bitsPerSample = config.bits,
-                                    blockSize = decoded,
-                                    samples = samples,
-                                )
-                                if (!sink(frame)) return false
-                            }
-                            i++
-                        }
-                        nextData = pos
-                    }
+        var stopped = false
+        val limit = minOf(until, data.size).toLong()
+        fragmentSamples(data, moof.start, moof.end, moof.start.toLong(), config.trackId) { position, size ->
+            if (position < 0L || position + size > limit) return@fragmentSamples false
+            val sampleStart = position.toInt()
+            val sampleLength = size.toInt()
+            val decoded = try {
+                decoder.decode(data, sampleStart, sampleLength)
+            } catch (_: IOException) {
+                0
+            }
+            if (decoded > 0) {
+                val frame = Frame(
+                    offset = sampleStart,
+                    length = sampleLength,
+                    sampleRate = config.sampleRate,
+                    bitsPerSample = config.bits,
+                    blockSize = decoded,
+                    samples = Array(config.channels) { ch -> decoder.channel(ch).copyOf(decoded) },
+                )
+                if (!sink(frame)) {
+                    stopped = true
+                    return@fragmentSamples false
                 }
             }
+            true
         }
-        return true
+        return !stopped
     }
 
     private fun decodeRegular(
@@ -302,19 +257,131 @@ object AlacReader {
         decoder: PacketDecoder,
         sink: (Frame) -> Boolean,
     ) {
-        val moov = children(data, start, until).firstOrNull { it.type == "moov" } ?: return
+        val limit = minOf(until, data.size).toLong()
+        tableSamples(data, start, minOf(until, data.size), config.trackId) { offset, size ->
+            // Samples that are not in the available bytes are passed over, as in a file read in part.
+            if (offset < 0L || offset + size > limit) return@tableSamples true
+            val decoded = try {
+                decoder.decode(data, offset.toInt(), size.toInt())
+            } catch (_: IOException) {
+                0
+            }
+            if (decoded > 0) {
+                val frame = Frame(
+                    offset = offset.toInt(),
+                    length = size.toInt(),
+                    sampleRate = config.sampleRate,
+                    bitsPerSample = config.bits,
+                    blockSize = decoded,
+                    samples = Array(config.channels) { ch -> decoder.channel(ch).copyOf(decoded) },
+                )
+                if (!sink(frame)) return@tableSamples false
+            }
+            true
+        }
+    }
+
+    /**
+     * Lists, in order, the samples of track [trackId] that the `moof` box at `buf[moofStart,
+     * moofEnd)` describes, and passes each sample's position and size to [sink]. Positions are
+     * file positions when [moofPosition] is the file position of the box (positions inside [buf]
+     * when the buffer holds the file from its first byte). Listing stops when [sink] returns
+     * false, at the first malformed entry, or at the end of a truncated box. Returns false only
+     * when malformed or truncated data ended the listing.
+     */
+    internal fun fragmentSamples(
+        buf: ByteArray,
+        moofStart: Int,
+        moofEnd: Int,
+        moofPosition: Long,
+        trackId: Long,
+        sink: (position: Long, size: Long) -> Boolean,
+    ): Boolean {
+        val moof = children(buf, moofStart, moofEnd).firstOrNull { it.type == "moof" } ?: return false
+        for (traf in children(buf, moof.body, moof.end)) {
+            if (traf.type != "traf") continue
+            var trafTrack = -1L
+            var baseOffset = moofPosition
+            var defaultSize = -1L
+            var nextData = moofPosition
+            try {
+                for (box in children(buf, traf.body, traf.end)) {
+                    when (box.type) {
+                        "tfhd" -> {
+                            val r = Reader(buf, box.body, box.end)
+                            val flags = (r.u32().toInt() and 0xFFFFFF)
+                            trafTrack = r.u32()
+                            if (flags and 0x01 != 0) baseOffset = r.u64()
+                            if (flags and 0x02 != 0) r.u32()
+                            if (flags and 0x08 != 0) r.u32()
+                            if (flags and 0x10 != 0) defaultSize = r.u32()
+                            if (flags and 0x20 != 0) r.u32()
+                            // Without a data offset, the first run starts at the base data offset.
+                            nextData = baseOffset
+                        }
+                        "trun" -> {
+                            if (trafTrack != -1L && trafTrack != trackId) continue
+                            val r = Reader(buf, box.body, box.end)
+                            val flags = (r.u32().toInt() and 0xFFFFFF)
+                            val count = r.u32()
+                            if (count > MAX_SAMPLES) return false
+                            // The data offset is a signed 32-bit value.
+                            var pos = if (flags and 0x01 != 0) baseOffset + r.u32().toInt() else nextData
+                            if (flags and 0x04 != 0) r.u32()
+                            var i = 0L
+                            while (i < count) {
+                                if (flags and 0x100 != 0) r.u32()
+                                val size = if (flags and 0x200 != 0) {
+                                    r.u32()
+                                } else {
+                                    if (defaultSize < 0L) return false
+                                    defaultSize
+                                }
+                                if (flags and 0x400 != 0) r.u32()
+                                if (flags and 0x800 != 0) r.u32()
+                                if (size <= 0L || size > MAX_SAMPLE_BYTES) return false
+                                if (!sink(pos, size)) return true
+                                pos += size
+                                i++
+                            }
+                            nextData = pos
+                        }
+                    }
+                }
+            } catch (_: IOException) {
+                // A truncated or malformed box: the samples listed so far stand.
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Lists, in order, the samples of track [trackId] in a regular MP4 file from the sample
+     * tables (`stsz`, `stsc`, `stco` or `co64`) of the `moov` box found in `data[start, end)`,
+     * and passes each sample's file position and size to [sink] until it returns false. Returns
+     * false when the tables are missing or damaged, or a sample has an impossible size.
+     */
+    internal fun tableSamples(
+        data: ByteArray,
+        start: Int,
+        end: Int,
+        trackId: Long,
+        sink: (position: Long, size: Long) -> Boolean,
+    ): Boolean {
+        val moov = children(data, start, end).firstOrNull { it.type == "moov" } ?: return false
         val trak = children(data, moov.body, moov.end)
-            .firstOrNull { it.type == "trak" && trackId(data, it) == config.trackId } ?: return
-        val mdia = find(data, trak.body, trak.end, "mdia") ?: return
-        val minf = find(data, mdia.body, mdia.end, "minf") ?: return
-        val stbl = find(data, minf.body, minf.end, "stbl") ?: return
-        val stsz = find(data, stbl.body, stbl.end, "stsz") ?: return
-        val stsc = find(data, stbl.body, stbl.end, "stsc") ?: return
+            .firstOrNull { it.type == "trak" && trackId(data, it) == trackId } ?: return false
+        val mdia = find(data, trak.body, trak.end, "mdia") ?: return false
+        val minf = find(data, mdia.body, mdia.end, "minf") ?: return false
+        val stbl = find(data, minf.body, minf.end, "stbl") ?: return false
+        val stsz = find(data, stbl.body, stbl.end, "stsz") ?: return false
+        val stsc = find(data, stbl.body, stbl.end, "stsc") ?: return false
         val stco = find(data, stbl.body, stbl.end, "stco")
-            ?: find(data, stbl.body, stbl.end, "co64") ?: return
-        val sizes = sampleSizes(data, stsz) ?: return
-        val entries = sampleToChunk(data, stsc) ?: return
-        val chunks = chunkOffsets(data, stco) ?: return
+            ?: find(data, stbl.body, stbl.end, "co64") ?: return false
+        val sizes = sampleSizes(data, stsz) ?: return false
+        val entries = sampleToChunk(data, stsc) ?: return false
+        val chunks = chunkOffsets(data, stco) ?: return false
         var sampleIndex = 0
         for (i in entries.indices) {
             val entry = entries[i]
@@ -327,28 +394,8 @@ object AlacReader {
                 var inChunk = 0L
                 while (inChunk < entry.samplesPerChunk && sampleIndex < sizes.size) {
                     val size = sizes[sampleIndex]
-                    val stop = offset + size
-                    if (size > 0L && offset >= 0L && stop <= until.toLong() && stop <= data.size.toLong()) {
-                        val decoded = try {
-                            decoder.decode(data, offset.toInt(), size.toInt())
-                        } catch (_: IOException) {
-                            0
-                        }
-                        if (decoded > 0) {
-                            val samples = Array(config.channels) { ch ->
-                                decoder.channel(ch).copyOf(decoded)
-                            }
-                            val frame = Frame(
-                                offset = offset.toInt(),
-                                length = size.toInt(),
-                                sampleRate = config.sampleRate,
-                                bitsPerSample = config.bits,
-                                blockSize = decoded,
-                                samples = samples,
-                            )
-                            if (!sink(frame)) return
-                        }
-                    }
+                    if (size !in 1..MAX_SAMPLE_BYTES) return false
+                    if (!sink(offset, size)) return true
                     offset += size
                     sampleIndex++
                     inChunk++
@@ -356,6 +403,33 @@ object AlacReader {
                 chunk++
             }
         }
+        // Every sample must belong to a chunk; samples left over mean damaged tables.
+        return sampleIndex == sizes.size
+    }
+
+    /**
+     * The position just past the top-level `moov` box when its header lies in `data[0, length)`,
+     * even if the box itself continues past [length]; -1 when no `moov` box header is found.
+     * Lets a caller that read only the start of a file tell how much more it needs for the
+     * stream description.
+     */
+    internal fun moovEnd(data: ByteArray, length: Int = data.size): Long {
+        val end = minOf(length, data.size)
+        var pos = 0L
+        while (pos + 8 <= end) {
+            val p = pos.toInt()
+            val size32 = beU32(data, p)
+            val type = typeAt(data, p + 4)
+            val size = when (size32) {
+                0L -> return if (type == "moov") Long.MAX_VALUE else -1L
+                1L -> if (p + 16 <= end) beU64(data, p + 8) else return -1L
+                else -> size32
+            }
+            if (size < 8L) return -1L
+            if (type == "moov") return pos + size
+            pos += size
+        }
+        return -1L
     }
 
     private data class StscEntry(val firstChunk: Long, val samplesPerChunk: Long)
@@ -403,7 +477,14 @@ object AlacReader {
 
     private const val MAX_SAMPLES = 10_000_000L
 
-    private class PacketDecoder(private val config: Config) {
+    /** Largest compressed sample accepted, in bytes: far above any real ALAC packet. */
+    internal const val MAX_SAMPLE_BYTES = 16L * 1024 * 1024
+
+    /**
+     * Decodes single ALAC packets for one [Config]. [decode] returns the number of samples per
+     * channel, which [channel] then holds; the arrays are reused by the next packet.
+     */
+    internal class PacketDecoder(private val config: Config) {
         private val buffers = Array(config.channels) { IntArray(config.maxBlock) }
         private val error = Array(2) { IntArray(config.maxBlock) }
         private val extra = Array(2) { IntArray(config.maxBlock) }
@@ -412,6 +493,7 @@ object AlacReader {
 
         fun channel(index: Int): IntArray = buffers[index]
 
+        /** Decodes the packet in `data[start, start + length)`; throws [IOException] for a damaged packet. */
         fun decode(data: ByteArray, start: Int, length: Int): Int {
             val r = BitReader(data, start, start + length)
             var gotEnd = false
@@ -690,19 +772,28 @@ object AlacReader {
 
         fun bits(count: Int): Int = readLong(count).toInt()
 
+        /**
+         * Reads [count] bits, most significant first, up to a whole byte at a time. Bits past the
+         * end of the packet read as zero and still advance the position, so [bitsLeft] turns
+         * negative after an overrun and the callers' checks notice it.
+         */
         fun readLong(count: Int): Long {
             var value = 0L
             var left = count.coerceAtLeast(0)
             while (left > 0) {
-                val bit = if (bitPos < totalBits) {
-                    val byte = data[start + (bitPos ushr 3)].toInt() and 0xFF
-                    (byte ushr (7 - (bitPos and 7))) and 1
-                } else {
-                    0
+                if (bitPos >= totalBits) {
+                    value = value shl left
+                    bitPos += left
+                    return value
                 }
-                value = (value shl 1) or bit.toLong()
-                bitPos++
-                left--
+                val bitInByte = bitPos and 7
+                val available = 8 - bitInByte
+                val take = if (left < available) left else available
+                val byte = data[start + (bitPos ushr 3)].toInt() and 0xFF
+                val chunk = (byte ushr (available - take)) and ((1 shl take) - 1)
+                value = (value shl take) or chunk.toLong()
+                bitPos += take
+                left -= take
             }
             return value
         }
@@ -729,7 +820,14 @@ object AlacReader {
         fun unaryZeroNine(): Int {
             var i = 0
             while (i < 9) {
-                if (bits(1) == 0) break
+                if (bitPos >= totalBits) {
+                    // Past the end every bit reads as zero, which ends the count.
+                    bitPos++
+                    return i
+                }
+                val bit = (data[start + (bitPos ushr 3)].toInt() ushr (7 - (bitPos and 7))) and 1
+                bitPos++
+                if (bit == 0) return i
                 i++
             }
             return i

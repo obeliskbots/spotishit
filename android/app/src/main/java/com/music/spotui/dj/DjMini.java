@@ -111,14 +111,14 @@ final class DjMini {
     }
 
     private static void loop() {
-        if (looping) {
+        if (looping || !com.music.spotui.lyrics.SpicyPerformance.analyze()) {
             return;
         }
         looping = true;
         Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
             public void doFrame(long frameTimeNanos) {
                 long now = SystemClock.uptimeMillis();
-                if (!live || now - lastDraw > 800 || !playing()) {
+                if (!live || !com.music.spotui.lyrics.SpicyPerformance.analyze() || now - lastDraw > 800 || !playing()) {
                     looping = false;
                     return;
                 }
@@ -224,9 +224,6 @@ final class DjMini {
             Log.w(DjSource.TAG, "mini DJ wrap failed " + error);
             return modifier;
         }
-    }
-
-    static void hide(Canvas canvas, float w, float h, float density) {
     }
 
     /** The mini player's own corner radius, so the border follows round, pill and square players. */

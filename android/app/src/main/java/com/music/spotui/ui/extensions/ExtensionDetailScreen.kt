@@ -38,12 +38,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
@@ -66,23 +64,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.lazy.items
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
-import com.bumptech.glide.integration.compose.GlideImage
-import com.music.spotui.R
 import com.music.spotui.extensions.ExtensionAccount
 import com.music.spotui.extensions.ExtensionFeature
 import com.music.spotui.extensions.ExtensionKind
+import com.music.spotui.extensions.ExtensionIssues
 import com.music.spotui.extensions.ExtensionListing
 import com.music.spotui.extensions.ExtensionPhase
 import com.music.spotui.extensions.ExtensionPublisherKind
@@ -93,7 +89,7 @@ import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.SettingItem
 import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.Lang
-import com.music.spotui.stream.LookUi
+import com.music.spotui.ui.components.AttentionDotColor
 import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.plugins.PluginDetailStateHolder
 import com.music.spotui.ui.plugins.PluginSettingsDependencies
@@ -168,13 +164,26 @@ internal fun ExtensionDetailBody(
         }
     }
 
+    // The extension's own status row is part of its settings, so they are read again when its
+    // reported status changes while the page is open (for example when a browser check that ran
+    // out of sight has finished). The first value is skipped because the effect above reads them.
+    val statusKey = listing?.let { it.statusText to it.needsAction }
+    var lastStatusKey by remember(extensionId) { mutableStateOf(statusKey) }
+    LaunchedEffect(statusKey) {
+        if (statusKey == lastStatusKey) return@LaunchedEffect
+        lastStatusKey = statusKey
+        if (listing?.enabled == true && listing.hasSettings) {
+            withContext(Dispatchers.IO) { detailHolder?.loadDeclaredSettings(extensionId) }
+        }
+    }
+
     // An extension that waits for something the listener does elsewhere (for example approving a
     // sign-in code in a browser) asks for its settings to be read again while this page is open.
     val refreshMs = remember(detailState?.settings) { settingsRefreshMs(detailState?.settings.orEmpty()) }
     LaunchedEffect(refreshMs, extensionId) {
         val wait = refreshMs ?: return@LaunchedEffect
         while (true) {
-            kotlinx.coroutines.delay(wait)
+            com.music.spotui.ui.components.visibleDelay(wait)
             withContext(Dispatchers.IO) { detailHolder?.loadDeclaredSettings(extensionId) }
         }
     }
@@ -184,6 +193,7 @@ internal fun ExtensionDetailBody(
     var confirmHostAccountInstall by remember { mutableStateOf(false) }
     var pendingDestructiveAction by remember { mutableStateOf<SettingItem?>(null) }
     var activeChoiceSetting by remember { mutableStateOf<SettingItem?>(null) }
+    var editingText by remember { mutableStateOf<SettingItem?>(null) }
 
     if (listing == null) {
         Column(
@@ -214,6 +224,17 @@ internal fun ExtensionDetailBody(
     }
 
     val heroTint = listing.brandColor?.let { Color(it.toInt()) } ?: AppPalette
+    val quietChecks by ExtensionIssues.quietChecks.collectAsState()
+    val issue = remember(listing, quietChecks) { ExtensionIssues.shown(listing, quietChecks) }
+    val allSettings = detailState?.settings.orEmpty()
+    // The setting the fix card asks for when the extension needs a key: the one its setup names,
+    // else the first empty text setting.
+    val keySetting = if (issue?.fix == ExtensionIssues.Fix.ADD_KEY) {
+        allSettings.firstOrNull { it.type == PluginContract.SettingType.TEXT && it.key == listing.setup?.readyKey }
+            ?: allSettings.firstOrNull { it.type == PluginContract.SettingType.TEXT && it.stringValue.isNullOrBlank() }
+    } else {
+        null
+    }
     val primaryAction = primaryActionFor(listing)
     val runPrimary: () -> Unit = {
         when (primaryAction) {
@@ -237,6 +258,26 @@ internal fun ExtensionDetailBody(
         }
     }
 
+    // Texts the extension writes itself are shown in the app language (ExtensionTexts); the
+    // listener can switch back to the original wording on this page.
+    val translateOn = remember(extensionId) { com.music.spotui.extensions.ExtensionTexts.enabled(context) }
+    var showOriginal by rememberSaveable(extensionId) { mutableStateOf(false) }
+    val ownTexts = remember(listing, detailState?.settings) { extensionOwnTexts(listing, detailState?.settings.orEmpty()) }
+    var translations by remember(extensionId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(ownTexts, translateOn) {
+        if (!translateOn || ownTexts.isEmpty()) return@LaunchedEffect
+        val found = withContext(Dispatchers.IO) {
+            runCatching { com.music.spotui.extensions.ExtensionTexts.translate(context, ownTexts) }.getOrDefault(emptyMap())
+        }
+        if (found.isNotEmpty()) translations = translations + found
+    }
+    val translatedAny = ownTexts.any { com.music.spotui.lyrics.LyricsTranslator.differs(it, translations[it]) }
+    val translate: (String) -> String = { text ->
+        if (showOriginal) text else translations[text]?.takeIf { com.music.spotui.lyrics.LyricsTranslator.differs(text, it) } ?: text
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(LocalExtensionText provides translate) {
+    StoreStatusScrim(ZiroBackground, resetKey = extensionId) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -338,17 +379,17 @@ internal fun ExtensionDetailBody(
                         StoreTag(Lang.t("Sandboxed"), StoreGlyph.Shield)
                     }
                 }
-                if (!listing.origin.isNullOrBlank()) {
+                if (translatedAny) {
                     Text(
-                        text = "${Lang.t("Origin")} · ${listing.origin}",
+                        text = Lang.t(if (showOriginal) "Original text · Translate" else "Translated by " + com.music.spotui.extensions.ExtensionTexts.SERVICE + " · Show original"),
                         color = ZiroTextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        modifier = Modifier.padding(top = 8.dp),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .padding(top = 10.dp)
+                            .quietClick(role = Role.Button) { showOriginal = !showOriginal },
                     )
                 }
-                Spacer(Modifier.height(16.dp))
-                StoreInfoStrip(listing)
                 Spacer(Modifier.height(16.dp))
                 when {
                     listing.phase is ExtensionPhase.Installing || listing.phase is ExtensionPhase.Updating ->
@@ -360,6 +401,8 @@ internal fun ExtensionDetailBody(
                             modifier = Modifier.fillMaxWidth(),
                             large = true,
                         )
+                    // The fix card below carries the sign-in or update this extension needs.
+                    issue != null -> Unit
                     primaryAction != null ->
                         StorePill(
                             text = when (primaryAction) {
@@ -391,7 +434,7 @@ internal fun ExtensionDetailBody(
                             StoreIcon(StoreGlyph.Check, extensionStatusColor(listing), size = 16.dp)
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = extensionStatusPhrase(listing),
+                                text = xt(extensionStatusPhrase(listing)),
                                 color = extensionStatusColor(listing),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
@@ -399,181 +442,71 @@ internal fun ExtensionDetailBody(
                             )
                         }
                 }
-                if (listing.lossless) {
-                    Text(
-                        text = Lang.t(
-                            "Returns lossless audio. With Lossless chosen in Settings > Playback quality, Spotishit asks lossless sources first.",
-                        ),
-                        color = ZiroTextSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                }
-                if (listing.description.isNotBlank() && listing.description != listing.tagline) {
-                    Text(
-                        text = Lang.t("About this extension"),
-                        color = ZiroTextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(top = 22.dp),
-                    )
-                    Text(
-                        text = listing.description,
-                        color = ZiroTextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                } else if (listing.tagline.isNotBlank()) {
-                    Text(
-                        text = listing.tagline,
-                        color = ZiroTextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        modifier = Modifier.padding(top = 14.dp),
-                    )
-                }
             }
         }
 
-        item(key = "preview") {
-            // Store-style preview tiles: catalog screenshots when present, else two brand illustrations.
-            Column(Modifier.padding(top = 18.dp)) {
-                Text(
-                    text = Lang.t("Preview"),
-                    color = ZiroTextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+        // What needs fixing comes first, with the control that fixes it, so nobody has to read
+        // the rest of the page to find it.
+        if (issue != null) {
+            item(key = "fix") {
+                ExtensionFixCard(
+                    listing = listing,
+                    issue = issue,
+                    keySetting = keySetting,
+                    onSaveKey = { value ->
+                        val key = keySetting?.key ?: return@ExtensionFixCard
+                        scope.launch(Dispatchers.IO) { detailHolder?.updateString(listing.id, key, value) }
+                    },
+                    onOpenAddress = { openSettingAddress(context, it) },
+                    onSignIn = { store.startSignIn(listing.id) },
+                    onUpdate = { scope.launch { store.update(listing.id) } },
+                    onRemove = { confirmRemove = true },
+                    onOpenDebug = { onOpenDebug(listing.id) },
                 )
-                Spacer(Modifier.height(10.dp))
-                if (listing.screenshots.isNotEmpty()) {
-                    @OptIn(ExperimentalGlideComposeApi::class)
-                    androidx.compose.foundation.lazy.LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(listing.screenshots) { shotUrl ->
-                            Box(
-                                modifier = Modifier
-                                    .width(220.dp)
-                                    .height(300.dp)
-                                    .clip(LookUi.round(20f))
-                                    .background(ZiroSurfaceRaised),
-                            ) {
-                                FeaturedArtwork(
-                                    id = listing.id,
-                                    brand = heroTint,
-                                    variant = 0,
-                                    modifier = Modifier.fillMaxSize().padding(14.dp),
-                                )
-                                GlideImage(
-                                    model = shotUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    androidx.compose.foundation.lazy.LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(2) { variant ->
-                            Box(
-                                modifier = Modifier
-                                    .width(220.dp)
-                                    .height(300.dp)
-                                    .clip(LookUi.round(20f))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                androidx.compose.ui.graphics.lerp(heroTint, Color.White, 0.10f),
-                                                androidx.compose.ui.graphics.lerp(heroTint, Color.Black, 0.50f),
-                                            ),
-                                        ),
-                                    ),
-                            ) {
-                                FeaturedArtwork(
-                                    id = listing.id,
-                                    brand = heroTint,
-                                    variant = variant,
-                                    modifier = Modifier.fillMaxSize().padding(14.dp),
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
 
-        if (listing.features.isNotEmpty()) {
-            item(key = "what_it_adds") {
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    ExtensionSectionHeading(
-                        text = Lang.t("What it adds"),
-                        modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
-                    )
-                    listing.features.forEach { feature ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(LookUi.round(10f))
-                                    .background(ZiroSurfaceRaised),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(featureIconRes(feature)),
-                                    contentDescription = null,
-                                    tint = ZiroTextPrimary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = featureSentence(feature),
-                                color = ZiroTextPrimary,
-                                fontSize = 14.sp,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (listing.browserCheck && listing.phase !is ExtensionPhase.NotInstalled) {
+        if (listing.browserCheck && listing.phase !is ExtensionPhase.NotInstalled && issue?.fix != ExtensionIssues.Fix.RUN_CHECK) {
             item(key = "browser_check") {
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    ExtensionSectionHeading(
-                        text = Lang.t("Browser check"),
-                        modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
-                    )
-                    ExtensionCard {
+                // The check runs by itself when the extension asks for it; the button runs it now.
+                // One row in one card, so the section does not leave an empty card around the button.
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp)) {
+                    ExtensionCard(padding = 14.dp) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = Lang.t("No account needed. Spotishit runs this check when the extension asks for it."),
+                                text = Lang.t("Browser check"),
                                 color = ZiroTextPrimary,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f).padding(start = 4.dp),
                             )
-                            ExtensionGhostButton(
-                                text = Lang.t("Run check"),
-                                onClick = { store.startSignIn(listing.id) },
-                            )
+                            ExtensionGhostButton(Lang.t("Run check"), onClick = { store.startSignIn(listing.id) })
+                        }
+                    }
+                }
+            }
+        }
+
+        // The colour of this extension's name in Now Playing's quality badge, for extensions that play.
+        if (listing.phase !is ExtensionPhase.NotInstalled && ExtensionFeature.Play in listing.features) {
+            item(key = "source_color") {
+                SourceColorCard(listing, Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp))
+            }
+        }
+
+        // Pre-install setup steps so the listener sees requirements before installing.
+        listing.setup?.takeIf { listing.phase is ExtensionPhase.NotInstalled }?.let { setup ->
+            item(key = "setup") {
+                DetailCardSection(Lang.t("Setup")) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(xt(Lang.t(setup.summary)), color = ZiroTextPrimary, fontSize = 14.sp)
+                        NumberedSteps(setup.steps, fontSize = 14.sp, numberWidth = 22.dp, topPadding = 8.dp)
+                        setup.url?.let { url ->
+                            Spacer(Modifier.height(12.dp))
+                            ExtensionGhostButton(Lang.t(setup.urlLabel ?: "Open page"), onClick = { openSettingAddress(context, url) })
                         }
                     }
                 }
@@ -582,46 +515,22 @@ internal fun ExtensionDetailBody(
 
         if (listing.account !is ExtensionAccount.NotNeeded && listing.phase !is ExtensionPhase.NotInstalled) {
             item(key = "account") {
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    ExtensionSectionHeading(
-                        text = Lang.t("Account"),
-                        modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
-                    )
-                    ExtensionCard {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val accountLabel = when (val acc = listing.account) {
-                                is ExtensionAccount.SignedIn -> {
-                                    if (!acc.displayName.isNullOrBlank()) {
-                                        langFormat("Signed in as {}", acc.displayName!!)
-                                    } else {
-                                        Lang.t("Signed in")
-                                    }
-                                }
-                                ExtensionAccount.SignedOut -> Lang.t("Not signed in")
-                                ExtensionAccount.NotNeeded -> ""
-                            }
-                            Text(
-                                text = accountLabel,
-                                color = ZiroTextPrimary,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (listing.account is ExtensionAccount.SignedIn) {
-                                ExtensionGhostButton(
-                                    text = Lang.t("Sign out"),
-                                    onClick = { scope.launch { store.signOut(listing.id) } },
-                                )
-                            } else {
-                                ExtensionGhostButton(
-                                    text = Lang.t("Sign in"),
-                                    onClick = { store.startSignIn(listing.id) },
-                                )
-                            }
+                DetailCardSection(Lang.t("Account")) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val accountLabel = when (val acc = listing.account) {
+                            is ExtensionAccount.SignedIn -> acc.displayName?.takeIf { it.isNotBlank() }
+                                ?.let { langFormat("Signed in as {}", it) } ?: Lang.t("Signed in")
+                            ExtensionAccount.SignedOut -> Lang.t("Not signed in")
+                            ExtensionAccount.NotNeeded -> ""
+                        }
+                        Text(accountLabel, color = ZiroTextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        if (listing.account is ExtensionAccount.SignedIn) {
+                            ExtensionGhostButton(Lang.t("Sign out"), onClick = { scope.launch { store.signOut(listing.id) } })
+                        } else {
+                            ExtensionGhostButton(Lang.t("Sign in"), onClick = { store.startSignIn(listing.id) })
                         }
                     }
                 }
@@ -635,20 +544,15 @@ internal fun ExtensionDetailBody(
         }
         val welcome = orpheonPkg?.manifest?.welcome
         if (orpheonPkg != null && welcome != null) {
-            item(key = "orpheon_welcome") {
-                OrpheonWelcomeCard(welcome)
-            }
+            item(key = "orpheon_welcome") { OrpheonWelcomeCard(welcome) }
         }
         val replaced = orpheonPkg?.manifest?.replaces.orEmpty()
             .filter { OrpheonRuntime.packageForId(it) != null && OrpheonRuntime.isEnabled(it) }
         if (orpheonPkg != null && replaced.isNotEmpty() && OrpheonRuntime.isEnabled(listing.id)) {
-            item(key = "orpheon_replaces") {
-                OrpheonReplacesCard(orpheonPkg.manifest.name, replaced)
-            }
+            item(key = "orpheon_replaces") { OrpheonReplacesCard(orpheonPkg.manifest.name, replaced) }
         }
         if (orpheonPkg != null && orpheonPkg.manifest.hasAction("webview.page") && OrpheonRuntime.isEnabled(listing.id)) {
             item(key = "orpheon_page") {
-                val context = androidx.compose.ui.platform.LocalContext.current
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     ExtensionGhostButton(
                         text = Lang.t("Open its page"),
@@ -659,109 +563,123 @@ internal fun ExtensionDetailBody(
         }
         if (orpheonPkg != null && orpheonPkg.manifest.settings.isNotEmpty()) {
             item(key = "orpheon_settings") {
-                OrpheonSettingsSection(
-                    providerId = listing.id,
-                    extensionName = orpheonPkg.manifest.name,
-                    settings = orpheonPkg.manifest.settings,
-                )
+                OrpheonSettingsSection(listing.id, orpheonPkg.manifest.name, orpheonPkg.manifest.settings)
             }
         }
 
-        val settings = detailState?.settings.orEmpty()
+        val settings = allSettings.filter { item ->
+            item !== keySetting &&
+                !(issue != null && item.type == PluginContract.SettingType.STATUS_BADGE &&
+                    item.badgeLevel >= PluginContract.BadgeLevel.WARN)
+        }
         val settingsGroups = groupSettingsIntoCards(settings, defaultHeading = Lang.t("Settings"))
         if (listing.hasSettings && settingsGroups.isNotEmpty()) {
             settingsGroups.forEachIndexed { groupIndex, group ->
                 item(key = "settings_group_${groupIndex}_${group.heading}") {
-                    Column(Modifier.padding(horizontal = 16.dp)) {
-                        ExtensionSectionHeading(
-                            text = group.heading,
-                            modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
-                        )
-                        ExtensionCard(padding = 14.dp) {
-                            group.items.forEachIndexed { index, setting ->
-                                if (index > 0) {
-                                    ExtensionDivider(Modifier.padding(vertical = 4.dp))
-                                }
-                                ThemedSettingRow(
-                                    setting = setting,
-                                    onBool = { key, value ->
-                                        scope.launch(Dispatchers.IO) { detailHolder?.updateBool(listing.id, key, value) }
-                                    },
-                                    onOpenChoices = { activeChoiceSetting = it },
-                                    onInt = { key, value ->
-                                        scope.launch(Dispatchers.IO) { detailHolder?.updateInt(listing.id, key, value) }
-                                    },
-                                    onAction = { item ->
-                                        val address = settingOpenUrl(item)
-                                        if (address != null) {
-                                            openSettingAddress(context, address)
-                                        } else if (isDestructiveAction(item)) {
-                                            pendingDestructiveAction = item
-                                        } else {
-                                            scope.launch(Dispatchers.IO) { detailHolder?.invokeAction(listing.id, item.key) }
-                                        }
-                                    },
-                                    onLaunchSettings = {
-                                        val info = detailState?.detail
-                                        if (info?.settingsActivityAction != null) {
-                                            launchActivity(context, info.packageName, info.settingsActivityAction)
-                                        }
-                                    },
-                                    onLaunchAuth = { store.startSignIn(listing.id) },
-                                )
-                            }
+                    DetailCardSection(group.heading, cardPadding = 14.dp) {
+                        group.items.forEachIndexed { index, setting ->
+                            if (index > 0) ExtensionDivider(Modifier.padding(vertical = 4.dp))
+                            ThemedSettingRow(
+                                setting = setting,
+                                onBool = { key, value ->
+                                    scope.launch(Dispatchers.IO) { detailHolder?.updateBool(listing.id, key, value) }
+                                },
+                                onOpenChoices = { activeChoiceSetting = it },
+                                onInt = { key, value ->
+                                    scope.launch(Dispatchers.IO) { detailHolder?.updateInt(listing.id, key, value) }
+                                },
+                                onAction = { item ->
+                                    val address = settingOpenUrl(item)
+                                    when {
+                                        address != null -> openSettingAddress(context, address)
+                                        isDestructiveAction(item) -> pendingDestructiveAction = item
+                                        else -> scope.launch(Dispatchers.IO) { detailHolder?.invokeAction(listing.id, item.key) }
+                                    }
+                                },
+                                onLaunchSettings = {
+                                    val info = detailState?.detail
+                                    if (info?.settingsActivityAction != null) {
+                                        launchActivity(context, info.packageName, info.settingsActivityAction)
+                                    }
+                                },
+                                onLaunchAuth = { store.startSignIn(listing.id) },
+                                onEditText = { editingText = it },
+                            )
                         }
                     }
                 }
             }
         }
 
-        item(key = "privacy") {
+        // What the extension does and where it comes from, after actionable controls.
+        item(key = "about") {
             Column(Modifier.padding(horizontal = 16.dp)) {
-                ExtensionSectionHeading(
-                    text = Lang.t("Privacy"),
-                    modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
-                )
-                ExtensionCard {
-                    val privacyText = when (listing.kind) {
-                        ExtensionKind.Sandboxed -> buildString {
-                            if (listing.hostAccounts.isNotEmpty()) {
-                                append(Lang.t("Runs sandboxed. It can't see your files or other apps."))
-                                append("\n")
-                                append(
-                                    Lang.t(
-                                        "Uses your active Spotify session (read-only) when \"Allow extensions account credentials\" is turned on.",
-                                    ),
-                                )
-                            } else {
-                                append(Lang.t("Runs sandboxed. It can't see your files, other apps or your Spotify account."))
-                            }
-                            if (listing.sites.isNotEmpty()) {
-                                append("\n")
-                                append(langFormat("Reaches: {}", listing.sites.joinToString(", ")))
-                            }
-                        }
-                        ExtensionKind.Apk -> Lang.t("Installed as a separate app.")
-                        ExtensionKind.Dangerous -> Lang.t(
-                            "Runs in Spotishit's process and can access app data and network directly.",
-                        )
-                    }
+                ExtensionSectionHeading(Lang.t("About"), Modifier.padding(top = 20.dp, bottom = 10.dp))
+                val about = listing.description.ifBlank { listing.tagline }
+                if (about.isNotBlank()) {
+                    Text(xt(about), color = ZiroTextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+                }
+                val capabilities = remember(listing) { extensionCapabilities(listing) }
+                if (capabilities.isNotEmpty()) {
                     Text(
-                        text = privacyText,
-                        color = ZiroTextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
+                        text = Lang.t("What it does"),
+                        color = ZiroTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 16.dp),
                     )
-                    if (listing.kind == ExtensionKind.Dangerous) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = Lang.t("Manage Dangerous Mode"),
-                            color = extensionWarningColor(),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.quietClick { onOpenDangerousMode(listing.id) },
-                        )
+                    capabilities.forEach { ExtensionCapabilityRow(it) }
+                }
+                Spacer(Modifier.height(16.dp))
+                StoreInfoStrip(listing)
+                if (!listing.origin.isNullOrBlank()) {
+                    Text(
+                        text = "${Lang.t("Origin")} · ${listing.origin}",
+                        color = ZiroTextSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                }
+            }
+        }
+
+        item(key = "privacy") {
+            DetailCardSection(Lang.t("Privacy")) {
+                val privacy = remember(listing.sites) { privacySites(listing.sites) }
+                Text(
+                    text = when {
+                        listing.kind == ExtensionKind.Apk -> Lang.t("Installed as a separate app.")
+                        listing.kind == ExtensionKind.Dangerous ->
+                            Lang.t("Runs in Spotishit's process and can access app data and network directly.")
+                        privacy.anyHost && privacy.sites.isEmpty() -> Lang.t("It can contact any website.")
+                        privacy.anyHost -> Lang.t("It can contact any website. It names these:")
+                        privacy.sites.isEmpty() -> Lang.t("It doesn't contact any website.")
+                        else -> Lang.t("It can contact only these websites:")
+                    },
+                    color = if (privacy.anyHost) AttentionDotColor else ZiroTextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+                privacy.sites.forEach { site ->
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.Top) {
+                        Box(Modifier.padding(top = 7.dp).size(6.dp).clip(CircleShape).background(ZiroTextSecondary))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(site.domain, color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+                            site.detail?.let { Text(Lang.t(it), color = ZiroTextSecondary, fontSize = 12.sp, lineHeight = 16.sp) }
+                        }
                     }
+                }
+                if (listing.kind == ExtensionKind.Dangerous) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = Lang.t("Manage Dangerous Mode"),
+                        color = extensionWarningColor(),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.quietClick { onOpenDangerousMode(listing.id) },
+                    )
                 }
             }
         }
@@ -772,48 +690,31 @@ internal fun ExtensionDetailBody(
                 val stats = remember(changes, listing.id) {
                     com.music.spotui.plugin.host.debug.ExtensionDebug.stats(listing.id)
                 }
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    ExtensionSectionHeading(
-                        text = Lang.t("Debug"),
-                        modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
-                    )
-                    ExtensionCard(
-                        modifier = Modifier.quietClick(role = Role.Button) { onOpenDebug(listing.id) },
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = Lang.t("Debug console"),
-                                    color = ZiroTextPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = if (stats.calls == 0 && stats.requests == 0 && stats.lastError == null) {
-                                        Lang.t("Calls, playback decisions, network requests and the extension's own log.")
-                                    } else {
-                                        "${stats.calls} ${Lang.t("calls")} · ${stats.callFailures} ${Lang.t("failed")} · " +
-                                            "${stats.requests} ${Lang.t("requests")} · ${stats.crashes} ${Lang.t("crashes")}"
-                                    },
-                                    color = ZiroTextSecondary,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                                stats.lastError?.let { error ->
-                                    Text(
-                                        text = error,
-                                        color = ZiroRed,
-                                        fontSize = 11.sp,
-                                        lineHeight = 15.sp,
-                                        maxLines = 2,
-                                        modifier = Modifier.padding(top = 4.dp),
-                                    )
-                                }
+                DetailCardSection(
+                    heading = Lang.t("Debug"),
+                    cardModifier = Modifier.quietClick(role = Role.Button) { onOpenDebug(listing.id) },
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(Lang.t("Debug console"), color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (stats.calls == 0 && stats.requests == 0 && stats.lastError == null) {
+                                    Lang.t("Calls, playback decisions, network requests and the extension's own log.")
+                                } else {
+                                    "${stats.calls} ${Lang.t("calls")} · ${stats.callFailures} ${Lang.t("failed")} · " +
+                                        "${stats.requests} ${Lang.t("requests")} · ${stats.crashes} ${Lang.t("crashes")}"
+                                },
+                                color = ZiroTextSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                            stats.lastError?.let { error ->
+                                Text(error, color = ZiroRed, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Chevron(ChevronDirection.Right, ZiroTextSecondary, size = 14.dp)
                         }
+                        Spacer(Modifier.width(8.dp))
+                        Chevron(ChevronDirection.Right, ZiroTextSecondary, size = 14.dp)
                     }
                 }
             }
@@ -831,37 +732,17 @@ internal fun ExtensionDetailBody(
                         .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = Lang.t("Technical details"),
-                        color = ZiroTextSecondary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Chevron(
-                        if (technicalOpen) ChevronDirection.Up else ChevronDirection.Down,
-                        ZiroTextSecondary,
-                        size = 14.dp,
-                    )
+                    Text(Lang.t("Technical details"), color = ZiroTextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Chevron(if (technicalOpen) ChevronDirection.Up else ChevronDirection.Down, ZiroTextSecondary, size = 14.dp)
                 }
-
                 AnimatedVisibility(visible = technicalOpen) {
                     ExtensionCard {
                         TechnicalFact(Lang.t("Publisher"), listing.publisherName)
-                        if (!listing.origin.isNullOrBlank()) {
-                            TechnicalFact(Lang.t("Origin"), listing.origin)
-                        }
+                        if (!listing.origin.isNullOrBlank()) TechnicalFact(Lang.t("Origin"), listing.origin)
                         TechnicalFact(Lang.t("ID"), listing.id)
                         TechnicalFact(Lang.t("Version"), listing.version ?: Lang.t("Not available"))
-                        TechnicalFact(
-                            Lang.t("API version"),
-                            detailState?.detail?.apiVersion?.toString() ?: "1",
-                        )
-                        TechnicalFact(
-                            Lang.t("Signer SHA-256"),
-                            detailState?.detail?.signingFingerprint?.ifBlank { Lang.t("Not available") }
-                                ?: Lang.t("Not available"),
-                        )
+                        TechnicalFact(Lang.t("API version"), detailState?.detail?.apiVersion?.toString() ?: "1")
+                        TechnicalFact(Lang.t("Signer SHA-256"), detailState?.detail?.signingFingerprint?.ifBlank { null } ?: Lang.t("Not available"))
                         TechnicalFact(Lang.t("Kind"), listing.kind.name)
                     }
                 }
@@ -878,69 +759,42 @@ internal fun ExtensionDetailBody(
                         .quietClick(role = Role.Button) { confirmRemove = true },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = Lang.t("Remove extension"),
-                        color = ZiroRed,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Text(Lang.t("Remove extension"), color = ZiroRed, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
     }
+    }
+    }
 
     if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            containerColor = ZiroSurface,
-            titleContentColor = ZiroTextPrimary,
-            textContentColor = ZiroTextSecondary,
-            title = { Text(langFormat("Remove {}?", listing.name)) },
-            text = { Text(Lang.t("This deletes its settings, sign-in and cached data.")) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmRemove = false
-                        scope.launch {
-                            store.uninstall(listing.id)
-                            onBack()
-                        }
-                    },
-                ) {
-                    Text(Lang.t("Remove"), color = ZiroRed, fontWeight = FontWeight.Bold)
+        DetailConfirmDialog(
+            title = langFormat("Remove {}?", listing.name),
+            body = Lang.t("This deletes its settings, sign-in and cached data."),
+            confirmLabel = Lang.t("Remove"),
+            confirmColor = ZiroRed,
+            onConfirm = {
+                confirmRemove = false
+                scope.launch {
+                    store.uninstall(listing.id)
+                    onBack()
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmRemove = false }) {
-                    Text(Lang.t("Cancel"), color = ZiroTextPrimary)
-                }
-            },
+            onDismiss = { confirmRemove = false },
         )
     }
 
     pendingDestructiveAction?.let { actionItem ->
-        AlertDialog(
-            onDismissRequest = { pendingDestructiveAction = null },
-            containerColor = ZiroSurface,
-            titleContentColor = ZiroTextPrimary,
-            textContentColor = ZiroTextSecondary,
-            title = { Text(actionItem.title) },
-            text = { Text(actionItem.summary ?: Lang.t("This cannot be undone.")) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDestructiveAction = null
-                        scope.launch(Dispatchers.IO) { detailHolder?.invokeAction(listing.id, actionItem.key) }
-                    },
-                ) {
-                    Text(Lang.t("Continue"), color = ZiroRed, fontWeight = FontWeight.Bold)
-                }
+        DetailConfirmDialog(
+            title = actionItem.title,
+            body = actionItem.summary ?: Lang.t("This cannot be undone."),
+            confirmLabel = Lang.t("Continue"),
+            confirmColor = ZiroRed,
+            onConfirm = {
+                pendingDestructiveAction = null
+                scope.launch(Dispatchers.IO) { detailHolder?.invokeAction(listing.id, actionItem.key) }
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDestructiveAction = null }) {
-                    Text(Lang.t("Cancel"), color = ZiroTextPrimary)
-                }
-            },
+            onDismiss = { pendingDestructiveAction = null },
         )
     }
 
@@ -955,39 +809,34 @@ internal fun ExtensionDetailBody(
         )
     }
 
+    editingText?.let { textItem ->
+        TextSettingDialog(
+            setting = textItem,
+            onSave = { value ->
+                editingText = null
+                scope.launch(Dispatchers.IO) { detailHolder?.updateString(listing.id, textItem.key, value) }
+            },
+            onDismiss = { editingText = null },
+        )
+    }
+
     if (confirmHostAccountInstall) {
-        AlertDialog(
-            onDismissRequest = { confirmHostAccountInstall = false },
-            containerColor = ZiroSurface,
-            titleContentColor = ZiroTextPrimary,
-            textContentColor = ZiroTextSecondary,
-            title = { Text(Lang.t("Allow Spotify account access?")) },
-            text = {
-                Text(
-                    langFormat(
-                        "Installing {} will automatically turn on \"Allow extensions account credentials\" in Extensions > Advanced, giving extensions that declare it read-only access to your active Spotify session without another login.",
-                        listing.name,
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmHostAccountInstall = false
-                        scope.launch {
-                            store.setAllowHostAccounts(true)
-                            store.install(listing.id)
-                        }
-                    },
-                ) {
-                    Text(Lang.t("Install"), color = AppPalette, fontWeight = FontWeight.Bold)
+        DetailConfirmDialog(
+            title = Lang.t("Allow Spotify account access?"),
+            body = langFormat(
+                "Installing {} will automatically turn on \"Allow extensions account credentials\" in Extensions > Advanced, giving extensions that declare it read-only access to your active Spotify session without another login.",
+                listing.name,
+            ),
+            confirmLabel = Lang.t("Install"),
+            confirmColor = AppPalette,
+            onConfirm = {
+                confirmHostAccountInstall = false
+                scope.launch {
+                    store.setAllowHostAccounts(true)
+                    store.install(listing.id)
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmHostAccountInstall = false }) {
-                    Text(Lang.t("Cancel"), color = ZiroTextPrimary)
-                }
-            },
+            onDismiss = { confirmHostAccountInstall = false },
         )
     }
 }
@@ -1055,6 +904,109 @@ private fun openSettingAddress(context: Context, address: String) {
 }
 
 @Composable
+private fun DetailCardSection(
+    heading: String,
+    cardModifier: Modifier = Modifier,
+    cardPadding: Dp = 16.dp,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        ExtensionSectionHeading(heading, Modifier.padding(top = 20.dp, bottom = 10.dp))
+        ExtensionCard(modifier = cardModifier, padding = cardPadding, content = content)
+    }
+}
+
+@Composable
+private fun DetailConfirmDialog(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    confirmColor: Color,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ZiroSurface,
+        titleContentColor = ZiroTextPrimary,
+        textContentColor = ZiroTextSecondary,
+        title = { Text(title) },
+        text = { Text(body) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmLabel, color = confirmColor, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(Lang.t("Cancel"), color = ZiroTextPrimary) }
+        },
+    )
+}
+
+@Composable
+private fun NumberedSteps(
+    steps: List<String>,
+    fontSize: TextUnit,
+    numberWidth: Dp,
+    topPadding: Dp,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+) {
+    steps.forEachIndexed { index, step ->
+        // The number and the step share a line height, so both sit on the same first line.
+        Row(Modifier.padding(top = topPadding)) {
+            Text("${index + 1}.", color = ZiroTextSecondary, fontSize = fontSize, lineHeight = lineHeight, modifier = Modifier.width(numberWidth))
+            Text(xt(Lang.t(step)), color = ZiroTextSecondary, fontSize = fontSize, lineHeight = lineHeight, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun settingFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = ZiroTextPrimary,
+    unfocusedTextColor = ZiroTextPrimary,
+    focusedBorderColor = AppPalette,
+    unfocusedBorderColor = ZiroTextSecondary.copy(alpha = 0.5f),
+    focusedLabelColor = AppPalette,
+    unfocusedLabelColor = ZiroTextSecondary,
+    cursorColor = AppPalette,
+)
+
+@Composable
+private fun SettingRow(
+    title: String,
+    summary: String? = null,
+    titleColor: Color = ZiroTextPrimary,
+    titleWeight: FontWeight = FontWeight.Medium,
+    verticalPadding: Dp = 8.dp,
+    summaryTopPadding: Dp = 3.dp,
+    endPadding: Dp = 12.dp,
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    role: Role? = null,
+    extraBody: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val clickMod = if (onClick != null) Modifier.quietClick(enabled = enabled, role = role, onClick = onClick) else Modifier
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .then(clickMod)
+            .padding(vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = endPadding)) {
+            Text(title, color = titleColor, fontSize = 14.sp, fontWeight = titleWeight, lineHeight = 20.sp)
+            summary?.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = ZiroTextSecondary, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = summaryTopPadding))
+            }
+            extraBody?.invoke()
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
 private fun ThemedSettingRow(
     setting: SettingItem,
     onBool: (String, Boolean) -> Unit,
@@ -1063,86 +1015,69 @@ private fun ThemedSettingRow(
     onAction: (SettingItem) -> Unit,
     onLaunchSettings: () -> Unit,
     onLaunchAuth: () -> Unit,
+    onEditText: (SettingItem) -> Unit = {},
 ) {
     val largeFont = LocalConfiguration.current.fontScale >= 1.25f
+    val summaryText = setting.summary?.takeIf { it.isNotBlank() }?.let { xt(it) }
     when (setting.type) {
-        PluginContract.SettingType.GROUP -> {
-            Text(
-                text = setting.title,
-                color = ZiroTextSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+        PluginContract.SettingType.GROUP -> Text(
+            text = xt(setting.title),
+            color = ZiroTextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+        )
+
+        PluginContract.SettingType.TEXT -> {
+            val shown = shownTextValue(setting)
+            SettingRow(
+                title = xt(setting.title),
+                onClick = { onEditText(setting) },
+                enabled = setting.enabled,
+                role = Role.Button,
+                extraBody = {
+                    Text(
+                        text = shown ?: Lang.t("Not set · tap to add"),
+                        color = if (shown == null) extensionWarningColor() else AppPalette,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                },
+                trailing = {
+                    Text(Lang.t(if (shown == null) "Add" else "Edit"), color = AppPalette, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                },
             )
         }
 
-        PluginContract.SettingType.HINT,
-        PluginContract.SettingType.TEXT,
-        -> {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-            ) {
-                if (setting.title.isNotBlank()) {
-                    Text(
-                        text = setting.title,
-                        color = ZiroTextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 20.sp,
-                    )
-                }
-                val text = setting.stringValue ?: setting.summary
-                if (!text.isNullOrBlank()) {
-                    Text(
-                        text = text,
-                        color = ZiroTextSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = if (setting.title.isNotBlank()) 3.dp else 0.dp),
-                    )
-                }
+        PluginContract.SettingType.HINT -> Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            if (setting.title.isNotBlank()) {
+                Text(xt(setting.title), color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
+            }
+            (setting.stringValue ?: setting.summary)?.takeIf { it.isNotBlank() }?.let { text ->
+                Text(
+                    text = xt(text),
+                    color = ZiroTextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = if (setting.title.isNotBlank()) 3.dp else 0.dp),
+                )
             }
         }
 
-        PluginContract.SettingType.TOGGLE -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                ) {
-                    Text(
-                        text = setting.title,
-                        color = ZiroTextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 20.sp,
-                    )
-                    setting.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                        Text(
-                            text = summary,
-                            color = ZiroTextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                }
+        PluginContract.SettingType.TOGGLE -> SettingRow(
+            title = xt(setting.title),
+            summary = summaryText,
+            trailing = {
                 ExtensionSwitch(
                     checked = setting.boolValue,
                     onCheckedChange = { onBool(setting.key, it) },
                     enabled = setting.enabled,
                 )
-            }
-        }
+            },
+        )
 
         PluginContract.SettingType.CHOICE -> {
             val selectedLabel = setting.choiceValues.indexOf(setting.stringValue)
@@ -1150,97 +1085,48 @@ private fun ThemedSettingRow(
                 ?.let { setting.choiceLabels.getOrNull(it) ?: setting.stringValue }
                 ?: setting.stringValue.orEmpty()
             val stackChoiceValue = largeFont || selectedLabel.length > 18
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .quietClick(enabled = setting.enabled) { onOpenChoices(setting) }
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                ) {
-                    Text(
-                        text = setting.title,
-                        color = ZiroTextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 20.sp,
-                    )
-                    setting.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                        Text(
-                            text = summary,
-                            color = ZiroTextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+            SettingRow(
+                title = xt(setting.title),
+                summary = summaryText,
+                onClick = { onOpenChoices(setting) },
+                enabled = setting.enabled,
+                extraBody = if (stackChoiceValue && selectedLabel.isNotBlank()) {
+                    {
+                        Text(selectedLabel, color = AppPalette, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
                     }
-                    if (stackChoiceValue && selectedLabel.isNotBlank()) {
+                } else {
+                    null
+                },
+                trailing = {
+                    if (!stackChoiceValue && selectedLabel.isNotBlank()) {
                         Text(
                             text = selectedLabel,
-                            color = AppPalette,
+                            color = ZiroTextSecondary,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 4.dp),
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.widthIn(max = 140.dp).padding(end = 6.dp),
                         )
                     }
-                }
-                if (!stackChoiceValue && selectedLabel.isNotBlank()) {
-                    Text(
-                        text = selectedLabel,
-                        color = ZiroTextSecondary,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier
-                            .widthIn(max = 140.dp)
-                            .padding(end = 6.dp),
-                    )
-                }
-                Chevron(ChevronDirection.Right, ZiroTextSecondary.copy(alpha = 0.6f), size = 12.dp)
-            }
+                    Chevron(ChevronDirection.Right, ZiroTextSecondary.copy(alpha = 0.6f), size = 12.dp)
+                },
+            )
         }
 
         PluginContract.SettingType.SLIDER -> {
-            var sliderValue by remember(setting.key, setting.intValue) {
-                mutableFloatStateOf(setting.intValue.toFloat())
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            var sliderValue by remember(setting.key, setting.intValue) { mutableFloatStateOf(setting.intValue.toFloat()) }
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = setting.title,
+                        text = xt(setting.title),
                         color = ZiroTextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
                     )
-                    Text(
-                        text = sliderValue.toInt().toString(),
-                        color = AppPalette,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Text(sliderValue.toInt().toString(), color = AppPalette, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
-                setting.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                    Text(
-                        text = summary,
-                        color = ZiroTextSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
+                summaryText?.let {
+                    Text(it, color = ZiroTextSecondary, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 3.dp))
                 }
                 Slider(
                     value = sliderValue,
@@ -1259,166 +1145,250 @@ private fun ThemedSettingRow(
 
         PluginContract.SettingType.ACTION -> {
             val destructive = isDestructiveAction(setting)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .quietClick(enabled = setting.enabled) { onAction(setting) }
-                    .padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    text = setting.title,
-                    color = if (destructive) ZiroRed else ZiroTextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = if (destructive) FontWeight.SemiBold else FontWeight.Medium,
-                    lineHeight = 20.sp,
-                )
-                setting.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                    Text(
-                        text = summary,
-                        color = ZiroTextSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
-                }
-            }
+            SettingRow(
+                title = xt(setting.title),
+                summary = summaryText,
+                titleColor = if (destructive) ZiroRed else ZiroTextPrimary,
+                titleWeight = if (destructive) FontWeight.SemiBold else FontWeight.Medium,
+                endPadding = 0.dp,
+                onClick = { onAction(setting) },
+                enabled = setting.enabled,
+            )
         }
 
         PluginContract.SettingType.STATUS_BADGE -> {
             val badge = setting.stringValue?.takeIf { it.isNotBlank() }
-            val summary = setting.summary?.takeIf { it.isNotBlank() }
+            val summary = setting.summary?.takeIf { it.isNotBlank() && it != badge }?.let { xt(it) }
             val inlineBadge = badge != null && !largeFont && badge.length <= 18
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = if (inlineBadge) 12.dp else 0.dp),
-                ) {
-                    Text(
-                        text = setting.title,
-                        color = ZiroTextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 20.sp,
-                    )
-                    if (!inlineBadge && badge != null) {
-                        Text(
-                            text = badge,
-                            color = AppPalette,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+            SettingRow(
+                title = xt(setting.title),
+                summary = summary,
+                endPadding = if (inlineBadge) 12.dp else 0.dp,
+                extraBody = if (!inlineBadge && badge != null) {
+                    {
+                        Text(badge, color = AppPalette, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 17.sp, modifier = Modifier.padding(top = 3.dp))
                     }
-                    summary?.takeIf { it != badge }?.let { desc ->
-                        Text(
-                            text = desc,
-                            color = ZiroTextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+                } else {
+                    null
+                },
+                trailing = if (inlineBadge) {
+                    {
+                        Box(
+                            Modifier
+                                .widthIn(max = 140.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ZiroSurfaceRaised)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(badge, color = ZiroTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
+                        }
                     }
-                }
-                if (inlineBadge && badge != null) {
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 140.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(ZiroSurfaceRaised)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = badge,
-                            color = ZiroTextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.End,
-                        )
-                    }
-                }
-            }
+                } else {
+                    null
+                },
+            )
         }
 
-        PluginContract.SettingType.LAUNCH_SETTINGS -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .quietClick(onClick = onLaunchSettings)
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                ) {
-                    Text(
-                        text = setting.title,
-                        color = ZiroTextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 20.sp,
-                    )
-                    setting.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                        Text(
-                            text = summary,
-                            color = ZiroTextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                }
-                Chevron(ChevronDirection.Right, ZiroTextSecondary.copy(alpha = 0.6f), size = 12.dp)
-            }
-        }
+        PluginContract.SettingType.LAUNCH_SETTINGS, PluginContract.SettingType.LAUNCH_AUTH -> SettingRow(
+            title = xt(setting.title),
+            summary = summaryText,
+            onClick = if (setting.type == PluginContract.SettingType.LAUNCH_SETTINGS) onLaunchSettings else onLaunchAuth,
+            trailing = { Chevron(ChevronDirection.Right, ZiroTextSecondary.copy(alpha = 0.6f), size = 12.dp) },
+        )
+    }
+}
 
-        PluginContract.SettingType.LAUNCH_AUTH -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .quietClick(onClick = onLaunchAuth)
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                ) {
-                    Text(
-                        text = setting.title,
-                        color = ZiroTextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 20.sp,
-                    )
-                    setting.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                        Text(
-                            text = summary,
-                            color = ZiroTextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                }
-                Chevron(ChevronDirection.Right, ZiroTextSecondary.copy(alpha = 0.6f), size = 12.dp)
+/** Shows an extension's own text in the app language on its page ([ExtensionTexts]). */
+internal val LocalExtensionText = androidx.compose.runtime.staticCompositionLocalOf<(String) -> String> { { it } }
+
+/** [text] as the current extension page shows it: translated, or the original when asked for. */
+@Composable
+internal fun xt(text: String): String = LocalExtensionText.current(text)
+
+/** The texts an extension writes itself, which its page offers to translate. */
+internal fun extensionOwnTexts(listing: ExtensionListing, settings: List<SettingItem>): List<String> {
+    val out = LinkedHashSet<String>()
+    out += listing.description
+    out += listing.tagline
+    listing.statusText?.let { out += it }
+    listing.setup?.let { setup ->
+        out += setup.summary
+        out += setup.steps
+    }
+    for (item in settings) {
+        out += item.title
+        item.summary?.let { out += it }
+        if (item.type == PluginContract.SettingType.HINT || item.type == PluginContract.SettingType.STATUS_BADGE) {
+            item.stringValue?.let { out += it }
+        }
+        out += item.choiceLabels
+    }
+    if (listing.id.startsWith(OrpheonRuntime.PROVIDER_PREFIX)) {
+        OrpheonRuntime.packageForId(listing.id)?.manifest?.let { manifest ->
+            manifest.welcome?.let { welcome ->
+                out += welcome.message
+                out += welcome.steps
+            }
+            for (setting in manifest.settings) {
+                out += setting.label
+                out += setting.description
             }
         }
     }
+    return out.filter { com.music.spotui.extensions.ExtensionTexts.worthSending(it) }
+}
+
+/** True when [item] holds a key, token, session or password, whose value is not shown in full. */
+internal fun looksSecret(item: SettingItem): Boolean =
+    SECRET_WORDS.any { item.key.contains(it, ignoreCase = true) || item.title.contains(it, ignoreCase = true) }
+
+private val SECRET_WORDS = listOf("key", "token", "session", "password", "secret", "cookie", "bearer")
+
+/** What a text setting's row shows: null when empty, the last four characters of a secret, else the value. */
+internal fun shownTextValue(item: SettingItem): String? {
+    val value = item.stringValue?.trim().orEmpty()
+    if (value.isEmpty()) return null
+    return if (looksSecret(item)) "${Lang.t("Saved")} · ••••${value.takeLast(4)}" else value
+}
+
+/**
+ * The card at the top of an extension's page while it needs the listener ([ExtensionIssues]): the
+ * problem in one line, the setup steps if any, and the control that resolves it. For a missing key
+ * the key field itself is in the card, with Paste and Save.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ExtensionFixCard(
+    listing: ExtensionListing,
+    issue: ExtensionIssues.Issue,
+    keySetting: SettingItem?,
+    onSaveKey: (String) -> Unit,
+    onOpenAddress: (String) -> Unit,
+    onSignIn: () -> Unit,
+    onUpdate: () -> Unit,
+    onRemove: () -> Unit,
+    onOpenDebug: () -> Unit,
+) {
+    val setup = listing.setup?.takeIf { listing.setupNeeded }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var draft by rememberSaveable(listing.id) { mutableStateOf("") }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        StoreGlassCard(extensionWarningColor()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                com.music.spotui.ui.components.AttentionDot(size = 9.dp)
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    text = Lang.t("Needs your attention"),
+                    color = extensionWarningColor(),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = xt(Lang.t(setup?.summary ?: issue.problem)),
+                color = ZiroTextPrimary,
+                fontSize = 16.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            setup?.steps?.let { NumberedSteps(it, fontSize = 13.sp, numberWidth = 20.dp, topPadding = 6.dp, lineHeight = 18.sp) }
+            if (issue.fix == ExtensionIssues.Fix.ADD_KEY && keySetting != null) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    placeholder = { Text(Lang.t("Paste your key here"), color = ZiroTextSecondary) },
+                    label = { Text(keySetting.title) },
+                    colors = settingFieldColors(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                )
+            }
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 14.dp),
+            ) {
+                when (issue.fix) {
+                    ExtensionIssues.Fix.ADD_KEY -> if (keySetting != null) {
+                        if (draft.isBlank()) {
+                            StorePill(Lang.t("Paste key"), primary = true) {
+                                draft = clipboard.getText()?.text?.trim().orEmpty()
+                            }
+                        } else {
+                            StorePill(Lang.t("Save key"), primary = true) {
+                                onSaveKey(draft.trim())
+                                draft = ""
+                            }
+                        }
+                    }
+                    ExtensionIssues.Fix.SIGN_IN -> StorePill(Lang.t("Sign in"), primary = true, onClick = onSignIn)
+                    ExtensionIssues.Fix.RUN_CHECK -> StorePill(Lang.t("Run check"), primary = true, onClick = onSignIn)
+                    ExtensionIssues.Fix.SET_UP -> Unit
+                    ExtensionIssues.Fix.OPEN -> if (listing.phase !is ExtensionPhase.Broken) {
+                        StorePill(Lang.t("Debug console"), primary = false, onClick = onOpenDebug)
+                    }
+                }
+                setup?.url?.let { url ->
+                    StorePill(Lang.t(setup.urlLabel ?: "Open page"), primary = false) { onOpenAddress(url) }
+                }
+                if (listing.phase is ExtensionPhase.UpdateAvailable) {
+                    StorePill(Lang.t("Update"), primary = issue.fix == ExtensionIssues.Fix.OPEN, onClick = onUpdate)
+                }
+                if (listing.phase is ExtensionPhase.Broken) {
+                    StorePill(Lang.t("Remove"), primary = false, danger = true, onClick = onRemove)
+                }
+            }
+        }
+    }
+}
+
+/** Edits a text setting: the saved value (empty to clear), with Paste. */
+@Composable
+private fun TextSettingDialog(
+    setting: SettingItem,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var draft by rememberSaveable(setting.key) { mutableStateOf(setting.stringValue.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ZiroSurface,
+        titleContentColor = ZiroTextPrimary,
+        textContentColor = ZiroTextSecondary,
+        title = { Text(setting.title) },
+        text = {
+            Column {
+                setting.summary?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, fontSize = 13.sp, lineHeight = 18.sp)
+                }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    colors = settingFieldColors(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                )
+                Row(Modifier.padding(top = 8.dp)) {
+                    TextButton(onClick = { draft = clipboard.getText()?.text?.trim().orEmpty() }) {
+                        Text(Lang.t("Paste"), color = AppPalette)
+                    }
+                    if (draft.isNotEmpty()) {
+                        TextButton(onClick = { draft = "" }) { Text(Lang.t("Clear"), color = ZiroTextSecondary) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(draft.trim()) }) {
+                Text(Lang.t("Save"), color = AppPalette, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(Lang.t("Cancel"), color = ZiroTextPrimary) }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1487,7 +1457,6 @@ private fun OrpheonSettingsSection(
     extensionName: String,
     settings: List<OrpheonSetting>,
 ) {
-    val context = LocalContext.current
     val settingsStore = OrpheonRuntime.settingsStore() ?: return
     val rawId = providerId.removePrefix(OrpheonRuntime.PROVIDER_PREFIX)
     var refreshTick by remember { mutableStateOf(0) }
@@ -1495,105 +1464,84 @@ private fun OrpheonSettingsSection(
     var editingText by remember { mutableStateOf<OrpheonSetting?>(null) }
     var textDraft by remember { mutableStateOf("") }
 
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        ExtensionSectionHeading(
-            text = Lang.t("Settings"),
-            modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
-        )
-        ExtensionCard(padding = 14.dp) {
-            settings.forEachIndexed { index, setting ->
-                if (index > 0) ExtensionDivider(Modifier.padding(vertical = 4.dp))
-                val currentValue = remember(refreshTick, setting.key) {
-                    settingsStore.valueFor(rawId, setting)
+    fun saveValue(setting: OrpheonSetting, value: Any) {
+        settingsStore.setValue(rawId, setting, value)
+        OrpheonRuntime.fireSettingChanged(providerId, setting.key)
+        refreshTick++
+    }
+
+    DetailCardSection(Lang.t("Settings"), cardPadding = 14.dp) {
+        settings.forEachIndexed { index, setting ->
+            if (index > 0) ExtensionDivider(Modifier.padding(vertical = 4.dp))
+            val currentValue = remember(refreshTick, setting.key) { settingsStore.valueFor(rawId, setting) }
+            val description = setting.description.takeIf { it.isNotBlank() }?.let { xt(it) }
+            when (setting.type) {
+                "toggle" -> SettingRow(
+                    title = xt(setting.label),
+                    summary = description,
+                    titleWeight = FontWeight.SemiBold,
+                    verticalPadding = 6.dp,
+                    summaryTopPadding = 2.dp,
+                    trailing = {
+                        ExtensionSwitch(
+                            checked = currentValue as? Boolean ?: false,
+                            onCheckedChange = { saveValue(setting, it) },
+                        )
+                    },
+                )
+                "choice" -> {
+                    val label = currentValue?.toString().orEmpty().ifBlank { setting.options.firstOrNull().orEmpty() }
+                    SettingRow(
+                        title = xt(setting.label),
+                        summary = description,
+                        titleWeight = FontWeight.SemiBold,
+                        verticalPadding = 6.dp,
+                        summaryTopPadding = 2.dp,
+                        onClick = { editingChoice = setting },
+                        extraBody = {
+                            Text(label, color = AppPalette, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                        },
+                        trailing = { Chevron(ChevronDirection.Right, ZiroTextSecondary.copy(alpha = 0.6f), size = 12.dp) },
+                    )
                 }
-                when (setting.type) {
-                    "toggle" -> {
-                        val checked = currentValue as? Boolean ?: false
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(setting.label, color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                if (setting.description.isNotBlank()) {
-                                    Text(setting.description, color = ZiroTextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                                }
-                            }
-                            ExtensionSwitch(
-                                checked = checked,
-                                onCheckedChange = { next ->
-                                    settingsStore.setValue(rawId, setting, next)
-                                    OrpheonRuntime.fireSettingChanged(providerId, setting.key)
-                                    refreshTick++
-                                },
+                "button" -> SettingRow(
+                    title = xt(setting.label),
+                    summary = description,
+                    titleColor = AppPalette,
+                    titleWeight = FontWeight.SemiBold,
+                    verticalPadding = 6.dp,
+                    summaryTopPadding = 2.dp,
+                    onClick = {
+                        OrpheonRuntime.fireSetting(providerId, setting.key)
+                        com.music.spotui.update.AppNotice.show("$extensionName: ${setting.label}")
+                    },
+                )
+                else -> {
+                    val rawText = currentValue?.toString().orEmpty()
+                    val display = if (setting.type == "secret" && rawText.isNotBlank()) "••••••" else rawText.ifBlank { Lang.t("Not set") }
+                    SettingRow(
+                        title = xt(setting.label),
+                        summary = description,
+                        titleWeight = FontWeight.SemiBold,
+                        verticalPadding = 6.dp,
+                        summaryTopPadding = 2.dp,
+                        onClick = {
+                            textDraft = rawText
+                            editingText = setting
+                        },
+                        extraBody = {
+                            Text(
+                                text = display,
+                                color = if (rawText.isBlank()) ZiroTextSecondary else AppPalette,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp),
                             )
-                        }
-                    }
-                    "choice" -> {
-                        val label = currentValue?.toString().orEmpty().ifBlank { setting.options.firstOrNull().orEmpty() }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .quietClick { editingChoice = setting }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(setting.label, color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                if (setting.description.isNotBlank()) {
-                                    Text(setting.description, color = ZiroTextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                                }
-                            }
-                            Text(label, color = AppPalette, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    "button" -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .quietClick {
-                                    OrpheonRuntime.fireSetting(providerId, setting.key)
-                                    com.music.spotui.update.AppNotice.show("$extensionName: ${setting.label}")
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(setting.label, color = AppPalette, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                if (setting.description.isNotBlank()) {
-                                    Text(setting.description, color = ZiroTextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        val rawText = currentValue?.toString().orEmpty()
-                        val display = if (setting.type == "secret" && rawText.isNotBlank()) "••••••" else rawText.ifBlank { Lang.t("Not set") }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .quietClick {
-                                    textDraft = rawText
-                                    editingText = setting
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(setting.label, color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                if (setting.description.isNotBlank()) {
-                                    Text(setting.description, color = ZiroTextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                                }
-                            }
-                            Text(display, color = ZiroTextSecondary, fontSize = 12.sp, maxLines = 1)
-                        }
-                    }
+                        },
+                        trailing = { Text(Lang.t("Edit"), color = AppPalette, fontSize = 14.sp, fontWeight = FontWeight.Bold) },
+                    )
                 }
             }
         }
@@ -1609,26 +1557,17 @@ private fun OrpheonSettingsSection(
             text = {
                 Column {
                     setting.options.forEach { option ->
+                        val choose = {
+                            saveValue(setting, option)
+                            editingChoice = null
+                        }
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    settingsStore.setValue(rawId, setting, option)
-                                    OrpheonRuntime.fireSettingChanged(providerId, setting.key)
-                                    refreshTick++
-                                    editingChoice = null
-                                }
-                                .padding(vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().clickable(onClick = choose).padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(
                                 selected = option == selected,
-                                onClick = {
-                                    settingsStore.setValue(rawId, setting, option)
-                                    OrpheonRuntime.fireSettingChanged(providerId, setting.key)
-                                    refreshTick++
-                                    editingChoice = null
-                                },
+                                onClick = choose,
                                 colors = RadioButtonDefaults.colors(selectedColor = AppPalette),
                             )
                             Spacer(Modifier.width(8.dp))
@@ -1638,9 +1577,7 @@ private fun OrpheonSettingsSection(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { editingChoice = null }) {
-                    Text(Lang.t("Close"), color = ZiroTextPrimary)
-                }
+                TextButton(onClick = { editingChoice = null }) { Text(Lang.t("Close"), color = ZiroTextPrimary) }
             },
         )
     }
@@ -1652,7 +1589,7 @@ private fun OrpheonSettingsSection(
             titleContentColor = ZiroTextPrimary,
             title = { Text(setting.label) },
             text = {
-                androidx.compose.material3.OutlinedTextField(
+                OutlinedTextField(
                     value = textDraft,
                     onValueChange = { textDraft = it },
                     singleLine = setting.type != "secret",
@@ -1662,14 +1599,7 @@ private fun OrpheonSettingsSection(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val saved: Any = if (setting.type == "number") {
-                            textDraft.toDoubleOrNull() ?: 0
-                        } else {
-                            textDraft
-                        }
-                        settingsStore.setValue(rawId, setting, saved)
-                        OrpheonRuntime.fireSettingChanged(providerId, setting.key)
-                        refreshTick++
+                        saveValue(setting, if (setting.type == "number") textDraft.toDoubleOrNull() ?: 0 else textDraft)
                         editingText = null
                     },
                 ) {
@@ -1677,9 +1607,7 @@ private fun OrpheonSettingsSection(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { editingText = null }) {
-                    Text(Lang.t("Cancel"), color = ZiroTextPrimary)
-                }
+                TextButton(onClick = { editingText = null }) { Text(Lang.t("Cancel"), color = ZiroTextPrimary) }
             },
         )
     }
@@ -1697,24 +1625,6 @@ private fun primaryActionFor(listing: ExtensionListing): PrimaryAction? = when {
     else -> null
 }
 
-private fun featureIconRes(feature: ExtensionFeature): Int = when (feature) {
-    ExtensionFeature.Play -> R.drawable.play_svgrepo_com
-    ExtensionFeature.Download -> R.drawable.ic_download
-    ExtensionFeature.Lyrics -> R.drawable.ic_view_list
-    ExtensionFeature.Devices -> R.drawable.ic_devices
-    ExtensionFeature.Look -> R.drawable.ic_view_list
-    ExtensionFeature.Blocks -> R.drawable.ic_view_list
-}
-
-private fun featureSentence(feature: ExtensionFeature): String = when (feature) {
-    ExtensionFeature.Play -> Lang.t("Plays songs when Spotify can't")
-    ExtensionFeature.Download -> Lang.t("Saves songs to your music folder")
-    ExtensionFeature.Lyrics -> Lang.t("Shows synced lyrics")
-    ExtensionFeature.Devices -> Lang.t("Connects to other playback devices")
-    ExtensionFeature.Look -> Lang.t("Customizes colours, tabs, text scale, and Home layout")
-    ExtensionFeature.Blocks -> Lang.t("Adds cards, menu actions, and track credits")
-}
-
 private fun isDestructiveAction(item: SettingItem): Boolean {
     val text = "${item.key} ${item.title}".lowercase()
     return "clear" in text || "reset" in text || "delete" in text || "remove" in text
@@ -1730,29 +1640,14 @@ private fun launchActivity(context: Context, packageName: String, action: String
 
 
 /**
- * Horizontal facts under the header, like a store listing: what it adds, size,
- * account, how it runs and version, separated by thin rules.
+ * Horizontal facts under the About text, like a store listing: what it adds, size and version,
+ * separated by thin rules. How it runs and what accounts it uses are listed under What it does.
  */
 @Composable
 private fun StoreInfoStrip(listing: ExtensionListing) {
     val facts = buildList {
         add(Lang.t("Adds") to listing.features.size.toString())
         formatExtensionSize(listing.sizeBytes)?.let { add(Lang.t("Size") to it) }
-        add(
-            Lang.t("Account") to when {
-                listing.hostAccounts.isNotEmpty() -> Lang.t("Spotify")
-                listing.account is com.music.spotui.extensions.ExtensionAccount.NotNeeded -> Lang.t("None")
-                listing.account is com.music.spotui.extensions.ExtensionAccount.SignedIn -> Lang.t("Signed in")
-                else -> Lang.t("Needed")
-            },
-        )
-        add(
-            Lang.t("Runs") to when (listing.kind) {
-                com.music.spotui.extensions.ExtensionKind.Sandboxed -> Lang.t("Sandboxed")
-                com.music.spotui.extensions.ExtensionKind.Apk -> Lang.t("App")
-                com.music.spotui.extensions.ExtensionKind.Dangerous -> Lang.t("In app")
-            },
-        )
         (listing.latestVersion ?: listing.version)?.takeIf { it.isNotBlank() }?.let { add(Lang.t("Version") to it) }
     }
     Column {
@@ -1806,11 +1701,11 @@ private fun OrpheonWelcomeCard(welcome: com.music.spotui.orpheon.OrpheonWelcome)
         ExtensionSectionHeading(Lang.t("Getting started"))
         if (welcome.message.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
-            Text(welcome.message, color = ZiroTextSecondary, fontSize = 14.sp)
+            Text(xt(welcome.message), color = ZiroTextSecondary, fontSize = 14.sp)
         }
         welcome.steps.forEachIndexed { index, step ->
             Spacer(Modifier.height(6.dp))
-            Text("${index + 1}. $step", color = ZiroTextPrimary, fontSize = 14.sp)
+            Text("${index + 1}. ${xt(step)}", color = ZiroTextPrimary, fontSize = 14.sp)
         }
     }
 }

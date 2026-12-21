@@ -21,8 +21,6 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
 import android.widget.ImageView;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -40,7 +38,6 @@ import java.util.concurrent.TimeUnit;
 
 /** Framework component for playback artwork. */
 public final class PlaybackArtwork {
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ThreadPoolExecutor WORK = new ThreadPoolExecutor(1, 1, 20, TimeUnit.SECONDS, new LinkedBlockingQueue<>(96), run -> { Thread thread = new Thread(run, "Spotishit-artwork"); thread.setDaemon(true); return thread; }, new ThreadPoolExecutor.AbortPolicy());
     private static final Map<String, String> AUDIO = new ConcurrentHashMap<>();
     private static final Map<String, Long> ATTEMPTS = new ConcurrentHashMap<>();

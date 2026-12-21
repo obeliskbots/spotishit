@@ -11,6 +11,9 @@
 
 package com.music.spotui.stream;
 
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleEventObserver;
+import androidx.lifecycle.LifecycleOwner;
 import com.music.spotui.LookupLog;
 import java.lang.reflect.Method;
 import java.util.List;
@@ -24,8 +27,26 @@ public final class PlaybackPlaylistTop {
     static final String HEADER = "playlist-header";
     static final int KEEP = -1;
     static final int RELEASE = -2;
+    /**
+     * Holds by list state. A hold's derived state reads the list's layout, which refers back to
+     * the list state, so an entry is removed by {@link #release} when its screen leaves the
+     * composition rather than by the weak key.
+     */
     private static final Map<Object, Hold> HOLDS = new WeakHashMap<>();
+    /** List states whose hold was released by scrolling; this survives {@link #release}. */
+    private static final Map<Object, Boolean> RELEASED = new WeakHashMap<>();
+    /**
+     * List states by view model store owner (a back-stack entry). A list state refers, through
+     * its last layout and item compositions, to the composition locals that name its owner, so
+     * the weak key alone never cleared an entry and every visited playlist, album and Liked Songs
+     * screen stayed in memory. Entries are removed when the owner's lifecycle is destroyed.
+     */
     private static final Map<Object, Map<String, Object>> ENTRIES = new WeakHashMap<>();
+    private static final LifecycleEventObserver FORGET_OWNER = (source, event) -> {
+        if (event != Lifecycle.Event.ON_DESTROY) return;
+        synchronized (ENTRIES) { ENTRIES.remove(source); }
+        source.getLifecycle().removeObserver(PlaybackPlaylistTop.FORGET_OWNER);
+    };
     private static java.lang.reflect.Field ownerLocal;
     private static Method consume;
     private static Method derived;
@@ -96,6 +117,7 @@ public final class PlaybackPlaylistTop {
             int result = decide(moving, first, second, size, (Integer) totalItems.invoke(info));
             if (result == RELEASE) {
                 hold.released = true;
+                synchronized (HOLDS) { RELEASED.put(state, Boolean.TRUE); }
             }
             return result;
         } catch (Throwable ignored) {
@@ -130,11 +152,39 @@ public final class PlaybackPlaylistTop {
                     throw error;
                 }
             }
-            Object owner = consume.invoke(composer, ownerLocal.get(null));
-            return cached(ENTRIES, owner, key, created);
+            return keep(consume.invoke(composer, ownerLocal.get(null)), key, created);
         } catch (Throwable ignored) {
             return created;
         }
+    }
+
+    /** Returns the list state kept for [owner] and [key], keeping [created] when there is none. */
+    static Object keep(Object owner, String key, Object created) {
+        if (owner instanceof LifecycleOwner && !watch((LifecycleOwner) owner)) return created;
+        return cached(ENTRIES, owner, key, created);
+    }
+
+    /** Number of owners with kept list states, for tests. */
+    static int keptOwners() { synchronized (ENTRIES) { return ENTRIES.size(); } }
+
+    /**
+     * Registers the removal of [owner]'s list states when its lifecycle is destroyed, the first
+     * time a state is kept for it. Returns false for an owner that is already destroyed, whose
+     * states are then not kept. Runs on the main thread, as composition does.
+     */
+    private static boolean watch(LifecycleOwner owner) {
+        Lifecycle lifecycle = owner.getLifecycle();
+        if (lifecycle.getCurrentState() == Lifecycle.State.DESTROYED) return false;
+        boolean known;
+        synchronized (ENTRIES) { known = ENTRIES.containsKey(owner); }
+        if (!known) lifecycle.addObserver(FORGET_OWNER);
+        return true;
+    }
+
+    /** Forgets the hold of [state] when its screen leaves the composition. */
+    public static void release(Object state) {
+        if (state == null) return;
+        synchronized (HOLDS) { HOLDS.remove(state); }
     }
 
     public static void hold(final Object state) {
@@ -148,6 +198,7 @@ public final class PlaybackPlaylistTop {
                 Hold existing = HOLDS.get(state);
                 if (existing == null) {
                     existing = new Hold();
+                    existing.released = RELEASED.containsKey(state);
                     HOLDS.put(state, existing);
                 }
                 hold = existing;

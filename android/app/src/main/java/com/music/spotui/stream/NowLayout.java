@@ -45,10 +45,10 @@ public final class NowLayout {
     static final int[] CARD_ICONS = {SoundIcons.LYRICS, SoundIcons.SPEED, SoundIcons.SONG, SoundIcons.MIC};
     // Parts are shown until the listener switches them off, except the opt-in parts in OPT_IN,
     // which stay off until switched on (stored in the "shown" list instead of "hidden").
-    static final String[] PARTS = {"canvas", "lyricline", "share", "meaning", "about", "credits"};
-    static final String[] PART_NAMES = {"Moving cover video", "Lyrics under the cover", "Share and devices buttons", "Song meaning button", "About the artist", "Credits"};
-    static final String[] PART_HINTS = {"The looping video some songs show behind the player", "The line being sung, under the cover", "The row under the playback buttons", "The light bulb that shows what the lyrics mean, from Genius", "Photo, monthly listeners and biography", "Writers, producers and performers"};
-    static final int[] PART_ICONS = {SoundIcons.VIDEO, SoundIcons.LYRICS, SoundIcons.SHARE, SoundIcons.SPARK, SoundIcons.MIC, SoundIcons.PLAYLIST};
+    static final String[] PARTS = {"canvas", "lyricline", "source", "share", "meaning", "about", "credits"};
+    static final String[] PART_NAMES = {"Moving cover video", "Lyrics under the cover", "Source and quality", "Share and devices buttons", "Song meaning button", "About the artist", "Credits"};
+    static final String[] PART_HINTS = {"The looping video some songs show behind the player", "The line being sung, under the cover", "The coloured line under the artist naming where the song plays from", "The row under the playback buttons", "The light bulb that shows what the lyrics mean, from Genius", "Photo, monthly listeners and biography", "Writers, producers and performers"};
+    static final int[] PART_ICONS = {SoundIcons.VIDEO, SoundIcons.LYRICS, SoundIcons.WAVE, SoundIcons.SHARE, SoundIcons.SPARK, SoundIcons.MIC, SoundIcons.PLAYLIST};
     /** Parts that are off until the listener switches them on. */
     static final Set<String> OPT_IN = new HashSet<>(java.util.Arrays.asList("lyricline"));
     static final int[] SCENE_ICONS = {SoundIcons.SNAIL, SoundIcons.ROCKET, SoundIcons.MOON, SoundIcons.SPIN, SoundIcons.ROCKET, SoundIcons.HALL, SoundIcons.BASS, SoundIcons.BALANCE,
@@ -67,15 +67,26 @@ public final class NowLayout {
 
     private NowLayout() { }
 
+    /**
+     * The cards of one holder. They are children of the holder that keys [STATES], so they are
+     * referenced weakly: a strong reference would keep the key reachable, and every Now Playing
+     * holder ever arranged would stay in memory with its cards.
+     */
     private static final class State {
-        View lyrics, speed, song, artist;
+        final java.lang.ref.WeakReference<View> lyrics, speed, song, artist;
         int applied = -1;
+        State(View lyrics, View speed, View song, View artist) {
+            this.lyrics = new java.lang.ref.WeakReference<>(lyrics);
+            this.speed = new java.lang.ref.WeakReference<>(speed);
+            this.song = new java.lang.ref.WeakReference<>(song);
+            this.artist = new java.lang.ref.WeakReference<>(artist);
+        }
         View view(String id) {
             switch (id) {
-                case "lyrics": return lyrics;
-                case "speed": return speed;
-                case "song": return song;
-                default: return artist;
+                case "lyrics": return lyrics.get();
+                case "speed": return speed.get();
+                case "song": return song.get();
+                default: return artist.get();
             }
         }
     }
@@ -123,7 +134,7 @@ public final class NowLayout {
 
     /** The Canvas address to show, or null when Canvas is hidden or the phone is hot (see ThermalGuard). */
     public static String canvas(String url) {
-        try { Context c = SoundFx.context(); return url != null && c != null && (hidden(c, "canvas") || com.music.spotui.cache.ThermalGuard.coverOnly(c)) ? null : url; } catch (Throwable e) { return url; }
+        try { Context c = SoundFx.context(); return url != null && c != null && (hidden(c, "canvas") || com.music.spotui.cache.ThermalGuard.coverOnly(c) || com.music.spotui.power.PowerMode.saving(c)) ? null : url; } catch (Throwable e) { return url; }
     }
 
     public static boolean hideShare() {
@@ -141,6 +152,18 @@ public final class NowLayout {
     /** Switches the line under the cover on or off (the Now Playing menu row). */
     public static void setLyricLine(Context c, boolean on) { setPartOn(c, "lyricline", on); }
 
+    /**
+     * Whether Now Playing shows the coloured line under the artist that names the source and the
+     * audio quality. On until the listener switches it off, from the Now Playing menu or Settings
+     * > Appearance > Now Playing layout.
+     */
+    public static boolean showsSource() {
+        try { Context c = SoundFx.context(); return c == null || partOn(c, "source"); } catch (Throwable e) { return true; }
+    }
+
+    /** Switches the source and quality line on or off (the Now Playing menu row). */
+    public static void setSource(Context c, boolean on) { setPartOn(c, "source", on); }
+
     /** Whether the song meaning light bulb is hidden from the Now Playing button row. */
     public static boolean hideMeaning() {
         try { Context c = SoundFx.context(); return c != null && hidden(c, "meaning"); } catch (Throwable e) { return false; }
@@ -153,17 +176,17 @@ public final class NowLayout {
         State s = STATES.get(holder);
         if (s == null) {
             if (holder.getChildCount() < 3) return;
-            s = new State();
-            s.lyrics = holder.getChildAt(0);
-            s.speed = holder.findViewWithTag(SpeedCard.TAG);
-            s.artist = holder.getChildAt(holder.getChildCount() - 1);
-            if (s.artist == s.speed || s.artist == s.lyrics) return;
-            s.song = new SongCard(c);
+            View lyrics = holder.getChildAt(0);
+            View speed = holder.findViewWithTag(SpeedCard.TAG);
+            View artist = holder.getChildAt(holder.getChildCount() - 1);
+            if (artist == speed || artist == lyrics) return;
+            View song = new SongCard(c);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             p.setMargins(dp(c, 16), dp(c, 4), dp(c, 16), dp(c, 24));
-            holder.addView(s.song, holder.indexOfChild(s.artist), p);
-            if (s.artist instanceof ViewGroup) {
-                final View group = s.artist;
+            holder.addView(song, holder.indexOfChild(artist), p);
+            s = new State(lyrics, speed, song, artist);
+            if (artist instanceof ViewGroup) {
+                final View group = artist;
                 ((ViewGroup) group).setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
                     public void onChildViewAdded(View parent, View child) { parts(group); }
                     public void onChildViewRemoved(View parent, View child) { }
@@ -182,7 +205,7 @@ public final class NowLayout {
             view.setVisibility(shows(id, hidden) ? View.VISIBLE : View.GONE);
             index++;
         }
-        parts(s.artist);
+        parts(s.artist.get());
     }
 
     private static void parts(View group) {

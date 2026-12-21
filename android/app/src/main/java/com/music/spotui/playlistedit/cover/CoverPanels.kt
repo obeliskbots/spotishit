@@ -366,7 +366,7 @@ private fun ImagePanel(
                             .clickable(enabled = loadingArt == null) { onArtwork(url) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        GlideImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        GlideImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform, modifier = Modifier.fillMaxSize())
                         if (loadingArt == url) {
                             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
                             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))

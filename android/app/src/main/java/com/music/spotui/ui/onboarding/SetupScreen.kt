@@ -11,18 +11,11 @@
 
 package com.music.spotui.ui.onboarding
 
-import android.Manifest
 import android.app.Activity
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import android.util.Log
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -33,7 +26,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -48,13 +40,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -72,7 +61,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,7 +77,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.music.spotui.accounts.SpotifyAccountPool
@@ -101,7 +88,6 @@ import com.music.spotui.plugin.host.registry.ProviderCapability
 import com.music.spotui.plugin.host.registry.ProviderDefaults
 import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.Controls
-import com.music.spotui.stream.DownloadRecognition
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.WhatsNew
 import com.music.spotui.ui.extensions.ExtensionIcon
@@ -110,6 +96,7 @@ import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.plugins.ProviderQualityTiers
 import com.music.spotui.ui.theme.AppTitle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -254,11 +241,11 @@ fun SetupScreen(navController: NavController) {
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                val running = tasks.firstOrNull { it.state == TaskState.RUNNING }
+                val running = tasks.filter { it.state == TaskState.RUNNING }
                 AnimatedContent(
                     targetState = when {
                         finished -> Lang.t("Your music is ready to play.")
-                        running != null -> runningLine(running)
+                        running.isNotEmpty() -> runningLine(running)
                         else -> Lang.t("This only takes a moment.")
                     },
                     transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(160)) },
@@ -273,27 +260,28 @@ fun SetupScreen(navController: NavController) {
                     )
                 }
                 Spacer(Modifier.height(18.dp))
+                // Every extension is a tile in one grid, installed side by side, so the whole
+                // setup is visible at once; the play order and the library follow as two chips.
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    tasks.forEachIndexed { index, task ->
+                    val sources = tasks.filter { it.id != "order" && it.id != "library" }
+                    InstallGrid(sources) { task ->
                         val listing = (storeState.installed + storeState.discover).firstOrNull { it.id == task.id }
-                        val phase = listing?.phase
-                        val fraction = when (phase) {
+                        val fraction = when (val phase = listing?.phase) {
                             is ExtensionPhase.Installing -> phase.progress
                             is ExtensionPhase.Updating -> phase.progress
                             else -> null
                         }
-                        TaskRow(
-                            task = task,
-                            iconUrl = listing?.iconUrl,
-                            brandColor = listing?.brandColor,
-                            installFraction = fraction,
-                            modifier = Modifier.riseIn(320 + index * 110, 18.dp),
-                        )
+                        Triple(listing?.iconUrl, listing?.brandColor, fraction)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        tasks.filter { it.id == "order" || it.id == "library" }.forEachIndexed { index, task ->
+                            StepChip(task, Modifier.weight(1f).riseIn(420 + index * 90, 14.dp))
+                        }
                     }
                     if (spotify) {
                         Text(
@@ -304,8 +292,8 @@ fun SetupScreen(navController: NavController) {
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 6.dp, start = 8.dp, end = 8.dp)
-                                .riseIn(900),
+                                .padding(start = 8.dp, end = 8.dp)
+                                .riseIn(700),
                         )
                     }
                 }
@@ -315,15 +303,27 @@ fun SetupScreen(navController: NavController) {
     }
 }
 
-/** The one-line status under the title while [task] runs. */
-private fun runningLine(task: SetupTask): String = when (task.id) {
-    "order" -> Lang.t("Setting your play order…")
-    "library" -> Lang.t("Warming up your library…")
-    ProviderDefaults.DIRECT_ID -> Lang.t("Preparing Direct…")
-    else -> Lang.t("Installing") + " " + task.title + "…"
+/** The one-line status under the title while the [running] tasks run. */
+private fun runningLine(running: List<SetupTask>): String {
+    val first = running.first()
+    return when {
+        first.id == "order" -> Lang.t("Setting your play order…")
+        first.id == "library" -> Lang.t("Warming up your library…")
+        running.size == 1 -> Lang.t("Installing") + " " + first.title + "…"
+        else -> Lang.t("Installing {} extensions…").replace("{}", running.size.toString())
+    }
 }
 
-/** Runs every setup task in order. Each row stays on screen long enough to be read. */
+/** How long a tile shows its ring at least, so a quick install is still seen. */
+private const val TILE_MIN_MS = 650L
+
+/** The gap between the starts of two tiles, which makes the installs start as a wave. */
+private const val TILE_STAGGER_MS = 90L
+
+/**
+ * Runs the setup: every extension installs at the same time (each start a moment after the one
+ * before), then the play order is saved and the library warmed up.
+ */
 private suspend fun runSetup(
     context: Context,
     store: ExtensionStore,
@@ -338,29 +338,43 @@ private suspend fun runSetup(
         runCatching { store.setAllowHostAccounts(true) }
         runCatching { store.refreshCatalog(force = false) }
     }
-    for (task in tasks) {
-        task.state = TaskState.RUNNING
-        val started = System.currentTimeMillis()
-        val ok = runCatching {
-            when (task.id) {
-                "order" -> applyDefaultOrder()
-                ProviderDefaults.DIRECT_ID -> true // The app registers Direct at startup.
-                "library" -> {
-                    if (AppModes.localEnabled(context)) LocalLibraryStore.ensureStarted(context)
-                    true
-                }
-                else -> installExtension(store, task)
+    val steps = tasks.filter { it.id == "order" || it.id == "library" }
+    coroutineScope {
+        tasks.filter { it !in steps }.forEachIndexed { index, task ->
+            launch {
+                delay(index * TILE_STAGGER_MS)
+                runTask(context, store, task, TILE_MIN_MS)
             }
-        }.onFailure { Log.w(TAG, "setup task ${task.id} failed", it) }.getOrDefault(false)
-        val elapsed = System.currentTimeMillis() - started
-        if (elapsed < 750) delay(750 - elapsed)
-        if (ok) {
-            task.state = TaskState.DONE
-        } else {
-            if (task.note.isBlank()) task.note = Lang.t("Skipped. Add it later in Extensions.")
-            task.state = TaskState.SKIPPED
         }
-        delay(140)
+    }
+    for (task in steps) {
+        runTask(context, store, task, 600L)
+        delay(120)
+    }
+}
+
+/** Runs one setup task, keeping it visibly running for at least [minMs]. */
+private suspend fun runTask(context: Context, store: ExtensionStore, task: SetupTask, minMs: Long) {
+    task.state = TaskState.RUNNING
+    val started = System.currentTimeMillis()
+    val ok = runCatching {
+        when (task.id) {
+            "order" -> applyDefaultOrder()
+            ProviderDefaults.DIRECT_ID -> true // The app registers Direct at startup.
+            "library" -> {
+                if (AppModes.localEnabled(context)) LocalLibraryStore.ensureStarted(context)
+                true
+            }
+            else -> installExtension(store, task)
+        }
+    }.onFailure { Log.w(TAG, "setup task ${task.id} failed", it) }.getOrDefault(false)
+    val elapsed = System.currentTimeMillis() - started
+    if (elapsed < minMs) delay(minMs - elapsed)
+    if (ok) {
+        task.state = TaskState.DONE
+    } else {
+        if (task.note.isBlank()) task.note = Lang.t("Skipped. Add it later in Extensions.")
+        task.state = TaskState.SKIPPED
     }
 }
 
@@ -410,15 +424,17 @@ private fun applyDefaultOrder(): Boolean {
 /** A rotating red arc around the mirror ball, filling up with the setup progress. */
 @Composable
 private fun ProgressHalo(progress: Float, working: Boolean, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "halo-spin")
-    val spin by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(2_400, easing = LinearEasing), RepeatMode.Restart),
-        label = "spin",
-    )
-    val shine by animateFloatAsState(if (working) 1f else 0f, tween(600), label = "halo-shine")
-    Canvas(modifier) {
+    val active = working && com.music.spotui.ui.components.rememberAnimationsActive()
+    val spin = if (active) {
+        rememberInfiniteTransition(label = "halo-spin").animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(2_400, easing = LinearEasing), RepeatMode.Restart),
+            label = "spin",
+        )
+    } else null
+    val shine = animateFloatAsState(if (working) 1f else 0f, tween(600), label = "halo-shine")
+    Canvas(modifier.graphicsLayer()) {
         val stroke = 4.dp.toPx()
         val inset = stroke * 2
         val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
@@ -441,10 +457,11 @@ private fun ProgressHalo(progress: Float, working: Boolean, modifier: Modifier =
             size = arcSize,
             style = Stroke(stroke, cap = StrokeCap.Round),
         )
-        if (shine > 0f) {
+        val s = shine.value
+        if (s > 0f && spin != null) {
             drawArc(
-                color = Color.White.copy(alpha = 0.55f * shine),
-                startAngle = spin,
+                color = Color.White.copy(alpha = 0.55f * s),
+                startAngle = spin.value,
                 sweepAngle = 26f,
                 useCenter = false,
                 topLeft = topLeft,
@@ -455,78 +472,208 @@ private fun ProgressHalo(progress: Float, working: Boolean, modifier: Modifier =
     }
 }
 
-/** One setup row: icon, name, status line, thin progress bar and the state mark. */
+/**
+ * The extensions setup installs, as a grid of round tiles four to a row. [lookup] gives a task's
+ * icon address, brand colour and install fraction from the store.
+ */
 @Composable
-private fun TaskRow(
-    task: SetupTask,
-    iconUrl: String?,
-    brandColor: Long?,
-    installFraction: Float?,
-    modifier: Modifier = Modifier,
-) {
-    val active = task.state == TaskState.RUNNING
-    val light by animateFloatAsState(if (active) 1f else 0f, tween(300), label = "row-light")
-    val shape = RoundedCornerShape(20.dp)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(androidx.compose.ui.graphics.lerp(BrandSurface.copy(alpha = 0.66f), Color(0xFF2E0E17), light))
-            .border(1.dp, androidx.compose.ui.graphics.lerp(BrandOutline, BrandRed.copy(alpha = 0.8f), light), shape)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            when (task.id) {
-                "order" -> GlyphTile { OrderGlyph() }
-                "library" -> GlyphTile { LibraryGlyph() }
-                else -> ExtensionIcon(
-                    name = task.title,
-                    iconUrl = iconUrl,
-                    brandColor = brandColor,
-                    size = 40.dp,
-                    id = task.id,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(text = Lang.t(task.title), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                val status = when (task.state) {
-                    TaskState.WAITING -> Lang.t("Waiting")
-                    TaskState.RUNNING -> when (task.id) {
-                        "order" -> Lang.t("NoteBurner, Sidify, Direct, YouTube")
-                        "library", ProviderDefaults.DIRECT_ID -> Lang.t("Preparing")
-                        else -> installFraction?.let { Lang.t("Installing") + " " + (it * 100).toInt() + "%" }
-                            ?: Lang.t("Installing")
-                    }
-                    TaskState.DONE -> task.note.ifBlank { Lang.t("Ready") }
-                    TaskState.SKIPPED -> task.note
+private fun InstallGrid(tasks: List<SetupTask>, lookup: (SetupTask) -> Triple<String?, Long?, Float?>) {
+    if (tasks.isEmpty()) return
+    val columns = 4
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+        tasks.chunked(columns).forEachIndexed { row, chunk ->
+            Row(Modifier.fillMaxWidth()) {
+                chunk.forEachIndexed { column, task ->
+                    val (icon, brand, fraction) = lookup(task)
+                    InstallTile(
+                        task = task,
+                        iconUrl = icon,
+                        brandColor = brand,
+                        fraction = fraction,
+                        modifier = Modifier.weight(1f).riseIn(260 + (row * columns + column) * 60, 16.dp),
+                    )
                 }
-                Text(
-                    text = status,
-                    color = if (task.state == TaskState.SKIPPED) Color(0xFFFFB4A9) else BrandMuted,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            StateMark(task.state)
-        }
-        AnimatedVisibility(visible = active) {
-            Column {
-                Spacer(Modifier.height(10.dp))
-                ThinProgress(installFraction)
+                repeat(columns - chunk.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
-/** Small rounded tile holding a drawn glyph, sized like an extension icon. */
+/**
+ * One extension being installed: its icon inside a ring. Waiting, the icon is dim and slightly
+ * small; running, it lights up and the ring fills with the install fraction (or a light circles
+ * it while the store reports none); done, the ring closes, a pulse spreads from it and a check
+ * pops in. A skipped extension stays dim with an info mark.
+ */
 @Composable
-private fun GlyphTile(content: @Composable () -> Unit) {
+private fun InstallTile(
+    task: SetupTask,
+    iconUrl: String?,
+    brandColor: Long?,
+    fraction: Float?,
+    modifier: Modifier = Modifier,
+) {
+    val state = task.state
+    val lit by animateFloatAsState(
+        when (state) {
+            TaskState.WAITING -> 0.42f
+            TaskState.SKIPPED -> 0.38f
+            else -> 1f
+        },
+        tween(320),
+        label = "tile-lit",
+    )
+    val grow by animateFloatAsState(
+        if (state == TaskState.WAITING) 0.86f else 1f,
+        spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMediumLow),
+        label = "tile-grow",
+    )
+    val ring by animateFloatAsState(
+        when (state) {
+            TaskState.DONE -> 1f
+            TaskState.RUNNING -> (fraction ?: 0f).coerceIn(0f, 1f)
+            else -> 0f
+        },
+        tween(if (state == TaskState.DONE) 380 else 250, easing = FastOutSlowInEasing),
+        label = "tile-ring",
+    )
+    val pulse by animateFloatAsState(if (state == TaskState.DONE) 1f else 0f, tween(700, easing = FastOutSlowInEasing), label = "tile-pulse")
+    val circling = state == TaskState.RUNNING && fraction == null &&
+        com.music.spotui.ui.components.rememberAnimationsActive(respectReducedMotion = false)
+    val spin = if (circling) {
+        rememberInfiniteTransition(label = "tile-spin").animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(1_000, easing = LinearEasing), RepeatMode.Restart),
+            label = "tile-spin-angle",
+        )
+    } else null
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(70.dp)) {
+            Canvas(Modifier.matchParentSize().graphicsLayer()) {
+                val stroke = 3.dp.toPx()
+                val inset = stroke
+                val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
+                val topLeft = Offset(inset, inset)
+                drawArc(Color.White.copy(alpha = 0.07f), 0f, 360f, false, topLeft, arcSize, style = Stroke(stroke))
+                if (ring > 0f) {
+                    drawArc(
+                        brush = Brush.sweepGradient(listOf(BrandCrimson, BrandRed, BrandRedHot, BrandCrimson)),
+                        startAngle = -90f,
+                        sweepAngle = 360f * ring,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(stroke, cap = StrokeCap.Round),
+                    )
+                }
+                if (spin != null) {
+                    drawArc(
+                        color = BrandRedHot.copy(alpha = 0.9f),
+                        startAngle = spin.value,
+                        sweepAngle = 70f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(stroke, cap = StrokeCap.Round),
+                    )
+                }
+                // The pulse: a ring that spreads out and fades once the install is done.
+                if (pulse in 0.01f..0.99f) {
+                    val spread = size.minDimension / 2f * (1f + 0.32f * pulse)
+                    drawCircle(BrandRedHot.copy(alpha = 0.55f * (1f - pulse)), radius = spread, style = Stroke(stroke * (1f - pulse * 0.6f)))
+                }
+            }
+            Box(
+                Modifier.graphicsLayer {
+                    scaleX = grow
+                    scaleY = grow
+                    alpha = lit
+                },
+            ) {
+                ExtensionIcon(name = task.title, iconUrl = iconUrl, brandColor = brandColor, size = 50.dp, id = task.id)
+            }
+            Box(Modifier.align(Alignment.BottomEnd).size(24.dp), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    targetState = state,
+                    transitionSpec = {
+                        (fadeIn(tween(160)) + androidx.compose.animation.scaleIn(spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMedium), initialScale = 0.2f)) togetherWith
+                            fadeOut(tween(100))
+                    },
+                    label = "tile-mark",
+                ) { shown ->
+                    when (shown) {
+                        TaskState.DONE -> Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(BrandRed)
+                                .border(2.dp, Color(0xFF14060A), CircleShape),
+                        ) {
+                            Icon(Icons.Filled.Check, contentDescription = Lang.t("Ready"), tint = Color.White, modifier = Modifier.size(13.dp))
+                        }
+                        TaskState.SKIPPED -> Icon(
+                            Icons.Filled.Info,
+                            contentDescription = Lang.t("Skipped"),
+                            tint = Color(0xFFFFB4A9),
+                            modifier = Modifier.size(20.dp),
+                        )
+                        else -> Spacer(Modifier.size(1.dp))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = Lang.t(task.title),
+            color = if (state == TaskState.SKIPPED) Color(0xFFFFB4A9) else Color.White.copy(alpha = 0.55f + 0.45f * lit),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        )
+    }
+}
+
+/** A step after the installs (the play order or the library): a glyph, its name and its mark. */
+@Composable
+private fun StepChip(task: SetupTask, modifier: Modifier = Modifier) {
+    val active = task.state == TaskState.RUNNING
+    val light by animateFloatAsState(if (active) 1f else 0f, tween(300), label = "chip-light")
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(shape)
+            .background(androidx.compose.ui.graphics.lerp(BrandSurface.copy(alpha = 0.66f), Color(0xFF2E0E17), light))
+            .border(1.dp, androidx.compose.ui.graphics.lerp(BrandOutline, BrandRed.copy(alpha = 0.8f), light), shape)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+    ) {
+        GlyphTile(size = 30.dp) { if (task.id == "order") OrderGlyph() else LibraryGlyph() }
+        Spacer(Modifier.width(9.dp))
+        Text(
+            text = Lang.t(task.title),
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        StateMark(task.state)
+    }
+}
+
+/** Small rounded tile holding a drawn glyph. */
+@Composable
+private fun GlyphTile(size: androidx.compose.ui.unit.Dp = 40.dp, content: @Composable () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(40.dp)
+            .size(size)
             .clip(RoundedCornerShape(percent = 22))
             .background(Brush.linearGradient(listOf(BrandRedHot, BrandCrimson))),
     ) { content() }
@@ -601,57 +748,22 @@ private fun StateMark(state: TaskState) {
 /** A small spinning red arc. */
 @Composable
 private fun Spinner() {
-    val transition = rememberInfiniteTransition(label = "row-spinner")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
-        label = "row-spin",
-    )
-    Canvas(Modifier.size(22.dp)) {
+    val active = com.music.spotui.ui.components.rememberAnimationsActive(respectReducedMotion = false)
+    val angle = if (active) {
+        rememberInfiniteTransition(label = "row-spinner").animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+            label = "row-spin",
+        )
+    } else null
+    Canvas(Modifier.size(22.dp).graphicsLayer()) {
         drawArc(
             brush = Brush.sweepGradient(listOf(Color.Transparent, BrandRedHot)),
-            startAngle = angle,
+            startAngle = angle?.value ?: 0f,
             sweepAngle = 280f,
             useCenter = false,
             style = Stroke(2.6.dp.toPx(), cap = StrokeCap.Round),
         )
-    }
-}
-
-/**
- * Thin bar under a running row: the install fraction when the store reports one, otherwise a
- * light that sweeps back and forth.
- */
-@Composable
-private fun ThinProgress(fraction: Float?) {
-    val transition = rememberInfiniteTransition(label = "thin-progress")
-    val sweep by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "sweep",
-    )
-    val shown by animateFloatAsState(fraction ?: 0f, tween(250), label = "fraction")
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(4.dp)
-            .clip(RoundedCornerShape(50)),
-    ) {
-        drawRect(Color.White.copy(alpha = 0.08f))
-        if (fraction != null) {
-            drawRect(
-                Brush.horizontalGradient(listOf(BrandRed, BrandRedHot)),
-                size = Size(size.width * shown, size.height),
-            )
-        } else {
-            val width = size.width * 0.32f
-            drawRect(
-                Brush.horizontalGradient(listOf(Color.Transparent, BrandRedHot, Color.Transparent), startX = (size.width - width) * sweep, endX = (size.width - width) * sweep + width),
-                topLeft = Offset((size.width - width) * sweep, 0f),
-                size = Size(width, size.height),
-            )
-        }
     }
 }

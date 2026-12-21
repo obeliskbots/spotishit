@@ -539,11 +539,20 @@ public final class SettingsKit {
      */
     static void enter(View page, int direction) {
         page.animate().cancel();
-        if (!animations() || direction == 0) { page.setAlpha(1f); page.setTranslationX(0f); return; }
+        if (!animations() || direction == 0) {
+            page.setAlpha(1f); page.setTranslationX(0f); page.forceHasOverlappingRendering(true);
+            return;
+        }
+        // The fade applies the page's alpha to each child as it is drawn. A full-screen page drawn
+        // at partial alpha would otherwise be rendered into an offscreen surface first (a hardware
+        // layer or one per frame), and that surface stays in the renderer's resource cache until
+        // the app goes to the background. The slide itself needs no offscreen surface.
+        page.forceHasOverlappingRendering(false);
         page.setAlpha(0f);
         page.setTranslationX(direction * dp(page.getContext(), 28));
         page.animate().alpha(1f).translationX(0f).setDuration(200)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(2f)).withLayer().start();
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(2f))
+                .withEndAction(() -> page.forceHasOverlappingRendering(true)).start();
     }
 
     /** Gives a full-screen studio window opened from Settings the same motion as Settings pages. */

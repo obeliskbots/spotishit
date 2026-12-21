@@ -38,7 +38,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
@@ -86,31 +85,47 @@ internal fun queuedSong(offset: Int): NowSong? {
     return NowSong(song.title, song.singer, song.coverUri, playing = true, liked = false, context = "")
 }
 
-/** How far into the selected song the player is, as a fraction, read twice a second. */
+/** How far into the selected song the player is, as a fraction, extrapolated locally while playing. */
 @Composable
 internal fun rememberSongProgress(): Float {
-    var progress by remember { mutableStateOf(0f) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val position = runCatching { SongPlayer.getCurrentPosition() }.getOrDefault(0L)
-            val duration = runCatching { SongPlayer.getDuration() }.getOrDefault(0L)
-            progress = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-            delay(500)
-        }
-    }
-    return progress
+    val (pos, dur) = rememberSongClock()
+    return if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
-/** The time into the selected song and its length, in milliseconds, read twice a second. */
+/**
+ * The time into the selected song and its length, in milliseconds, extrapolated locally while
+ * playing and resynced from [SongPlayer] on track/play-state/position changes and every 8 s.
+ */
 @Composable
 internal fun rememberSongClock(): Pair<Long, Long> {
+    val state = SongPlayer.currentState()
+    val playing = state?.playingState?.value ?: false
+    val songId = state?.songId?.value ?: 0
+    val clock = remember { com.music.spotui.ui.components.PlaybackProgressClock() }
     val position = remember { mutableLongStateOf(0L) }
     val duration = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            position.longValue = runCatching { SongPlayer.getCurrentPosition() }.getOrDefault(0L).coerceAtLeast(0L)
-            duration.longValue = runCatching { SongPlayer.getDuration() }.getOrDefault(0L).coerceAtLeast(0L)
-            delay(500)
+    val playingNow by androidx.compose.runtime.rememberUpdatedState(playing)
+    fun publish(now: Long = android.os.SystemClock.uptimeMillis()) {
+        val nextPos = clock.positionAt(now)
+        if (position.longValue != nextPos) position.longValue = nextPos
+        if (duration.longValue != clock.durationMs) duration.longValue = clock.durationMs
+    }
+    LaunchedEffect(clock) {
+        SongPlayer.positionMs.collect {
+            clock.syncFromPlayer(playingNow)
+            publish()
+        }
+    }
+    LaunchedEffect(playing, songId) {
+        clock.syncFromPlayer(playing)
+        publish()
+        while (playing) {
+            com.music.spotui.ui.components.visibleDelay(1_000L)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (clock.needsDriftResync(now)) {
+                clock.syncFromPlayer(playing, now)
+            }
+            publish(now)
         }
     }
     return position.longValue to duration.longValue
@@ -135,7 +150,7 @@ internal fun rememberCoverColour(url: String?, fallback: Color): Color {
     var colour by remember(url) { mutableStateOf(fallback) }
     LaunchedEffect(url) {
         if (url.isNullOrBlank()) return@LaunchedEffect
-        Palette().extractSecondColorFromCoverUrl(context, url) { colour = Color(DjUi.tint(it.value.toLong())) }
+        Palette().extractTintColor(context, url) { colour = Color(DjUi.tint(it.value.toLong())) }
     }
     return colour
 }

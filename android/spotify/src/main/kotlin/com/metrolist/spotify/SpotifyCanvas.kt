@@ -41,7 +41,14 @@ object SpotifyCanvas {
 
     private val client by lazy {
         HttpClient(OkHttp) {
-            engine { config { retryOnConnectionFailure(true) } }
+            engine {
+                // Fails at once while the host does not allow network use (offline mode).
+                addInterceptor { chain ->
+                    if (!Spotify.hooks.networkAllowed()) throw java.io.IOException("Offline mode")
+                    chain.proceed(chain.request())
+                }
+                config { retryOnConnectionFailure(true) }
+            }
             expectSuccess = false
         }
     }

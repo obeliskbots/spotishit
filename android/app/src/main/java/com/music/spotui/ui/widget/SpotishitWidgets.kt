@@ -41,6 +41,7 @@ import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.dj.DjWidgetBridge
+import com.music.spotui.lyrics.SpicyPerformance
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.ThemeStore
 import java.io.File
@@ -64,8 +65,9 @@ import kotlin.math.roundToInt
  * thread. Each widget is drawn with the layout that suits its current size (see
  * [WidgetLayoutRules]) and its style (see [WidgetConfig]).
  *
- * While music plays and the screen is on, the progress bars move with small partial updates that
- * carry no images; nothing runs while the screen is off or playback is paused.
+ * While music plays, the screen is on and Spotishit's own screen is not in front, the progress bars
+ * move with small partial updates that carry no images; nothing moves while the screen is off,
+ * playback is paused or the app covers the launcher.
  */
 object SpotishitWidgets {
     /**
@@ -551,6 +553,42 @@ object SpotishitWidgets {
             watchLikes(app)
             runCatching { DjWidgetBridge.watch { djChanged(app) } }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) watchFront(app)
+    }
+
+    /** Registered by [watchFront]; null until then. Main thread only. */
+    private var frontWatcher: android.app.Application.ActivityLifecycleCallbacks? = null
+
+    /**
+     * Restarts the ticker as soon as one of the app's screens stops and the app is no longer in
+     * front, so the widgets show the current progress and lyrics right away although the ticker
+     * runs at the slower paused rate while the app is in front. Main thread only.
+     */
+    private fun watchFront(app: Context) {
+        if (frontWatcher != null) return
+        val application = app.applicationContext as? android.app.Application ?: return
+        val watcher = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityStopped(activity: android.app.Activity) {
+                // Posted, so every screen's own stop handling has reported the app hidden first.
+                main.post {
+                    if (tickerRunning && !SpicyPerformance.inFront()) {
+                        main.removeCallbacks(tick)
+                        // The progress moves on the first tick, also with the battery saving live setting.
+                        tickSecond = -1L
+                        tickDueAt = 0L
+                        main.post(tick)
+                    }
+                }
+            }
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: android.app.Activity) = Unit
+            override fun onActivityResumed(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        }
+        application.registerActivityLifecycleCallbacks(watcher)
+        frontWatcher = watcher
     }
 
     /** Queues one redraw of every widget, [delayMs] from now; queued redraws are combined. */
@@ -582,13 +620,21 @@ object SpotishitWidgets {
         val generation = Api.HomeCache.generation()
         val model = loadModel(app)
         val wanted = LinkedHashSet<String>()
+        // Only the processed bitmaps of this drawing stay in memory once every widget is drawn.
+        WidgetArt.beginDrawing()
         for ((id, kind) in widgets) {
             if (!draw(app, manager, id, kind, model, wanted, generation)) {
+                WidgetArt.endDrawing(complete = false)
                 Log.i(TAG, "Widget render dropped after an account change; drawing again")
                 requestRender(app)
                 return
             }
         }
+        WidgetArt.endDrawing(complete = true)
+        // While Spotishit's own screen is in front the launcher is covered, and the next drawing
+        // usually follows a track change that needs new covers anyway, so none are kept. A later
+        // drawing makes them again from the stored cover files.
+        if (SpicyPerformance.inFront()) WidgetArt.clearMemory()
         drawnSignature = now?.signature.orEmpty()
         renderedAt = SystemClock.elapsedRealtime()
         fetchCovers(app, wanted)
@@ -1910,10 +1956,14 @@ object SpotishitWidgets {
                 Log.d(TAG, "tick late=${SystemClock.uptimeMillis() - tickDueAt} position=$positionMs reported=$reportedMs")
             }
             // While paused nothing moves, and play, pause, snapshot and DJ changes restart the
-            // ticker at once, so the comparison with the live state runs less often.
-            val limit = if (playing) WATCH_MS else PAUSED_WATCH_MS
+            // ticker at once, so the comparison with the live state runs less often. While
+            // Spotishit's own screen is in front, the launcher and its widgets are covered, so no
+            // progress or lyric moves are sent and the comparison runs at the paused rate too;
+            // when the app is hidden the ticker restarts at once (see watchFront).
+            val inFront = SpicyPerformance.inFront()
+            val limit = if (playing && !inFront) WATCH_MS else PAUSED_WATCH_MS
             var wait = limit
-            if (playing) wait = min(wait, sendMoves(app))
+            if (playing && !inFront) wait = min(wait, sendMoves(app))
             // Planned against the time the position was read, so the work of this tick does not
             // push the next change later.
             val now = SystemClock.uptimeMillis()

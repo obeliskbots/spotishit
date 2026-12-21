@@ -12,32 +12,44 @@
 package com.music.spotui.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.music.spotui.R
 
-/**
- * Family for body and interface text, built from the static Montserrat
- * regular and bold cuts. The Medium and SemiBold requests resolve to the
- * nearest of those two cuts.
- */
-val AppSans: FontFamily = FontFamily(
-    Font(R.font.montserrat_regular, weight = FontWeight.Normal),
-    Font(R.font.montserrat_regular, weight = FontWeight.Medium),
-    Font(R.font.montserrat_bold, weight = FontWeight.SemiBold),
-    Font(R.font.montserrat_bold, weight = FontWeight.Bold),
+/** Builds one weight cut from the shared Montserrat variable font resource. */
+@OptIn(ExperimentalTextApi::class)
+internal fun montserratFont(weight: FontWeight, axisWeight: Int = weight.weight): Font = Font(
+    resId = R.font.montserrat_variable,
+    weight = weight,
+    variationSettings = FontVariation.Settings(FontVariation.weight(axisWeight)),
 )
 
 /**
- * Family for headings, built from the static Montserrat extra-bold and
- * black cuts. Bold requests use extra-bold and Black requests use black.
+ * Family for body and interface text, instanced across standard weights from the
+ * single Montserrat variable font.
+ */
+val AppSans: FontFamily = FontFamily(
+    montserratFont(FontWeight.Normal, 400),
+    montserratFont(FontWeight.Medium, 500),
+    montserratFont(FontWeight.SemiBold, 600),
+    montserratFont(FontWeight.Bold, 700),
+    montserratFont(FontWeight.ExtraBold, 800),
+    montserratFont(FontWeight.Black, 900),
+)
+
+/**
+ * Family for headings, instanced at extra-bold and black from the Montserrat
+ * variable font. Bold requests use extra-bold (800) and Black requests use black (900).
  */
 val AppTitle: FontFamily = FontFamily(
-    Font(R.font.montserrat_extrabold, weight = FontWeight.Bold),
-    Font(R.font.montserrat_black, weight = FontWeight.Black),
+    montserratFont(FontWeight.Bold, 800),
+    montserratFont(FontWeight.ExtraBold, 800),
+    montserratFont(FontWeight.Black, 900),
 )
 
 /** The interface family, exposed under its earlier name for existing callers. */

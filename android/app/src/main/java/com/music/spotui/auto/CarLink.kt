@@ -22,11 +22,16 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaBrowser
+import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.music.spotui.ui.notification.PlaybackService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -45,6 +50,13 @@ class CarLink(context: Context) {
 
     private val app = context.applicationContext
     private var pending: ListenableFuture<MediaBrowser>? = null
+
+    /**
+     * Runs on the main thread for as long as the car session lasts. Work that must outlive the
+     * screen that started it, such as starting playback from a list that is closed when the
+     * player opens, runs here; [release] cancels it.
+     */
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var browser: MediaBrowser? = null
 
     /** Connects to the session, or returns the browser already connected; null when it fails. */
@@ -54,12 +66,15 @@ class CarLink(context: Context) {
             .setConnectionHints(Bundle().apply { putBoolean(HINT, true) })
             .buildAsync()
             .also { pending = it }
-        val connected = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { future.await() }
+        // Several screens can wait for the same connection, so one waiter that is cancelled (its
+        // screen closed) leaves the connection running for the others.
+        val connected = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { future.await(cancelWithWaiter = false) }
         if (connected == null) {
             Log.w(TAG, "Car screens could not reach the playback session")
             if (pending === future) {
                 pending = null
-                future.cancel(true)
+                // Releases the browser too if it connected just after the time limit.
+                MediaController.releaseFuture(future)
             }
             return null
         }
@@ -159,18 +174,20 @@ class CarLink(context: Context) {
 
     /** Disconnects from the session. */
     fun release() {
-        pending?.cancel(true)
+        scope.cancel()
+        // Cancels a connection still being made, or releases one that finished after its waiter left.
+        pending?.let { MediaController.releaseFuture(it) }
         pending = null
         browser?.release()
         browser = null
     }
 
-    private suspend fun <T> ListenableFuture<T>.await(): T? = suspendCancellableCoroutine { continuation ->
+    private suspend fun <T> ListenableFuture<T>.await(cancelWithWaiter: Boolean = true): T? = suspendCancellableCoroutine { continuation ->
         addListener({
             val value = runCatching { get() }.getOrNull()
             if (continuation.isActive) continuation.resume(value)
         }, ContextCompat.getMainExecutor(app))
-        continuation.invokeOnCancellation { cancel(false) }
+        if (cancelWithWaiter) continuation.invokeOnCancellation { cancel(false) }
     }
 
     companion object {

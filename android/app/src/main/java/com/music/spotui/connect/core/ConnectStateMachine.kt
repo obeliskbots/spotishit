@@ -161,19 +161,6 @@ class ConnectStateMachine(
     fun onAuthRejected(): List<ConnectionEffect> =
         transitionToWaitingForAuth("Refreshing Spotify authentication")
 
-    fun forceReconnect(enabled: Boolean, token: String?, nowMs: Long): List<ConnectionEffect> {
-        val effects = mutableListOf<ConnectionEffect>(ConnectionEffect.CancelRetry)
-        val current = state
-        if (current is DealerConnectionState.Connected) {
-            effects.add(ConnectionEffect.CloseSocket(sendInactiveConnectionId = current.connectionId))
-        } else if (current is DealerConnectionState.Connecting) {
-            effects.add(ConnectionEffect.CloseSocket())
-        }
-        state = DealerConnectionState.WaitingForAuth("Reconnecting")
-        effects.addAll(evaluate(enabled = enabled, token = token, nowMs = nowMs))
-        return effects
-    }
-
     private fun transitionToDisabled(): List<ConnectionEffect> {
         val current = state
         if (current is DealerConnectionState.Disabled) return emptyList()

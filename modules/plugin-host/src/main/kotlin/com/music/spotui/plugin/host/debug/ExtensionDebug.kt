@@ -249,10 +249,6 @@ object ExtensionDebug {
         return synchronized(journal) { journal.stats }
     }
 
-    /** IDs of every extension with at least one event, sorted. */
-    @JvmStatic
-    fun knownIds(): List<String> = journals.keys.sorted()
-
     /** Empties the journal of [extensionId] and the log file its slot writes. */
     @JvmStatic
     fun clear(extensionId: String) {

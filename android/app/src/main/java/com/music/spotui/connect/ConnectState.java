@@ -435,10 +435,4 @@ public final class ConnectState {
         }
     }
 
-    static void localPlaybackObserved(boolean playing) {
-        Remote active = remote;
-        if (!playing || active == null || System.currentTimeMillis() - active.since < 5000) return;
-        Log.w(TAG, "local playback resumed, releasing remote device");
-        clearRemote(true);
-    }
 }

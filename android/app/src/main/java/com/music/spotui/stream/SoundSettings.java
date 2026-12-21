@@ -55,7 +55,7 @@ public final class SoundSettings {
     interface Move { void move(int value, boolean user); }
     interface Label { String label(int value); }
 
-    static final String SOUND = "Sound", EQUALIZER = "Equalizer", DEVICES = "Equalizer devices", LEVELLING = "Volume levelling",
+    static final String SOUND = "Sound", EQUALIZER = "Equalizer", DEVICES = "Equalizer devices", SONG_EQS = "Song equalizers", LEVELLING = "Volume levelling",
             SPEED = "Speed and pitch", BALANCE = "Balance and mono", TRANSITIONS = "Crossfade and transitions";
     static final String[] SPEED_NAMES = {"Normal", "Slowed", "Sped up", "Nightcore", "Practice", "Quick"};
     static final float[] SPEED_VALUES = {1f, 0.85f, 1.15f, 1.3f, 0.75f, 1.25f};
@@ -286,14 +286,6 @@ public final class SoundSettings {
         return android.text.TextUtils.join(" · ", parts);
     }
 
-    static String transitionSummary(Context c) {
-        int ms = c.getSharedPreferences("settings_prefs", 0).getInt("crossfade_duration_ms", 0);
-        SharedPreferences p = SoundFx.prefs(c);
-        String fade = ms <= 0 ? "Crossfade off" : "Crossfade " + ms / 1000 + " s · " + CURVE_NAMES[Math.max(0, Math.min(2, p.getInt("xf_curve", 0)))];
-        if (com.music.spotui.automix.Automix.enabled(c)) fade = "Automix · " + (ms <= 0 ? "Up to 8 s" : "Up to " + ms / 1000 + " s");
-        return fade + (p.getBoolean("trim", false) ? " · Skip silence" : "");
-    }
-
     static String speedText(float s) { return String.format(Locale.ROOT, "%.2f×", s); }
 
     static void sound(Context c, Host host, String parent) {
@@ -350,10 +342,44 @@ public final class SoundSettings {
         return SoundFx.ownProfile(c) ? "This device has its own equalizer" : "Using your default equalizer";
     }
 
+    /**
+     * The song for which the Equalizer page edits the shared equalizer although that song has an
+     * equalizer of its own. For every other song the page opens on the song's own equalizer.
+     */
+    private static String editSharedFor;
+
     static void equalizer(Context c, Host host) {
         host.open(EQUALIZER, SOUND, () -> {
             LinearLayout content = host.content();
-            SoundFx.Profile p = SoundFx.profile(c);
+            // The song that plays now, when it is music: podcast episodes keep the shared sound.
+            SoundFx.Now now = SoundFx.now();
+            String track = now.track == null || SoundFx.episode(now.track) ? null : now.track;
+            boolean songOwn = SoundFx.hasSongEq(c, track);
+            boolean forSong = songOwn && !track.equals(editSharedFor);
+            SoundFx.Profile p = forSong ? SoundFx.songProfile(c, track) : SoundFx.profile(c);
+            String songName = now.title == null || now.title.isEmpty() ? "this song" : "\u201c" + now.title + "\u201d";
+            if (track != null) {
+                String[] scopes = {"Every song", "This song"};
+                chips(c, content, scopes, forSong ? 1 : 0, i -> {
+                    if (i == 1) {
+                        // The song starts from the sound it has now, then keeps its own changes.
+                        if (!SoundFx.hasSongEq(c, track)) {
+                            SoundFx.Profile start = SoundFx.profile(c).copy();
+                            start.on = true;
+                            SoundFx.saveSongProfile(c, track, now.title, now.artist, start);
+                        }
+                        editSharedFor = null;
+                    } else {
+                        editSharedFor = track;
+                    }
+                    equalizer(c, host);
+                }, null);
+                hint(c, content, forSong
+                        ? "Saved for " + songName + ". It comes back every time this song plays, also after a restart."
+                        : songOwn
+                        ? songName + " keeps its own equalizer. Changes here apply to every other song."
+                        : "Choose This song to give " + songName + " a sound of its own that is remembered.");
+            }
             Graph graph = new Graph(c);
             Switch[] master = new Switch[1];
             LinearLayout[] chipRow = new LinearLayout[1];
@@ -361,19 +387,24 @@ public final class SoundSettings {
             SeekBar[] bassBar = new SeekBar[1];
             boolean[] syncing = new boolean[1];
             Runnable[] refresh = new Runnable[1];
-            Runnable save = () -> { SoundFx.saveProfile(c, p); };
+            Runnable save = forSong
+                    ? () -> SoundFx.saveSongProfile(c, track, now.title, now.artist, p)
+                    : () -> SoundFx.saveProfile(c, p);
+            Runnable preview = forSong ? () -> SoundFx.previewSong(c, track, p) : () -> SoundFx.preview(c, p);
             Runnable enable = () -> { if (!p.on) { p.on = true; syncing[0] = true; master[0].setChecked(true); syncing[0] = false; graph.set(p); } };
-            master[0] = switchRow(c, content, SoundIcons.EQ, "Equalizer", "Shape the sound with a preset or your own curve", p.on, (b, on) -> {
+            master[0] = switchRow(c, content, SoundIcons.EQ, "Equalizer", forSong ? "The sound of " + songName : "Shape the sound with a preset or your own curve", p.on, (b, on) -> {
                 if (syncing[0]) return; p.on = on; graph.set(p); save.run();
             });
-            SoundFx.Route r = SoundFx.route();
-            String device = SoundFx.perDevice(c) ? "Saved for " + r.name : "Same equalizer on every device";
-            navRow(c, content, SoundIcons.forRoute(r.kind), device, SoundFx.perDevice(c) ? "Each device remembers its own sound · Manage devices" : "Turn on separate settings per device", () -> devices(c, host));
+            if (!forSong) {
+                SoundFx.Route r = SoundFx.route();
+                String device = SoundFx.perDevice(c) ? "Saved for " + r.name : "Same equalizer on every device";
+                navRow(c, content, SoundIcons.forRoute(r.kind), device, SoundFx.perDevice(c) ? "Each device remembers its own sound · Manage devices" : "Turn on separate settings per device", () -> devices(c, host));
+            }
             LinearLayout graphCard = card(c, content);
             graph.set(p);
             graph.listener = new Graph.Listener() {
                 public void moved(int band, float value) {
-                    enable.run(); p.bands[band] = value; p.preset = SoundFx.matchPreset(c, p.bands); SoundFx.preview(c, p);
+                    enable.run(); p.bands[band] = value; p.preset = SoundFx.matchPreset(c, p.bands); preview.run();
                     if (bandBars[band] != null) { syncing[0] = true; bandBars[band].setProgress(Math.round((value + 12) * 2)); syncing[0] = false; }
                 }
                 public void done() { save.run(); refresh[0].run(); }
@@ -406,10 +437,10 @@ public final class SoundSettings {
             });
             group(c, content, "Boost");
             bassBar[0] = slider(c, content, SoundIcons.BASS, "Bass boost", Math.round(BassBoost.MAX_DB * 2), Math.round(p.bass * 2), v -> v == 0 ? "Off" : String.format(Locale.ROOT, "+%.1f dB", v / 2f), (v, user) -> {
-                if (!user) return; enable.run(); p.bass = v / 2f; graph.set(p); SoundFx.preview(c, p);
+                if (!user) return; enable.run(); p.bass = v / 2f; graph.set(p); preview.run();
             }, save);
             slider(c, content, SoundIcons.PREAMP, "Overall level", 36, Math.round((p.preamp + 12) * 2), v -> db(v / 2f - 12), (v, user) -> {
-                if (!user) return; enable.run(); p.preamp = v / 2f - 12; graph.set(p); SoundFx.preview(c, p);
+                if (!user) return; enable.run(); p.preamp = v / 2f - 12; graph.set(p); preview.run();
             }, save);
             group(c, content, "Fine-tune");
             LinearLayout bands = new LinearLayout(c); bands.setOrientation(LinearLayout.VERTICAL); bands.setVisibility(View.GONE);
@@ -424,12 +455,40 @@ public final class SoundSettings {
                 final int band = i;
                 String hz = SoundFx.BANDS[i] >= 1000 ? SoundFx.BANDS[i] / 1000 + " kHz" : SoundFx.BANDS[i] + " Hz";
                 bandBars[i] = slider(c, bands, -1, hz, 48, Math.round((p.bands[i] + 12) * 2), v -> db(v / 2f - 12), (v, user) -> {
-                    if (syncing[0] || !user) return; enable.run(); p.bands[band] = v / 2f - 12; p.preset = SoundFx.matchPreset(c, p.bands); graph.set(p); SoundFx.preview(c, p);
+                    if (syncing[0] || !user) return; enable.run(); p.bands[band] = v / 2f - 12; p.preset = SoundFx.matchPreset(c, p.bands); graph.set(p); preview.run();
                 }, () -> { save.run(); refresh[0].run(); });
             }
             navRow(c, content, SoundIcons.RESET, "Reset equalizer", "Flat curve, no bass boost, normal level", () -> {
                 p.bands = new float[SoundFx.BANDS.length]; p.bass = 0; p.preamp = 0; p.preset = "Flat"; save.run(); equalizer(c, host); toast(c, "Equalizer reset");
             });
+            group(c, content, "Songs");
+            if (forSong) {
+                navRow(c, content, SoundIcons.ALL, "Use the shared equalizer for this song", "Forgets the sound saved for " + songName, () -> {
+                    SoundFx.forgetSongProfile(c, track); editSharedFor = null; equalizer(c, host); toast(c, "This song follows the shared equalizer again");
+                });
+            }
+            int saved = SoundFx.savedSongEqs(c).size();
+            navRow(c, content, SoundIcons.SAVE, "Songs with their own equalizer", saved == 0 ? "None yet" : saved == 1 ? "1 song" : saved + " songs", () -> songEqs(c, host));
+        });
+    }
+
+    /** Lists the songs that have an equalizer of their own; tapping one forgets it. */
+    static void songEqs(Context c, Host host) {
+        host.open(SONG_EQS, EQUALIZER, () -> {
+            LinearLayout content = host.content();
+            List<String[]> saved = SoundFx.savedSongEqs(c);
+            if (saved.isEmpty()) {
+                hint(c, content, "No song has its own equalizer yet. Open the equalizer while a song plays and choose This song.");
+                return;
+            }
+            hint(c, content, "These songs play with their own equalizer wherever they come up. Tap one to forget it.");
+            for (String[] song : saved) {
+                String detail = (song[2].isEmpty() ? "" : song[2] + " \u00b7 ") + "Equalizer: " + song[3];
+                navRow(c, content, SoundIcons.EQ, song[1], detail, () ->
+                        confirm(c, "Forget the sound of " + song[1] + "?", "This song goes back to the shared equalizer.", "Forget", () -> {
+                            SoundFx.forgetSongProfile(c, song[0]); songEqs(c, host);
+                        }));
+            }
         });
     }
 
@@ -725,11 +784,33 @@ public final class SoundSettings {
                 com.music.spotui.automix.Automix.setEnabled(c, on); SoundFx.changed(); dim[0].run();
             });
             hint(c, content, "Automix learns how each song starts and ends while it plays, so blends get better once a song has played. Crossfade sets the longest blend, or 8 seconds when it is off. Automix listens to the decoded audio, which uses a little more battery.");
-            group(c, content, "When to crossfade");
             int before = content.getChildCount();
+            group(c, content, "Transition style");
+            Switch[] tempo = new Switch[1];
+            Runnable[] styleNote = new Runnable[1];
+            TransitionCards.styles(c, content, () -> { if (styleNote[0] != null) styleNote[0].run(); });
+            TextView note = hint(c, content, "");
+            styleNote[0] = () -> {
+                com.music.spotui.automix.TransitionStyle style = com.music.spotui.automix.Transitions.style();
+                String text = style == com.music.spotui.automix.TransitionStyle.SMART
+                        ? "Smart picks a style for each pair of songs. It works best with Automix, which learns their tempo."
+                        : style.getShapesSound()
+                        ? style.getTitle() + " shapes the sound during the blend, so the audio stays decoded (a little more battery)."
+                        : style.getTitle() + " changes only the volume of the two songs.";
+                note.setText(Lang.view(text));
+                note.setVisibility(View.VISIBLE);
+            };
+            styleNote[0].run();
+            tempo[0] = switchRow(c, content, SoundIcons.SPARK, "Match tempo", "Lines up the beats, up to 8 % faster or slower",
+                    com.music.spotui.automix.Transitions.tempoMatch(), (b, on) -> {
+                        com.music.spotui.automix.Transitions.setTempoMatch(c, on); SoundFx.changed();
+                    });
+            hint(c, content, "Needs Automix. After the blend the song eases back to its own speed.");
+            TransitionCards.next(c, content);
+            group(c, content, "When to crossfade");
             switchRow(c, content, SoundIcons.SHUFFLE, "Only when shuffling", "Albums and playlists in order play back to back", prefs.getBoolean("xf_shuffle_only", false), (b, on) -> prefs.edit().putBoolean("xf_shuffle_only", on).apply());
             switchRow(c, content, SoundIcons.ALBUM, "Keep albums seamless", "No crossfade between songs from the same album", prefs.getBoolean("xf_album", false), (b, on) -> prefs.edit().putBoolean("xf_album", on).apply());
-            group(c, content, "Fade style");
+            group(c, content, "Fade curve");
             LinearLayout styles = new LinearLayout(c); styles.setPadding(dp(c, 12), dp(c, 4), dp(c, 12), dp(c, 8));
             content.addView(styles, new LinearLayout.LayoutParams(-1, -2));
             Runnable[] drawStyles = new Runnable[1];
@@ -759,6 +840,9 @@ public final class SoundSettings {
             dim[0] = () -> {
                 boolean on = settings.getInt("crossfade_duration_ms", 0) > 0 || com.music.spotui.automix.Automix.enabled(c);
                 for (View v : dependents) v.setAlpha(on ? 1f : 0.5f);
+                // Tempo match needs the tempo Automix measures.
+                View tempoRow = (View) tempo[0].getParent();
+                if (tempoRow != null) tempoRow.setAlpha(on && com.music.spotui.automix.Automix.enabled(c) ? 1f : 0.5f);
             };
             dim[0].run();
             group(c, content, "Silence");

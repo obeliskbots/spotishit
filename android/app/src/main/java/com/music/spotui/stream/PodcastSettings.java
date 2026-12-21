@@ -90,6 +90,10 @@ final class PodcastSettings {
                     (b, value) -> PodcastExtras.setNewMarks(c, value));
 
             SoundSettings.group(c, content, "Inserted ads");
+            SoundSettings.switchRow(c, content, SoundIcons.SPARK, "Play the catalog copy",
+                    "Plays the episode file stored by the catalog, which has no ads added by the podcast host and keeps captions in time. Uses Direct",
+                    com.music.spotui.podcast.Podcasts.serviceCopyEnabled(c),
+                    (b, value) -> com.music.spotui.podcast.Podcasts.setServiceCopyEnabled(c, value));
             boolean adsOn = InsertedAds.enabled(c);
             SoundSettings.switchRow(c, content, SoundIcons.BLOCK, "Skip inserted ads",
                     "Finds the ads a podcast host adds to an episode file and moves past them, with Undo", adsOn, (b, value) -> {

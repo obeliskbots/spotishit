@@ -75,13 +75,40 @@ final class DjSettings {
         return prefs.getBoolean("voice", true);
     }
 
-    /** KittenTTS when its pack is installed, else the phone voice. */
-    static final int ENGINE_KITTEN = 0;
+    /** The on-device Supertonic voice when its pack is installed, else the phone voice. */
+    static final int ENGINE_ON_DEVICE = 0;
     /** The phone's installed text-to-speech engine. */
     static final int ENGINE_PHONE = 1;
+    /** The online Gemini text-to-speech voice, used with the listener's own Gemini API key. */
+    static final int ENGINE_ONLINE = 2;
+
+    /** The Gemini speech model used for the online voice when none was chosen. */
+    static final String DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts";
+    /** The faster, lighter Gemini speech model. */
+    static final String LITE_TTS_MODEL = "gemini-3.8-flash-lite-tts";
+    /** The Gemini voice used when none was chosen. */
+    static final String DEFAULT_TTS_VOICE = "Puck";
 
     int voiceEngine() {
-        return prefs.getInt("voiceEngine", ENGINE_KITTEN) == ENGINE_PHONE ? ENGINE_PHONE : ENGINE_KITTEN;
+        int v = prefs.getInt("voiceEngine", ENGINE_ON_DEVICE);
+        return v == ENGINE_PHONE || v == ENGINE_ONLINE ? v : ENGINE_ON_DEVICE;
+    }
+
+    /** The prebuilt Gemini voice for the online voice, such as {@code Puck}. */
+    String ttsVoice() {
+        String v = prefs.getString("ttsVoice", "");
+        return v == null || v.trim().length() == 0 ? DEFAULT_TTS_VOICE : v.trim();
+    }
+
+    /** The Gemini speech model for the online voice. */
+    String ttsModel() {
+        String v = prefs.getString("ttsModel", "");
+        return v == null || v.trim().length() == 0 ? DEFAULT_TTS_MODEL : v.trim();
+    }
+
+    /** True when the listener picked the AI models by hand; discovery then leaves them alone. */
+    boolean modelsPinned() {
+        return prefs.getBoolean("modelsPinned", false);
     }
 
     int localVoice() {
@@ -102,6 +129,12 @@ final class DjSettings {
 
     boolean aiCurate() {
         return prefs.getBoolean("aiCurate", true);
+    }
+
+    /** What the DJ calls the listener; empty to use the first name of the signed-in profile. */
+    String nickname() {
+        String v = prefs.getString("nickname", "");
+        return v == null ? "" : v.trim();
     }
 
     String moodLine() {
@@ -129,7 +162,29 @@ final class DjSettings {
     }
 
     String key() {
-        String stored = prefs.getString("key", null);
+        return secretGet("key");
+    }
+
+    boolean setKey(String value) {
+        return secretSet("key", value);
+    }
+
+    boolean hasTtsKey() {
+        return prefs.contains("geminiKey");
+    }
+
+    /** The Gemini API key for the online voice, or an empty string. */
+    String ttsKey() {
+        return secretGet("geminiKey");
+    }
+
+    boolean setTtsKey(String value) {
+        return secretSet("geminiKey", value);
+    }
+
+    /** Reads a value sealed with the Android Keystore key under the preference [name]. */
+    private String secretGet(String name) {
+        String stored = prefs.getString(name, null);
         if (stored == null) {
             return "";
         }
@@ -147,9 +202,10 @@ final class DjSettings {
         }
     }
 
-    boolean setKey(String value) {
+    /** Seals [value] with the Android Keystore key and stores it under [name]; blank removes it. */
+    private boolean secretSet(String name, String value) {
         if (value == null || value.trim().length() == 0) {
-            put("key", null);
+            put(name, null);
             return true;
         }
         try {
@@ -161,7 +217,7 @@ final class DjSettings {
             byte[] all = new byte[iv.length + sealed.length];
             System.arraycopy(iv, 0, all, 0, iv.length);
             System.arraycopy(sealed, 0, all, iv.length, sealed.length);
-            put("key", Base64.encodeToString(all, Base64.NO_WRAP));
+            put(name, Base64.encodeToString(all, Base64.NO_WRAP));
             return true;
         } catch (Throwable error) {
             return false;

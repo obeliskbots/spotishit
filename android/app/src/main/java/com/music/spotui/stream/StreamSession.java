@@ -32,13 +32,10 @@ import java.util.concurrent.ThreadFactory;
 final class StreamSession implements Runnable {
     private static final String AGENT = "Mozilla/5.0 (Linux; Android 14) Gecko/20100101 Firefox/134.0";
     private static final String APP_VERSION = "1.2.59.502.gc8679f9c";
-    private static final int BACKUP_ATTEMPTS = 3;
     static final int DONE = 2;
     static final int FAILED = 3;
     private static final String LICENSE_URL = "https://gew1-spclient.spotify.com/widevine-license/v1/audio/license";
     private static final long LONG_TRACK_MS = 45000;
-    private static final int MAX_CANDIDATES = 3;
-    private static final int MIN_READY_BYTES = 80000;
     private static final ExecutorService POOL = Executors.newCachedThreadPool(new ThreadFactory() {
         @Override
         public Thread newThread(Runnable runnable) {
@@ -49,7 +46,6 @@ final class StreamSession implements Runnable {
     });
     static final int READY = 1;
     static final int RESOLVING = 0;
-    private static final long STALL_MS = 30000;
     private static final String TAG = "NbStream";
     private static final long TRUNCATED_MS = 31500;
     private static final String VENDOR_URL = "https://k.audiokit.cn/total/sa.php";
@@ -352,22 +348,6 @@ final class StreamSession implements Runnable {
             throw e;
         }
         throw new IOException("no usable key");
-    }
-
-    File downloadBackup(String str, long j) throws Exception {
-        this.downloadOnly = true;
-        this.downloadEpoch = j;
-        checkCancelled();
-        if (str == null || str.length() == 0 || !backup(str)) {
-            throw new IOException(this.cancelled ? "Cancelled" : "DRmare assets exhausted");
-        }
-        checkCancelled();
-        synchronized (this.gate) {
-            this.output.getFD().sync();
-            this.output.close();
-            this.output = null;
-        }
-        return this.file;
     }
 
     public void checkCancelled() throws IOException {

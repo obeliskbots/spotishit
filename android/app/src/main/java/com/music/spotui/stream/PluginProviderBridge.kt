@@ -10,13 +10,9 @@
  */
 package com.music.spotui.stream
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
-import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
-import android.widget.Toast
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.commitDownload
 import com.music.spotui.data.preferences.downloadedPathForQuery
@@ -320,13 +316,22 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
     ): DownloadResult {
         val identity = runCatching { PluginRoutes.resolveIdentity(track) }.getOrNull()
         val bestIsrc = identity?.isrc?.takeIf { it.isNotBlank() } ?: track.isrc
-        if (!losslessOnly && DownloadRecognition.findMatchWithIsrc(appContext, model, bestIsrc, true) != null) {
+        // A download again (the song menu or its Sources sheet) always transfers a new file, even
+        // when a matching file is already on the phone; one chosen source is the only one asked.
+        val again = !losslessOnly && PluginRoutes.isRedownload(model.url)
+        val only = if (again) PluginRoutes.downloadOnlyFor(model.url) else null
+        if (only != null) Log.i(TAG, "download of '${model.title}' asks only $only")
+        if (!losslessOnly && !again && DownloadRecognition.findMatchWithIsrc(appContext, model, bestIsrc, true) != null) {
             Log.i(TAG, "skipping plugin download for '${model.title}'; already recognized locally")
             return DownloadResult.Saved
         }
         val expectedMs = track.durationMs.takeIf { it > 0L } ?: identity?.durationMs ?: 0L
-        val excluded = PluginRoutes.unplayableExclusions(model) +
-            if (losslessOnly) PluginRoutes.lossySourceIds() else emptySet()
+        val excluded = if (only != null) {
+            PluginRoutes.downloadSourceIds(tier).filterTo(HashSet()) { it != only }
+        } else {
+            PluginRoutes.unplayableExclusions(model) +
+                if (losslessOnly) PluginRoutes.lossySourceIds() else emptySet()
+        }
         if (PluginRoutes.unplayableExclusions(model).isNotEmpty()) {
             Log.i(TAG, "'${model.title}' is not playable in the catalog; its download leaves out the catalog sources")
         }
@@ -350,6 +355,7 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
             attempt++
             when (val result = host.dispatcher.startDownload(
                 track, staging, preferredQuality = tier,
+                preferredProviderId = only,
                 onProgress = { SongPlayer.updateDownloadProgress(model.url, it.bytesWritten, it.totalBytes) },
                 excludedProviderIds = excluded,
                 verify = { outcome -> checkDownloadedFile(model, host, track, expectedMs, outcome, losslessOnly) },
@@ -357,12 +363,20 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
             )) {
                 is PluginHostResult.Success -> {
                     Log.i(TAG, "plugin download for '${model.title}' tier=$tier served by ${result.value.providerId}")
-                    return when (saveBounded(appContext, model, result.value)) {
+                    // ALAC in MP4 is stored as FLAC with the same samples, on this worker thread
+                    // and before the save, so the save, tags, record and lossless check see FLAC.
+                    val job = kotlin.coroutines.coroutineContext[Job]
+                    val converted = com.music.spotui.downloads.AlacDownloadConversion.toFlac(result.value, model.title) {
+                        job?.isActive == false
+                    }
+                    val served = converted.outcome
+                    return when (saveBounded(appContext, model, served)) {
                         true -> {
                             // A built-in provider that saved the file itself records its own source.
-                            if (!result.value.committed) {
+                            if (!served.committed) {
                                 com.music.spotui.downloads.DownloadSources.record(
-                                    appContext, model.url, result.value.providerId, result.value.metadata,
+                                    appContext, model.url, served.providerId, served.metadata,
+                                    convertedFrom = converted.convertedFrom.orEmpty(),
                                 )
                             }
                             DownloadResult.Saved
@@ -381,9 +395,26 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
                         Log.i(TAG, "plugin download for '${model.title}' is retried once after a stall")
                         continue
                     }
-                    return DownloadResult.Failed(DownloadRules.message(failure), signInNeededBy(result.error))
+                    // A download from one chosen source reports that source's own reason.
+                    val message = only?.let { singleSourceReason(result.error) } ?: DownloadRules.message(failure)
+                    return DownloadResult.Failed(message, signInNeededBy(result.error))
                 }
             }
+        }
+    }
+
+    /** The message the source in [error] gave for refusing, or null when it gave none. */
+    private fun singleSourceReason(error: PluginHostError): String? {
+        val errors = when (error) {
+            is PluginHostError.AllProvidersFailed -> error.attempts.map { it.error }
+            else -> listOf(error)
+        }
+        return errors.firstNotNullOfOrNull { item ->
+            when (item) {
+                is PluginHostError.PluginReported -> item.pluginError.userMessage ?: item.pluginError.message
+                is PluginHostError.PinnedUnavailable -> item.userMessage
+                else -> item.userMessage
+            }?.takeIf { it.isNotBlank() }
         }
     }
 

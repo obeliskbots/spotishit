@@ -228,6 +228,39 @@ class BindingManagerTest {
         }
     }
 
+    @Test
+    fun callsThatDoNotCountAsUseLeaveTheIdleWindowRunning() = runBlocking {
+        val plugin = TestPluginFixtures.exampleToneDiscovered()
+        val (manager, _) = shortIdleManager(plugin, PlaybackObserverFanOut(), windowMs = 300L)
+        try {
+            suspend fun call(counts: Boolean) = manager.execute(
+                plugin, "prefetchHints", timeoutMs = 1_000L, onlyIfBound = !counts, extendsIdle = counts,
+            ) { PluginHostResult.Success(Unit) }
+
+            // Calls that count as use keep the session bound past the window.
+            assertTrue(call(counts = true) is PluginHostResult.Success)
+            repeat(10) {
+                delay(60L)
+                assertTrue(call(counts = true) is PluginHostResult.Success)
+            }
+            assertTrue(manager.isBound(plugin.pluginId))
+
+            // Calls that do not count leave the window running, so the session closes on time,
+            // and once it is closed they do not bind it again.
+            val started = System.nanoTime()
+            while (manager.isBound(plugin.pluginId) && System.nanoTime() - started < 2_000_000_000L) {
+                call(counts = false)
+                delay(40L)
+            }
+            assertFalse(manager.isBound(plugin.pluginId))
+            assertTrue((System.nanoTime() - started) / 1_000_000L < 1_000L)
+            assertTrue(call(counts = false).errorOrNull() is PluginHostError.BindingFailed)
+            assertFalse(manager.isBound(plugin.pluginId))
+        } finally {
+            manager.close()
+        }
+    }
+
     /** A manager whose idle window is [windowMs], with a bind counter on the returned connector. */
     private fun shortIdleManager(
         plugin: com.music.spotui.plugin.host.discovery.DiscoveredPlugin,
@@ -933,6 +966,47 @@ class BindingManagerTest {
         mainThreadGuard = MainThreadGuard { false },
         timerDispatcher = timerDispatcher,
     )
+
+    @Test
+    fun bindAboveTheSessionLimitClosesTheLongestIdleExtensionOnly() = runBlocking {
+        // A, B and C are bound in that order with a limit of two; A is idle the longest, B holds
+        // a lease, and the bind of C must close A and nothing else.
+        val a = TestPluginFixtures.discoveredPlugin("limitA")
+        val b = TestPluginFixtures.discoveredPlugin("limitB")
+        val c = TestPluginFixtures.discoveredPlugin("limitC")
+        val d = TestPluginFixtures.discoveredPlugin("limitD")
+        val connector = FakePluginServiceConnector()
+        listOf(a, b, c, d).forEach { plugin ->
+            connector.register(plugin.componentName) {
+                FakeServiceBindingHandle(ExampleTonePluginFixtureBinder(pluginId = plugin.pluginId))
+            }
+        }
+        val manager = manager(connector, a, b, c, d)
+        manager.boundSessionLimit = 2
+        try {
+            assertTrue(manager.acquireSession(a) is PluginHostResult.Success)
+            delay(20L)
+            assertTrue(manager.acquireSession(b) is PluginHostResult.Success)
+            val lease = manager.holdLease(b.pluginId)
+            delay(20L)
+            assertTrue(manager.acquireSession(c) is PluginHostResult.Success)
+            awaitUnbound(manager, a.pluginId)
+            assertTrue("a held extension stays bound", manager.isBound(b.pluginId))
+            assertTrue("the extension just bound stays bound", manager.isBound(c.pluginId))
+            // Every other bound extension holds a lease or was just bound: the limit is exceeded
+            // rather than closing an extension that is working.
+            val leaseC = manager.holdLease(c.pluginId)
+            assertTrue(manager.acquireSession(d) is PluginHostResult.Success)
+            delay(100L)
+            assertTrue(manager.isBound(b.pluginId))
+            assertTrue(manager.isBound(c.pluginId))
+            assertTrue(manager.isBound(d.pluginId))
+            lease.close()
+            leaseC.close()
+        } finally {
+            manager.close()
+        }
+    }
 
     @Test
     fun burstsToStuckExtensionsLeaveRoomForForegroundStartsOnOthers() = runBlocking {

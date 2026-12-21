@@ -635,7 +635,9 @@ public final class MusicFolder {
                 Log.i("SpotishitDownloads", "saved music replaced in place primary path=" + canonical + " bytes=" + canonical.length());
                 return canonical;
             }
-            if (previousManaged) {
+            // A download again replaces the saved file whatever the two qualities are.
+            boolean again = PluginRoutes.INSTANCE.isRedownload(((com.music.spotui.data.entity.SongsModel) song).getUrl());
+            if (previousManaged && !again) {
                 DownloadRecognitionRules.AudioCandidate existingCandidate = DownloadRecognition.inspectFile(context, previous);
                 DownloadRecognitionRules.AudioCandidate incomingCandidate = DownloadRecognition.inspectFile(context, prepared.file);
                 if (!DownloadRecognitionRules.isHigherQuality(incomingCandidate, existingCandidate)

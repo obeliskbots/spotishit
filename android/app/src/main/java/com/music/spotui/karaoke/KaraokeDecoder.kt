@@ -126,6 +126,8 @@ internal class KaraokeDecoder(
         if (format.containsKey(MediaFormat.KEY_DURATION)) durationUs = format.getLong(MediaFormat.KEY_DURATION)
         val mime = format.getString(MediaFormat.KEY_MIME)!!
         val decoder = MediaCodec.createDecoderByType(mime)
+        // Kept before configuring, so close() releases the decoder even if configure or start throws.
+        codec = decoder
         if (mime != MediaFormat.MIMETYPE_AUDIO_RAW) {
             format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
         }
@@ -136,7 +138,6 @@ internal class KaraokeDecoder(
             decoder.configure(format, null, null, 0)
         }
         decoder.start()
-        codec = decoder
         readOutputFormat(decoder.outputFormat)
     }
 

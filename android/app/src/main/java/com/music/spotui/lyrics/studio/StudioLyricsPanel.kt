@@ -56,7 +56,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableLongState
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -120,7 +119,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import com.music.spotui.R
 import com.music.spotui.lyrics.SpicyNativeMotion
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -204,10 +202,12 @@ private val SKELETON_BLOCKS = listOf(
 
 /** Montserrat, as in the rest of the app; used until the lyrics font is provided. */
 val StudioFont = FontFamily(
-    Font(R.font.montserrat_regular, FontWeight.Normal),
-    Font(R.font.montserrat_bold, FontWeight.Bold),
-    Font(R.font.montserrat_extrabold, FontWeight.ExtraBold),
-    Font(R.font.montserrat_black, FontWeight.Black),
+    com.music.spotui.ui.theme.montserratFont(FontWeight.Normal, 400),
+    com.music.spotui.ui.theme.montserratFont(FontWeight.Medium, 500),
+    com.music.spotui.ui.theme.montserratFont(FontWeight.SemiBold, 600),
+    com.music.spotui.ui.theme.montserratFont(FontWeight.Bold, 700),
+    com.music.spotui.ui.theme.montserratFont(FontWeight.ExtraBold, 800),
+    com.music.spotui.ui.theme.montserratFont(FontWeight.Black, 900),
 )
 
 /** The font the lyrics screen draws with: the lyrics font that the classic screen also uses. */
@@ -334,16 +334,25 @@ private fun originX(align: Int, alignEnd: Boolean): Float = when {
  * top edge changes from a plain fade to a band that is fully clear before it fades in, so lines
  * that have scrolled above the line being sung leave nothing behind at the top.
  *
+ * [clearBottom] (read while drawing, in pixels) keeps a band at the bottom free of lines, for
+ * controls shown over the list: the bottom fade then ends above that band, with a longer fade, and
+ * nothing of the list is drawn below it.
+ *
  * The list is recorded once and drawn in three parts. The middle is drawn directly. Each edge is
  * drawn into a buffer only as tall as its fade and masked there, so the renderer keeps two thin
  * buffers instead of one the size of the whole list. A list too short for separate edges is drawn
  * into one buffer with both fades, as before.
  */
-internal fun Modifier.fadingEdges(clearTop: State<Float>, fade: Dp = 28.dp): Modifier = drawWithCache {
+internal fun Modifier.fadingEdges(
+    clearTop: State<Float>,
+    fade: Dp = 28.dp,
+    clearBottom: () -> Float = { 0f },
+): Modifier = drawWithCache {
     val content = obtainGraphicsLayer()
     val topEdge = obtainGraphicsLayer().apply { compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen }
     val bottomEdge = obtainGraphicsLayer().apply { compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen }
     val px = fade.toPx()
+    val controlsFade = CONTROLS_FADE.toPx()
     val clearMax = TOP_CLEAR.toPx()
     val clearFade = TOP_CLEAR_FADE.toPx()
     val width = ceil(size.width).toInt()
@@ -353,14 +362,19 @@ internal fun Modifier.fadingEdges(clearTop: State<Float>, fade: Dp = 28.dp): Mod
         val clear = clearMax * amount
         val top = px + (clearFade - px) * amount
         val topBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = clear, endY = clear + top)
+        // Where the list ends: the bottom edge, or the top of the band kept for the controls.
+        val band = clearBottom().coerceIn(0f, height)
+        val end = height - band
+        val bottomFade = if (band > 0f) px + (controlsFade - px) * (band / height * 4f).coerceAtMost(1f) else px
+        val bottomBrush = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = end - bottomFade, endY = end)
         content.record { this@onDrawWithContent.drawContent() }
         val topEnd = ceil(clear + top)
-        val bottomStart = floor(height - px)
+        val bottomStart = floor(end - bottomFade)
         if (width <= 0 || topEnd >= bottomStart) {
             topEdge.record {
                 drawLayer(content)
                 drawRect(topBrush, blendMode = BlendMode.DstIn)
-                drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = height - px, endY = height), blendMode = BlendMode.DstIn)
+                drawRect(bottomBrush, blendMode = BlendMode.DstIn)
             }
             drawLayer(topEdge)
             return@onDrawWithContent
@@ -371,16 +385,22 @@ internal fun Modifier.fadingEdges(clearTop: State<Float>, fade: Dp = 28.dp): Mod
             drawRect(topBrush, blendMode = BlendMode.DstIn)
         }
         drawLayer(topEdge)
-        bottomEdge.record(IntSize(width, ceil(height - bottomStart).toInt())) {
-            translate(top = -bottomStart) { drawLayer(content) }
-            drawRect(
-                Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = height - px - bottomStart, endY = height - bottomStart),
-                blendMode = BlendMode.DstIn,
-            )
+        val edgeHeight = ceil(end - bottomStart).toInt()
+        if (edgeHeight > 0) {
+            bottomEdge.record(IntSize(width, edgeHeight)) {
+                translate(top = -bottomStart) { drawLayer(content) }
+                drawRect(
+                    Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = end - bottomFade - bottomStart, endY = end - bottomStart),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+            translate(top = bottomStart) { drawLayer(bottomEdge) }
         }
-        translate(top = bottomStart) { drawLayer(bottomEdge) }
     }
 }
+
+/** The fade above controls drawn over the list (see [fadingEdges]). */
+private val CONTROLS_FADE = 56.dp
 
 /**
  * The scrolling lyrics. Follows [clock], keeps the line being sung at the top, the upper third
@@ -405,6 +425,7 @@ fun StudioLyricsPanel(
     centerFocus: Boolean = false,
     highlight: Color = Color.White,
     onLineMenu: ((StudioLine) -> Unit)? = null,
+    clearBottom: () -> Float = { 0f },
 ) {
     val panelPlaying = isPlaying && active
     val isSynced = remember(lines) { lines.any { it.timeMs > 0L } }
@@ -555,7 +576,7 @@ fun StudioLyricsPanel(
     }
     LazyColumn(
         state = listState,
-        modifier = modifier.fadingEdges(clearTop).noticeHold { touching = it },
+        modifier = modifier.fadingEdges(clearTop, clearBottom = clearBottom).noticeHold { touching = it },
         contentPadding = PaddingValues(
             top = if (anchored) with(density) { viewportHeight.toDp() } * anchor else (if (inline) 12.dp else TOP_REST) - GLOW_ROOM,
             bottom = with(density) { viewportHeight.toDp() } * 0.7f,
@@ -565,6 +586,9 @@ fun StudioLyricsPanel(
         // Each line is padded by the glow room on every side, so the list gap is the wanted gap
         // less twice that room. A negative gap only overlaps that transparent padding.
         verticalArrangement = Arrangement.spacedBy(lineGap),
+        // The small card in Now Playing follows the song but does not scroll by touch, so a drag
+        // over it scrolls Now Playing; the lines scroll by touch only in full screen.
+        userScrollEnabled = !inline,
     ) {
         itemsIndexed(lines) { index, line ->
             if (!isSynced && line.isGap) {
@@ -1305,11 +1329,14 @@ private fun Modifier.revealBacking(progress: State<Float>, origin: Float): Modif
 /** Placeholder rows with a moving shine while lyrics load. */
 @Composable
 fun StudioSkeleton(modifier: Modifier = Modifier) {
-    val sweep = rememberInfiniteTransition(label = "lyricsSkeleton").animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_400, easing = LinearEasing)),
-        label = "sweep",
-    )
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    val sweep = if (active) {
+        rememberInfiniteTransition(label = "lyricsSkeleton").animateFloat(
+            initialValue = 0f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1_400, easing = LinearEasing)),
+            label = "sweep",
+        )
+    } else null
     BoxWithConstraints(modifier.padding(top = 40.dp)) {
         val column = maxWidth
         Column(verticalArrangement = Arrangement.spacedBy(35.dp)) {
@@ -1320,12 +1347,23 @@ fun StudioSkeleton(modifier: Modifier = Modifier) {
                             Modifier.fillMaxWidth(fraction).height(26.dp).clip(RoundedCornerShape(4.dp)).drawWithCache {
                                 val full = column.toPx()
                                 val band = full * 0.45f
-                                val startX = -band + sweep.value * (full + band * 2)
+                                val base = Color.White.copy(alpha = 0.12f)
+                                // Cache one band-width gradient and translate it during draw so
+                                // sweeping does not rebuild Brush shaders on every frame.
                                 val brush = Brush.horizontalGradient(
                                     listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.26f), Color.White.copy(alpha = 0.10f)),
-                                    startX = startX, endX = startX + band,
+                                    startX = 0f, endX = band,
                                 )
-                                onDrawBehind { drawRect(brush) }
+                                onDrawBehind {
+                                    if (sweep == null) {
+                                        drawRect(base)
+                                    } else {
+                                        val startX = -band + sweep.value * (full + band * 2)
+                                        translate(left = startX) {
+                                            drawRect(brush, topLeft = Offset(-startX, 0f), size = size)
+                                        }
+                                    }
+                                }
                             },
                         )
                     }

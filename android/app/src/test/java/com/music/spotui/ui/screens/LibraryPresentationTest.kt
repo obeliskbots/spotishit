@@ -320,4 +320,17 @@ class LibraryPresentationTest {
     fun emptyInputsGiveEmptyOutput() {
         assertTrue(buildLibraryUiItems(emptyList(), emptyList(), LibraryFilter.ARTISTS, "", LibrarySortOrder.CREATOR).isEmpty())
     }
+
+    @Test
+    fun repeatedEntriesAndArtistsAreListedOnce() {
+        // A library read across shifting pages can name the same playlist twice, and artists
+        // without an id are keyed by name.
+        val entries = listOf(playlist("p1", "Mix", "Playlist • Ana"), album("a1", "Album", "Band"), playlist("p1", "Mix", "Playlist • Ana"))
+        val artists = listOf(artist("Band"), artist("Band"))
+
+        val items = buildLibraryUiItems(entries, artists, LibraryFilter.ALL, "", LibrarySortOrder.RECENTS)
+
+        assertEquals(listOf("Mix", "Album", "Band"), titles(items))
+        assertEquals(items.size, items.map { it.stableKey }.toSet().size)
+    }
 }

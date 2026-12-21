@@ -34,8 +34,11 @@ final class DjLlm {
     final String key;
     final String model;
     final String fastModel;
+    private final DjSettings settings;
+    private boolean healed;
 
     DjLlm(DjSettings settings) {
+        this.settings = settings;
         String b = settings.base();
         while (b.endsWith("/")) {
             b = b.substring(0, b.length() - 1);
@@ -84,6 +87,15 @@ final class DjLlm {
             }
             return out.toByteArray();
         }
+    }
+
+    /** True when [message] says the requested model does not exist or was retired. */
+    static boolean modelGone(String message) {
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        return (message.startsWith("HTTP 404") || message.startsWith("HTTP 400"))
+                && lower.contains("model")
+                && (lower.contains("not exist") || lower.contains("not found") || lower.contains("decommission")
+                || lower.contains("deprecated") || lower.contains("does not have access") || lower.contains("unknown"));
     }
 
     static String brief(String error) {
@@ -188,6 +200,16 @@ final class DjLlm {
             if (message.startsWith("HTTP 404") && !useModel.equals(model) && message.contains("model")) {
                 MISSING.add(useModel);
                 return chat(model, system, user, json, maxTokens, temperature, readMs);
+            }
+            if (useModel.equals(model) && modelGone(message) && settings != null && !healed) {
+                // The saved main model is no longer offered (providers retire models). Choose a
+                // new pair from the provider's model list once and retry with it.
+                healed = true;
+                java.util.List<String> chat = DjModels.discover(settings);
+                if (chat != null && !chat.isEmpty() && !settings.model().equals(useModel)) {
+                    return new DjLlm(settings).chat(settings.model(), system, user, json, maxTokens, temperature, readMs);
+                }
+                throw error;
             }
             if (message.startsWith("HTTP 400")) {
                 body.remove("reasoning_effort");

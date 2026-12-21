@@ -45,6 +45,9 @@ import com.music.spotui.stream.ProviderBridge
 import com.music.spotui.update.NetworkNotice
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -103,7 +106,7 @@ class Api @Inject constructor(
      */
     private fun <T> offlineFlow(name: String, id: String? = null): Flow<T>? {
         PlaybackOfflineNetwork.install(context)
-        if (!PlaybackOfflineNetwork.offline() || id == HomeCache.DOWNLOADS_ID) return null
+        if (!PlaybackOfflineNetwork.offline() || id == HomeCache.DOWNLOADS_ID || id == HomeCache.CACHED_ID) return null
         return flow {
             @Suppress("UNCHECKED_CAST")
             emit(offlineValue(name, id) as T)
@@ -180,10 +183,16 @@ class Api @Inject constructor(
     companion object HomeCache {
         const val LIKED_SONGS_ID = "liked-songs"
         const val DOWNLOADS_ID = "downloaded-offline"
+        /** Id of the shortcut that lists songs the playback cache can play without a connection. */
+        const val CACHED_ID = "cached-offline"
         const val LIST_FRESHNESS_WINDOW_MS = 120_000L
         private const val PLAYLIST_FULL_REFRESH_MS = 30 * 60_000L
         private const val LIKED_CHECKPOINT_PAGES = 8
         private const val PLAYLIST_CHECKPOINT_PAGES = 4
+        /** Songs asked for in one playlist page request. */
+        private const val PLAYLIST_PAGE = 100
+        /** Playlist page requests sent together when a whole playlist is read. */
+        private const val PLAYLIST_PAGES_AT_ONCE = 5
         private val libraryRefresh = LibraryRefresh<List<LibraryEntry>>()
         private val followedArtistsRefresh = LibraryRefresh<List<ArtistsModel>>()
         private val accountRefresh = LibraryRefresh<AccountModel>()
@@ -192,6 +201,13 @@ class Api @Inject constructor(
         // screen; callers that ask at the same time share one request.
         private val homeFetch = SharedFetch<com.metrolist.spotify.models.SpotifyHomeFeed>()
         private val albumsFetch = SharedFetch<com.metrolist.spotify.NewReleasesResponse>()
+
+        /** How long a new-releases list is reused by [getAlbums] without asking again. */
+        private const val ALBUMS_REUSE_MS = 10 * 60_000L
+
+        /** The account and time of the last successful [getAlbums] request. */
+        @Volatile
+        private var albumsRefreshed: Pair<String, Long>? = null
         private val artistsFetch = SharedFetch<SpotifyPaging<SpotifyArtist>>()
 
         /** Changes whenever the account data is cleared (sign-in, sign-out, account switch). */
@@ -461,6 +477,23 @@ class Api @Inject constructor(
             true
         }
 
+        /**
+         * Whether a held list was written before rows carried their durations, so it is read again
+         * in full. Most rows of such a list have none. A few rows without a duration, which the
+         * catalog itself sends for some tracks and which a new read would not fill, do not count;
+         * otherwise every visit to a list holding one would read the whole list again.
+         */
+        internal fun durationsMissing(rows: List<SongsModel>): Boolean {
+            var tracks = 0
+            var missing = 0
+            for (row in rows) {
+                if (row.spotifyTrackId.isBlank()) continue
+                tracks++
+                if (row.durationMs <= 0) missing++
+            }
+            return missing > 0 && missing * 2 >= tracks
+        }
+
         internal fun canProbePlaylist(nowMs: Long, fullyRefreshedAtMs: Long): Boolean =
             fullyRefreshedAtMs > 0L && nowMs - fullyRefreshedAtMs in 0 until PLAYLIST_FULL_REFRESH_MS
 
@@ -504,7 +537,7 @@ class Api @Inject constructor(
         @Volatile
         private var persistentCache: FeedSnapshotCache? = null
 
-        /** Returns the two shortcuts that head every library list. */
+        /** Returns the shortcuts that head every library list: Liked Songs, Downloaded and Cached. */
         fun defaultLibraryEntries(): List<LibraryEntry> = listOf(
             LibraryEntry(
                 spotifyId = LIKED_SONGS_ID,
@@ -517,6 +550,13 @@ class Api @Inject constructor(
                 spotifyId = DOWNLOADS_ID,
                 name = "Downloaded",
                 subtitle = "Available offline",
+                coverUri = "",
+                isPlaylist = true,
+            ),
+            LibraryEntry(
+                spotifyId = CACHED_ID,
+                name = "Cached",
+                subtitle = "Plays offline",
                 coverUri = "",
                 isPlaylist = true,
             ),
@@ -566,6 +606,9 @@ class Api @Inject constructor(
             val savedLibrary = cache.library(key)
             val savedAccount = cache.account(key)
             val savedLiked = cache.likedSongs(key)
+            // The Home chips and the rows of Music, Podcasts and Audiobooks, so a chip opens on
+            // its last rows without waiting for the network.
+            val savedFacets = com.music.spotui.ui.screens.HomeFacets.readStored(cache, key)
             publish(context, key, observed) {
                 if (home == null) home = savedHome
                 if (albums == null) albums = savedAlbums
@@ -573,6 +616,7 @@ class Api @Inject constructor(
                 if (library == null) library = savedLibrary
                 if (account == null) account = savedAccount
                 if (likedSongs == null) likedSongs = savedLiked
+                com.music.spotui.ui.screens.HomeFacets.restoreStored(savedFacets)
             }
         }
 
@@ -870,6 +914,40 @@ class Api @Inject constructor(
         }
 
         /**
+         * Applies [edit] to the songs held for [playlistId], in memory and in the stored list,
+         * each as it is now, for the account [scope] read before the change. A change made in
+         * the app (a new order, songs taken out) is shown this way before the playlist service
+         * confirms it. A complete list stays marked complete. The stored list is also marked for
+         * a staleness check, so the next visit compares it with the playlist service.
+         */
+        internal fun editPlaylistSnapshot(
+            context: Context,
+            playlistId: String,
+            scope: Scope,
+            edit: (List<SongsModel>) -> List<SongsModel>,
+        ) {
+            if (playlistId.isBlank()) return
+            val key = scope.key
+            if (key.isBlank()) return
+            val cache = persistent(context)
+            synchronized(listWriteLock) {
+                val current = publish(context, key, scope.generation) {
+                    val held = playlistSongs[playlistId]
+                    if (held != null) {
+                        val edited = edit(held)
+                        if (edited != held) {
+                            val complete = isComplete("playlist:$playlistId", held)
+                            playlistSongs[playlistId] = edited
+                            if (complete) markComplete("playlist:$playlistId", edited)
+                        }
+                    }
+                }
+                if (current) cache.editPlaylistTracks(key, playlistId) { stored -> edit(stored) }
+            }
+            cache.invalidatePlaylist(key, playlistId)
+        }
+
+        /**
          * The account key and the generation a change read before it started (see [publish]),
          * read together once, so the checks that need the login ([owner]), the key and the
          * generation use one consistent session.
@@ -900,6 +978,12 @@ class Api @Inject constructor(
          */
         internal fun editLibrary(context: Context, scope: Scope, transform: (List<LibraryEntry>) -> List<LibraryEntry>): Boolean =
             publish(context, scope.key, scope.generation) { library = library?.let(transform) }
+
+        /**
+         * Ends the shared result of the last library load after a change the account confirmed,
+         * so the next Library load reads the account again instead of the five-minute copy.
+         */
+        internal fun libraryChanged() = libraryRefresh.invalidate()
 
         /** Saves the account header for [context] and the current snapshot key. */
         fun saveAccount(context: Context, value: AccountModel) {
@@ -1071,6 +1155,12 @@ class Api @Inject constructor(
                 emit(Response.Loading())
             }
             if (cached != null && NetworkNotice.isPoorOrOffline(context)) return@flow
+            // Each album page reads this list for its cover and artist line; a list refreshed in
+            // the last few minutes for the same account is not requested again.
+            val refreshed = albumsRefreshed
+            if (!force && cached != null && refreshed != null && refreshed.first == accountKey &&
+                System.currentTimeMillis() - refreshed.second in 0..ALBUMS_REUSE_MS
+            ) return@flow
             if (withTimeoutOrNull(8_000L) { SpotifyTokenProvider.ensureToken(context) } != true) {
                 if (cached == null) {
                     emit(Response.Error("Spotify not authenticated — set sp_dc cookie"))
@@ -1081,6 +1171,7 @@ class Api @Inject constructor(
                 onSuccess = { resp ->
                     val list = resp.albums?.items.orEmpty().map { it.toAlbumModel() }
                     if (!publish(accountKey, generation) { HomeCache.albums = list }) return@fold
+                    albumsRefreshed = accountKey to System.currentTimeMillis()
                     feedCache.saveAlbums(accountKey, list)
                     emit(Response.Success(list))
                 },
@@ -1200,6 +1291,7 @@ class Api @Inject constructor(
                     }
                     if (!published) return@fold
                     feedCache.saveHome(accountKey, model)
+                    com.music.spotui.ui.screens.HomeFacets.saveChips(feedCache, accountKey, feed.chips)
                     com.music.spotui.ui.widget.WidgetFeed.homeLoaded(context, model, accountKey, generation)
                     emit(Response.Success(model))
                 },
@@ -1542,6 +1634,10 @@ class Api @Inject constructor(
      * found by a catalog search and read with one album request.
      */
     suspend fun getAlbumPage(albumName: String, artist: String = ""): Flow<Response<AlbumPage>> = flow {
+        AlbumPageCache.get(albumName, artist)?.let { page ->
+            emit(Response.Success(page))
+            return@flow
+        }
         emit(Response.Loading())
         if (albumName.isBlank()) {
             emit(Response.Success(AlbumPage(emptyList(), AlbumDetails())))
@@ -1563,7 +1659,9 @@ class Api @Inject constructor(
         }
         Spotify.album(albumId).fold(
             onSuccess = { full ->
-                emit(Response.Success(AlbumPage(full.tracks?.items.orEmpty().map { it.toSongModel() }, full.toAlbumDetails())))
+                val page = AlbumPage(full.tracks?.items.orEmpty().map { it.toSongModel() }, full.toAlbumDetails())
+                if (page.songs.isNotEmpty()) AlbumPageCache.put(albumName, artist, page)
+                emit(Response.Success(page))
             },
             onFailure = {
                 Log.e("Api", "getAlbumSongs failed", it)
@@ -1578,6 +1676,7 @@ class Api @Inject constructor(
         type = albumType.orEmpty().lowercase(),
         label = label.orEmpty(),
         copyrights = copyrights.mapNotNull { AlbumDetails.copyrightLine(it.text, it.type) }.distinct(),
+        id = id,
     )
 
     suspend fun getPlaylistSongs(playlistId: String): Flow<Response<List<SongsModel>>> {
@@ -1606,7 +1705,7 @@ class Api @Inject constructor(
             val now = System.currentTimeMillis()
             val lastUpdated = feedCache.playlistUpdatedAtMs(accountKey, playlistId)
             val canProbe = canProbePlaylist(now, feedCache.playlistFullyRefreshedAtMs(accountKey, playlistId))
-            val staleDurations = cached?.any { it.durationMs <= 0 && it.spotifyTrackId.isNotBlank() } == true
+            val staleDurations = cached != null && HomeCache.durationsMissing(cached)
             if (cached != null && canProbe && !staleDurations && lastUpdated > 0L && (now - lastUpdated) in 0..HomeCache.LIST_FRESHNESS_WINDOW_MS) {
                 Log.i("SpotishitCache", "playlistSongs($playlistId) revisit within freshness window (${now - lastUpdated}ms): cache=hit items=${cached.size} pageFetches=0")
                 return@flow
@@ -1636,17 +1735,21 @@ class Api @Inject constructor(
                     return@flow
                 }
             }
+            if (cached != null) {
+                Log.i("SpotishitCache", "playlistSongs($playlistId) full read: items=${cached.size} probe=$canProbe staleDurations=$staleDurations noDuration=${cached.count { it.durationMs <= 0 && it.spotifyTrackId.isNotBlank() }}")
+            }
             // Only the newest running fetch of this playlist changes it (see HomeCache.startListFetch).
             // The ticket is returned in every outcome, including cancellation of the request.
             val ticket = HomeCache.startListFetch(listKey)
             try {
-                catalogRequest { Spotify.playlistTracks(playlistId, limit = 100) }.fold(
+                catalogRequest { Spotify.playlistTracks(playlistId, limit = PLAYLIST_PAGE) }.fold(
                     onSuccess = { first ->
                         if (!visible()) return@fold
                         var pageFetches = 1
                         val songs = first.items.mapNotNull { it.toPlaylistSong() }.toMutableList()
                         var offset = first.items.size
                         var savedCount = 0
+                        var checkpointPages = 0
                         var listed = false
                         try {
                             while (offset < first.total) {
@@ -1672,19 +1775,33 @@ class Api @Inject constructor(
                                     // pages; each save rewrites the whole list, so saving after every
                                     // page would write it many times over. A partial list is stored
                                     // as incomplete, so it is never taken for the complete one.
-                                    if (pageFetches == 1 || pageFetches % PLAYLIST_CHECKPOINT_PAGES == 0) {
+                                    if (pageFetches == 1 || pageFetches - checkpointPages >= PLAYLIST_CHECKPOINT_PAGES) {
                                         val saved = current() && HomeCache.saveListIfLatest(listKey, ticket) {
                                             feedCache.savePartialPlaylistSongs(accountKey, playlistId, partial)
                                         }
                                         if (saved) savedCount = partial.size
+                                        checkpointPages = pageFetches
                                     }
                                 }
                                 if (offset == 0 || NetworkNotice.isPoorOrOffline(context)) return@fold
-                                val page = catalogRequest { Spotify.playlistTracks(playlistId, limit = 100, offset = offset) }.getOrNull()
-                                if (page == null || page.items.isEmpty()) return@fold
-                                pageFetches++
-                                songs += page.items.mapNotNull { it.toPlaylistSong() }
-                                offset += page.items.size
+                                // The next pages are requested together, a few at a time, and added
+                                // in order. Reading stops at the first page that fails or comes back
+                                // empty; after a short page the next round starts where it ended.
+                                val offsets = (0 until PLAYLIST_PAGES_AT_ONCE)
+                                    .map { offset + it * PLAYLIST_PAGE }
+                                    .filter { it < first.total }
+                                val pages = coroutineScope {
+                                    offsets.map { at ->
+                                        async { catalogRequest { Spotify.playlistTracks(playlistId, limit = PLAYLIST_PAGE, offset = at) }.getOrNull() }
+                                    }.awaitAll()
+                                }
+                                for ((index, page) in pages.withIndex()) {
+                                    if (offset != offsets[index]) break
+                                    if (page == null || page.items.isEmpty()) return@fold
+                                    pageFetches++
+                                    songs += page.items.mapNotNull { it.toPlaylistSong() }
+                                    offset += page.items.size
+                                }
                             }
                             listed = true
                         } finally {
@@ -1770,11 +1887,11 @@ class Api @Inject constructor(
     private fun libraryShortcuts(): List<LibraryEntry> = HomeCache.defaultLibraryEntries()
 
     /**
-     * Puts the two local shortcuts at the head of [entries], dropping any rows
+     * Puts the local shortcuts at the head of [entries], dropping any rows
      * that use the same ids so the list never shows duplicates.
      */
     fun withLibraryShortcuts(entries: List<LibraryEntry>): List<LibraryEntry> {
-        val shortcuts = setOf(HomeCache.LIKED_SONGS_ID, HomeCache.DOWNLOADS_ID)
+        val shortcuts = setOf(HomeCache.LIKED_SONGS_ID, HomeCache.DOWNLOADS_ID, HomeCache.CACHED_ID)
         return libraryShortcuts() + entries.filterNot { it.spotifyId in shortcuts }
     }
 
@@ -1838,7 +1955,9 @@ class Api @Inject constructor(
                 isPlaylist = true,
             )
         }
-        return withLibraryShortcuts(playlists + albums)
+        // The pages are read by offset, so an entry added or moved while they are read can be
+        // listed twice. Each entry is kept once; the Library list keys its rows by this id.
+        return withLibraryShortcuts((playlists + albums).distinctBy { it.spotifyId })
     }
 
     /**
@@ -1882,7 +2001,7 @@ class Api @Inject constructor(
             }
             val now = System.currentTimeMillis()
             val lastUpdated = feedCache.likedSongsUpdatedAtMs(accountKey)
-            val staleDurations = cached?.any { it.durationMs <= 0 && it.spotifyTrackId.isNotBlank() } == true
+            val staleDurations = cached != null && HomeCache.durationsMissing(cached)
             if (cached != null && !staleDurations && lastUpdated > 0L && (now - lastUpdated) in 0..HomeCache.LIST_FRESHNESS_WINDOW_MS) {
                 Log.i("SpotishitCache", "likedSongs revisit within freshness window (${now - lastUpdated}ms): cache=hit items=${cached.size} pageFetches=0")
                 return@flow
@@ -2161,6 +2280,8 @@ class Api @Inject constructor(
                         trackCount = p.tracks?.total ?: cached?.trackCount ?: 0,
                         collaborative = p.collaborative,
                         descriptionHtml = p.description.orEmpty(),
+                        ownerImageUri = p.owner?.image?.takeIf { it.isNotBlank() }
+                            ?: cached?.ownerImageUri.orEmpty(),
                     )
                     if (publish(accountKey, generation) { HomeCache.playlists[playlistId] = model }) {
                         feedCache.savePlaylist(accountKey, playlistId, model)

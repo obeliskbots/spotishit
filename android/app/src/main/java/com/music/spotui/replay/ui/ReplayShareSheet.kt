@@ -99,10 +99,8 @@ fun ReplayShareSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var poster by remember { mutableStateOf<Bitmap?>(null) }
     var failed by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(false) }
 
     LaunchedEffect(summary, page) {
         poster = runCatching { renderReplayPoster(context, summary, holder, memberSince, page) }
@@ -180,33 +178,51 @@ fun ReplayShareSheet(
         // Disabled rather than hidden while the poster renders: buttons that
         // appear a second after the sheet does are buttons that get tapped at
         // exactly the moment they move.
-        val ready = poster != null
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ShareAction(
-                label = if (saved) trs(R.string.rp_saved) else trs(R.string.rp_save),
-                icon = ReplayIcons.Download,
-                accent = false,
-                enabled = ready && !saved,
-                modifier = Modifier.weight(1f),
-            ) {
-                val image = poster ?: return@ShareAction
-                scope.launch { saved = saveToGallery(context, image, summary.label) }
-            }
-            ShareAction(
-                label = trs(R.string.rp_share),
-                icon = ReplayIcons.Share,
-                accent = true,
-                enabled = ready,
-                modifier = Modifier.weight(1f),
-            ) {
-                val image = poster ?: return@ShareAction
-                scope.launch {
-                    val uri = cacheForSharing(context, image) ?: return@launch
-                    context.startActivity(
-                        Intent.createChooser(sendIntent(uri), context.tString(R.string.rp_share_your_replay)),
-                    )
-                    onDismiss()
-                }
+        ReplayShareButtons(
+            poster = poster,
+            saveLabel = summary.label,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+/** Save-to-gallery and system-share action row shared by monthly and yearly Replay share sheets. */
+@Composable
+internal fun ReplayShareButtons(
+    poster: Bitmap?,
+    saveLabel: String,
+    cacheFileName: String = "replay.png",
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saved by remember { mutableStateOf(false) }
+    val ready = poster != null
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ShareAction(
+            label = if (saved) trs(R.string.rp_saved) else trs(R.string.rp_save),
+            icon = ReplayIcons.Download,
+            accent = false,
+            enabled = ready && !saved,
+            modifier = Modifier.weight(1f),
+        ) {
+            val image = poster ?: return@ShareAction
+            scope.launch { saved = saveToGallery(context, image, saveLabel) }
+        }
+        ShareAction(
+            label = trs(R.string.rp_share),
+            icon = ReplayIcons.Share,
+            accent = true,
+            enabled = ready,
+            modifier = Modifier.weight(1f),
+        ) {
+            val image = poster ?: return@ShareAction
+            scope.launch {
+                val uri = cacheForSharing(context, image, fileName = cacheFileName) ?: return@launch
+                context.startActivity(
+                    Intent.createChooser(sendIntent(uri), context.tString(R.string.rp_share_your_replay)),
+                )
+                onDismiss()
             }
         }
     }

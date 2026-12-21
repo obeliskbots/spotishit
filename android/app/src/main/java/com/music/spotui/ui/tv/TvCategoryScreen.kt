@@ -67,7 +67,9 @@ fun TvCategoryScreen(
 ) {
     LaunchedEffect(genre) { categoryViewModel.load(genre) }
     val response by categoryViewModel.playlists.collectAsState()
-    val playlists = (response as? Response.Success)?.data.orEmpty()
+    // One entry per list key: lazy lists refuse a repeated key, and a category can list the same
+    // playlist twice.
+    val playlists = (response as? Response.Success)?.data.orEmpty().distinctBy { it.spotifyId.ifBlank { it.name } }
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(playlists.isNotEmpty()) {
         if (playlists.isNotEmpty()) {

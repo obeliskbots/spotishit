@@ -82,7 +82,7 @@ sealed class BundleInspectionResult {
  * schema validity, and host API compatibility.
  */
 class BundleVerifier(
-    private val trustedSignerKeys: Set<String> = TrustedExtensionKeys.PINNED_KEYS,
+    private val trustedSignerKeys: Set<String> = TrustedExtensionKeys.OFFICIAL_KEYS,
     private val compatibilityChecker: ApiCompatibilityChecker = ApiCompatibilityChecker(),
 ) {
     /**

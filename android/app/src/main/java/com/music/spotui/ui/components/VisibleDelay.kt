@@ -10,6 +10,14 @@
  */
 package com.music.spotui.ui.components
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.music.spotui.lyrics.MiniPlayerDelay
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.delay
@@ -34,4 +42,23 @@ suspend fun visibleDelay(millis: Long) {
  */
 suspend fun awaitVisible() {
     suspendCoroutineUninterceptedOrReturn<Any?> { continuation -> MiniPlayerDelay.awaitShown(continuation) }
+}
+
+/**
+ * Whether continuous UI animations should run right now.
+ *
+ * Returns false while the host lifecycle is stopped (app backgrounded or screen off), when the
+ * screen is non-interactive, or (when [respectReducedMotion] is true) when reduced motion or
+ * battery saving disables decorative motion. Gating infinite transitions on this flag stops
+ * choreographer callbacks whenever the user cannot see the screen.
+ */
+@Composable
+fun rememberAnimationsActive(respectReducedMotion: Boolean = true): Boolean {
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    if (!lifecycleState.isAtLeast(Lifecycle.State.STARTED)) return false
+    val screenOn by MiniPlayerDelay.screenOn().collectAsState()
+    if (!screenOn) return false
+    if (!respectReducedMotion) return true
+    val context = LocalContext.current
+    return remember(context) { !com.music.spotui.vibes.Vibes.reducedMotion(context) }
 }

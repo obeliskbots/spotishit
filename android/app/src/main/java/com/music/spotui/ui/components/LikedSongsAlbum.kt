@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -68,7 +67,6 @@ import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.preferences.LikeToggle
 import com.music.spotui.data.preferences.getLikedSongIds
 import com.music.spotui.data.preferences.getSongsByIds
-import com.music.spotui.data.preferences.isSongLiked
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.play.LikeBus
@@ -97,8 +95,11 @@ fun LikedSongsScreen(
     var dominentColor by remember {
         mutableStateOf(Color(AppBackground.toArgb()))
     }
-    Palette().extractSecondColorFromCoverUrl(context = context, album[0].coverUri){ color ->
-        dominentColor = color
+    val coverUrl = album[0].coverUri
+    LaunchedEffect(coverUrl) {
+        Palette().extractTintColor(context = context, coverUrl) { color ->
+            dominentColor = color
+        }
     }
     val likeState = albumViewModel.likeState.value
     LaunchedEffect(likeState) {
@@ -169,8 +170,9 @@ fun LikedSongsScreen(
                 ) {
                     GlideImage(
                         modifier = Modifier.size(180.dp),
+                        requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                         model = album[0].coverUri,
-                        failure = placeholder(R.drawable.placeholder),
+                        failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
                         //loading = placeholder(R.drawable.album),
                         //contentScale = ContentScale.Crop,
                         contentDescription = "",

@@ -14,6 +14,7 @@ package com.music.spotui.stream
 import android.app.Application
 import com.music.spotui.data.entity.SongsModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -105,5 +106,28 @@ class PlaybackQueueMetadataTest {
         PlaybackQueue.clearManual(state)
         assertEquals(listOf(1, 2), state.songs().map { it.id })
         assertEquals("https://example.invalid/cover-b.jpg", state.songs()[1].coverUri)
+    }
+
+    /**
+     * The player's own state class is read with direct calls rather than by name; a hand-added
+     * song lands after the current one and is reported by the snapshot.
+     */
+    @Test
+    fun handAddedSongOnTheAppStateIsQueuedAndReported() {
+        // A new state starts at song id 0, index 0, so song 0 is the current one.
+        val a = song(0)
+        val b = song(2)
+        val x = song(9)
+        val state = com.music.spotui.di.CurrentSongState()
+        state.updateQueue(listOf(a, b))
+        assertTrue(PlaybackQueue.enqueue(state, x))
+        assertEquals(listOf(0, 9, 2), state.queue.value.map { it.id })
+
+        val snapshot = PlaybackQueue.snapshot(state)
+        assertEquals(listOf(9), snapshot.pending.map { (it.song as SongsModel).id })
+        assertEquals(0, (snapshot.current as SongsModel).id)
+
+        PlaybackQueue.clearManual(state)
+        assertEquals(listOf(0, 2), state.queue.value.map { it.id })
     }
 }

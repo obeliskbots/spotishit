@@ -67,18 +67,12 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.AppSans
-import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 
 /*
@@ -305,11 +299,16 @@ fun TvAnimatedEqualizer(
         return
     }
     if (TvPerf.lowEnd) {
+        val active = com.music.spotui.ui.components.rememberAnimationsActive()
+        if (!active) {
+            Canvas(modifier = modifier) { drawBars(color, 0.45f, 0.85f, 0.6f) }
+            return
+        }
         val transition = rememberInfiniteTransition(label = "tv-eq")
         val bar1 = transition.animateFloat(0.25f, 0.95f, infiniteRepeatable(tween(460), RepeatMode.Reverse), label = "eq-1")
         val bar2 = transition.animateFloat(0.9f, 0.25f, infiniteRepeatable(tween(380), RepeatMode.Reverse), label = "eq-2")
         val bar3 = transition.animateFloat(0.4f, 1.0f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "eq-3")
-        Canvas(modifier = modifier) { drawBars(color, bar1.value, bar2.value, bar3.value) }
+        Canvas(modifier = modifier.graphicsLayer()) { drawBars(color, bar1.value, bar2.value, bar3.value) }
         return
     }
     val state = com.music.spotui.di.SongPlayer.currentState()
@@ -705,7 +704,7 @@ fun rememberTvBuffering(): State<Boolean> {
             val preparing = com.music.spotui.di.SongPlayer.currentState()?.preparingState?.value == true
             val waiting = com.music.spotui.di.SongPlayer.awaitingStart
             if (state.value != (preparing || waiting)) state.value = preparing || waiting
-            kotlinx.coroutines.delay(200L)
+            com.music.spotui.ui.components.visibleDelay(200L)
         }
     }
     return state

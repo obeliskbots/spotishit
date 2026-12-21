@@ -50,11 +50,25 @@ import kotlinx.coroutines.delay
  * covers only the band of strokes instead, so overlapping strokes fade as one
  * group without a full-window buffer.
  */
+/** Plays once per process so returning to Home from another tab does not re-run the entry trace. */
+private var homeEntryTracePlayed = false
+
 @Composable
 fun HomeEntryCornerTrace() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val shouldPlay = remember {
+        if (homeEntryTracePlayed || com.music.spotui.vibes.Vibes.reducedMotion(context)) {
+            false
+        } else {
+            homeEntryTracePlayed = true
+            true
+        }
+    }
+    if (!shouldPlay) return
     val visible = remember { mutableStateOf(true) }
     val lap = remember { Animatable(0f) }
     val opacity = remember { Animatable(1f) }
+    val scratch = remember { TraceScratch() }
 
     LaunchedEffect(Unit) {
         lap.animateTo(1f, tween(durationMillis = 1500, easing = LinearEasing))
@@ -65,9 +79,17 @@ fun HomeEntryCornerTrace() {
 
     if (visible.value) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCornerTrace(lap.value, opacity.value)
+            drawCornerTrace(lap.value, opacity.value, scratch)
         }
     }
+}
+
+private class TraceScratch {
+    val phases = FloatArray(TRACE_COLORS.size)
+    val dashPattern = FloatArray(2)
+    val paint = Paint()
+    val path = android.graphics.Path()
+    val point = FloatArray(2)
 }
 
 /** Colours of the seven strokes, from the thinnest at the back of the band to the widest at the front. */
@@ -88,7 +110,7 @@ private val TRACE_COLORS = listOf(
  * strength into a layer limited to the band's bounds, and the layer is
  * composited with [opacity].
  */
-private fun DrawScope.drawCornerTrace(progress: Float, opacity: Float) {
+private fun DrawScope.drawCornerTrace(progress: Float, opacity: Float, scratch: TraceScratch) {
     val inset = 5.dp.toPx()
     val doubleInset = inset * 2f
     val width = (size.width - doubleInset).coerceAtLeast(1f)
@@ -97,9 +119,12 @@ private fun DrawScope.drawCornerTrace(progress: Float, opacity: Float) {
     val perimeter = (((width + height) - 4f * radius) * 2f + 6.2831855f * radius).coerceAtLeast(1f)
     val dash = perimeter * 0.018f
     val gap = perimeter * 0.011f
-    val phases = FloatArray(TRACE_COLORS.size) { index ->
-        (-progress * perimeter) + (TRACE_COLORS.lastIndex - index) * gap
+    val phases = scratch.phases
+    for (index in TRACE_COLORS.indices) {
+        phases[index] = (-progress * perimeter) + (TRACE_COLORS.lastIndex - index) * gap
     }
+    scratch.dashPattern[0] = dash
+    scratch.dashPattern[1] = (perimeter - dash).coerceAtLeast(1f)
     val strokes = {
         TRACE_COLORS.forEachIndexed { index, color ->
             drawRoundRect(
@@ -111,7 +136,7 @@ private fun DrawScope.drawCornerTrace(progress: Float, opacity: Float) {
                     width = (index * 0.17f + 1.4f).dp.toPx(),
                     cap = StrokeCap.Round,
                     pathEffect = PathEffect.dashPathEffect(
-                        floatArrayOf(dash, (perimeter - dash).coerceAtLeast(1f)),
+                        scratch.dashPattern,
                         phases[index],
                     ),
                 ),
@@ -124,9 +149,10 @@ private fun DrawScope.drawCornerTrace(progress: Float, opacity: Float) {
     }
     if (opacity <= 0f) return
     val margin = ((TRACE_COLORS.lastIndex * 0.17f + 1.4f) / 2f + 4f).dp.toPx()
-    val bounds = traceBandBounds(inset, width, height, radius, perimeter, dash, phases, margin)
+    val bounds = traceBandBounds(inset, width, height, radius, perimeter, dash, phases, margin, scratch)
+    scratch.paint.alpha = opacity
     drawIntoCanvas { canvas ->
-        canvas.saveLayer(bounds, Paint().apply { alpha = opacity })
+        canvas.saveLayer(bounds, scratch.paint)
         strokes()
         canvas.restore()
     }
@@ -147,13 +173,14 @@ private fun traceBandBounds(
     dash: Float,
     phases: FloatArray,
     margin: Float,
+    scratch: TraceScratch,
 ): Rect {
-    val path = android.graphics.Path().apply {
-        addRoundRect(inset, inset, inset + width, inset + height, radius, radius, android.graphics.Path.Direction.CW)
-    }
+    val path = scratch.path
+    path.reset()
+    path.addRoundRect(inset, inset, inset + width, inset + height, radius, radius, android.graphics.Path.Direction.CW)
     val measure = android.graphics.PathMeasure(path, false)
     val length = measure.length.coerceAtLeast(1f)
-    val point = FloatArray(2)
+    val point = scratch.point
     var left = Float.MAX_VALUE
     var top = Float.MAX_VALUE
     var right = -Float.MAX_VALUE

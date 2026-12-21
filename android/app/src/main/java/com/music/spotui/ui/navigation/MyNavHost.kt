@@ -11,8 +11,6 @@
 
 package com.music.spotui.ui.navigation
 
-import android.os.Build
-import android.util.Log
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -21,6 +19,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -91,7 +90,7 @@ fun MyNavHost(
     navHostController: NavHostController,
     bottomBarState: MutableState<Boolean>,
     bottomBarPlayerState: MutableState<Boolean>,
-    onOpenProfilePanel: (AccountModel, () -> Unit) -> Unit,
+    onOpenProfilePanel: (AccountModel) -> Unit,
 ) {
     PlaybackArtists.bindNav(navHostController)
     PlaybackQueueUi.bindNav(navHostController)
@@ -102,7 +101,8 @@ fun MyNavHost(
         .firstOrNull { it.id == playerViewModel.currentSongId.value }?.spotifyTrackId.orEmpty()
     val currentBackStackEntry by navHostController.currentBackStackEntryAsState()
     val playerRouteActive = currentBackStackEntry?.destination?.route == Routes.Player.route
-    val canvas = rememberUpdatedState(rememberCanvasPreload(trackId, playerViewModel, playerRouteActive))
+    val playing = playerViewModel.currentSongPlayingState.value
+    val canvas = rememberUpdatedState(rememberCanvasPreload(trackId, playerViewModel, playerRouteActive, playing))
     // Returns the native memory that start-up freed once the first screen has stayed resumed and
     // untouched for a while (see IdleCollect). The wait follows the back-stack entry itself, so two
     // entries of the same route do not share it.
@@ -192,9 +192,11 @@ fun MyNavHost(
                 }
             },
         ) {
-            LaunchedEffect(playerState) {
+            // The Minimal Home has its own player, so the mini player steps aside there.
+            val homeArrangement by com.music.spotui.home.HomeModules.state.collectAsState()
+            LaunchedEffect(playerState, homeArrangement.ownPlayer) {
                 bottomBarState.value = true
-                bottomBarPlayerState.value = playerState != ""
+                bottomBarPlayerState.value = playerState != "" && !homeArrangement.ownPlayer
             }
             HomeScreen(navHostController, onOpenProfilePanel)
         }
@@ -240,10 +242,19 @@ fun MyNavHost(
             }
             DownloadsScreen(navHostController)
         }
-        composable(Routes.Settings.route) {
+        composable(Routes.Cached.route) {
             LaunchedEffect(playerState) {
                 bottomBarState.value = true
                 bottomBarPlayerState.value = playerState != ""
+            }
+            com.music.spotui.ui.screens.CachedSongsScreen(navHostController)
+        }
+        composable(Routes.Settings.route) {
+            // Settings opens as an opaque full-screen dialog over the app, so the bottom bar,
+            // mini player and glass backdrop step aside while it is shown.
+            LaunchedEffect(Unit) {
+                bottomBarState.value = false
+                bottomBarPlayerState.value = false
             }
             SettingsScreen(navHostController)
         }
@@ -253,6 +264,13 @@ fun MyNavHost(
                 bottomBarPlayerState.value = playerState != ""
             }
             HistoryScreen(navHostController)
+        }
+        composable(Routes.Catchup.route) {
+            LaunchedEffect(playerState) {
+                bottomBarState.value = true
+                bottomBarPlayerState.value = playerState != ""
+            }
+            com.music.spotui.playcount.CatchupScreen(onBack = { navHostController.popBackStack() })
         }
         composable(Routes.Radio.route) {
             LaunchedEffect(playerState) {
@@ -276,7 +294,25 @@ fun MyNavHost(
             }
             com.music.spotui.preview.PreviewScreen(navHostController)
         }
-        composable(Routes.Replay.route) {
+        composable(com.music.spotui.preview.PlaylistPreviews.ROUTE) {
+            // A playlist's previews fill the screen in the same way.
+            LaunchedEffect(Unit) {
+                bottomBarState.value = false
+                bottomBarPlayerState.value = false
+            }
+            com.music.spotui.preview.PreviewScreen(navHostController, playlist = true)
+        }
+        composable(com.music.spotui.releases.NEW_RELEASES_ROUTE) {
+            LaunchedEffect(playerState) {
+                bottomBarState.value = true
+                bottomBarPlayerState.value = playerState != ""
+            }
+            com.music.spotui.releases.NewReleasesScreen(navHostController)
+        }
+        composable(
+            "${Routes.Replay.route}?year={year}",
+            arguments = listOf(navArgument("year") { type = NavType.IntType; defaultValue = -1 }),
+        ) { entry ->
             // The stories, share sheet and year story cover the whole screen, so the
             // tab bar and mini player step aside while one of them is open.
             var immersive by remember { mutableStateOf(false) }
@@ -284,7 +320,9 @@ fun MyNavHost(
                 bottomBarState.value = !immersive
                 bottomBarPlayerState.value = !immersive && playerState != ""
             }
-            com.music.spotui.replay.ReplayRoute(navHostController, onImmersive = { immersive = it })
+            // Wrapped opens the year story of a chosen year straight away (replayYearRoute).
+            val year = entry.arguments?.getInt("year")?.takeIf { it > 0 }
+            com.music.spotui.replay.ReplayRoute(navHostController, onImmersive = { immersive = it }, openYear = year)
         }
         composable(
             "${Routes.TvCompanion.route}?pairUri={pairUri}",
@@ -310,7 +348,7 @@ fun MyNavHost(
             )
         }
         composable(
-            "${Routes.Extensions.route}?filter={filter}",
+            EXTENSION_STORE_PATTERN,
             arguments = listOf(
                 navArgument("filter") {
                     type = NavType.StringType

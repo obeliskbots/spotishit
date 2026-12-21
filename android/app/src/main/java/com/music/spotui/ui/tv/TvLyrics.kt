@@ -253,17 +253,16 @@ fun TvLyricsStage(
             }
             .focusable(),
     ) {
-        // Where the GPU can blur (API 31 and later, not on low-end devices) the stage shows the
-        // artwork itself, heavily blurred and darkened, as large-screen players do.
+        // Where ambient backdrops are enabled, decode a tiny 24 x 24 cover and rely on GPU
+        // bilinear upscaling instead of running a full-screen 64 dp RenderEffect blur pass.
         if (TvPerf.blurBackdrops && coverUri.isNotBlank()) {
             com.bumptech.glide.integration.compose.GlideImage(
                 model = TvImages.sized(coverUri, 640),
                 contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 alpha = 0.55f,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(64.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle),
+                requestBuilderTransform = TV_AMBIENCE_TRANSFORM,
+                modifier = Modifier.fillMaxSize(),
             )
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
         }

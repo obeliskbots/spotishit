@@ -91,7 +91,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -168,10 +167,10 @@ object SpotifyCodeState {
 val SpotifyCodeIcon: ImageVector by lazy {
     ImageVector.Builder(name = "SpotifyCode", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
         .addPath(
-            pathData = PathParser().parsePathString(
+            pathData = com.music.spotui.ui.components.svgPathNodes(
                 "M4.5,12m-2.5,0a2.5,2.5 0 1 1 5,0a2.5,2.5 0 1 1 -5,0" +
                     "M9.5,10.5V13.5M12,8V16M14.5,9.5V14.5M17,6.5V17.5M19.5,10V14M22,11.5V12.5",
-            ).toNodes(),
+            ),
             fill = null,
             stroke = SolidColor(Color.White),
             strokeLineWidth = 1.7f,

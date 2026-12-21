@@ -10,10 +10,8 @@
  */
 package com.music.spotui.plugins
 
-import com.music.spotui.plugin.host.registry.ProviderDefaults
 import android.app.Application
 import android.content.Context
-import android.os.Bundle
 import android.os.Looper
 import com.music.spotui.BuildConfig
 import com.music.spotui.accounts.SpotifyAccountPool
@@ -58,7 +56,34 @@ object SpotishitPlugins {
     /** Idle window for extensions that are not serving playback while the app is hidden. */
     private const val BACKGROUND_IDLE_UNBIND_MS = 60_000L
 
-    /** How long after its last stream an extension still counts as serving playback. */
+    /**
+     * Idle window, while Spotishit is shown, for extensions that are not serving playback (for
+     * example one that was asked in parallel during a tap and lost, one that only filled the
+     * playback cache, or one that only received prefetch offers). The extension serving playback
+     * keeps the host's full window. Each extension process takes about 10 MB or more, so one
+     * that is not needed is closed after a minute without calls.
+     */
+    private const val FOREGROUND_IDLE_UNBIND_MS = 60_000L
+
+    /** Idle windows in the battery saving modes ([com.music.spotui.power.PowerMode.saving]). */
+    private const val SAVER_FOREGROUND_IDLE_UNBIND_MS = 45_000L
+    private const val SAVER_BACKGROUND_IDLE_UNBIND_MS = 30_000L
+
+    /**
+     * Most extensions kept bound at once (see PluginBindingManager.boundSessionLimit); extensions
+     * that are working do not count against it being exceeded. Each extension runs in its own
+     * process of roughly 100 to 135 MB.
+     */
+    private const val BOUND_EXTENSION_LIMIT = 3
+    private const val LOW_END_BOUND_EXTENSION_LIMIT = 2
+
+    /** Most lookups one tap keeps in progress at once (see PluginDispatcher.maxParallelLookups). */
+    private const val PARALLEL_LOOKUP_LIMIT = 2
+
+    /**
+     * How long after its last stream for playback (a tap or the next song) an extension still
+     * counts as serving playback. Streams it supplied only for the playback cache do not count.
+     */
     private const val BACKGROUND_SERVING_WINDOW_MS = 15L * 60_000L
 
     /** Least time between two background lookups at one extension (see PluginDispatcher.backgroundSpacingMs). */
@@ -70,6 +95,29 @@ object SpotishitPlugins {
      * playback cache; the extension is opened again when the next song needs it.
      */
     const val PAUSED_IDLE_AFTER_MS = 120_000L
+
+    /**
+     * The idle window for an extension, or null for the host's full window. [sourceAtMs] is when
+     * it last supplied a stream for playback ([com.music.spotui.plugin.host.dispatch.PluginDispatcher.lastPlaybackSourceAtMs]),
+     * [hiddenPauseMs] how long playback has been paused while Spotishit is hidden (0 when it is
+     * not paused or not hidden), and [playing] whether the player plays now.
+     */
+    internal fun idleWindowMs(
+        sourceAtMs: Long?,
+        nowMs: Long,
+        shown: Boolean,
+        hiddenPauseMs: Long,
+        playing: Boolean,
+        saving: Boolean,
+    ): Long? {
+        val servingPlayback = sourceAtMs != null && nowMs - sourceAtMs < BACKGROUND_SERVING_WINDOW_MS
+        val longPause = hiddenPauseMs >= PAUSED_IDLE_AFTER_MS || (!shown && hiddenPauseMs == 0L && !playing)
+        return when {
+            servingPlayback && !longPause -> null
+            shown -> if (saving) SAVER_FOREGROUND_IDLE_UNBIND_MS else FOREGROUND_IDLE_UNBIND_MS
+            else -> if (saving) SAVER_BACKGROUND_IDLE_UNBIND_MS else BACKGROUND_IDLE_UNBIND_MS
+        }
+    }
 
     /**
      * Re-applies the extension idle windows after the app was shown or hidden or the screen
@@ -219,10 +267,21 @@ object SpotishitPlugins {
             )
             // Smart Cache follows playback order. Avoid binding a cold external fallback just
             // to send it the same speculative rows while an earlier source can fill the cache.
-            !suppressed && (!lowEnd || created.bindingManager.isBound(plugin.pluginId) ||
-                (BackgroundBudget.mayStartExternalForPrefetch(application) &&
+            // In the battery saving modes no extension process is started for prefetching.
+            val saving = com.music.spotui.power.PowerMode.saving(application)
+            !suppressed && ((!lowEnd && !saving) || created.bindingManager.isBound(plugin.pluginId) ||
+                (!saving && BackgroundBudget.mayStartExternalForPrefetch(application) &&
                     !hasEarlierCacheSource(application, plugin.pluginId)))
         }
+        // A prefetch offer starts at most the first extension that would serve it; the ones after
+        // it receive offers only while a tap has already started them.
+        created.dispatcher.prefetchStartsFallbacks = false
+        // A tap keeps at most two lookups in progress at once, so asking the lossless sources
+        // together (or the next extension after a slow one) starts at most two processes at a
+        // time; when one of them refuses, the next source joins at its usual time.
+        created.dispatcher.maxParallelLookups = PARALLEL_LOOKUP_LIMIT
+        // Idle extensions beyond this number are closed when another one is bound.
+        created.bindingManager.boundSessionLimit = if (lowEnd) LOW_END_BOUND_EXTENSION_LIMIT else BOUND_EXTENSION_LIMIT
         SpotifyAccountPool.install(application)
         // Direct playback uses the account the accounts list chooses for it.
         SpotifyAccountPool.syncDirectAsync(application)
@@ -244,7 +303,9 @@ object SpotishitPlugins {
         created.dispatcher.hedgeDelayOverride = {
             val network = com.music.spotui.update.NetworkNoticeStore.state.value
             val weakConnection = network.state == com.music.spotui.update.NetworkState.LIMITED && !network.slowSourceOnly
-            if (network.offline || weakConnection) 0L else null
+            // The battery saving modes ask one source at a time as well, so only one extension
+            // works on a song at once (this also turns off asking lossless sources together).
+            if (network.offline || weakConnection || com.music.spotui.power.PowerMode.saving(application)) 0L else null
         }
         // Spotify can refuse a licence on one account and grant it on another, so a tap that one
         // account refused is asked again on the listener's other accounts before the next source.
@@ -258,18 +319,27 @@ object SpotishitPlugins {
             ExtensionEvents.emit(ExtensionEvent.MoreAccountsSuggested(name, (waitMs / 1000L).toInt()))
         }
         // While Spotishit is hidden or the screen is off, an extension that has not supplied a
-        // stream in the last 15 minutes is closed after 60 s without calls instead of 5 minutes,
+        // stream for playback in the last 15 minutes is closed after 60 s without calls instead
+        // of 5 minutes (one that only filled the playback cache counts as not serving),
         // which ends its process sooner. The extension that serves the playing and the next
         // song keeps the full window, so its stream and the next skip are unaffected, until
         // playback has stayed paused for PAUSED_IDLE_AFTER_MS. An extension that still produces a
         // stream holds a lease and is not closed by any window.
+        // Nothing playing while hidden counts as a long pause as well, also when nothing has played
+        // since Spotishit was hidden (a song restored paused at start-up has no pause start). While
+        // Spotishit is shown, an extension that is not serving playback is closed after 1 minute
+        // without calls. In the battery saving modes the windows are shorter: 45 s on screen,
+        // 30 s while hidden.
         created.bindingManager.idleUnbindPolicy = { pluginId ->
-            val servedAt = created.dispatcher.lastPlaybackServedAtMs(pluginId)
-            val recentlyServed = servedAt != null &&
-                System.nanoTime() / 1_000_000L - servedAt < BACKGROUND_SERVING_WINDOW_MS
-            val longPause = com.music.spotui.lyrics.BackgroundMemory.hiddenPauseMs() >= PAUSED_IDLE_AFTER_MS
-            if (com.music.spotui.lyrics.SpicyPerformance.analyze() || (recentlyServed && !longPause)) null
-            else BACKGROUND_IDLE_UNBIND_MS
+            val shown = com.music.spotui.lyrics.SpicyPerformance.analyze()
+            idleWindowMs(
+                sourceAtMs = created.dispatcher.lastPlaybackSourceAtMs(pluginId),
+                nowMs = System.nanoTime() / 1_000_000L,
+                shown = shown,
+                hiddenPauseMs = com.music.spotui.lyrics.BackgroundMemory.hiddenPauseMs(),
+                playing = com.music.spotui.di.SongPlayer.currentState()?.playingState?.value != false,
+                saving = com.music.spotui.power.PowerMode.saving(application),
+            )
         }
         // "Wait for slow extensions" (Downloads settings) gives each extension longer per download.
         com.music.spotui.downloads.DownloadPatience.apply(application, created)
@@ -280,22 +350,14 @@ object SpotishitPlugins {
         created.dispatcher.backgroundSpacingMs = BACKGROUND_SPACING_MS
         started = created
         created.start()
-        // Orpheon JavaScript extensions become built-in stream and download providers before the
-        // warm-up below, so a first tap can already route to one of them.
+        // Orpheon JavaScript extensions become built-in stream and download providers here, so a
+        // first tap can already route to one of them.
         OrpheonRuntime.initialize(application, created, introCache)
         created.loadApprovedDangerousPlugins()
         val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        hostScope.launch {
-            runCatching {
-                // Only the first external extension in the play order is started ahead of time.
-                // On low-end devices a built-in source can serve playback without starting an extra process.
-                created.dispatcher.warmUpStreamProviders(
-                    qualityTier = PluginRoutes.playbackTier(application),
-                    maxProviders = 1,
-                    warmFallbacks = !lowEnd,
-                )
-            }
-        }
+        // No extension process is started at launch. The first extension in the order is started
+        // when a list of songs is shown (its prefetch offer) or when a song is played, which is
+        // when it is needed, so a launch that plays nothing starts no extension process.
         hostScope.launch {
             created.dispatcher.events.collect { event ->
                 if (event is DispatcherEvent.SignInNeeded &&

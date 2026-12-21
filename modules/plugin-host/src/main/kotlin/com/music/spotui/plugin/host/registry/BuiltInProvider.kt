@@ -16,7 +16,6 @@ import com.music.spotui.plugin.api.v1.IDownloadCallback
 import com.music.spotui.plugin.api.v1.LyricsQuery
 import com.music.spotui.plugin.api.v1.LyricsResult
 import com.music.spotui.plugin.api.v1.MatchResult
-import com.music.spotui.plugin.api.v1.PlaybackSnapshot
 import com.music.spotui.plugin.api.v1.PluginError
 import com.music.spotui.plugin.api.v1.RemoteDevice
 import com.music.spotui.plugin.api.v1.StreamResult
@@ -143,6 +142,4 @@ interface BuiltInProvider {
         PluginError(code = PluginContract.ErrorCode.ERROR_UNSUPPORTED, message = "Connect unsupported")
 
     suspend fun queryRemoteTrackPosition(spotifyTrackId: String): Long = -1L
-
-    fun notifyLocalTrackPlayback(snapshot: PlaybackSnapshot) {}
 }

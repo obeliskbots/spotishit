@@ -21,20 +21,16 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -118,7 +114,6 @@ import com.music.spotui.dj.AiTasteSnapshot
 import com.music.spotui.stream.LookUi
 import com.music.spotui.ui.screens.homeAmbienceStops
 import com.music.spotui.ui.theme.AppBackground
-import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroOutline
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
@@ -521,19 +516,19 @@ private fun TypedExamples(examples: List<String>, active: Boolean) {
     LaunchedEffect(examples, active) {
         if (!active || examples.isEmpty()) return@LaunchedEffect
         var index = 0
-        delay(500)
+        com.music.spotui.ui.components.visibleDelay(500L)
         while (true) {
             val text = examples[index % examples.size]
             for (i in 1..text.length) {
                 shown = text.substring(0, i)
-                delay(42)
+                com.music.spotui.ui.components.visibleDelay(42L)
             }
-            delay(1800)
+            com.music.spotui.ui.components.visibleDelay(1800L)
             for (i in text.length downTo 0) {
                 shown = text.substring(0, i)
-                delay(16)
+                com.music.spotui.ui.components.visibleDelay(16L)
             }
-            delay(260)
+            com.music.spotui.ui.components.visibleDelay(260L)
             index++
         }
     }
@@ -554,20 +549,30 @@ private fun TypedExamples(examples: List<String>, active: Boolean) {
 @Composable
 private fun TasteDeck(covers: List<String>, working: Boolean, cardSize: Dp, modifier: Modifier) {
     val shown = covers.take(5)
-    val transition = rememberInfiniteTransition(label = "deck")
-    val clock by transition.animateFloat(
-        0f, (2 * Math.PI).toFloat(),
-        infiniteRepeatable(tween(if (working) 2600 else 7000, easing = LinearEasing)),
-        label = "deck-clock",
-    )
-    val spreadAnim by transition.animateFloat(
-        0.55f, 1.15f,
-        infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "deck-spread",
-    )
-    val spread = if (working) spreadAnim else 1f
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    val clockState: androidx.compose.runtime.State<Float>?
+    val spreadState: androidx.compose.runtime.State<Float>?
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "deck")
+        clockState = transition.animateFloat(
+            0f, (2 * Math.PI).toFloat(),
+            infiniteRepeatable(tween(if (working) 2600 else 7000, easing = LinearEasing)),
+            label = "deck-clock",
+        )
+        spreadState = if (working) {
+            transition.animateFloat(
+                0.55f, 1.15f,
+                infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "deck-spread",
+            )
+        } else null
+    } else {
+        clockState = null
+        spreadState = null
+    }
     val density = LocalDensity.current
     val cardPx = with(density) { cardSize.toPx() }
+    val cardShape = remember { RoundedCornerShape(9.dp) }
     Box(modifier, contentAlignment = Alignment.Center) {
         if (shown.isEmpty()) {
             Box(
@@ -582,22 +587,28 @@ private fun TasteDeck(covers: List<String>, working: Boolean, cardSize: Dp, modi
         }
         val mid = (shown.size - 1) / 2f
         // Outer cards first so the middle card is on top.
-        shown.indices.sortedByDescending { abs(it - mid) }.forEach { i ->
+        val order = remember(shown.size) { shown.indices.sortedByDescending { abs(it - mid) } }
+        order.forEach { i ->
             val offset = i - mid
-            val phase = clock + i * 1.1f
-            val lift = if (working) (sin(phase) * 0.5f + 0.5f) * cardPx * 0.16f else sin(phase) * cardPx * 0.035f
             GlideImage(
                 model = shown[i],
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                 modifier = Modifier
                     .size(cardSize)
                     .graphicsLayer {
+                        val clock = clockState?.value ?: 0f
+                        val spread = if (working) spreadState?.value ?: 1f else 1f
+                        val phase = clock + i * 1.1f
+                        val lift = if (clockState == null) 0f
+                            else if (working) (sin(phase) * 0.5f + 0.5f) * cardPx * 0.16f
+                            else sin(phase) * cardPx * 0.035f
                         translationX = offset * cardPx * 0.56f * spread
                         translationY = abs(offset) * abs(offset) * cardPx * 0.07f - lift
                         rotationZ = offset * 8.5f * spread
                         shadowElevation = 14.dp.toPx()
-                        shape = RoundedCornerShape(9.dp)
+                        shape = cardShape
                         clip = true
                     },
             )
@@ -805,7 +816,7 @@ private fun PickRow(pick: AiPick, onPlay: () -> Unit, onRemove: () -> Unit, modi
                 .background(ZiroSurfaceRaised),
         ) {
             if (pick.cover.isNotBlank()) {
-                GlideImage(model = pick.cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                GlideImage(model = pick.cover, contentDescription = null, contentScale = ContentScale.Crop, requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform, modifier = Modifier.fillMaxSize())
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -864,6 +875,7 @@ internal fun Mosaic(covers: List<String>, modifier: Modifier) {
                                 model = covers[row * 2 + col],
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
+                                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                                 modifier = Modifier.weight(1f).fillMaxSize(),
                             )
                         }
@@ -874,6 +886,7 @@ internal fun Mosaic(covers: List<String>, modifier: Modifier) {
                 model = covers.first(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                 modifier = Modifier.fillMaxSize(),
             )
         }

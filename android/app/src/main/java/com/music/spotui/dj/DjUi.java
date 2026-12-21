@@ -273,20 +273,6 @@ public final class DjUi {
         DjMini.vibe = colors;
     }
 
-    /** Returns true while the AI DJ live border replaces the mini player's edge sweep. */
-    public static boolean isMiniLive() {
-        try {
-            return DjMini.readLive();
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    public static Object miniEdge(Object modifier) {
-        Context context = DjReflect.app();
-        return context == null ? modifier : DjMini.wrap(modifier, true, DjMini::hide, context);
-    }
-
     public static Object miniOuter(Object modifier) {
         Context context = DjReflect.app();
         return context == null ? modifier : DjMini.wrap(modifier, false, DjMini::outer, context);
@@ -314,7 +300,7 @@ public final class DjUi {
             return;
         }
         try {
-            new DjSheet(activity).show();
+            DjHome.show(activity);
         } catch (Throwable error) {
             Log.w(DjSource.TAG, "DJ screen failed", error);
         }

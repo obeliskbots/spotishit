@@ -101,7 +101,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -118,7 +117,6 @@ import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
-import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.R
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
@@ -131,7 +129,6 @@ import com.music.spotui.stream.SleepTimer
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.components.InWindowBottomSheet
 import com.music.spotui.ui.viewmodel.PlayerViewModel
-import kotlinx.coroutines.delay
 
 // Colors of the queue sheet, close to the official app's dark sheet.
 private val SheetColor = Color(0xFF1C1C1C)
@@ -279,6 +276,23 @@ private fun QueueContent(navController: NavController, onClose: () -> Unit) {
                                 saveOpen = true
                             },
                         )
+                        // While shuffle is on, the songs after the current one can be put in a
+                        // new random order.
+                        if (SpotifyWebPlayer.displayedSpotifyShuffleMode.isEnabled()) {
+                            DropdownMenuItem(
+                                text = { Text(Lang.t("Shuffle again")) },
+                                leadingIcon = {
+                                    Icon(painterResource(R.drawable.ic_player_shuffle), contentDescription = null, modifier = Modifier.size(22.dp))
+                                },
+                                enabled = current != null,
+                                onClick = {
+                                    moreOpen = false
+                                    if (com.music.spotui.play.LocalShuffle.reshuffle()) {
+                                        Lang.toast(context, "Shuffled again", 0).show()
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.width(6.dp))
@@ -482,11 +496,13 @@ private fun QueueContent(navController: NavController, onClose: () -> Unit) {
             val shuffleOn = if (spotifyShuffle) SpotifyWebPlayer.displayedSpotifyShuffleMode.isEnabled() else shuffle
             var timerMode by remember { mutableIntStateOf(SleepTimer.mode()) }
             var timerLeft by remember { mutableLongStateOf(SleepTimer.remainingMs()) }
-            LaunchedEffect(Unit) {
-                while (true) {
+            LaunchedEffect(timerOpen) {
+                timerMode = SleepTimer.mode()
+                timerLeft = SleepTimer.remainingMs()
+                while (timerMode != SleepTimer.OFF) {
+                    com.music.spotui.ui.components.visibleDelay(1_000L)
                     timerMode = SleepTimer.mode()
                     timerLeft = SleepTimer.remainingMs()
-                    delay(1000)
                 }
             }
             Row(
@@ -918,11 +934,11 @@ internal fun SleepTimerSheet(onDismiss: () -> Unit) {
     var mode by remember { mutableIntStateOf(SleepTimer.mode()) }
     var left by remember { mutableLongStateOf(SleepTimer.remainingMs()) }
     var custom by remember { mutableFloatStateOf(SleepTimer.lastMinutes(context).toFloat().coerceIn(5f, 180f)) }
-    LaunchedEffect(Unit) {
-        while (true) {
+    LaunchedEffect(mode) {
+        while (mode != SleepTimer.OFF) {
+            com.music.spotui.ui.components.visibleDelay(1_000L)
             mode = SleepTimer.mode()
             left = SleepTimer.remainingMs()
-            delay(1000)
         }
     }
     fun refresh() { mode = SleepTimer.mode(); left = SleepTimer.remainingMs() }
@@ -991,13 +1007,25 @@ private fun formatMinutes(minutes: Int): String =
 /** Three bars that move while the song plays. */
 @Composable
 private fun PlayingBars(color: Color) {
-    val transition = rememberInfiniteTransition(label = "queueBars")
-    val phase by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "queueBarsPhase")
-    Canvas(modifier = Modifier.size(width = 14.dp, height = 14.dp)) {
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    val phaseState = if (active) {
+        rememberInfiniteTransition(label = "queueBars").animateFloat(
+            0f,
+            1f,
+            infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+            label = "queueBarsPhase",
+        )
+    } else null
+    Canvas(modifier = Modifier.size(width = 14.dp, height = 14.dp).graphicsLayer()) {
         val w = size.width / 5f
+        val phase = phaseState?.value
         for (i in 0 until 3) {
-            val t = (phase + i * 0.33f) % 1f
-            val h = size.height * (0.35f + 0.65f * kotlin.math.abs(kotlin.math.sin(t * Math.PI)).toFloat())
+            val h = if (phase != null) {
+                val t = (phase + i * 0.33f) % 1f
+                size.height * (0.35f + 0.65f * kotlin.math.abs(kotlin.math.sin(t * Math.PI)).toFloat())
+            } else {
+                size.height * (if (i == 1) 0.85f else if (i == 0) 0.45f else 0.65f)
+            }
             drawRoundRect(color, topLeft = Offset(i * 2 * w, size.height - h), size = Size(w, h), cornerRadius = CornerRadius(w / 3, w / 3))
         }
     }

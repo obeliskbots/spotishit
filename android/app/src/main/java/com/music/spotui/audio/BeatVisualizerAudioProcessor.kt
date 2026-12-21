@@ -78,7 +78,8 @@ class BeatVisualizerAudioProcessor(initialGain: Float) : BaseAudioProcessor() {
     private fun analyze(buffer: ByteBuffer) {
         val analyse = SpicyPerformance.analyze()
         PlayingBars.feed(this, buffer, analyse)
-        if (!analyse || !PlaybackVisualizer.INSTANCE.isActiveObserver()) return
+        // The battery saving modes leave out the beat analysis; the backgrounds that use it hold still then.
+        if (!analyse || com.music.spotui.power.PowerMode.saving(null) || !PlaybackVisualizer.INSTANCE.isActiveObserver()) return
         val view = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val bytesPerSample = when (encoding) {
             ENCODING_PCM_16BIT -> 2

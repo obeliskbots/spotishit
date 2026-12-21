@@ -280,19 +280,6 @@ object ListeningSignals {
     /** The remembered metadata of the song with Spotify id [trackId], or null. */
     fun song(trackId: String): SongsModel? = synchronized(lock) { tracks[trackId]?.song }
 
-    /**
-     * Records that the user opened [contextId] showing [trackIds] in screen order. The context
-     * becomes the likely source of the next play of any of these songs.
-     */
-    fun noteContextOpened(contextId: String, trackIds: List<String>, nowMs: Long = System.currentTimeMillis()) {
-        if (contextId.isBlank()) return
-        synchronized(lock) {
-            noteContextLocked(contextId, trackIds, nowMs)
-            trimLocked(nowMs)
-        }
-        markDirty()
-    }
-
     /** Records a visit of [contextId] showing [trackIds], without trimming. */
     private fun noteContextLocked(contextId: String, trackIds: List<String>, nowMs: Long) {
         val ids = trackIds.filter { it.isNotBlank() }.distinct().take(MAX_CONTEXT_TRACKS)
@@ -797,6 +784,10 @@ object ListeningSignals {
         val recent = ArrayList<String>()
         var lastCtx = ""
         var lastTrack = ""
+        // The file repeats the same text many times: every song lists the ids of its contexts,
+        // every context the ids of its songs, and songs of one album share the album, artist and
+        // cover. Each distinct value is kept once in memory; the pool is dropped after reading.
+        val pool = HashMap<String, String>()
         val stream = try {
             openForRead(target)
         } catch (absent: java.nio.file.NoSuchFileException) {
@@ -807,10 +798,10 @@ object ListeningSignals {
                 reader.beginObject()
                 while (reader.hasNext()) {
                     when (reader.nextName()) {
-                        "tracks" -> reader.array { readTrack(reader)?.let { (id, track) -> loadedTracks[id] = track } }
-                        "contexts" -> reader.array { readContext(reader)?.let { (id, ctx) -> loadedContexts[id] = ctx } }
-                        "recent" -> reader.array { reader.text().takeIf { it.isNotBlank() }?.let(recent::add) }
-                        "lastCtx" -> lastCtx = reader.text()
+                        "tracks" -> reader.array { readTrack(reader, pool)?.let { (id, track) -> loadedTracks[id] = track } }
+                        "contexts" -> reader.array { readContext(reader, pool)?.let { (id, ctx) -> loadedContexts[id] = ctx } }
+                        "recent" -> reader.array { reader.text().takeIf { it.isNotBlank() }?.let { recent.add(pool.share(it)) } }
+                        "lastCtx" -> lastCtx = pool.share(reader.text())
                         "lastTrack" -> lastTrack = reader.text()
                         else -> reader.skipValue()
                     }
@@ -841,7 +832,10 @@ object ListeningSignals {
         Log.i(TAG, "listening history loaded: ${loadedTracks.size} songs, ${loadedContexts.size} contexts")
     }
 
-    private fun readTrack(reader: JsonReader): Pair<String, Track>? {
+    /** The instance of [value] already in this pool, or [value] itself, which is then added. */
+    private fun HashMap<String, String>.share(value: String): String = getOrPut(value) { value }
+
+    private fun readTrack(reader: JsonReader, pool: HashMap<String, String>): Pair<String, Track>? {
         if (reader.peek() != JsonToken.BEGIN_OBJECT) {
             reader.skipValue()
             return null
@@ -852,7 +846,7 @@ object ListeningSignals {
         reader.beginObject()
         while (reader.hasNext()) {
             when (reader.nextName()) {
-                "i" -> id = reader.text()
+                "i" -> id = pool.share(reader.text())
                 "ps" -> track.playScore = reader.double(0.0)
                 "pa" -> track.playAt = reader.long(0L)
                 "ss" -> track.seenScore = reader.double(0.0)
@@ -862,8 +856,8 @@ object ListeningSignals {
                 "k" -> track.skips = reader.long(0L).toInt()
                 "lp" -> track.lastPlayed = reader.long(0L)
                 "ls" -> track.lastSeen = reader.long(0L)
-                "x" -> reader.array { reader.text().takeIf { it.isNotBlank() }?.let(track.contexts::add) }
-                "m" -> song = readSong(reader)
+                "x" -> reader.array { reader.text().takeIf { it.isNotBlank() }?.let { track.contexts.add(pool.share(it)) } }
+                "m" -> song = readSong(reader, pool)
                 else -> reader.skipValue()
             }
         }
@@ -873,7 +867,7 @@ object ListeningSignals {
         return id to track
     }
 
-    private fun readContext(reader: JsonReader): Pair<String, Ctx>? {
+    private fun readContext(reader: JsonReader, pool: HashMap<String, String>): Pair<String, Ctx>? {
         if (reader.peek() != JsonToken.BEGIN_OBJECT) {
             reader.skipValue()
             return null
@@ -884,14 +878,14 @@ object ListeningSignals {
         reader.beginObject()
         while (reader.hasNext()) {
             when (reader.nextName()) {
-                "i" -> id = reader.text()
+                "i" -> id = pool.share(reader.text())
                 "vs" -> ctx.visitScore = reader.double(0.0)
                 "va" -> ctx.visitAt = reader.long(0L)
                 "ps" -> ctx.playScore = reader.double(0.0)
                 "pa" -> ctx.playAt = reader.long(0L)
                 "lv" -> ctx.lastVisit = reader.long(0L)
                 "lp" -> ctx.lastPlay = reader.long(0L)
-                "t" -> reader.array { reader.text().takeIf { it.isNotBlank() }?.let(ids::add) }
+                "t" -> reader.array { reader.text().takeIf { it.isNotBlank() }?.let { ids.add(pool.share(it)) } }
                 else -> reader.skipValue()
             }
         }
@@ -925,7 +919,7 @@ object ListeningSignals {
         )
     }
 
-    private fun readSong(reader: JsonReader): JsonSong? {
+    private fun readSong(reader: JsonReader, pool: HashMap<String, String>): JsonSong? {
         if (reader.peek() != JsonToken.BEGIN_OBJECT) {
             reader.skipValue()
             return null
@@ -943,9 +937,9 @@ object ListeningSignals {
             when (reader.nextName()) {
                 "id" -> id = reader.long(-1L).toInt()
                 "t" -> title = reader.text()
-                "al" -> album = reader.text()
-                "a" -> singer = reader.text()
-                "c" -> cover = reader.text()
+                "al" -> album = pool.share(reader.text())
+                "a" -> singer = pool.share(reader.text())
+                "c" -> cover = pool.share(reader.text())
                 "u" -> url = reader.text()
                 "e" -> explicit = reader.flag()
                 "d" -> duration = reader.long(0L).toInt()

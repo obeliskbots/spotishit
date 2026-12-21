@@ -39,7 +39,8 @@ import java.util.concurrent.Executors
  * The list is saved a few songs at a time through [SongPlayer.downloadSong], which asks the
  * download order of the listener's quality tier. The batch keeps running when the sheet is
  * hidden; the list header and track rows follow it through [DownloadActivity]. Opening the sheet
- * again for the same list shows the batch that is running or last ran.
+ * again for the same list shows the batch that is running or last ran, and another list opens
+ * its own batch even while an earlier one is still downloading.
  */
 object DownloadPanel {
 
@@ -49,7 +50,12 @@ object DownloadPanel {
     private const val TAG = "SpotishitDownloads"
 
     private val scanner = Executors.newSingleThreadExecutor { r -> Thread(r, "Spotishit-download-scan").apply { isDaemon = true } }
-    private var current: DownloadBatch? = null
+    /**
+     * The list downloads the sheet can show, oldest first: every batch that is still running, and
+     * the batch opened last. Each list has its own batch, so opening the sheet for a second list
+     * while the first one downloads shows the second list. Main thread only.
+     */
+    private val batches = ArrayList<DownloadBatch>()
 
     /**
      * Shows the sheet for [tracks]. [savedIds] are the songs the screen already knows are saved;
@@ -72,15 +78,14 @@ object DownloadPanel {
     ) {
         val activity = activityOf(context) as? ComponentActivity ?: return
         if (activity.isFinishing || tracks.isEmpty()) return
-        val existing = current
-        val batch = if (existing == null || ((!existing.started || existing.finished) && !existing.matches(tracks))) {
-            DownloadBatch(activity.applicationContext, tracks).also { created ->
-                current = created
+        // The same list shows the batch that is running or last ran; another list gets its own.
+        val batch = batches.lastOrNull { it.matches(tracks) }
+            ?: DownloadBatch(activity.applicationContext, tracks).also { created ->
+                // Batches that are not running and are not this list are no longer shown.
+                batches.removeAll { !it.started || it.finished }
+                batches += created
                 if (savedIds == null) created.scan() else created.applySaved(savedIds)
             }
-        } else {
-            existing
-        }
         if (keepKind != null && !keepId.isNullOrEmpty()) {
             if (batch.keepKind != keepKind || batch.keepId != keepId) {
                 batch.keepWanted = KeptDownloads.isKept(batch.app, keepKind, keepId) ||

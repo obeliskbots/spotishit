@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,10 +109,12 @@ internal enum class Part(val title: String, val blurb: String) {
     LIKE("Like button", "What happens when you like a song."),
     SEEK("Seek bar", "The bar that shows how far into the song you are."),
     BUTTONS("Buttons", "The play button and how controls react to a tap."),
+    LAYOUT("Home layout", "Move, hide and add the blocks on Home, or keep only the player."),
+    CHIPS("Filter chips", "The buttons at the top of Home."),
 }
 
 /** The parts that can be picked on the Home preview, in the order the part chips list them. */
-internal val HOME_PARTS = listOf(Part.COLOURS, Part.BACKGROUND, Part.DECOR, Part.TABS, Part.MINI, Part.SHAPES)
+internal val HOME_PARTS = listOf(Part.COLOURS, Part.LAYOUT, Part.CHIPS, Part.BACKGROUND, Part.DECOR, Part.TABS, Part.MINI, Part.SHAPES)
 
 /** The parts that can be picked on the Now Playing preview. */
 internal val PLAYER_PARTS = listOf(Part.BUTTONS, Part.COVER, Part.SEEK, Part.LIKE, Part.DECOR, Part.COLOURS)
@@ -173,6 +176,9 @@ internal fun HomeMock(
     content: LookPreview.Content?,
     regions: MutableMap<Part, Rect>,
     modifier: Modifier = Modifier,
+    chips: ChipStyle = ChipStyle.GLASS,
+    chipPick: Int = 0,
+    onChipPick: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     val fonts = remember { PlaybackSettingsUi.font(context, 0) to PlaybackSettingsUi.font(context, 1) }
@@ -187,6 +193,7 @@ internal fun HomeMock(
                 LookPreview.PART_DECOR to Part.DECOR, LookPreview.PART_HEADER to Part.BACKGROUND,
                 LookPreview.PART_TILES to Part.COLOURS, LookPreview.PART_CARDS to Part.SHAPES,
                 LookPreview.PART_MINI to Part.MINI, LookPreview.PART_NAV to Part.TABS,
+                LookPreview.PART_CHIPS to Part.CHIPS,
             )
             for ((id, part) in ids) {
                 val r = LookPreview.part(look, id, widthPx, heightPx) ?: continue
@@ -194,7 +201,13 @@ internal fun HomeMock(
             }
         }
         AndroidView(
-            factory = { LookPreview(it, look, palette, false, 1.62f, fonts.first, fonts.second).apply { setGlow(glow) } },
+            factory = {
+                LookPreview(it, look, palette, false, 1.62f, fonts.first, fonts.second).apply {
+                    setGlow(glow)
+                    // The real filter chips are drawn over the picture below, in the chosen style.
+                    setChips(false)
+                }
+            },
             update = {
                 it.setLook(look, palette)
                 it.setGlow(glow)
@@ -202,6 +215,21 @@ internal fun HomeMock(
             },
             modifier = Modifier.fillMaxSize(),
         )
+        // The filter chips as Home draws them, where the picture leaves room for them (86 dp from
+        // the top, less the bar's own 8 dp gutter). They answer taps once their part is chosen,
+        // so the style's motion can be tried.
+        val chipItems = remember { com.music.spotui.home.filterChipItems(previewFacets()) }
+        PhoneScale(Modifier.fillMaxSize()) {
+            com.music.spotui.home.FilterChipBar(
+                items = chipItems,
+                selected = chipPick.coerceIn(0, chipItems.size - 1),
+                onSelect = onChipPick,
+                style = chips,
+                colors = com.music.spotui.home.ChipColors.of(palette),
+                modifier = Modifier.padding(top = 78.dp).fillMaxWidth(),
+                edgePadding = 18.dp,
+            )
+        }
         PhoneScale(Modifier.fillMaxSize()) {
             val shown = fx.where != Where.PLAYER
             VibeScene(
@@ -525,12 +553,9 @@ internal fun PartOverlay(
         if (frame.value == Rect.Zero) frame.snapTo(target)
         else frame.animateTo(target, spring(dampingRatio = 0.82f, stiffness = 420f))
     }
-    val pulse = rememberInfiniteTransition(label = "Hints")
-    val wave by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "Hint")
-    // The tour moves through the parts, 1.4 seconds each: the whole number is the part, the
-    // fraction how far its outline has faded in and out.
-    val stops = regions.size.coerceAtLeast(1)
-    val step by pulse.animateFloat(0f, stops.toFloat(), infiniteRepeatable(tween(1400 * stops, easing = LinearEasing), RepeatMode.Restart), label = "Tour")
+    // The dots and the tour move only while no part is chosen. With a part open they are not
+    // drawn, so the overlay stays still and asks for no frames.
+    val hints = if (selected == null) hintMotion(regions.size.coerceAtLeast(1)) else null
     Box(modifier) {
         regions.forEach { (part, r) ->
             if (part == selected) return@forEach
@@ -558,14 +583,16 @@ internal fun PartOverlay(
                 drawPath(spotlight, Color.Black.copy(alpha = 0.55f * shown))
                 drawRoundRect(Kit.Accent.copy(alpha = shown), r.topLeft, r.size, CornerRadius(corner), style = Stroke(width = 2.dp.toPx()))
             }
-            if (selected == null && tour && regions.isNotEmpty()) {
+            val wave = hints?.wave?.value ?: 0f
+            if (hints != null && tour && regions.isNotEmpty()) {
+                val step = hints.step.value
                 val list = regions.values.toList()
                 val r = list[step.toInt().coerceIn(0, list.size - 1)].inflate(pad)
                 val fade = kotlin.math.sin(Math.PI * (step - step.toInt())).toFloat()
                 drawRoundRect(Kit.Accent.copy(alpha = 0.14f * fade), r.topLeft, r.size, CornerRadius(corner))
                 drawRoundRect(Kit.Accent.copy(alpha = 0.9f * fade), r.topLeft, r.size, CornerRadius(corner), style = Stroke(width = 2.dp.toPx()))
             }
-            if (selected == null) {
+            if (hints != null) {
                 regions.values.forEach { r ->
                     val c = Offset(r.right - 12.dp.toPx(), r.top + 12.dp.toPx())
                     drawCircle(Kit.Accent.copy(alpha = 0.45f * (1f - wave)), 4.dp.toPx() + 8.dp.toPx() * wave, c)
@@ -576,6 +603,33 @@ internal fun PartOverlay(
         }
     }
 }
+
+/** The motion of [PartOverlay]'s hints: the dots' growing ring and the tour's position. */
+private class HintMotion(val wave: State<Float>, val step: State<Float>)
+
+/**
+ * Runs the hint motion while it is composed. The tour moves through [stops] parts, 1.4 seconds
+ * each: the whole number of [HintMotion.step] is the part, the fraction how far its outline has
+ * faded in and out.
+ */
+@Composable
+private fun hintMotion(stops: Int): HintMotion {
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    if (!active) {
+        val still = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+        return remember(still) { HintMotion(still, still) }
+    }
+    val pulse = rememberInfiniteTransition(label = "Hints")
+    val wave = pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "Hint")
+    val step = pulse.animateFloat(0f, stops.toFloat(), infiniteRepeatable(tween(1400 * stops, easing = LinearEasing), RepeatMode.Restart), label = "Tour")
+    return remember(wave, step) { HintMotion(wave, step) }
+}
+
+/** The filters the previews show: all of Home's, with Wrapped while Home shows it. */
+internal fun previewFacets(): List<com.music.spotui.ui.screens.HomeFacet> =
+    com.music.spotui.ui.screens.HomeFacet.entries.filter {
+        it != com.music.spotui.ui.screens.HomeFacet.WRAPPED || com.music.spotui.home.wrappedChipShown()
+    }
 
 /** A frame around a preview, as the edge of a phone. */
 internal fun Modifier.phoneEdge(): Modifier = border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))

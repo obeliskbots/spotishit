@@ -73,12 +73,6 @@ public final class PlaybackArtists {
         try { searchSong = PlaybackReflect.stat("com.music.spotui.play.SearchOverlay", "songFor", row); }
         catch (Throwable ignored) { searchSong = null; }
     }
-    public static boolean searchMenu(String singer, String artistId) {
-        Object song = searchSong;
-        if (song == null || !singer.equals(PlaybackArtistsData.string(song, "getSinger"))) { return false; }
-        try { PlaybackReflect.stat("com.music.spotui.play.SearchOverlay", "dismissSheet"); } catch (Throwable ignored) { }
-        return show(PlaybackArtistsData.string(song, "getSpotifyTrackId"), singer, null);
-    }
     private static int dp(Activity owner, float value) { return Math.round(owner.getResources().getDisplayMetrics().density * value); }
     private static GradientDrawable background(int color, int radius, boolean outline) {
         GradientDrawable value = new GradientDrawable(); value.setColor(color); value.setCornerRadius(radius); if (outline) { value.setStroke(2, 0xff71848c); } return value;

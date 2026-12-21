@@ -106,11 +106,18 @@ data class SpotifyEpisodePage(
 /**
  * Where an episode's audio can be fetched. [url] is the publisher's own unencrypted file, present
  * when the service reports that one may be used ([passthrough] is not "NONE"). [format] is the
- * service's format name, for example "MP3_128".
+ * service's format name for its own copy, for example "MP4_128".
+ *
+ * [copyUrls] are the addresses of the service's own copy of the episode, a Widevine-protected
+ * MP4 file identified by [fileId]. That copy has the length the catalog lists for the episode,
+ * which is also the timing of its transcript and chapters; the publisher's file can be longer
+ * when the publisher's host adds advertisements to it on request.
  */
 @Serializable
 data class SpotifyEpisodeAudio(
     val url: String? = null,
     val passthrough: String = "NONE",
     val format: String = "",
+    val copyUrls: List<String> = emptyList(),
+    val fileId: String = "",
 )

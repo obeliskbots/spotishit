@@ -27,6 +27,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.lang.reflect.Method;
@@ -34,25 +35,53 @@ import java.util.Random;
 import kotlin.jvm.functions.Function1;
 import kotlin.jvm.functions.Function3;
 
-/** Framework component for github nudge. */
+/**
+ * The Home cards that invite the listener to support the project. The first, after 15 to 20
+ * launches, asks them to follow it on GitHub. Once that card has been closed or used, a second
+ * card asks them, 50 to 60 launches later, to join the project's Discord server. Each card shows
+ * until it is closed or its button is used, and is not shown again afterwards. Neither card shows
+ * on a launch that opens What's New.
+ */
 public final class GithubNudge {
     static final String URL = "https://github.com/obeliskbots";
+    static final String DISCORD_URL = "https://discord.gg/x6yjKV4Ux9";
     static final String PREFS = "spotishit_github_nudge";
     static final int MIN_OPENS = 15;
     static final int MAX_OPENS = 20;
+    /** Launches counted after the GitHub card closes before the Discord card shows. */
+    static final int DISCORD_MIN_OPENS = 50;
+    static final int DISCORD_MAX_OPENS = 60;
+    /** The card that is due: none, the GitHub card or the Discord card. */
+    static final int NONE = 0, GITHUB = 1, DISCORD = 2;
+    /** Discord's brand colour, used for the Discord card's accent and button in every theme. */
+    static final int DISCORD_BLURPLE = 0xff5865f2;
     static final long REVEAL_DELAY = 650;
     static final long REVEAL = 520;
     static final long HIDE = 380;
     private static final int SURFACE = 0xff202b2f, RAISED = 0xff2b363a, TEXT = 0xffc8ecfa, TEXT2 = 0xff829aa5, HIGH = 0xffff5364;
     private static volatile Context app;
     private static volatile boolean quiet;
-    private static boolean revealed;
+    /** The card whose entrance has already played in this process, so it is not replayed on scroll. */
+    private static int revealedStage = NONE;
 
     private GithubNudge() { }
 
     static boolean due(int opens, int threshold, boolean done) { return !done && threshold > 0 && opens >= threshold; }
 
     static int threshold(Random random) { return MIN_OPENS + random.nextInt(MAX_OPENS - MIN_OPENS + 1); }
+
+    static int discordThreshold(Random random) {
+        return DISCORD_MIN_OPENS + random.nextInt(DISCORD_MAX_OPENS - DISCORD_MIN_OPENS + 1);
+    }
+
+    /**
+     * Picks the card that is due. The Discord card is considered only after the GitHub card is done,
+     * and its launches are counted from that point.
+     */
+    static int stage(int opens, int threshold, boolean done, int discordOpens, int discordThreshold, boolean discordDone) {
+        if (!done) return due(opens, threshold, false) ? GITHUB : NONE;
+        return due(discordOpens, discordThreshold, discordDone) ? DISCORD : NONE;
+    }
 
     static int ink(int fill) {
         double l = (0.2126 * ((fill >> 16) & 255) + 0.7152 * ((fill >> 8) & 255) + 0.0722 * (fill & 255)) / 255.0;
@@ -66,20 +95,26 @@ public final class GithubNudge {
             app = activity.getApplicationContext();
             if (state != null) return;
             SharedPreferences prefs = prefs(activity);
-            if (prefs.getBoolean("done", false)) return;
+            boolean githubDone = prefs.getBoolean("done", false);
+            if (githubDone && prefs.getBoolean("discord_done", false)) return;
             quiet = WhatsNew.due(activity);
-            int threshold = prefs.getInt("threshold", 0);
-            SharedPreferences.Editor edit = prefs.edit().putInt("opens", prefs.getInt("opens", 0) + 1);
-            if (threshold <= 0) edit.putInt("threshold", threshold(new Random()));
+            // Launches count toward the GitHub card until it is done, then toward the Discord card.
+            String opensKey = githubDone ? "discord_opens" : "opens";
+            String thresholdKey = githubDone ? "discord_threshold" : "threshold";
+            SharedPreferences.Editor edit = prefs.edit().putInt(opensKey, prefs.getInt(opensKey, 0) + 1);
+            if (prefs.getInt(thresholdKey, 0) <= 0) {
+                edit.putInt(thresholdKey, githubDone ? discordThreshold(new Random()) : threshold(new Random()));
+            }
             edit.apply();
         } catch (Throwable error) {
             Log.w("GithubNudge", "count failed " + error);
         }
     }
 
-    static boolean due(Context c) {
+    static int stage(Context c) {
         SharedPreferences prefs = prefs(c);
-        return due(prefs.getInt("opens", 0), prefs.getInt("threshold", 0), prefs.getBoolean("done", false));
+        return stage(prefs.getInt("opens", 0), prefs.getInt("threshold", 0), prefs.getBoolean("done", false),
+                prefs.getInt("discord_opens", 0), prefs.getInt("discord_threshold", 0), prefs.getBoolean("discord_done", false));
     }
 
     private static Object unit() {
@@ -99,9 +134,10 @@ public final class GithubNudge {
         Context c = app;
         if (scope == null || c == null || quiet) return;
         try {
-            if (!due(c)) return;
+            final int stage = stage(c);
+            if (stage == NONE) return;
             final Function1<Object, Object> factory = new Function1<Object, Object>() {
-                @Override public Object invoke(Object context) { return build((Context) context); }
+                @Override public Object invoke(Object context) { return build((Context) context, stage); }
             };
             final Function1<Object, Object> update = new Function1<Object, Object>() {
                 @Override public Object invoke(Object view) { return unit(); }
@@ -122,19 +158,19 @@ public final class GithubNudge {
             };
             Method item = Class.forName("androidx.compose.foundation.lazy.LazyListScope")
                     .getMethod("item", Object.class, Object.class, Class.forName("kotlin.jvm.functions.Function3"));
-            item.invoke(scope, "spotishit-github-nudge", null, content);
+            item.invoke(scope, stage == DISCORD ? "spotishit-discord-nudge" : "spotishit-github-nudge", null, content);
         } catch (Throwable error) {
             Log.w("GithubNudge", "item failed " + error);
         }
     }
 
-    static View build(Context context) {
-        if (!due(context)) {
+    static View build(Context context, int stage) {
+        if (stage == NONE || stage(context) != stage) {
             View empty = new View(context);
             empty.setVisibility(View.GONE);
             return empty;
         }
-        return new Card(context).root;
+        return new Card(context, stage).root;
     }
 
     static final class Reveal extends FrameLayout {
@@ -155,13 +191,16 @@ public final class GithubNudge {
 
     private static final class Card {
         final Context context;
+        final int stage;
         final Reveal root;
         final LinearLayout card;
         final Typeface regular, bold, heavy;
         boolean closing;
 
-        Card(Context c) {
+        Card(Context c, int stage) {
             context = c;
+            this.stage = stage;
+            boolean discord = stage == DISCORD;
             regular = PlaybackSettingsUi.font(c, 0);
             bold = PlaybackSettingsUi.font(c, 1);
             heavy = PlaybackSettingsUi.font(c, 2);
@@ -170,7 +209,8 @@ public final class GithubNudge {
             card = new LinearLayout(c);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(18), dp(16), dp(10), dp(18));
-            int surface = ThemeStore.map(SURFACE), raised = ThemeStore.map(RAISED), high = ThemeStore.map(HIGH);
+            int surface = ThemeStore.map(SURFACE), raised = ThemeStore.map(RAISED);
+            int high = discord ? DISCORD_BLURPLE : ThemeStore.map(HIGH);
             GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                     new int[] {blend(raised, high, 0.22f), surface, surface});
             fill.setCornerRadius(dp(22));
@@ -179,14 +219,28 @@ public final class GithubNudge {
 
             LinearLayout head = new LinearLayout(c);
             head.setGravity(Gravity.CENTER_VERTICAL);
-            TextView icon = text("⭐", 19, regular, ThemeStore.map(TEXT));
-            icon.setGravity(Gravity.CENTER);
             GradientDrawable badge = new GradientDrawable();
             badge.setShape(GradientDrawable.OVAL);
-            badge.setColor(blend(raised, high, 0.25f));
+            View icon;
+            if (discord) {
+                // Discord's mark in white on a disc of its brand colour.
+                ImageView mark = new ImageView(c);
+                mark.setImageResource(com.music.spotui.R.drawable.ic_discord_mark);
+                mark.setImageTintList(ColorStateList.valueOf(0xffffffff));
+                mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                mark.setPadding(dp(9), dp(9), dp(9), dp(9));
+                mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                badge.setColor(DISCORD_BLURPLE);
+                icon = mark;
+            } else {
+                TextView star = text("⭐", 19, regular, ThemeStore.map(TEXT));
+                star.setGravity(Gravity.CENTER);
+                badge.setColor(blend(raised, high, 0.25f));
+                icon = star;
+            }
             icon.setBackground(badge);
             head.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            TextView title = text("Enjoying Spotishit?", 18, heavy, ThemeStore.map(TEXT));
+            TextView title = text(discord ? "Join the community" : "Enjoying Spotishit?", 18, heavy, ThemeStore.map(TEXT));
             LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(0, -2, 1);
             titleSize.setMargins(dp(12), 0, dp(4), 0);
             head.addView(title, titleSize);
@@ -201,12 +255,13 @@ public final class GithubNudge {
             head.addView(close, new LinearLayout.LayoutParams(dp(40), dp(40)));
             card.addView(head);
 
-            TextView body = text("Follow us on GitHub to show your appreciation!", 14.5f, regular, ThemeStore.map(TEXT2));
+            TextView body = text(discord ? "Chat with other listeners and get updates first on Discord."
+                    : "Follow us on GitHub to show your appreciation!", 14.5f, regular, ThemeStore.map(TEXT2));
             LinearLayout.LayoutParams bodySize = new LinearLayout.LayoutParams(-1, -2);
             bodySize.setMargins(dp(52), dp(2), dp(8), 0);
             card.addView(body, bodySize);
 
-            TextView button = text("Follow on GitHub", 15, bold, ink(high));
+            TextView button = text(discord ? "Join Discord" : "Follow on GitHub", 15, bold, ink(high));
             button.setGravity(Gravity.CENTER);
             button.setMinHeight(dp(44));
             button.setPadding(dp(22), 0, dp(22), 0);
@@ -220,7 +275,7 @@ public final class GithubNudge {
             cardSize.setMargins(dp(16), dp(8), dp(16), dp(10));
             root.addView(card, cardSize);
 
-            if (revealed) {
+            if (revealedStage == stage) {
                 root.progress = 1f;
             } else {
                 root.progress = 0f;
@@ -264,7 +319,7 @@ public final class GithubNudge {
                 if (!closing) root.postDelayed(this::show, 200);
                 return;
             }
-            revealed = true;
+            revealedStage = stage;
             ValueAnimator grow = ValueAnimator.ofFloat(root.progress, 1f);
             grow.setDuration(REVEAL);
             grow.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
@@ -278,7 +333,7 @@ public final class GithubNudge {
         void hide() {
             if (closing) return;
             closing = true;
-            try { prefs(context).edit().putBoolean("done", true).apply(); } catch (Throwable ignored) { }
+            try { prefs(context).edit().putBoolean(stage == DISCORD ? "discord_done" : "done", true).apply(); } catch (Throwable ignored) { }
             card.animate().cancel();
             card.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).translationY(-dp(8))
                     .setStartDelay(0).setDuration(HIDE * 2 / 3)
@@ -293,7 +348,7 @@ public final class GithubNudge {
 
         void follow() {
             try {
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(URL));
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(stage == DISCORD ? DISCORD_URL : URL));
                 if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 context.startActivity(intent);
             } catch (Throwable error) {

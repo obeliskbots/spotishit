@@ -107,7 +107,6 @@ public final class PlaybackSwipe {
     }
     private static Object modifier() throws Exception { return PlaybackReflect.field(Class.forName("androidx.compose.ui.Modifier"), "Companion"); }
     public static Object cueAlignment(Object ignored) throws Exception { return PlaybackReflect.call(PlaybackReflect.owner("androidx.compose.ui.AbsoluteAlignment"), "getCenterLeft"); }
-    public static long cueInk() { return ((long) 0xff092b18) << 32; }
     public static Object cueBrush() throws Exception {
         Object companion = PlaybackReflect.field(Class.forName("androidx.compose.ui.graphics.Brush"), "Companion");
         Object color = PlaybackReflect.stat("androidx.compose.ui.graphics.Color", "box-impl", ((long) 0xff1ed760) << 32);

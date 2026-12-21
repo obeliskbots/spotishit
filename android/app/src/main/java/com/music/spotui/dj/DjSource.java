@@ -133,7 +133,7 @@ final class DjSource {
                     isPlaylist = DjReflect.quiet(entry, "getIsPlaylist");
                 }
                 String id = DjReflect.text(entry, "getSpotifyId");
-                if (Boolean.TRUE.equals(isPlaylist) && id.length() > 0 && !id.equals("liked-songs") && !id.equals("downloaded-offline")) {
+                if (Boolean.TRUE.equals(isPlaylist) && id.length() > 0 && !id.equals("liked-songs") && !id.equals("downloaded-offline") && !id.equals("cached-offline")) {
                     out.add(new Playlist(id, DjReflect.text(entry, "getName")));
                 }
             }

@@ -71,6 +71,11 @@ data class BundleManifest(
      * WAV sources, false for sources that return compressed audio, null when not declared.
      */
     val lossless: Boolean? = null,
+    /**
+     * What the listener has to do outside Spotishit before the extension serves audio, such as
+     * creating an account or requesting an API key (manifest `setup`); null when nothing is needed.
+     */
+    val setup: ExtensionSetup? = null,
 ) {
     /** Computes the [PluginContract.Capability] bitmask declared by this manifest. */
     fun capabilitiesMask(): Int {
@@ -170,6 +175,7 @@ data class BundleManifest(
         uiStyle?.let { put("ui", it.toJson()) }
         declarativeBlocks?.let { put("blocks", it.toJson()) }
         if (listenerSites) put("listenerSites", true)
+        setup?.let { put("setup", it.toJson()) }
     }
 
     companion object {
@@ -225,6 +231,7 @@ data class BundleManifest(
                 declarativeBlocks = BundleBlocksSpec.parse(obj.optJSONObject("blocks")),
                 listenerSites = obj.optBoolean("listenerSites", false),
                 lossless = if (obj.has("lossless") && !obj.isNull("lossless")) obj.optBoolean("lossless") else null,
+                setup = ExtensionSetup.parse(obj.optJSONObject("setup")),
             )
         }
 

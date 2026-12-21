@@ -14,6 +14,15 @@
 package com.music.spotui.ui.screens
 
 import com.music.spotui.update.CatalogUnavailable
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.drawBehind
+import com.music.spotui.playlistedit.PlaylistEdit
+import com.music.spotui.playlistedit.PlaylistVisibility
+import com.music.spotui.ui.theme.ZiroSurface
+import com.music.spotui.update.AppNotice
+import kotlinx.coroutines.launch
 import com.music.spotui.update.RefreshCatalogOnConnectionChange
 
 import com.music.spotui.ui.navigation.bottomChromeInset
@@ -21,12 +30,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.text.style.URLSpan
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -42,23 +52,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
@@ -66,33 +78,28 @@ import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -117,7 +124,6 @@ import com.music.spotui.di.SpotifyWebPlayer
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.NativePrefetch
-import com.music.spotui.stream.PlaybackPlaylistBar
 import com.music.spotui.stream.PlaybackPlaylistTop
 import com.music.spotui.stream.PlaybackPlaylistUi
 import com.music.spotui.stream.DownloadPanel
@@ -129,7 +135,6 @@ import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.SpotifyShuffleModeMenu
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.AppBackground
-import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroSurfaceSoft
@@ -140,11 +145,13 @@ import com.music.spotui.ui.viewmodel.PlayerViewModel
 import java.util.Locale
 
 /**
- * Playlist page. A header with the cover, owner, facts and controls (back, download,
- * shuffle mode, play), then the track list. The header switches to the Discover Weekly
- * layout when the playlist name contains that phrase. The list filters by title or
- * artist through the search row, and it keeps its scroll position through
- * [PlaybackPlaylistTop].
+ * Playlist page, laid out after the official app's: a header with the cover, the owner line, the
+ * length, the control row (download, share, shuffle mode, play) and the tool chips (Add, Edit,
+ * Name & details, Sort, Select), then the track list. The top bar's options control opens the
+ * playlist's option sheet, the owner line opens the People sheet, and Select mode checks songs to
+ * add to another playlist, queue or remove. The header switches to the Discover Weekly layout
+ * when the playlist name contains that phrase. The list filters by title or artist through the
+ * search row, and it keeps its scroll position through [PlaybackPlaylistTop].
  *
  * The page background, the corner shapes and the sticky bar go through [LookUi],
  * [PlaybackPlaylistBar] and [PlaybackPlaylistUi]. Track rows share [TrackListRow] with
@@ -174,6 +181,13 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
     val editRevision = com.music.spotui.playlistedit.PlaylistEdit.revision(playlistId)
     LaunchedEffect(playlistId, editRevision) {
         if (editRevision > 0) playlistViewModel.loadPlaylist(playlistId)
+    }
+    // Songs moved, removed or added on the editing pages show at once, before the playlist
+    // service confirms the change.
+    LaunchedEffect(playlistId) {
+        com.music.spotui.playlistedit.PlaylistEdit.songsChanges.collect { change ->
+            if (change.playlistId == playlistId) playlistViewModel.applyLocalEdit(playlistId, change.reset, change.edit)
+        }
     }
 
     val rawSongs = (songsResp as? Response.Success)?.data.orEmpty()
@@ -215,7 +229,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
     val fallbackCover = Api.playlistCover(playlistId).ifBlank {
         remember(rawSongs) { rawSongs.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty() }
     }
-    val playlist = (playlistResp as? Response.Success)?.data?.let {
+    val readPlaylist = (playlistResp as? Response.Success)?.data?.let {
         it.copy(coverUri = it.coverUri.ifBlank { fallbackCover })
     }
         ?: AlbumsModel(
@@ -227,11 +241,43 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
             type = "playlist",
             trackCount = songs.size,
         )
+    // A name, description or picture saved on the Name & details sheet shows at once, before the
+    // playlist service reports it.
+    val editedPlaylist = com.music.spotui.playlistedit.PlaylistEdit.withHeaderEdits(playlistId, readPlaylist)
+    // A picture made from the songs follows them, as in the official app: after songs are moved,
+    // removed or added, the first four different album pictures (in playlist order) make it. The
+    // app draws such a cover itself (MosaicArtwork), since the image service orders the pictures
+    // differently.
+    remember { com.music.spotui.ui.components.MosaicArtwork.install(context) }
+    // While the songs are read again (after an edit) the last drawn cover stays, so the picture
+    // does not change back and forth.
+    val lastCover = remember(playlistId) { arrayOfNulls<String>(1) }
+    val computedCover = remember(editedPlaylist.coverUri, rawSongs) {
+        com.music.spotui.playlistedit.PlaylistEditLogic.followingCover(editedPlaylist.coverUri, rawSongs.map { it.coverUri })
+    }
+    val followingCover = when {
+        rawSongs.isNotEmpty() -> computedCover.also { lastCover[0] = it }
+        com.music.spotui.playlistedit.PlaylistEditLogic.isAutomaticCover(editedPlaylist.coverUri) -> lastCover[0]
+        else -> null
+    }
+    val playlist = if (followingCover != null) editedPlaylist.copy(coverUri = followingCover) else editedPlaylist
+    // Where the address is stored or handed on (downloads, the Library, Spotify Codes), a cover the
+    // app draws is given as the plain address of the same pictures.
+    val storedCover = com.music.spotui.playlistedit.PlaylistEditLogic.serviceCover(playlist.coverUri)
+    LaunchedEffect(playlistId, followingCover) {
+        if (followingCover != null) com.music.spotui.playlistedit.PlaylistEdit.coverShown(context, playlistId, followingCover)
+    }
 
     LaunchedEffect(songs) {
         if (songs.isNotEmpty()) {
             SongPlayer.prefetchSongs(songs, context, contextId = "playlist:$playlistId")
         }
+    }
+    // A long playlist loads in pages. When playback was started from the rows loaded so far,
+    // the rows that arrive later join the queue (mixed into the songs still to come while
+    // shuffle is on), so the whole playlist plays instead of its first page.
+    LaunchedEffect(songs) {
+        if (songs.isNotEmpty()) playlistViewModel.followLoadedRows(songs)
     }
 
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
@@ -263,12 +309,15 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
         // Palette colours start from the theme tokens and are replaced when the cover
         // has been analysed. The state object itself is handed to the bar and the
         // playlist UI helpers, which read its value.
-        val paletteState = remember(playlist.coverUri) {
+        // The colours belong to the page: when the picture changes (after an edit) the previous
+        // colours stay until the new picture has been analysed, so the page does not flash.
+        val paletteState = remember(playlistId) {
             mutableStateOf(CoverPaletteColors(AppBackground, ZiroSurfaceSoft, ZiroRed))
         }
-        LaunchedEffect(playlist.coverUri) {
-            if (playlist.coverUri.isNotBlank()) {
-                Palette().extractCoverPalette(context, playlist.coverUri) { colors ->
+        // The colours are read from the plain picture address, as before covers were drawn here.
+        LaunchedEffect(storedCover) {
+            if (storedCover.isNotBlank()) {
+                Palette().extractCoverPalette(context, storedCover) { colors ->
                     paletteState.value = colors
                 }
             }
@@ -299,18 +348,27 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
             if (playlist.collaborative) value = com.music.spotui.playlistedit.PlaylistEdit.adders(context, playlistId)
         }
 
-        // The owner's own playlists say whether they are public or private. The permission
-        // service answers only for the owner, so other playlists keep the general wording.
-        val privatePlaylist by androidx.compose.runtime.produceState(
-            initialValue = com.music.spotui.playlistedit.PlaylistEdit.knownVisibility(playlistId) ==
-                com.music.spotui.playlistedit.PlaylistVisibility.PRIVATE,
-            playlistId, playlist.collaborative, editRevision,
-        ) {
-            if (playlist.collaborative) return@produceState
-            val edit = com.music.spotui.playlistedit.PlaylistEdit
-            if (edit.role(context, playlistId) != com.music.spotui.playlistedit.PlaylistRole.OWNER) return@produceState
-            value = edit.visibility(context, playlistId) == com.music.spotui.playlistedit.PlaylistVisibility.PRIVATE
+        // What the listener may change here. The role belongs to the account it was read for:
+        // after an account change it is read again for the next account (M44).
+        val accountGeneration = Api.HomeCache.generation()
+        var role by remember(playlistId, accountGeneration) { mutableStateOf(PlaylistEdit.knownRole(playlistId)) }
+        LaunchedEffect(playlistId, accountGeneration) {
+            if (role == null) role = PlaylistEdit.role(context, playlistId)
         }
+        val canAdd = role?.canAdd == true
+        val canEdit = role?.canEdit == true
+
+        // The owner's own playlists say whether they are public or private. The permission
+        // service answers only for the owner, so other playlists show no mark.
+        var readVisibility by remember(playlistId) { mutableStateOf(PlaylistEdit.knownVisibility(playlistId)) }
+        LaunchedEffect(playlistId, canEdit, playlist.collaborative, editRevision) {
+            if (canEdit && !playlist.collaborative) {
+                PlaylistEdit.visibility(context, playlistId)?.let { readVisibility = it }
+            }
+        }
+        // A visibility just chosen shows at once, while the change is sent.
+        val visibility = PlaylistEdit.shownVisibility(playlistId) ?: readVisibility
+        val privatePlaylist = visibility == PlaylistVisibility.PRIVATE
 
         val savedIds = rememberDownloadedTrackIds(songs)
         val offlineUnavailableState = rememberOfflineUnavailableTrackIdsState(songs, savedIds)
@@ -325,7 +383,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
         val title = playlist.name.ifBlank { playlistName }
         val weekly = title.contains("discover weekly", ignoreCase = true)
         val madeForYou = isMadeForYouOwner(playlist.artists)
-        val durationText = playlistDurationText(songs)
+        val durationText = spotifyDurationText(songs)
         // The header shows the playlist's track count less the blank rows that the list drops.
         val removedRows = rawSongs.size - songs.size
         val trackCount = maxOf(playlist.trackCount - removedRows, songs.size)
@@ -335,24 +393,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
         val createdState = rememberSaveable(playlistId, saver = LazyListState.Saver) { LazyListState() }
         val listState =
             PlaybackPlaylistTop.state(createdState, currentComposer, playlistId) as LazyListState
-        val showSearch = remember(playlistId) { mutableStateOf(false) }
-        val revealSearch = remember(listState, showSearch, queryState) {
-            object : NestedScrollConnection {
-                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (source == NestedScrollSource.UserInput && queryState.value.isBlank()) {
-                        if (available.y > 0f && listState.firstVisibleItemIndex <= 1 &&
-                            listState.firstVisibleItemScrollOffset == 0 && !showSearch.value
-                        ) {
-                            showSearch.value = true
-                            listState.requestScrollToItem(0)
-                        } else if (available.y < 0f) {
-                            showSearch.value = false
-                        }
-                    }
-                    return Offset.Zero
-                }
-            }
-        }
+        val findReveal = rememberFindBarReveal(listState, queryState)
 
         // The shuffle menu starts from the web player's mode; an unknown mode shows Off.
         val shuffleState = remember {
@@ -366,7 +407,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
         val downloadAction: () -> Unit = {
             DownloadPanel.show(
                 context, songs, savedIds,
-                com.music.spotui.downloads.KeptDownloads.PLAYLIST, playlistId, title, playlist.coverUri,
+                com.music.spotui.downloads.KeptDownloads.PLAYLIST, playlistId, title, storedCover,
             )
         }
         // A playlist kept downloaded fetches its new songs when it is opened.
@@ -383,6 +424,107 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
             shuffleState.value = mode
         }
 
+        // ── Sheets, pages and Select mode ──────────────────────────────────
+        val scope = rememberCoroutineScope()
+        var optionsOpen by remember { mutableStateOf(false) }
+        var peopleOpen by remember { mutableStateOf(false) }
+        var confirmDelete by remember { mutableStateOf(false) }
+        // The songs offered to the Add to playlist sheet, and whether they are the whole playlist.
+        var choosingFor by remember { mutableStateOf<List<SongsModel>?>(null) }
+        var choosingAll by remember { mutableStateOf(false) }
+        val ownerName = playlist.artists
+        // The owner's picture comes with the playlist; for the listener's own playlists the
+        // signed-in profile picture stands in while the playlist does not carry one.
+        val profileImage = com.music.spotui.data.api.ProfileCache.imageUrl.orEmpty()
+        val ownsByName = ownerName.isNotBlank() &&
+            ownerName.equals(com.music.spotui.data.api.ProfileCache.name.orEmpty(), ignoreCase = true)
+        val ownerImage = playlist.ownerImageUri.ifBlank { if (canEdit || ownsByName) profileImage else "" }
+        val pillColor = remember(paletteState.value) { playlistPillColor(paletteState.value) }
+
+        fun editTarget() = PlaylistEdit.Target(
+            id = playlistId,
+            name = title,
+            description = playlist.time,
+            cover = playlist.coverUri,
+            trackIds = songs.map { it.spotifyTrackId },
+            artwork = songs.asSequence().map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(12).toList(),
+        )
+        // The first lists of the Add to this playlist page are read a moment after the page has
+        // settled, so the page lists them as soon as it opens.
+        LaunchedEffect(playlistId, canAdd && !weekly, songs.size) {
+            if (!canAdd || weekly || songs.isEmpty()) return@LaunchedEffect
+            delay(2_000L)
+            PlaylistEdit.readAddListsAhead(context, editTarget())
+        }
+        val shareAction: () -> Unit = {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "https://open.spotify.com/playlist/$playlistId")
+                putExtra(Intent.EXTRA_SUBJECT, title)
+            }
+            runCatching { context.startActivity(Intent.createChooser(send, Lang.t("Share"))) }
+                .onFailure { AppNotice.error(Lang.t("No app can share this link")) }
+        }
+        // Each addition is announced by the queue, once for the whole selection.
+        val queueAll: (List<SongsModel>) -> Unit = { list -> list.forEach { playerViewModel.addToQueue(it) } }
+
+        // A playlist deleted from its option sheet or its details page closes this page.
+        LaunchedEffect(playlistId) {
+            PlaylistEdit.deletions.collect { if (it == playlistId) navController.navigateUp() }
+        }
+        // Show on the notice after songs were added scrolls to the first of them. The list holds
+        // the find bar and the header above the songs; the list starts four rows above the song,
+        // so it lands below the docked bar and the pinned chips.
+        val shownRows by rememberUpdatedState(shown)
+        LaunchedEffect(playlistId, listState) {
+            PlaylistEdit.reveals.collect { (id, trackId) ->
+                if (id != playlistId) return@collect
+                val index = shownRows.indexOfFirst { it.spotifyTrackId == trackId }
+                if (index >= 0) listState.scrollToItem((index + 2 - 4).coerceAtLeast(0))
+            }
+        }
+
+        // Select mode: rows show check boxes, and the checked songs can be added to another
+        // playlist, queued or removed. The boxes slide in as [selectAnim] runs from 0 to 1; rows
+        // read it while laying out, so the slide recomposes nothing.
+        var selecting by remember(playlistId) { mutableStateOf(false) }
+        val checked = remember(playlistId) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+        val selectAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(selecting) {
+            selectAnim.animateTo(
+                if (selecting) 1f else 0f,
+                androidx.compose.animation.core.tween(if (selecting) 180 else 140, easing = PageEase),
+            )
+        }
+        val selectionShown by remember { derivedStateOf { selecting || selectAnim.value > 0f } }
+        fun selectKey(song: SongsModel) = song.spotifyTrackId.ifBlank { song.id.toString() }
+        fun endSelect() {
+            selecting = false
+            checked.clear()
+        }
+        val checkedSongs: () -> List<SongsModel> = { songs.filter { checked[selectKey(it)] == true } }
+        BackHandler(enabled = selecting) { endSelect() }
+
+        // The header's tool chips and their pinned copy under the bar share one scroll position.
+        val toolScroll = rememberScrollState()
+        val sortTool = PlaylistTool(
+            label = if (sort.field == PlaylistSortField.CUSTOM) Lang.t("Sort") else sort.label(),
+            icon = PlaylistGlyphs.Sort,
+        ) { sortSheetOpen = true }
+        val tools = buildList {
+            if (!weekly && canAdd) add(PlaylistTool(Lang.t("Add"), PlaylistGlyphs.Plus) { PlaylistEdit.openAdd(editTarget()) })
+            if (!weekly && canEdit) {
+                if (songs.isNotEmpty()) add(PlaylistTool(Lang.t("Edit"), PlaylistGlyphs.Lines) { PlaylistEdit.openReorder(editTarget(), rawSongs) })
+                add(PlaylistTool(Lang.t("Name & details"), PlaylistGlyphs.Pencil) { PlaylistEdit.openEdit(editTarget()) })
+            }
+            add(sortTool)
+            if (songs.isNotEmpty()) {
+                add(PlaylistTool(Lang.t("Select"), PlaylistGlyphs.Select, on = selecting) {
+                    if (selecting) endSelect() else selecting = true
+                })
+            }
+        }
+
         val playAction: () -> Unit = {
             val current = songs.any { PlaybackTransitionGuard.isCurrent(it, playlistViewModel.currentSongId.value) }
             playOrTogglePlaylist(
@@ -396,22 +538,12 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
             )
         }
 
-        PlaybackPlaylistBar.bar(
+        // The top-row hold refers back to this screen; it is released when the screen leaves.
+        DisposableEffect(listState) { onDispose { PlaybackPlaylistTop.release(listState) } }
+        val collapse = rememberPlaylistCollapse(
             listState,
-            weekly,
-            playlist,
-            title,
-            playlistName,
-            paletteState,
-            trackCount,
-            durationText,
-            downloadedState,
-            playing,
-            navController,
-            downloadAction,
-            onShuffleModeChange,
-            shuffleState,
-            playAction,
+            "playlist-header",
+            if (weekly) CollapseStyle.SCROLL else CollapseStyle.PIN,
         )
 
         LaunchedEffect(playlist.name, shown.firstOrNull()?.id, shown.size) {
@@ -422,79 +554,69 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
         PrefetchPlaylistRows(listState, shown, headerRows = 2)
         PreloadTrackRowArtwork(listState, shown, headerRows = 2)
 
-        PlaybackPlaylistBar.column(
-            Modifier.fillMaxSize().nestedScroll(revealSearch),
-            listState,
-            PaddingValues(bottom = bottomChromeInset()),
-            false,
-            null,
-            null,
-            null,
-            false,
-            null,
-            { scope: LazyListScope ->
+        Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().nestedScroll(findReveal.connection),
+            state = listState,
+            contentPadding = PaddingValues(bottom = bottomChromeInset()),
+        ) {
+                val scope = this
                 PlaybackPlaylistUi.enter(queryState, paletteState)
 
-                scope.item(key = "playlist-search") {
-                    if (showSearch.value || query.isNotBlank()) {
-                        PlaybackPlaylistUi.enter(queryState, null)
-                        PlaylistSearchBar(
-                            query = query,
-                            sortLabel = sort.label(),
-                            onQueryChange = { queryState.value = it },
-                            onSort = { sortSheetOpen = true },
-                        )
-                    }
-                }
+                scope.playlistFindBarItem(
+                    reveal = findReveal,
+                    queryState = queryState,
+                    paletteState = paletteState,
+                )
 
                 scope.item(key = "playlist-header") {
                   androidx.compose.runtime.CompositionLocalProvider(
                     com.music.spotui.ui.components.LocalQueueAllSongs provides { songs },
                   ) {
-                    if (weekly) {
-                        DiscoverWeeklyHeader(
-                            playlist = playlist,
-                            title = title,
-                            description = discoverWeeklyCopy(playlist.artists),
-                            palette = paletteState.value,
-                            trackCount = trackCount,
-                            durationText = durationText,
-                            downloaded = downloadedState.value,
-                            playing = playing,
-                            onBack = { navController.navigateUp() },
-                            onDownload = downloadAction,
-                            onShuffleModeChange = onShuffleModeChange,
-                            shuffleMode = shuffleState.value,
-                            onPlay = playAction,
-                            sortLabel = sort.label(),
-                            onSort = { sortSheetOpen = true },
-                        )
-                    } else {
-                        SpotifyPlaylistHeader(
-                            playlist = playlist,
-                            title = title,
-                            palette = paletteState.value,
-                            madeForYou = madeForYou,
-                            privatePlaylist = privatePlaylist,
-                            trackCount = trackCount,
-                            durationText = durationText,
-                            downloaded = downloadedState.value,
-                            playing = playing,
-                            onDescriptionLink = { url, label ->
-                                openPlaylistDescriptionLink(navController, context, url, label)
-                            },
-                            onBack = { navController.navigateUp() },
-                            onDownload = downloadAction,
-                            onShuffleModeChange = onShuffleModeChange,
-                            shuffleMode = shuffleState.value,
-                            onPlay = playAction,
-                            sortLabel = sort.label(),
-                            onSort = { sortSheetOpen = true },
-                        )
-                    }
-                    if (!weekly) {
-                        com.music.spotui.playlistedit.PlaylistEditTools(playlistId, playlist, title, songs)
-                    }
+                    PlaylistHeroHeader(
+                        playlist = playlist,
+                        title = title,
+                        weekly = weekly,
+                        weeklyDescription = if (weekly) discoverWeeklyCopy(playlist.artists) else "",
+                        palette = paletteState.value,
+                        madeForYou = madeForYou,
+                        reach = when {
+                            madeForYou || weekly -> PlaylistReach.NONE
+                            playlist.collaborative -> PlaylistReach.SHARED
+                            visibility == PlaylistVisibility.PRIVATE -> PlaylistReach.PRIVATE
+                            visibility == PlaylistVisibility.PUBLIC -> PlaylistReach.PUBLIC
+                            else -> PlaylistReach.NONE
+                        },
+                        trackCount = trackCount,
+                        durationText = durationText,
+                        ownerImage = ownerImage,
+                        canInvite = canEdit,
+                        others = addedBy.values.map { it.userUri.ifBlank { it.name } }.distinct()
+                            .count { it.isNotBlank() } .minus(1).coerceAtLeast(0),
+                        songs = songs,
+                        downloaded = downloadedState.value,
+                        playing = playing,
+                        onDescriptionLink = { url, label ->
+                            openPlaylistDescriptionLink(navController, context, url, label)
+                        },
+                        onBack = { navController.navigateUp() },
+                        onDownload = downloadAction,
+                        onShare = shareAction,
+                        onPreview = {
+                            com.music.spotui.preview.PlaylistPreviews.open(
+                                navController,
+                                com.music.spotui.preview.PlaylistPreviews.Request(title, songs),
+                            )
+                        },
+                        onPeople = { peopleOpen = true },
+                        onShuffleModeChange = onShuffleModeChange,
+                        shuffleMode = shuffleState.value,
+                        onPlay = playAction,
+                        tools = tools,
+                        toolColor = pillColor,
+                        toolScroll = toolScroll,
+                        collapse = collapse,
+                    )
                   }
                 }
 
@@ -514,6 +636,16 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
                     key = { index -> playlistSongRowKey(index, shown[index]) },
                 ) { index ->
                     val song = shown[index]
+                    val rowChecked = if (selectionShown) checked[selectKey(song)] == true else null
+                    // Checked rows sit on a soft card; neighbouring checked rows join into one.
+                    val cardModifier = if (rowChecked == true) {
+                        val above = index > 0 && checked[selectKey(shown[index - 1])] == true
+                        val below = index < shown.lastIndex && checked[selectKey(shown[index + 1])] == true
+                        Modifier.checkedCard(above, below)
+                    } else {
+                        Modifier
+                    }
+                    Box(cardModifier) {
                     TrackListRow(
                         index = index,
                         song = song,
@@ -561,13 +693,193 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
                                 .show()
                         },
                         onMenu = { menuSong = song },
+                        selected = rowChecked,
+                        selectReveal = { selectAnim.value },
+                        onSelect = {
+                            val key = selectKey(song)
+                            if (checked[key] == true) checked.remove(key) else checked[key] = true
+                        },
+                    )
+                    }
+                }
+        }
+        // The tool chips stay under the bar once they reach it; the bar's docked play control
+        // is drawn over their strip, as in the official app.
+        PinnedToolChips(collapse, tools, pillColor, toolScroll)
+        PlaylistTopBar(
+            collapse = collapse,
+            title = title,
+            palette = paletteState.value,
+            playing = playing,
+            onBack = { navController.navigateUp() },
+            onPlay = playAction,
+            onMore = { optionsOpen = true },
+        )
+        ListFastScroller(
+            listState = listState,
+            rows = shown.size,
+            leadItems = 2,
+            top = PLAYLIST_BAR_CLEARANCE,
+            bottom = bottomChromeInset(),
+        )
+        PlaylistSelectionBar(
+            visible = selecting && checked.isNotEmpty(),
+            color = pillColor,
+            canRemove = canEdit || canAdd,
+            onClose = { endSelect() },
+            onAddToPlaylist = {
+                choosingAll = false
+                choosingFor = checkedSongs().filter { it.spotifyTrackId.isNotBlank() }
+            },
+            onAddToQueue = {
+                queueAll(checkedSongs())
+                endSelect()
+            },
+            onRemove = {
+                val ids = checkedSongs().map { it.spotifyTrackId }.filter { it.isNotBlank() }.toSet()
+                endSelect()
+                PlaylistEdit.removeSongs(context, playlistId, ids, rawSongs)
+            },
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomChromeInset()),
+        )
+        }
+
+        if (optionsOpen) {
+            val inLibrary = PlaylistEdit.inLibrary(playlistId)
+            val options = buildList {
+                add(PlaylistOption(PlaylistGlyphs.Share, Lang.t("Share"), onClick = shareAction))
+                add(
+                    PlaylistOption(
+                        if (downloadedState.value) com.music.spotui.ui.components.MenuGlyphs.Downloaded else PlaylistGlyphs.Download,
+                        Lang.t(if (downloadedState.value) "Downloaded" else "Download"),
+                        tint = if (downloadedState.value) ZiroRed else null,
+                        onClick = downloadAction,
+                    ),
+                )
+                if (canAdd && !weekly) add(PlaylistOption(PlaylistGlyphs.PlusCircle, Lang.t("Add to this playlist")) { PlaylistEdit.openAdd(editTarget()) })
+                if (canEdit && !weekly) {
+                    if (songs.isNotEmpty()) add(PlaylistOption(PlaylistGlyphs.Lines, Lang.t("Edit playlist")) { PlaylistEdit.openReorder(editTarget(), rawSongs) })
+                    add(PlaylistOption(PlaylistGlyphs.Pencil, Lang.t("Name & details")) { PlaylistEdit.openEdit(editTarget()) })
+                    add(PlaylistOption(PlaylistGlyphs.CoverArt, Lang.t("Create cover art")) { PlaylistEdit.openCoverEditor(editTarget()) })
+                    add(PlaylistOption(PlaylistGlyphs.Trash, Lang.t("Delete playlist")) { confirmDelete = true })
+                } else if (inLibrary != null && role != null) {
+                    add(
+                        PlaylistOption(
+                            if (inLibrary) PlaylistGlyphs.Library else PlaylistGlyphs.PlusCircle,
+                            Lang.t(if (inLibrary) "Remove from Your Library" else "Add to Your Library"),
+                            tint = if (inLibrary) ZiroRed else null,
+                        ) {
+                            scope.launch {
+                                PlaylistEdit.setInLibrary(context, playlistId, title, storedCover, ownerName, !inLibrary)
+                            }
+                        },
                     )
                 }
-            },
-            currentComposer,
-            390,
-            504,
-        )
+                if (songs.isNotEmpty()) {
+                    add(PlaylistOption(PlaylistGlyphs.AddToList, Lang.t("Add to other playlist")) {
+                        choosingAll = true
+                        choosingFor = songs.filter { it.spotifyTrackId.isNotBlank() }
+                    })
+                    add(PlaylistOption(PlaylistGlyphs.Queue, Lang.t("Add to queue")) { queueAll(songs) })
+                }
+                if (canEdit && !weekly) {
+                    add(PlaylistOption(PlaylistGlyphs.PersonPlus, Lang.t("Invite collaborators")) {
+                        scope.launch { PlaylistEdit.invite(context, playlistId, title) }
+                    })
+                }
+                if (com.music.spotui.playlistedit.PlaylistEditLogic.offersVisibilityChange(role, visibility)) {
+                    val makePublic = visibility == PlaylistVisibility.PRIVATE
+                    add(
+                        PlaylistOption(
+                            if (makePublic) PlaylistGlyphs.Globe else com.music.spotui.ui.components.MenuGlyphs.Lock,
+                            Lang.t(if (makePublic) "Make public" else "Make private"),
+                        ) {
+                            scope.launch {
+                                if (PlaylistEdit.setPublic(context, playlistId, makePublic)) {
+                                    readVisibility = if (makePublic) PlaylistVisibility.PUBLIC else PlaylistVisibility.PRIVATE
+                                }
+                            }
+                        },
+                    )
+                }
+                add(PlaylistOption(PlaylistGlyphs.Sort, Lang.t("Sort")) { sortSheetOpen = true })
+                add(PlaylistOption(com.music.spotui.ui.components.MenuGlyphs.Code, Lang.t("Show Spotify Code")) {
+                    com.music.spotui.codes.SpotifyCodeState.show("spotify:playlist:$playlistId", title, ownerName, storedCover)
+                })
+            }
+            val subtitle = buildString {
+                if (ownerName.isNotBlank()) append(Lang.t("by {}").replace("{}", ownerName))
+                val kind = when {
+                    playlist.collaborative -> Lang.t("Collaborative playlist")
+                    visibility == PlaylistVisibility.PRIVATE -> Lang.t("Private playlist")
+                    visibility == PlaylistVisibility.PUBLIC -> Lang.t("Public playlist")
+                    else -> ""
+                }
+                if (kind.isNotBlank()) {
+                    if (isNotEmpty()) append(" • ")
+                    append(kind)
+                }
+            }
+            PlaylistOptionsSheet(
+                cover = playlist.coverUri,
+                title = title,
+                subtitle = subtitle,
+                options = options,
+                extensionUri = "spotify:playlist:$playlistId",
+                onDismiss = { optionsOpen = false },
+            )
+        }
+        if (peopleOpen) {
+            val people = remember(addedBy, ownerName, ownerImage, trackCount) {
+                playlistPeople(addedBy.values.toList(), ownerName, ownerImage, trackCount)
+            }
+            PlaylistPeopleSheet(
+                people = people,
+                canInvite = canEdit,
+                onInvite = {
+                    peopleOpen = false
+                    scope.launch { PlaylistEdit.invite(context, playlistId, title) }
+                },
+                onDismiss = { peopleOpen = false },
+            )
+        }
+        choosingFor?.let { chosen ->
+            AddToPlaylistSheet(
+                songs = chosen,
+                fromId = if (choosingAll) null else playlistId,
+                fromRows = rawSongs,
+                excludeId = if (choosingAll) playlistId else null,
+                onDismiss = {
+                    choosingFor = null
+                    endSelect()
+                },
+            )
+        }
+        if (confirmDelete) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                containerColor = com.music.spotui.ui.theme.ZiroSurfaceRaised,
+                title = {
+                    Text(
+                        Lang.t("Delete {}?").replace("{}", title),
+                        color = ZiroTextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = { Text(Lang.t("The playlist is removed from your account."), color = ZiroTextSecondary) },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        confirmDelete = false
+                        scope.launch { PlaylistEdit.delete(context, playlistId) }
+                    }) { Text(Lang.t("Delete"), color = ZiroRed, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { confirmDelete = false }) {
+                        Text(Lang.t("Cancel"), color = ZiroTextPrimary)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -615,9 +927,10 @@ private fun playOrTogglePlaylist(
         playlistViewModel.setPlaying(true)
     } else if (songs.isNotEmpty()) {
         playlistViewModel.updateQueue(songs)
-        // Playback starts at the first row that can play. With no playable row, the first row is used
-        // and the failure path passes over the rest of the list.
-        val start = PlaybackTransitionGuard.firstPlayableIndex(songs, skip).coerceAtLeast(0)
+        // Playback starts at the first row that can play, or at a random playable row while
+        // shuffle is on. With no playable row, the first row is used and the failure path passes
+        // over the rest of the list.
+        val start = PlaybackTransitionGuard.startIndex(songs, skip).coerceAtLeast(0)
         val first = songs[start]
         playlistViewModel.updateSongState(
             first.coverUri,
@@ -635,36 +948,8 @@ private fun playOrTogglePlaylist(
 
 /** Draws the playlist tint and fades every layer into the same background as its rows. */
 internal fun Modifier.playlistAmbience(palette: CoverPaletteColors): Modifier = drawWithCache {
-    val background = Color(ThemeStore.map(AppBackground.toArgb()))
-    val primary = Offset(size.width * 0.28f, size.height * 0.35f)
-    val secondary = Offset(size.width * 0.88f, size.height * 0.38f)
-    val primaryRadius = (size.maxDimension * 0.72f).coerceAtLeast(1f)
-    val secondaryRadius = (size.maxDimension * 0.8f).coerceAtLeast(1f)
-    val base = Brush.verticalGradient(listOf(palette.secondary, palette.primary, background))
-    val primaryGlow = Brush.radialGradient(
-        listOf(palette.accent.copy(alpha = 0.58f), Color.Transparent),
-        center = primary,
-        radius = primaryRadius,
-    )
-    val secondaryGlow = Brush.radialGradient(
-        listOf(palette.primary.copy(alpha = 0.52f), Color.Transparent),
-        center = secondary,
-        radius = secondaryRadius,
-    )
-    val fade = Brush.verticalGradient(
-        0f to background.copy(alpha = 0f),
-        0.42f to background.copy(alpha = 0.12f),
-        0.72f to background.copy(alpha = 0.78f),
-        0.93f to background,
-        1f to background,
-    )
-    onDrawBehind {
-        drawRect(base)
-        drawCircle(primaryGlow, primaryRadius, primary)
-        drawCircle(secondaryGlow, secondaryRadius, secondary)
-        drawRect(Color.Black.copy(alpha = 0.2f))
-        drawRect(fade)
-    }
+    val layers = AmbienceLayers(palette, size, pageBackground())
+    onDrawBehind { layers.draw(this) }
 }
 
 @Composable
@@ -673,306 +958,265 @@ internal fun BoxScope.PlaylistAmbience(palette: CoverPaletteColors, alpha: Float
 }
 
 /**
- * Discover Weekly header: a square cover with the ambience above it, the title, a weekly
- * description, a "Made for you" owner line, the facts line and the action row.
+ * Playlist header for both Discover Weekly (full-bleed picture with the title over it) and other
+ * playlists, laid out after the official app's own-playlist page: the cover 23 dp under the status
+ * bar, the title, the owner line right under it, the visibility and length line, the control row
+ * and the tool chips. The cover's colours run down behind everything above the chips.
  */
 @Composable
-private fun DiscoverWeeklyHeader(
+private fun PlaylistHeroHeader(
     playlist: AlbumsModel,
     title: String,
-    description: String,
-    palette: CoverPaletteColors,
-    trackCount: Int,
-    durationText: String,
-    downloaded: Boolean,
-    playing: Boolean,
-    onBack: () -> Unit,
-    onDownload: () -> Unit,
-    onShuffleModeChange: (SpotifyShuffleMode) -> Unit,
-    shuffleMode: SpotifyShuffleMode,
-    onPlay: () -> Unit,
-    sortLabel: String,
-    onSort: () -> Unit,
-) {
-    Column(
-        modifier = PlaybackPlaylistUi.hero(
-            LookUi.bgd(
-                Modifier.fillMaxWidth(),
-                AppBackground.value.toLong(),
-                null,
-                2,
-                null,
-            ),
-            palette,
-        ) as Modifier,
-    ) {
-        Box(
-            modifier = LookUi.bgd(
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.22f),
-                Color(0xFF171717).value.toLong(),
-                null,
-                2,
-                null,
-            ),
-            contentAlignment = Alignment.TopStart,
-        ) {
-            GlideImage(
-                model = playlist.coverUri,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                loading = placeholder(R.drawable.placeholder),
-                failure = placeholder(R.drawable.placeholder),
-                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
-            )
-            PlaylistAmbience(palette = palette, alpha = 0.22f)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.05f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.78f),
-                            ),
-                            startY = 0f,
-                        ),
-                    ),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                contentAlignment = Alignment.TopStart,
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable(onClick = onBack),
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.32f),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White,
-                            modifier = Modifier.size(29.dp),
-                        )
-                    }
-                }
-            }
-            Text(
-                text = title,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
-                color = Color.White,
-                fontSize = 42.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = (-0.9).sp,
-                lineHeight = 44.sp,
-            )
-        }
-
-        Text(
-            text = description,
-            modifier = Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp),
-            color = ZiroTextSecondary,
-            fontSize = 15.sp,
-            lineHeight = 21.sp,
-        )
-
-        Row(
-            horizontalArrangement = Arrangement.Start,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 20.dp, top = 14.dp, end = 20.dp),
-        ) {
-            SpotuiCircularLogo(modifier = Modifier.size(34.dp))
-            Text(
-                text = "Made for you",
-                modifier = Modifier.padding(start = 9.dp),
-                color = ZiroTextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-
-        val facts = listOf(
-            durationText,
-            if (trackCount > 0) "$trackCount songs" else "",
-            "Updated Monday",
-        ).filter { it.isNotBlank() }.joinToString(" • ")
-        Text(
-            text = facts,
-            modifier = Modifier.padding(start = 20.dp, top = 15.dp, end = 20.dp),
-            color = ZiroTextSecondary,
-            fontSize = 13.sp,
-        )
-
-        PlaylistActions(
-            downloaded = downloaded,
-            playing = playing,
-            onDownload = onDownload,
-            onShuffleModeChange = onShuffleModeChange,
-            shuffleMode = shuffleMode,
-            onPlay = onPlay,
-            sortLabel = sortLabel,
-            onSort = onSort,
-        )
-    }
-}
-
-/**
- * Standard playlist header: a large square cover with the ambience above it, the title,
- * an expandable description, the owner avatar and name, the facts line and the action row.
- */
-@Composable
-private fun SpotifyPlaylistHeader(
-    playlist: AlbumsModel,
-    title: String,
+    weekly: Boolean,
+    weeklyDescription: String,
     palette: CoverPaletteColors,
     madeForYou: Boolean,
-    privatePlaylist: Boolean,
+    reach: PlaylistReach,
     trackCount: Int,
     durationText: String,
+    ownerImage: String,
+    canInvite: Boolean,
+    others: Int,
+    songs: List<SongsModel>,
     downloaded: Boolean,
     playing: Boolean,
     onDescriptionLink: (String, String) -> Unit,
     onBack: () -> Unit,
     onDownload: () -> Unit,
+    onShare: () -> Unit,
+    onPreview: () -> Unit,
+    onPeople: () -> Unit,
     onShuffleModeChange: (SpotifyShuffleMode) -> Unit,
     shuffleMode: SpotifyShuffleMode,
     onPlay: () -> Unit,
-    sortLabel: String,
-    onSort: () -> Unit,
+    tools: List<PlaylistTool>,
+    toolColor: Color,
+    toolScroll: ScrollState,
+    collapse: PlaylistCollapse? = null,
 ) {
     var descriptionExpanded by remember { mutableStateOf(false) }
+    // The previews thumbnail shows the first song that has a preview to look up, as the official
+    // app's shows the first song's cover; a playlist without one has no thumbnail.
+    val previewCover = remember(songs) {
+        songs.firstOrNull { it.spotifyTrackId.length == 22 && it.coverUri.isNotBlank() }?.coverUri
+    }
+    val controls: @Composable () -> Unit = {
+        PlaylistControlRow(
+            songs = songs,
+            downloaded = downloaded,
+            playing = playing,
+            shuffleMode = shuffleMode,
+            onShuffleModeChange = onShuffleModeChange,
+            onDownload = onDownload,
+            onShare = onShare,
+            onPlay = onPlay,
+            collapse = collapse,
+            previewCover = previewCover,
+            onPreview = onPreview,
+        )
+    }
 
     Column(
-        modifier = PlaybackPlaylistUi.hero(
-            LookUi.bgd(
-                Modifier.fillMaxWidth(),
-                AppBackground.value.toLong(),
-                null,
-                2,
-                null,
-            ),
+        modifier = (PlaybackPlaylistUi.hero(
+            LookUi.bgd(Modifier.fillMaxWidth(), AppBackground.value.toLong(), null, 2, null),
             palette,
-        ) as Modifier,
+        ) as Modifier).collapseHeader(collapse),
     ) {
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.TopStart,
-        ) {
-            PlaylistAmbience(palette = palette)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding(),
+        if (weekly) {
+            Box(
+                // The picture is the header's first element: it fades out as a whole, title included.
+                modifier = LookUi.bgd(
+                    Modifier.fillMaxWidth().aspectRatio(1.22f).collapsingCover(collapse),
+                    Color(0xFF171717).value.toLong(),
+                    null,
+                    2,
+                    null,
+                ).clipToBounds(),
+                contentAlignment = Alignment.TopStart,
             ) {
-                PlaylistBackButton(onBack = onBack)
-                Spacer(modifier = Modifier.height(8.dp))
+                // The picture moves up more slowly than the page, so it seems to lie behind it.
+                PlaylistHeroCover(
+                    playlist.coverUri,
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val top = collapse?.headerTop() ?: 0f
+                        translationY = if (top < 0f && top.isFinite()) -top * 0.4f else 0f
+                    },
+                )
+                PlaylistAmbience(palette = palette, alpha = 0.22f)
                 Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    GlideImage(
-                        model = playlist.coverUri,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(248.dp)
-                            .clip(LookUi.round(7f)),
-                        contentScale = ContentScale.Crop,
-                        loading = placeholder(R.drawable.placeholder),
-                        failure = placeholder(R.drawable.placeholder),
-                        requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
-                    )
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.05f), Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+                            startY = 0f,
+                        ),
+                    ),
+                )
+                // Without a top bar (in a screen that has none) the header keeps its own back control.
+                if (collapse == null) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.TopStart,
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(48.dp).clickable(onClick = onBack),
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.32f),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(29.dp))
+                            }
+                        }
+                    }
                 }
                 Text(
                     text = title,
-                    modifier = Modifier.padding(start = 20.dp, top = 22.dp, end = 20.dp),
-                    color = ZiroTextPrimary,
-                    fontSize = 29.sp,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp, vertical = 20.dp)
+                        .collapseAnchor(collapse) { titleCenter = it.center.y },
+                    color = Color.White,
+                    fontSize = 40.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = (-0.4).sp,
-                    lineHeight = 33.sp,
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-            }
-        }
-
-        Column(modifier = Modifier.fillMaxWidth()) {
-            if (playlist.time.isNotBlank()) {
-                LinkedPlaylistDescription(
-                    description = playlist.descriptionHtml,
-                    fallback = playlist.time,
-                    expanded = descriptionExpanded,
-                    onExpandedChange = { descriptionExpanded = it },
-                    onLink = onDescriptionLink,
-                    modifier = Modifier.padding(start = 20.dp, top = 2.dp, end = 20.dp),
+                    letterSpacing = (-0.9).sp,
+                    lineHeight = 42.sp,
                 )
             }
-
-            Row(
-                horizontalArrangement = Arrangement.Start,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 20.dp, top = 13.dp, end = 20.dp),
-            ) {
-                if (madeForYou) {
-                    SpotuiCircularLogo(modifier = Modifier.size(32.dp))
-                } else {
-                    PlaylistOwnerAvatars(
-                        ownerImageUri = playlist.ownerImageUri,
-                        artists = playlist.artists,
-                        collaborative = playlist.collaborative,
-                    )
-                }
-                Text(
-                    text = if (madeForYou) {
-                        "Made for you"
-                    } else {
-                        playlist.artists.ifBlank { "Spotishit" }
-                    },
-                    modifier = Modifier.padding(start = 9.dp),
-                    color = ZiroTextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (playlist.collaborative && !madeForYou) {
+            Text(
+                text = weeklyDescription,
+                modifier = Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp),
+                color = ZiroTextSecondary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            PlaylistOwnerLine(
+                ownerName = playlist.artists,
+                ownerImage = "",
+                madeForYou = true,
+                canInvite = false,
+                others = 0,
+                modifier = Modifier.padding(start = 16.dp, top = 10.dp, end = 16.dp),
+                onClick = onPeople,
+            )
+            val facts = listOf(durationText, if (trackCount > 0) "$trackCount songs" else "", "Updated Monday")
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+            PlaylistMetaLine(PlaylistReach.NONE, facts, Modifier.padding(start = 16.dp, top = 9.dp, end = 16.dp))
+            Spacer(Modifier.height(12.dp))
+            controls()
+        } else {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                PlaylistAmbience(palette = palette)
+                Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+                    if (collapse == null) PlaylistBackRow(null, onBack) else Spacer(Modifier.height(23.dp))
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        PlaylistHeroCover(
+                            playlist.coverUri,
+                            Modifier.size(PLAYLIST_COVER).collapsingCover(collapse).clip(LookUi.round(4f)),
+                        )
+                    }
                     Text(
-                        text = "  + collaborators",
-                        color = ZiroTextSecondary,
-                        fontSize = 13.sp,
+                        text = title,
+                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp)
+                            .collapsingTitle(collapse),
+                        color = ZiroTextPrimary,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
+                        lineHeight = 28.sp,
                     )
+                    if (playlist.time.isNotBlank()) {
+                        LinkedPlaylistDescription(
+                            description = playlist.descriptionHtml,
+                            fallback = playlist.time,
+                            expanded = descriptionExpanded,
+                            onExpandedChange = { descriptionExpanded = it },
+                            onLink = onDescriptionLink,
+                            modifier = Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp),
+                        )
+                    }
+                    PlaylistOwnerLine(
+                        ownerName = playlist.artists,
+                        ownerImage = ownerImage,
+                        madeForYou = madeForYou,
+                        canInvite = canInvite,
+                        others = others,
+                        modifier = Modifier.padding(start = 16.dp, top = 9.dp, end = 16.dp),
+                        onClick = onPeople,
+                    )
+                    PlaylistMetaLine(reach, durationText, Modifier.padding(start = 16.dp, top = 9.dp, end = 16.dp))
+                    Spacer(Modifier.height(12.dp))
+                    controls()
                 }
             }
-
-            PlaylistFacts(
-                trackCount = trackCount,
-                durationText = durationText,
-                collaborative = playlist.collaborative,
-                madeForYou = madeForYou,
-                privatePlaylist = privatePlaylist,
-            )
-            PlaylistActions(
-                downloaded = downloaded,
-                playing = playing,
-                onDownload = onDownload,
-                onShuffleModeChange = onShuffleModeChange,
-                shuffleMode = shuffleMode,
-                onPlay = onPlay,
-                sortLabel = sortLabel,
-                onSort = onSort,
-            )
         }
+        PlaylistToolChips(
+            tools,
+            toolColor,
+            Modifier.padding(top = 14.dp, bottom = 10.dp).collapseTools(collapse),
+            scroll = toolScroll,
+        )
     }
+}
+
+/** Size of a playlist's cover in its header, as in the official app. */
+private val PLAYLIST_COVER = 256.dp
+
+/**
+ * The soft card behind a checked row in Select mode, inset 8 dp from the screen edges. A row
+ * whose neighbour above or below is checked too drops those corners, so a run of checked rows
+ * reads as one card.
+ */
+internal fun Modifier.checkedCard(above: Boolean, below: Boolean): Modifier = drawBehind {
+    val inset = 8.dp.toPx()
+    val radius = 8.dp.toPx()
+    val top = androidx.compose.ui.geometry.CornerRadius(if (above) 0f else radius)
+    val bottom = androidx.compose.ui.geometry.CornerRadius(if (below) 0f else radius)
+    val card = androidx.compose.ui.geometry.RoundRect(
+        left = inset,
+        top = 0f,
+        right = size.width - inset,
+        bottom = size.height,
+        topLeftCornerRadius = top,
+        topRightCornerRadius = top,
+        bottomRightCornerRadius = bottom,
+        bottomLeftCornerRadius = bottom,
+    )
+    drawPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(card) }, ZiroSurface)
+}
+
+/**
+ * The people of a playlist for the People sheet: the owner first, then everyone else who added
+ * songs, each with the number of songs they added. Without adder records the owner holds every
+ * song.
+ */
+internal fun playlistPeople(
+    adders: List<com.music.spotui.playlistedit.AddedBy>,
+    ownerName: String,
+    ownerImage: String,
+    trackCount: Int,
+): List<PlaylistPerson> {
+    val groups = adders.groupBy { it.userUri.ifBlank { it.name } }.filterKeys { it.isNotBlank() }
+    val others = groups.values
+        .map { group -> group.first() to group.size }
+        .filterNot { (who, _) -> who.name.equals(ownerName, ignoreCase = true) }
+        .sortedByDescending { it.second }
+    val ownerSongs = (trackCount - others.sumOf { it.second }).coerceAtLeast(0)
+    val ownerPicture = ownerImage.ifBlank {
+        adders.firstOrNull { it.name.equals(ownerName, ignoreCase = true) }?.image.orEmpty()
+    }
+    return listOf(PlaylistPerson(ownerName, ownerPicture, ownerSongs, owner = true)) +
+        others.map { (who, count) -> PlaylistPerson(who.name, who.image, count, owner = false) }
+}
+
+@Composable
+private fun PlaylistHeroCover(coverUri: String, modifier: Modifier) {
+    GlideImage(
+        model = coverUri,
+        contentDescription = null,
+        modifier = modifier,
+        contentScale = ContentScale.Crop,
+        loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
+        failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+        requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
+    )
 }
 
 /**
@@ -997,8 +1241,8 @@ private fun LinkedPlaylistDescription(
         modifier = modifier,
         style = TextStyle(
             color = ZiroTextSecondary,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
         ),
         overflow = TextOverflow.Ellipsis,
         maxLines = if (expanded) Int.MAX_VALUE else 3,
@@ -1045,10 +1289,11 @@ private fun annotatedPlaylistDescription(description: String, fallback: String):
 }
 
 /**
- * The back control of the standard header.
+ * The back row of the standard header. With a top bar ([collapse]) the row is left empty, because
+ * the bar draws the screen's one back control in its place; without one it holds the control.
  */
 @Composable
-internal fun PlaylistBackButton(onBack: () -> Unit) {
+internal fun PlaylistBackRow(collapse: PlaylistCollapse?, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1056,6 +1301,7 @@ internal fun PlaylistBackButton(onBack: () -> Unit) {
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.TopStart,
     ) {
+        if (collapse != null) return@Box
         Icon(
             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = "Back",
@@ -1077,7 +1323,7 @@ internal fun PlaylistBackButton(onBack: () -> Unit) {
  * red circle. A collaborative playlist adds the Spotishit logo to the right.
  */
 @Composable
-private fun PlaylistOwnerAvatars(
+internal fun PlaylistOwnerAvatars(
     ownerImageUri: String,
     artists: String,
     collaborative: Boolean,
@@ -1097,8 +1343,9 @@ private fun PlaylistOwnerAvatars(
                     .size(32.dp)
                     .clip(CircleShape),
                 contentScale = ContentScale.Crop,
-                loading = placeholder(R.drawable.placeholder),
-                failure = placeholder(R.drawable.placeholder),
+                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
+                loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
+                failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
             )
         } else {
             Box(
@@ -1142,7 +1389,7 @@ private fun PlaylistOwnerAvatars(
  * The circular Spotishit mark. [contentDescription] is read by accessibility services.
  */
 @Composable
-private fun SpotuiCircularLogo(
+internal fun SpotuiCircularLogo(
     modifier: Modifier = Modifier,
     contentDescription: String = "Spotishit",
 ) {
@@ -1171,35 +1418,12 @@ private fun SpotuiCircularLogo(
 }
 
 /**
- * The facts line: visibility, duration and track count, separated by bullets. Blank
- * parts are dropped.
- */
-@Composable
-private fun PlaylistFacts(
-    trackCount: Int,
-    durationText: String,
-    collaborative: Boolean,
-    madeForYou: Boolean,
-    privatePlaylist: Boolean,
-) {
-    Text(
-        text = playlistFactsText(trackCount, durationText, collaborative, madeForYou, privatePlaylist),
-        modifier = Modifier.padding(start = 20.dp, top = 13.dp, end = 20.dp),
-        color = ZiroTextSecondary,
-        fontSize = 13.sp,
-        overflow = TextOverflow.Ellipsis,
-        softWrap = false,
-        maxLines = 2,
-    )
-}
-
-/**
  * The header action row: the download toggle on the left, then the sort control, the
  * shuffle-mode menu and the round play control on the right. The sort control sits in
  * the header itself, so it is visible when the list opens, on every header variant.
  */
 @Composable
-private fun PlaylistActions(
+internal fun PlaylistActions(
     downloaded: Boolean,
     playing: Boolean,
     onDownload: () -> Unit,
@@ -1208,6 +1432,9 @@ private fun PlaylistActions(
     onPlay: () -> Unit,
     sortLabel: String,
     onSort: () -> Unit,
+    downloadDescription: String = "Download playlist",
+    leading: (@Composable () -> Unit)? = null,
+    collapse: PlaylistCollapse? = null,
 ) {
     Row(
         horizontalArrangement = Arrangement.Start,
@@ -1217,12 +1444,17 @@ private fun PlaylistActions(
             .height(86.dp)
             .padding(horizontal = 20.dp),
     ) {
+        // An album puts its library control before the download control.
+        if (leading != null) {
+            leading()
+            Spacer(modifier = Modifier.width(18.dp))
+        }
         // The ring shows the panel's progress for this playlist while it is hidden.
         com.music.spotui.ui.components.ListDownloadButton(
             songs = com.music.spotui.ui.components.LocalQueueAllSongs.current?.invoke().orEmpty(),
             downloaded = downloaded,
             onClick = onDownload,
-            contentDescription = "Download playlist",
+            contentDescription = downloadDescription,
             size = 36.dp,
             idleTint = ZiroTextSecondary,
             accent = ZiroRed,
@@ -1258,113 +1490,20 @@ private fun PlaylistActions(
             size = 29.dp,
         )
         Spacer(modifier = Modifier.width(20.dp))
-        Surface(
+        PlaylistPlayCircle(
+            playing = playing,
             modifier = Modifier
-                .size(58.dp)
+                .collapsePlayAnchor(collapse)
+                .semantics {
+                    contentDescription = if (playing) "Pause" else "Play"
+                    role = Role.Button
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onPlay,
                 ),
-            shape = CircleShape,
-            color = ZiroRed,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    painter = painterResource(
-                        id = if (playing) R.drawable.ic_playing else R.drawable.play_svgrepo_com,
-                    ),
-                    contentDescription = if (playing) "Pause" else "Play",
-                    tint = ZiroBackground,
-                    modifier = Modifier.size(27.dp),
-                )
-            }
-        }
-    }
-}
-
-/**
- * The playlist search row: a filter field and the sort pill, both fitted into the
- * shared playlist bar material.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PlaylistSearchBar(
-    query: String,
-    sortLabel: String,
-    onQueryChange: (String) -> Unit,
-    onSort: () -> Unit,
-) {
-    val sortToggle = PlaybackPlaylistUi.sort(onSort) as () -> Unit
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = LookUi.bgd(
-            Modifier.fillMaxWidth(),
-            PlaybackPlaylistUi.color(false),
-            null,
-            2,
-            null,
-        ).statusBarsPadding().padding(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 14.dp),
-    ) {
-        TextField(
-            value = query,
-            onValueChange = onQueryChange,
-            modifier = PlaybackPlaylistUi.field(
-                Modifier
-                    .weight(1f)
-                    .height(48.dp)
-            ) as Modifier,
-            singleLine = true,
-            placeholder = {
-                Text(
-                    text = "Find in playlist",
-                    color = ZiroTextSecondary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = ZiroTextPrimary,
-                )
-            },
-            shape = LookUi.round(11f),
-            colors = TextFieldDefaults.colors(
-                focusedTextColor = ZiroTextPrimary,
-                unfocusedTextColor = ZiroTextPrimary,
-                focusedContainerColor = Color(PlaybackPlaylistUi.color(true)).copy(alpha = 0.92f),
-                unfocusedContainerColor = Color(PlaybackPlaylistUi.color(true)).copy(alpha = 0.92f),
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                cursorColor = ZiroRed,
-            ),
         )
-        Surface(
-            modifier = Modifier
-                .height(48.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = sortToggle,
-                ),
-            shape = LookUi.round(11f),
-            color = Color(PlaybackPlaylistUi.color(true)).copy(alpha = 0.92f),
-            contentColor = Color.Transparent,
-        ) {
-            Box(
-                modifier = Modifier.padding(horizontal = 18.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = PlaybackPlaylistUi.sortLabel(sortLabel),
-                    color = ZiroTextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
     }
 }
 
@@ -1404,27 +1543,6 @@ fun playlistDurationText(songs: List<SongsModel>): String {
 /** Whether the owner name is Spotify, which the header shows as "Made for you". */
 fun isMadeForYouOwner(owner: String): Boolean =
     owner.trim().equals("Spotify", ignoreCase = true)
-
-/** Joins the non-blank parts of the playlist facts line with a bullet separator. */
-fun playlistFactsText(
-    trackCount: Int,
-    durationText: String,
-    collaborative: Boolean,
-    madeForYou: Boolean,
-    privatePlaylist: Boolean = false,
-): String {
-    val visibility = when {
-        madeForYou -> ""
-        collaborative -> "Collaborative playlist"
-        privatePlaylist -> "Private playlist"
-        else -> "Public playlist"
-    }
-    return listOf(
-        visibility,
-        durationText,
-        if (trackCount > 0) "$trackCount songs" else "",
-    ).filter { it.isNotBlank() }.joinToString(" • ")
-}
 
 /** Extracts a 22-character Spotify playlist id from a playlist URL or URI. */
 fun spotifyPlaylistIdFromLink(url: String): String? {

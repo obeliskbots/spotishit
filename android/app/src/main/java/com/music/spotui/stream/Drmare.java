@@ -32,11 +32,7 @@ final class Drmare {
     static final int DEFAULT_BITRATE = 160;
     static final String[] MANIFESTS = {"file_ids_mp4", "file_ids_mp3", "file_ids_ogg_vorbis", "file_ids_ogg", ""};
     static final String MEDIA_BASE = "https://gue1-spclient.spotify.com/track-playback/v1/media/spotify:track:";
-    private static final int MEHD = 1835362404;
     static final String METADATA_BASE = "https://spclient.wg.spotify.com/metadata/4/track/";
-    private static final int MOOV = 1836019574;
-    private static final int MVEX = 1836475768;
-    private static final int MVHD = 1836476516;
     static final long SPLIT_THRESHOLD_BYTES = 12582912;
 
     interface Sink {

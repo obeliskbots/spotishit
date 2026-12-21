@@ -276,11 +276,4 @@ object SpotifyRecommendationEngine {
         return result
     }
 
-    fun invalidateProfile() {
-        lastProfileRefresh = 0L
-        artistAffinityMap = emptyMap()
-        artistGenreMap = emptyMap()
-        topTrackPool = emptyList()
-        shortTermArtistIds = emptySet()
-    }
 }

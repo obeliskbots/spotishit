@@ -193,6 +193,19 @@ data class ExtensionListing(
      * when the extension asks for it; the detail page offers to run it again.
      */
     val browserCheck: Boolean = false,
+    /**
+     * What the listener has to set up outside Spotishit before the extension plays, such as an
+     * account or an API key ([ExtensionSetups]); null when nothing is needed.
+     */
+    val setup: com.music.spotui.plugin.host.bundle.ExtensionSetup? = null,
+    /** True for an installed extension whose [setup] is not done yet. */
+    val setupNeeded: Boolean = false,
+    /**
+     * True when the extension's last status says it is not authenticated, for example a browser
+     * check that the service did not accept. Used with [setupNeeded] to decide what needs the
+     * listener's attention ([ExtensionIssues]).
+     */
+    val needsAction: Boolean = false,
 )
 
 /** What an extension adds, shown as chips and as rows on the detail page. */

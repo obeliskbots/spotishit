@@ -151,21 +151,6 @@ class PlaybackObserverFanOut(
         }
     }
 
-    /** Publishes a seek or position discontinuity to all subscribed observers. */
-    fun notifyPositionDiscontinuity(newPositionMs: Long, durationMs: Long) {
-        val targets = synchronized(lock) { subscriptions.values.toList() }
-        if (targets.isEmpty()) return
-        scope.launch {
-            for (sub in targets) {
-                try {
-                    sub.observer.onPositionDiscontinuity(newPositionMs, durationMs)
-                } catch (_: RemoteException) {
-                    unregister(sub.pluginId, sub.observer)
-                }
-            }
-        }
-    }
-
     /** Publishes queue updates to all subscribed observers. */
     fun notifyQueueChanged(queueUris: List<String>, currentIndex: Int) {
         val targets = synchronized(lock) { subscriptions.values.toList() }
@@ -175,21 +160,6 @@ class PlaybackObserverFanOut(
             for (sub in targets) {
                 try {
                     sub.observer.onQueueChanged(copy, currentIndex)
-                } catch (_: RemoteException) {
-                    unregister(sub.pluginId, sub.observer)
-                }
-            }
-        }
-    }
-
-    /** Publishes audio rendering ownership changes to all subscribed observers. */
-    fun notifyAudioRenderingChanged(isRenderingLocally: Boolean, providerId: String) {
-        val targets = synchronized(lock) { subscriptions.values.toList() }
-        if (targets.isEmpty()) return
-        scope.launch {
-            for (sub in targets) {
-                try {
-                    sub.observer.onAudioRenderingChanged(isRenderingLocally, providerId)
                 } catch (_: RemoteException) {
                     unregister(sub.pluginId, sub.observer)
                 }

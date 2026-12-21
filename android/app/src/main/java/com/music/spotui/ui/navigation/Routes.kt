@@ -12,6 +12,7 @@
 package com.music.spotui.ui.navigation
 
 import androidx.annotation.DrawableRes
+import androidx.navigation.NavController
 import com.music.spotui.R
 
 sealed class Routes(
@@ -32,6 +33,7 @@ sealed class Routes(
     object Queue : Routes(0, "Queue", "queue")
     object Liked : Routes(0, "Liked", "liked")
     object Downloads : Routes(0, "Downloads", "downloads")
+    object Cached : Routes(0, "Cached", "cached")
     object Category : Routes(0, "Category", "category")
     object Login : Routes(0, "Login", "login")
     object Onboarding : Routes(0, "Onboarding", "onboarding")
@@ -40,6 +42,7 @@ sealed class Routes(
     object Settings : Routes(0, "Settings", "settings")
     object History : Routes(0, "History", "history")
     object Replay : Routes(0, "Replay", "replay")
+    object Catchup : Routes(0, "Spotify Catchup", com.music.spotui.playcount.SpotifyCatchup.CATCHUP_ROUTE)
     object Radio : Routes(0, "Radio", "radio")
     object Servers : Routes(0, "Your servers", "servers")
     object Previews : Routes(0, "Previews", "previews")
@@ -55,6 +58,27 @@ fun tvCompanionRoute(pairUri: String = ""): String =
 /** Builds an Extension detail route. */
 fun extensionDetailRoute(id: String): String =
     "${Routes.Extensions.route}/${android.net.Uri.encode(id)}"
+
+/** The route pattern of the extension store screen, as registered in the navigation graph. */
+const val EXTENSION_STORE_PATTERN = "extensions?filter={filter}"
+
+/**
+ * Opens the page of extension [id] with the extension store beneath it, so Back from the page
+ * returns to the store instead of the screen the listener came from. When the store is already
+ * on the back stack (the page was opened from the store), only the page is added.
+ */
+fun NavController.openExtensionPage(id: String) {
+    val storeOpen = runCatching { getBackStackEntry(EXTENSION_STORE_PATTERN) }.isSuccess
+    if (!storeOpen) navigate(Routes.Extensions.route)
+    navigate(extensionDetailRoute(id))
+}
+
+/** The extension id when [route] is an extension page built by [extensionDetailRoute], else null. */
+fun extensionPageId(route: String): String? {
+    val rest = route.removePrefix("${Routes.Extensions.route}/")
+    if (rest == route || rest.isEmpty() || '/' in rest || '?' in rest) return null
+    return android.net.Uri.decode(rest)
+}
 
 /** Builds an extension debug console route. */
 fun extensionDebugRoute(id: String): String =

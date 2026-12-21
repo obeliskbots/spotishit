@@ -120,8 +120,8 @@ public final class DownloadMetadata {
      * Runs once per cold start, shortly after launch. It completes or rolls back interrupted
      * in-place replacements, resolves numbered duplicates, and then tags saved files that do not
      * yet carry the stamp. Each file is attempted at most once: the path is recorded before the
-     * attempt and the outcome is recorded after it. Every outcome is logged under the
-     * SpotishitRepair tag.
+     * attempt and the outcome is recorded after it. Changes and skipped files are logged under
+     * the SpotishitRepair tag; files already handled are passed over silently.
      */
     private static void repair(Context context) {
         Log.i("SpotishitRepair", "saved music repair pass started");
@@ -131,7 +131,6 @@ public final class DownloadMetadata {
         Log.i("SpotishitRepair", "saved music repair pass entries=" + saved.size());
         for (Object[] entry : saved) {
             File file = (File) entry[1];
-            Log.i("SpotishitRepair", "saved music entry name=" + file.getName() + " exists=" + file.isFile());
             try {
                 if (RepairRules.originalName(file.getName()) == null) { continue; }
                 String key = "dup:" + file.getCanonicalPath();
@@ -152,9 +151,11 @@ public final class DownloadMetadata {
                 String recorded = mark(context, key);
                 int timeouts = count(mark(context, tryKey));
                 boolean attempted = !recorded.isEmpty() && !RepairRules.retryAfterTimeout(recorded, timeouts);
+                // A file handled in an earlier pass needs nothing more; the MediaStore query and the
+                // stamp read below are made only for files that are new to the pass.
+                if (attempted) { continue; }
                 RepairRules.Action action = RepairRules.repairAction(true, MusicFolder.inFolder(context, canonical),
-                        MusicFolder.registeredUri(context, canonical) != null, attempted, tagged(context, canonical));
-                Log.i("SpotishitRepair", "saved music decision " + action + " name=" + canonical.getName());
+                        MusicFolder.registeredUri(context, canonical) != null, false, tagged(context, canonical));
                 switch (action) {
                     case RETAG: {
                         record(context, key, "started");

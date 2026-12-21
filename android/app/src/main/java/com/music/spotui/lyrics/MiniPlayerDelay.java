@@ -16,29 +16,39 @@ import kotlin.jvm.functions.Function2;
 import kotlinx.coroutines.DelayKt;
 import kotlinx.coroutines.flow.FlowKt;
 import kotlinx.coroutines.flow.MutableStateFlow;
+import kotlinx.coroutines.flow.StateFlow;
 import kotlinx.coroutines.flow.StateFlowKt;
 
-/** Framework component for mini player delay. */
+/** Framework component for mini player delay and foreground visibility signals. */
 public final class MiniPlayerDelay {
-    private static final MutableStateFlow<Boolean> SHOWN=StateFlowKt.MutableStateFlow(Boolean.FALSE);
-    private static final Function2<Boolean,Continuation<? super Boolean>,Object> VISIBLE=(value,next)->value;
+    private static final MutableStateFlow<Boolean> SHOWN = StateFlowKt.MutableStateFlow(Boolean.FALSE);
+    private static final MutableStateFlow<Boolean> SCREEN_ON = StateFlowKt.MutableStateFlow(Boolean.TRUE);
+    private static final Function2<Boolean, Continuation<? super Boolean>, Object> VISIBLE = (value, next) -> value;
 
-    private MiniPlayerDelay(){}
+    private MiniPlayerDelay() {}
 
-    public static synchronized void changed(){SHOWN.setValue(SpicyPerformance.analyze());}
-
-    /** Suspends until the app is visible on an interactive screen, or returns at once when it already is. */
-    @SuppressWarnings({"rawtypes","unchecked"})
-    public static synchronized Object awaitShown(Continuation next){
-        boolean shown=SpicyPerformance.analyze();
-        SHOWN.setValue(shown);
-        return shown?kotlin.Unit.INSTANCE:FlowKt.first(SHOWN,VISIBLE,next);
+    public static synchronized void changed() {
+        SHOWN.setValue(SpicyPerformance.analyze());
+        SCREEN_ON.setValue(SpicyPerformance.screenInteractive());
     }
 
-    @SuppressWarnings({"rawtypes","unchecked"})
-    public static synchronized Object delay(long millis,Continuation next){
-        boolean shown=SpicyPerformance.analyze();
+    /** Emits whether the device screen is currently interactive. */
+    public static StateFlow<Boolean> screenOn() {
+        return SCREEN_ON;
+    }
+
+    /** Suspends until the app is visible on an interactive screen, or returns at once when it already is. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static synchronized Object awaitShown(Continuation next) {
+        boolean shown = SpicyPerformance.analyze();
         SHOWN.setValue(shown);
-        return shown?DelayKt.delay(millis,next):FlowKt.first(SHOWN,VISIBLE,next);
+        return shown ? kotlin.Unit.INSTANCE : FlowKt.first(SHOWN, VISIBLE, next);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static synchronized Object delay(long millis, Continuation next) {
+        boolean shown = SpicyPerformance.analyze();
+        SHOWN.setValue(shown);
+        return shown ? DelayKt.delay(millis, next) : FlowKt.first(SHOWN, VISIBLE, next);
     }
 }

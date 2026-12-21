@@ -85,6 +85,20 @@ public final class LookGlass {
         RuntimeShader shader;
         RenderEffect effect;
         String key;
+        String drawnKey;
+
+        /** Discards GPU display lists and shaders held by this slot. */
+        public void release() {
+            if (node != null) {
+                if (Build.VERSION.SDK_INT >= 31) node.setRenderEffect(null);
+                node.discardDisplayList();
+                node = null;
+            }
+            shader = null;
+            effect = null;
+            key = null;
+            drawnKey = null;
+        }
     }
 
     /** Holds the recorded scene used as a glass backdrop. */
@@ -93,6 +107,11 @@ public final class LookGlass {
         public int[] colors = ThemeStore.DEFAULT;
         public Looks.Look look;
         public Object backdrop;
+        /** Optional shared pre-blurred backdrop band recorded at [blurScale] starting at [blurTop]. */
+        public RenderNode blurred;
+        public float blurScale = 1f;
+        public float blurTop;
+        public long backdropGen;
         public float bx, by;
         public int cover;
         public boolean preview;
@@ -130,9 +149,32 @@ public final class LookGlass {
     private static final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint shade = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Bilinear filter paint used when upscaling the reduced-resolution blurred backdrop layer. */
+    static final Paint LAYER_PAINT = new Paint(Paint.FILTER_BITMAP_FLAG);
     private static final Path path = new Path();
     private static final RectF tmp = new RectF();
+    private static final RectF cellOne = new RectF();
+    private static final RectF cellTwo = new RectF();
+    private static final RectF cellKeep = new RectF();
+    private static BlurMaskFilter cachedShadowFilter;
+    private static float cachedShadowBlur = -1f;
     static { stroke.setStyle(Paint.Style.STROKE); }
+
+    /** Clears cached paint filters when trimming memory. */
+    static void clearCache() {
+        cachedShadowFilter = null;
+        cachedShadowBlur = -1f;
+    }
+
+    /**
+     * Resolution scale for the shared blurred glass backdrop: 1/4 scale for normal frost blurs
+     * (16x fewer pixels; the blur hides the downscale), 1/2 for light blurs, and 1/1 when clear.
+     */
+    static float glassScale(float blurDp) {
+        if (blurDp >= 6f) return 0.25f;
+        if (blurDp >= 2f) return 0.5f;
+        return 1f;
+    }
 
     /**
      * The colour stops of the gradient behind the bottom bar and mini player, as alphas of the
@@ -198,8 +240,13 @@ public final class LookGlass {
     public static void shadow(Canvas c, Scene s, RectF r, float radius, float amount, int mode) {
         float d = s.density;
         if (!shadowRect(r, d, amount, mode, tmp)) return;
+        float blur = shadowBlur(d, amount);
+        if (cachedShadowFilter == null || Math.abs(cachedShadowBlur - blur) > 0.25f) {
+            cachedShadowBlur = blur;
+            cachedShadowFilter = new BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL);
+        }
         shade.setColor(alpha(0xff000000, 0.18f + 0.4f * amount));
-        shade.setMaskFilter(new BlurMaskFilter(shadowBlur(d, amount), BlurMaskFilter.Blur.NORMAL));
+        shade.setMaskFilter(cachedShadowFilter);
         c.drawRoundRect(tmp, radius, radius, shade);
         shade.setMaskFilter(null);
     }
@@ -283,7 +330,8 @@ public final class LookGlass {
 
     public static void glass(Canvas c, Scene s, Slot slot, RectF r, float radius) {
         Looks.Look l = s.look; float d = s.density;
-        boolean live = s.backdrop instanceof RenderNode && c.isHardwareAccelerated() && Build.VERSION.SDK_INT >= 31;
+        boolean hasShared = s.blurred != null && c.isHardwareAccelerated() && Build.VERSION.SDK_INT >= 31;
+        boolean live = (hasShared || s.backdrop instanceof RenderNode) && c.isHardwareAccelerated() && Build.VERSION.SDK_INT >= 31;
         int tint = tintColor(s); float amount = tintAmount(s); float shine = l.f(Looks.GLASS_RIM);
         if (Build.VERSION.SDK_INT < 31 || !live) {
             fill.setShader(null); fill.setColor(alpha(mix(s.colors[1], tint, amount), 0.86f));
@@ -291,22 +339,52 @@ public final class LookGlass {
             rim(c, s, r, radius, shine);
             return;
         }
-        float blur = l.f(Looks.GLASS_BLUR) * d;
-        int pad = (int) Math.ceil(Math.max(blur * 1.6f, 2 * d) + 2);
+        boolean shaded = lens() && (l.f(Looks.GLASS_REFRACT) > 0.01f || l.f(Looks.GLASS_DISPERSE) > 0.01f);
+        if (hasShared && !shaded) {
+            if (slot.node != null) slot.release();
+            // Draw the shared blurred band directly with a round-rect clip, using no slot layer.
+            float invScale = 1f / s.blurScale;
+            c.save();
+            path.reset(); path.addRoundRect(r, radius, radius, Path.Direction.CW); c.clipPath(path);
+            c.translate(-s.bx, -(s.by - s.blurTop));
+            c.scale(invScale, invScale);
+            c.drawRenderNode(s.blurred);
+            c.restore();
+            fill.setShader(null); fill.setColor(alpha(tint, amount));
+            c.drawRoundRect(r, radius, radius, fill);
+            rim(c, s, r, radius, shine);
+            return;
+        }
+        float blur = hasShared ? 0f : l.f(Looks.GLASS_BLUR) * d;
+        // With the shared blurred backdrop, refraction bends strictly inward so only 2 px AA margin is needed.
+        int pad = hasShared ? 2 : (int) Math.ceil(Math.max(blur * 1.6f, 2 * d) + 2);
         int w = (int) Math.ceil(r.width()) + pad * 2, h = (int) Math.ceil(r.height()) + pad * 2;
         if (slot.node == null) slot.node = new RenderNode("spotishit-glass");
         RenderNode node = slot.node;
-        node.setPosition(0, 0, w, h);
-        RecordingCanvas rc = node.beginRecording(w, h);
-        rc.drawColor(s.colors[0]);
-        rc.translate(-(s.bx + r.left - pad), -(s.by + r.top - pad));
-        rc.drawRenderNode((RenderNode) s.backdrop);
-        node.endRecording();
-        boolean shaded = lens();
+        String drawnKey = s.backdropGen + ":" + hasShared + ":" + w + "x" + h + ":" + Math.round((s.bx + r.left) * 2f)
+            + "," + Math.round((s.by + r.top) * 2f) + ":" + s.blurTop + ":" + s.blurScale + ":" + s.colors[0];
+        if (!node.hasDisplayList() || !drawnKey.equals(slot.drawnKey)) {
+            node.setPosition(0, 0, w, h);
+            RecordingCanvas rc = node.beginRecording(w, h);
+            rc.drawColor(s.colors[0]);
+            // Clip strictly to slot bounds so RuntimeShader RenderEffect input never expands.
+            rc.clipRect(0, 0, w, h);
+            if (hasShared) {
+                float invScale = 1f / s.blurScale;
+                rc.translate(-(s.bx + r.left - pad), -(s.by + r.top - pad - s.blurTop));
+                rc.scale(invScale, invScale);
+                rc.drawRenderNode(s.blurred);
+            } else {
+                rc.translate(-(s.bx + r.left - pad), -(s.by + r.top - pad));
+                rc.drawRenderNode((RenderNode) s.backdrop);
+            }
+            node.endRecording();
+            slot.drawnKey = drawnKey;
+        }
         float shortSide = Math.min(r.width(), r.height());
         float bezel = Math.min(shortSide * 0.46f, 24 * d);
         float strength = l.f(Looks.GLASS_REFRACT) * bezel * 0.9f;
-        String key = w + "," + h + "," + radius + "," + blur + "," + strength + "," + l.f(Looks.GLASS_DISPERSE) + "," + tint + "," + amount + "," + shine + "," + shaded;
+        String key = w + "," + h + "," + pad + "," + radius + "," + blur + "," + strength + "," + l.f(Looks.GLASS_DISPERSE) + "," + tint + "," + amount + "," + shine + "," + shaded;
         if (!key.equals(slot.key)) {
             slot.key = key;
             RenderEffect blurEffect = blur >= 0.5f ? RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP) : null;
@@ -373,7 +451,10 @@ public final class LookGlass {
         float total = 0; float[] weights = new float[Math.max(n, 1)];
         for (int i = 0; i < n; i++) { weights[i] = bar.split && i == n - 1 ? orbWeight() : 1f; total += weights[i]; }
         float avail = Math.max(0, w - gap * (n - 1));
-        bar.left = new float[n]; bar.right = new float[n];
+        if (bar.left.length != n) {
+            bar.left = new float[n];
+            bar.right = new float[n];
+        }
         float x = 0;
         for (int i = 0; i < n; i++) { float cw = total > 0 ? avail * weights[i] / total : 0; bar.left[i] = x; bar.right[i] = x + cw; x += cw + gap; }
         bar.area.set(0, 0, w, barH);
@@ -407,28 +488,26 @@ public final class LookGlass {
         boolean inOrb = bar.split && m.a > n - 1.5f && m.b > n - 1.5f;
         switch (kind) {
             case Looks.CAPSULE: {
-                RectF one = new RectF(), two = new RectF();
                 int ia = (int) Math.floor(Math.max(0, m.a)), ib = (int) Math.floor(Math.max(0, m.b));
                 float mid = (m.a + m.b) / 2f; int im = (int) Math.floor(Math.max(0, mid));
-                cell(bar, Math.min(ia, n - 1), n, d, one); cell(bar, Math.min(ia + 1, n - 1), n, d, two);
-                float x0c = lerp(one.left, two.left, m.a - ia);
-                cell(bar, Math.min(ib, n - 1), n, d, one); cell(bar, Math.min(ib + 1, n - 1), n, d, two);
-                float x1c = lerp(one.right, two.right, m.b - ib);
-                cell(bar, Math.min(im, n - 1), n, d, one); cell(bar, Math.min(im + 1, n - 1), n, d, two);
-                float y0 = lerp(one.top, two.top, mid - im), y1 = lerp(one.bottom, two.bottom, mid - im);
-                tmp.set(Math.min(x0c, x1c), y0, Math.max(x0c, x1c), y1);
-                float rr = bar.radius > 0 || inOrb ? tmp.height() / 2f : 6 * d;
-                RectF keep = new RectF(tmp);
+                cell(bar, Math.min(ia, n - 1), n, d, cellOne); cell(bar, Math.min(ia + 1, n - 1), n, d, cellTwo);
+                float x0c = lerp(cellOne.left, cellTwo.left, m.a - ia);
+                cell(bar, Math.min(ib, n - 1), n, d, cellOne); cell(bar, Math.min(ib + 1, n - 1), n, d, cellTwo);
+                float x1c = lerp(cellOne.right, cellTwo.right, m.b - ib);
+                cell(bar, Math.min(im, n - 1), n, d, cellOne); cell(bar, Math.min(im + 1, n - 1), n, d, cellTwo);
+                float y0 = lerp(cellOne.top, cellTwo.top, mid - im), y1 = lerp(cellOne.bottom, cellTwo.bottom, mid - im);
+                cellKeep.set(Math.min(x0c, x1c), y0, Math.max(x0c, x1c), y1);
+                float rr = bar.radius > 0 || inOrb ? cellKeep.height() / 2f : 6 * d;
                 if (material == Looks.GLASSY || material == Looks.TINTED) {
-                    fill.setShader(new LinearGradient(0, keep.top, 0, keep.bottom, new int[]{0x30ffffff, 0x14ffffff, 0x1effffff}, null, Shader.TileMode.CLAMP));
-                    c.drawRoundRect(keep, rr, rr, fill); fill.setShader(null);
-                    rim(c, s, keep, rr, Math.max(0.35f, l.f(Looks.GLASS_RIM) * 0.7f));
+                    fill.setShader(new LinearGradient(0, cellKeep.top, 0, cellKeep.bottom, new int[]{0x30ffffff, 0x14ffffff, 0x1effffff}, null, Shader.TileMode.CLAMP));
+                    c.drawRoundRect(cellKeep, rr, rr, fill); fill.setShader(null);
+                    rim(c, s, cellKeep, rr, Math.max(0.35f, l.f(Looks.GLASS_RIM) * 0.7f));
                 } else if (material == Looks.OUTLINE) {
-                    fill.setShader(null); fill.setColor(alpha(accent, 0.14f)); c.drawRoundRect(keep, rr, rr, fill);
-                    stroke.setStrokeWidth(Math.max(1f, d * 0.8f)); stroke.setColor(alpha(accent, 0.75f)); c.drawRoundRect(keep, rr, rr, stroke);
+                    fill.setShader(null); fill.setColor(alpha(accent, 0.14f)); c.drawRoundRect(cellKeep, rr, rr, fill);
+                    stroke.setStrokeWidth(Math.max(1f, d * 0.8f)); stroke.setColor(alpha(accent, 0.75f)); c.drawRoundRect(cellKeep, rr, rr, stroke);
                 } else {
-                    fill.setShader(new LinearGradient(keep.left, keep.top, keep.right, keep.bottom, accent, mix(accent, s.colors[8], 0.35f), Shader.TileMode.CLAMP));
-                    c.drawRoundRect(keep, rr, rr, fill); fill.setShader(null);
+                    fill.setShader(new LinearGradient(cellKeep.left, cellKeep.top, cellKeep.right, cellKeep.bottom, accent, mix(accent, s.colors[8], 0.35f), Shader.TileMode.CLAMP));
+                    c.drawRoundRect(cellKeep, rr, rr, fill); fill.setShader(null);
                 }
                 break;
             }

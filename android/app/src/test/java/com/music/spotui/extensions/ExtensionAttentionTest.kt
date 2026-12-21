@@ -99,4 +99,25 @@ class ExtensionAttentionTest {
         assertTrue(ExtensionAttention.warn(ak1ra, "Ak1ra needs a quick browser check") { shown++ })
         assertEquals(1, shown)
     }
+
+    @Test
+    fun anExtensionAskedForASongStopsWarningOnceAnotherOnePlaysIt() {
+        val spotiflac = "orpheon.spotiflac"
+        val flac = "orpheon.audio.lossless.flac"
+        // The listener asks one extension for the song; it counts as in use while it is tried.
+        ExtensionAttention.used(spotiflac)
+        assertTrue(ExtensionAttention.allowsWarning(spotiflac))
+
+        // Another extension plays the song, so the first one's later check is not offered.
+        now += 5_000L
+        ExtensionAttention.playing(flac)
+        assertFalse(ExtensionAttention.allowsWarning(spotiflac))
+        assertTrue(ExtensionAttention.allowsWarning(flac))
+
+        // The extension that plays the song keeps its own use.
+        ExtensionAttention.used(flac)
+        ExtensionAttention.playing(flac)
+        ExtensionAttention.playing(null)
+        assertTrue(ExtensionAttention.allowsWarning(flac))
+    }
 }

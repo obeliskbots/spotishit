@@ -10,7 +10,6 @@
  */
 package com.music.spotui.cache
 
-import com.music.spotui.BuildConfig
 import com.music.spotui.plugin.host.registry.ProviderDefaults
 import android.content.Context
 import android.util.Log
@@ -132,6 +131,9 @@ object PlaybackCache {
     }
     private val sweepScheduled = AtomicBoolean(false)
 
+    /** Set once the largest folders have been logged in this process (see [StorageBudget.logLargest]). */
+    private val storageLogged = AtomicBoolean(false)
+
     /**
      * The media cache, created on first use. Read-only questions asked on the main thread are
      * answered without waiting for the cache's own lock (see [MainThreadCache]); everything else
@@ -147,9 +149,11 @@ object PlaybackCache {
             val directory = File(app.noBackupFilesDir, "media")
             val legacy = File(app.cacheDir, "media")
             val folder = if (legacy.isDirectory && !directory.exists() && !legacy.renameTo(directory)) legacy else directory
-            limitCache = CacheSettings.limitBytes(app)
+            limitCache = CacheSettings.songBudgetBytes(app)
             val created = SmartCacheEvictor(
-                limitBytes = { (limitCache - externalBytes).coerceAtLeast(CacheSettings.MIN_LIMIT_BYTES / 2) },
+                // The song budget can reach zero when the storage limit is filled by other data;
+                // songs that play or are about to play stay, because they are held or protected.
+                limitBytes = { (limitCache - externalBytes).coerceAtLeast(0L) },
                 valueOf = { key -> spotifyIdOf(key)?.let(ListeningSignals::affinityFast) ?: 0.0 },
                 isProtected = ::isProtectedKey,
                 keepIntro = { key -> spotifyIdOf(key) in likedTracks },
@@ -166,7 +170,12 @@ object PlaybackCache {
             instance = cache
             facade = wrapped
             scheduleSweep(5_000L)
-            worker.scheduleWithFixedDelay({ runCatching { sweep(app) } }, 10, 10, TimeUnit.MINUTES)
+            // Every write of a song, intro or copy schedules its own sweep (scheduleSweep), so this
+            // periodic one only catches slow growth outside the song folders. It walks the app's
+            // whole data folder (a song's sweep does so at most every 20 minutes, see
+            // StorageBudget.enforce), so it runs every 30 minutes rather than every 10, which
+            // matters most while the app sits idle in the background.
+            worker.scheduleWithFixedDelay({ runCatching { sweep(app) } }, 30, 30, TimeUnit.MINUTES)
             worker.execute {
                 val started = android.os.SystemClock.elapsedRealtime()
                 runCatching {
@@ -531,29 +540,44 @@ object PlaybackCache {
     /** Applies a changed limit: recomputes the budget and trims the cache if needed. */
     fun onLimitChanged(context: Context) {
         val app = context.applicationContext
-        worker.execute { runCatching { sweep(app) } }
+        worker.execute { runCatching { sweep(app, full = true) } }
     }
 
+    /** The bytes the cached songs may use, from the last sweep (see [CacheSettings.songBudgetBytes]). */
+    fun songBudgetBytes(context: Context): Long = CacheSettings.songBudgetBytes(context)
+
     /**
-     * Brings the whole cache under its limit. Playback copies are removed lowest score first
-     * when the folders outside the media cache take more than their share; the media cache is
-     * then trimmed by its evictor to what remains.
+     * Brings everything the app stores under the storage limit. [StorageBudget.enforce] first
+     * removes old temporary files and holds the image and web caches to their shares; the cached
+     * songs then get what the limit leaves after every other group. Playback copies are removed
+     * lowest score first when they take more than their share of that budget; the media cache is
+     * then trimmed by its evictor to what remains. [full] asks for every folder to be measured
+     * again (see [StorageBudget.enforce]).
      */
-    fun sweep(context: Context) {
+    fun sweep(context: Context, full: Boolean = false) {
         val app = context.applicationContext
         val cache = cache(app)
+        if (storageLogged.compareAndSet(false, true)) runCatching { StorageBudget.logLargest(app) }
         val media = runCatching { cache.cacheSpace }.getOrDefault(0L)
         var intros = folderBytes(introFolder(app))
         var copies = folderBytes(copyFolder(app))
-        if (!BuildConfig.IS_TV) CacheSettings.refreshAutomaticLimit(app, media + intros + copies)
-        val limit = CacheSettings.effectiveLimitBytes(app, media + intros + copies)
-        limitCache = limit
+        val songs = media + intros + copies
+        val breakdown = StorageBudget.enforce(app, CacheSettings.limitBytes(app), songs, full)
+        val outside = (breakdown.total - songs).coerceAtLeast(0L)
+        if (CacheSettings.isAutomatic(app)) CacheSettings.refreshAutomaticLimit(app, songs, outside)
+        val limit = CacheSettings.effectiveLimitBytes(app, breakdown.total)
+        val budget = StorageBudget.songBudget(limit, outside)
+        limitCache = budget
+        CacheSettings.recordSongBudget(app, budget)
         // Playback copies come from a rate-limited source and are the most expensive songs to
         // fetch again, so they may use up to 60 % of the budget and are trimmed last.
-        val copyBudget = (limit * 0.6).toLong()
+        val copyBudget = (budget * 0.6).toLong()
         // Copies are trimmed only beyond their share; the media cache gives way to them first.
         if (copies > copyBudget) {
             copies -= trimCopies(app, copies - copyBudget)
+        }
+        if (intros > 0L && budget < intros) {
+            intros -= trimIntros(app, intros - budget)
         }
         externalBytes = intros + copies
         runCatching { instance?.let { evictor?.trim(it) } }
@@ -561,8 +585,29 @@ object PlaybackCache {
             TAG,
             "sweep: media=${CacheSettings.format(runCatching { cache.cacheSpace }.getOrDefault(0L))} " +
                 "intros=${CacheSettings.format(intros)} copies=${CacheSettings.format(copies)} " +
-                "limit=${CacheSettings.format(limit)}",
+                "songBudget=${CacheSettings.format(budget)} outside=${CacheSettings.format(outside)} " +
+                "limit=${CacheSettings.format(limit)} " +
+                StorageBudget.Group.values().filter { breakdown[it] > 0L }
+                    .joinToString(" ") { "${it.name.lowercase()}=${CacheSettings.format(breakdown[it])}" },
         )
+    }
+
+    /**
+     * Removes extension intro files, oldest first, until [excessBytes] are freed. Used only when
+     * the song budget is smaller than the intros alone, so the limit holds even then.
+     */
+    private fun trimIntros(context: Context, excessBytes: Long): Long {
+        var freed = 0L
+        val cutoff = System.currentTimeMillis() - 5 * 60_000L
+        introFolder(context).listFiles()?.filter { it.isFile && it.lastModified() < cutoff }
+            ?.sortedBy { it.lastModified() }
+            ?.forEach { file ->
+                if (freed >= excessBytes) return@forEach
+                val size = file.length()
+                if (file.delete()) freed += size
+            }
+        if (freed > 0L) Log.i(TAG, "removed ${CacheSettings.format(freed)} of extension intros")
+        return freed
     }
 
     /** Schedules [sweep] after [delayMs], coalescing repeated requests. */

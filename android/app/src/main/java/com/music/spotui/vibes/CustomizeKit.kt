@@ -20,6 +20,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +66,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -209,6 +214,67 @@ internal fun KitSwitch(checked: Boolean, modifier: Modifier = Modifier) {
     val x by animateDpAsState(if (checked) 20.dp else 0.dp, spring(dampingRatio = 0.75f, stiffness = 700f), label = "Thumb")
     Box(modifier.size(51.dp, 31.dp).clip(RoundedCornerShape(50)).background(track).padding(2.dp)) {
         Box(Modifier.offset(x = x).size(27.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(Color.White))
+    }
+}
+
+/**
+ * A thin horizontal track with a round white thumb shared by Customize and Lyrics settings sliders.
+ */
+@Composable
+internal fun KitSliderTrack(
+    fraction: Float,
+    height: Dp,
+    label: String,
+    stateText: String? = null,
+    onFraction: (Float) -> Unit,
+    onFinish: () -> Unit,
+) {
+    val fractionCb by rememberUpdatedState(onFraction)
+    val finishCb by rememberUpdatedState(onFinish)
+    val clamped = fraction.coerceIn(0f, 1f)
+    BoxWithConstraints(Modifier.fillMaxWidth().height(height)) {
+        val widthPx = constraints.maxWidth.toFloat()
+        val thumb = 26.dp
+        val density = LocalDensity.current
+        val thumbPx = with(density) { thumb.toPx() }
+        val usable = (widthPx - thumbPx).coerceAtLeast(1f)
+        fun at(x: Float) = ((x - thumbPx / 2) / usable).coerceIn(0f, 1f)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(widthPx) { detectTapGestures { fractionCb(at(it.x)); finishCb() } }
+                .pointerInput(widthPx) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { fractionCb(at(it.x)) },
+                        onDragEnd = { finishCb() },
+                        onDragCancel = { finishCb() },
+                    ) { change, _ ->
+                        change.consume()
+                        fractionCb(at(change.position.x))
+                    }
+                }
+                .semantics {
+                    contentDescription = label
+                    if (stateText != null) stateDescription = stateText
+                },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val y = size.height / 2
+                val line = 4.dp.toPx()
+                val x = thumbPx / 2 + clamped * (size.width - thumbPx)
+                drawLine(Kit.TrackOff, Offset(thumbPx / 2, y), Offset(size.width - thumbPx / 2, y), line, StrokeCap.Round)
+                drawLine(Kit.Accent, Offset(thumbPx / 2, y), Offset(x, y), line, StrokeCap.Round)
+            }
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(x = with(density) { (clamped * (widthPx - thumbPx)).toDp() })
+                    .size(thumb)
+                    .shadow(3.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+        }
     }
 }
 

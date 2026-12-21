@@ -143,11 +143,18 @@ fun MainBottomNavigation(
     val density = LocalDensity.current
 
     // The mini player leaves out its drop shadow while the tab bar sits right under it.
-    SideEffect { LookUi.miniOverTabs(showTabs) }
+    // Reporting bar visibility lets LookUi drop glass backdrop RenderNodes on full-screen routes.
+    SideEffect {
+        LookUi.miniOverTabs(showTabs)
+        LookUi.chromeVisible(barVisible)
+    }
 
-    // Reports zero once the bar leaves the composition, so screens drop the inset.
+    // Reports zero once the bar leaves the composition, so screens drop the inset and glass layers.
     DisposableEffect(chrome) {
-        onDispose { chrome.report(0.dp) }
+        onDispose {
+            chrome.report(0.dp)
+            LookUi.chromeVisible(false)
+        }
     }
 
     AnimatedVisibility(
@@ -155,6 +162,15 @@ fun MainBottomNavigation(
         enter = PlayerMotion.enter(null, { it: Int -> it }, 1, null),
         exit = PlayerMotion.exit(null, { it: Int -> it }, 1, null),
     ) {
+        val stripBackground = ZiroBackground
+        val stripBrush = androidx.compose.runtime.remember(stripBackground) {
+            LookUi.strip(
+                Brush.verticalGradient(
+                    colors = LookGlass.stripAlphas(1f).map { stripBackground.copy(alpha = it) },
+                    startY = 0f,
+                ),
+            ) as Brush
+        }
         Box(
             contentAlignment = Alignment.BottomCenter,
             modifier = Modifier
@@ -165,22 +181,35 @@ fun MainBottomNavigation(
                 .background(
                     // The gradient starts fully transparent, so it has no visible top edge
                     // above the mini player or the bar (stops from LookGlass.stripAlphas).
-                    brush = LookUi.strip(
-                        Brush.verticalGradient(
-                            colors = LookGlass.stripAlphas(1f).map { ZiroBackground.copy(alpha = it) },
-                            startY = 0f,
-                        ),
-                    ) as Brush,
+                    brush = stripBrush,
                 )
                 .navigationBarsPadding(),
         ) {
+            // While Spotify Catchup sends a play, its bar takes the mini player's place. Catchup
+            // runs only while Spotishit plays nothing, so no song controls are hidden that matter.
+            val catchup by com.music.spotui.playcount.SpotifyCatchup.state.collectAsState()
+            val navStack by navController.currentBackStackEntryAsState()
+            val onCatchupPage = navStack?.destination?.route == Routes.Catchup.route
+            val catchupShown = catchup.active && !onCatchupPage
             Column(
                 verticalArrangement = Arrangement.Top,
                 horizontalAlignment = Alignment.Start,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 AnimatedVisibility(
-                    visible = bottomBarPlayerState.value,
+                    visible = catchupShown,
+                    enter = PlayerMotion.enterMini(null, { it: Int -> it }, 1, null),
+                    exit = PlayerMotion.exitMini(null, { it: Int -> it }, 1, null),
+                ) {
+                    com.music.spotui.playcount.CatchupBar(
+                        snapshot = catchup,
+                        onOpen = {
+                            navController.navigate(Routes.Catchup.route) { launchSingleTop = true }
+                        },
+                    )
+                }
+                AnimatedVisibility(
+                    visible = bottomBarPlayerState.value && !catchupShown,
                     enter = PlayerMotion.enterMini(null, { it: Int -> it }, 1, null),
                     exit = PlayerMotion.exitMini(null, { it: Int -> it }, 1, null),
                 ) {

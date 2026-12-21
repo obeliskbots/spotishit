@@ -57,7 +57,11 @@ object RadioDirectory {
             (plugin.capabilities and PluginContract.Capability.CAP_RADIO) != 0 &&
                 host.trustStore.isPluginEnabled(plugin) &&
                 (host.trustStore.approvedCapabilitiesFor(plugin) and PluginContract.Capability.CAP_RADIO) != 0
-        }.map { Source(it.pluginId, it.displayName.ifBlank { it.pluginId }) }
+        }
+            // An extension installed both as a bundle and as an app is discovered twice; it is
+            // asked once.
+            .distinctBy { it.pluginId }
+            .map { Source(it.pluginId, it.displayName.ifBlank { it.pluginId }) }
     }
 
     /** True when at least one radio extension can be asked. */
@@ -184,9 +188,6 @@ object RadioDirectory {
             }
         }
     }
-
-    /** A station seen in this process for the radio queue address [query]. */
-    fun knownStation(query: String): RadioStation? = known[query]
 
     /** Stations played on this device, newest first. */
     fun recent(context: Context): List<Remembered> {

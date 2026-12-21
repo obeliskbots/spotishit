@@ -124,7 +124,8 @@ public final class Lang {
 
     static void miss(String s) {
         java.io.File file = collect;
-        if (file == null || s.length() > 300 || !MISSES.add(s) || MISSES.size() > 5000) return;
+        // The size is checked before adding, so the set stops growing at its limit.
+        if (file == null || s.length() > 300 || MISSES.size() >= 5000 || !MISSES.add(s)) return;
         WRITER.execute(() -> {
             try (java.io.FileWriter w = new java.io.FileWriter(file, true)) { w.write(s.replace("\n", "\\n") + "\n"); } catch (Throwable ignored) { }
         });

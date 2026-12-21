@@ -78,9 +78,6 @@ class Mp3FrameHashes(private val recordOffsets: Boolean = true) {
     /** The byte offset of frame [index] in the file (only with [recordOffsets]). */
     fun offset(index: Int): Long = offsets[index]
 
-    /** A copy of the frame hashes read so far. */
-    fun hashArray(): LongArray = hashes.copyOf(count)
-
     /**
      * The array that holds the hashes; only the first [count] entries are meaningful. It is
      * replaced when it grows, so use it only on the thread that calls [feed].

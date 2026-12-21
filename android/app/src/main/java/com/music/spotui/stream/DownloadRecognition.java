@@ -63,7 +63,9 @@ public final class DownloadRecognition {
     private static final String KEY_KNOWN_FOLDERS = "known_folders";
     private static final Pattern NUMBERED_AUDIO_FILE = Pattern.compile(
             "(?i)^.+\\.(flac|mp3|m4a|mp4|aac|ogg|opus|wav)$");
-    private static final long STALE_SCAN_MS = 5_000L;
+    // Saves and removals made in the app rescan at once (MusicFolder, removeDownload); this age only
+    // limits how late a file copied in from outside the app is noticed by a background check.
+    private static final long STALE_SCAN_MS = 30_000L;
 
     private static final ExecutorService SCAN_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "spotishit-download-scan");
@@ -73,7 +75,9 @@ public final class DownloadRecognition {
 
     private static final Object LOCK = new Object();
     private static final ConcurrentHashMap<String, CachedFileTags> TAG_CACHE = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, String> ISRC_MEMORY_CACHE = new ConcurrentHashMap<>();
+    // ISRCs looked up this run, by Spotify track id. Each is also saved in ISRC_PREFS, so only the
+    // most recent are kept in memory; without a limit this gained one entry per song checked.
+    private static final java.util.Map<String, String> ISRC_MEMORY_CACHE = com.music.spotui.cache.RecentMap.threadSafe(1_000);
 
     private static final Object SCAN_LOCK = new Object();
     private static volatile DownloadRecognitionRules.CandidateIndex cachedIndex =
@@ -247,22 +251,18 @@ public final class DownloadRecognition {
                 com.music.spotui.local.LocalLibraryStore.hasAudioPermission(context) ||
                 (allowSyncScan && age > STALE_SCAN_MS)) {
             if (allowSyncScan && Looper.myLooper() != Looper.getMainLooper()) {
-                return refresh(context);
+                // Several background checks often ask at once, as when a list of songs opens. Only
+                // the first rescans the folders; the others wait for that scan and use its result
+                // instead of each scanning again in turn.
+                long seen = lastScanAtMs;
+                synchronized (SCAN_LOCK) {
+                    if (lastScanAtMs != seen && !needsScan(context)) return cachedIndex.candidates;
+                    return refresh(context);
+                }
             }
             scheduleRefresh(context);
         }
         return cachedIndex.candidates;
-    }
-
-    /** Finds a saved audio file matching [song] using any locally cached ISRC. */
-    public static DownloadRecognitionRules.MatchResult findMatch(Context context, Object song) {
-        return findMatchWithIsrc(context, song, null, true);
-    }
-
-    /** Returns true when any download path should treat [song] as already saved locally. */
-    public static boolean isAlreadyDownloaded(Context context, Object song) {
-        if (context == null || song == null) return false;
-        return findMatchWithIsrc(context, song, null, true) != null;
     }
 
     /**

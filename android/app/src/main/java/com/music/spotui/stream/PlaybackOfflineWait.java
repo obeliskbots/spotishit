@@ -67,6 +67,7 @@ public final class PlaybackOfflineWait {
             return;
         }
         app = context.getApplicationContext();
+        com.music.spotui.net.DataMode.addListener(PlaybackOfflineWait::changed);
         manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (manager == null) {
             return;
@@ -95,6 +96,9 @@ public final class PlaybackOfflineWait {
     }
 
     static boolean offlineNow() {
+        if (com.music.spotui.net.DataMode.offlineNow()) {
+            return true;
+        }
         try {
             if (manager == null) {
                 return false;

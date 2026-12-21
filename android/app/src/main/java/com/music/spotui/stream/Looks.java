@@ -83,6 +83,7 @@ public final class Looks {
         new Key("mini_height", MINI, "Height", "", 54, 68, 1, 56, "dp"),
         new Key("mini_margin", MINI, "Side gap", "", 0, 32, 1, 13, "dp"),
         new Key("mini_art", MINI, "Cover glow", "How strongly the blurred cover art shines through.", 0, 1, 0.05f, 0.3f, "%"),
+        // Kept so saved looks keep their key positions; the edge sweep is no longer drawn.
         new Key("mini_sweep", MINI, "Edge sweep", "The animated light that runs around the edge while music plays.", new String[]{"Off", "On"}, 1),
         new Key("glass_blur", GLASS, "Frost", "How much the content under the glass is blurred.", 0, 40, 1, 10, "dp"),
         new Key("glass_refract", GLASS, "Refraction", "How strongly the edges bend light, like a real lens.", 0, 1, 0.05f, 0.7f, "%"),

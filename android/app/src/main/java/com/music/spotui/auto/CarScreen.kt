@@ -75,7 +75,9 @@ abstract class CarScreen(carContext: CarContext, protected val link: CarLink) : 
      * player always sits one step above the tabs and the car's limit on screens is not reached.
      */
     protected fun play(item: MediaItem) {
-        scope.launch { link.play(item) }
+        // Runs in the session's scope: showing the player closes this screen, which would cancel
+        // a start that is still waiting for the session connection.
+        link.scope.launch { link.play(item) }
         CarPlayerScreen.show(carContext, link)
     }
 

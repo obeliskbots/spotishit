@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Renders DJ announcements with the phone's installed text-to-speech engine.
  *
  * <p>Used when the user picks the phone voice, and as the fallback whenever
- * the KittenTTS voice pack is not installed or fails. Google's engine is
+ * the Supertonic voice pack is not installed or fails. Google's engine is
  * preferred when it is installed; otherwise Android picks the default engine.
  */
 final class DjPhoneVoice {

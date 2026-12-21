@@ -69,6 +69,32 @@ public final class UpdateNotice {
     private static String current;
     private static String feed = FEED;
     private static String offered = "";
+    private static final java.util.concurrent.CopyOnWriteArrayList<Runnable> offerListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Returns true when a newer app version is currently offered to the listener. */
+    public static boolean hasOffer() {
+        return !offered.isEmpty();
+    }
+
+    /** Registers a callback invoked on the main thread when the offered version changes. */
+    public static void addOfferListener(Runnable listener) {
+        if (listener != null) offerListeners.addIfAbsent(listener);
+    }
+
+    /** Unregisters a callback previously passed to {@link #addOfferListener(Runnable)}. */
+    public static void removeOfferListener(Runnable listener) {
+        if (listener != null) offerListeners.remove(listener);
+    }
+
+    private static void notifyOfferListeners() {
+        for (Runnable listener : offerListeners) {
+            try {
+                listener.run();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
     private static final Runnable tick = new Runnable() {
         public void run() {
             Activity a = host.get();
@@ -257,6 +283,10 @@ public final class UpdateNotice {
 
     /** Returns the feed's version and the download link for this build (null when absent). */
     private static String[] fetch(String source) throws Exception {
+        // Offline mode: the update check waits until the listener goes online.
+        if (com.music.spotui.net.DataMode.offlineNow()) {
+            return null;
+        }
         HttpURLConnection c = (HttpURLConnection) new URL(source).openConnection();
         try {
             c.setConnectTimeout(8000);
@@ -295,10 +325,15 @@ public final class UpdateNotice {
         String dismissed = prefs(activity).getString(DISMISSED, "");
         boolean offer = !activity.isFinishing() && newer(installed, latest)
                 && (dismissed.isEmpty() || newer(dismissed, latest));
-        offered = offer ? latest : "";
+        String next = offer ? latest : "";
+        boolean changed = !next.equals(offered);
+        offered = next;
         Notice view = notice.get();
         if (view != null) {
-            view.bind(installed, offer ? latest : "");
+            view.bind(installed, offered);
+        }
+        if (changed) {
+            notifyOfferListeners();
         }
     }
 
@@ -463,6 +498,11 @@ public final class UpdateNotice {
             }
             offered = "";
             bind("", "");
+            handler().postDelayed(new Runnable() {
+                public void run() {
+                    if (offered.isEmpty()) notifyOfferListeners();
+                }
+            }, HIDE + 50L);
         }
 
         private void open() {

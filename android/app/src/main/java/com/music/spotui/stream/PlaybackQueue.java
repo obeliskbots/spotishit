@@ -13,6 +13,8 @@ package com.music.spotui.stream;
 
 import android.content.Context;
 import android.widget.Toast;
+import com.music.spotui.data.entity.SongsModel;
+import com.music.spotui.di.CurrentSongState;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
@@ -59,15 +61,31 @@ public final class PlaybackQueue {
         int anchor;
         Session(Object state) { this.state = state; }
     }
+    /**
+     * Returns the playback state that [owner] stands for: the bound state of the player for null,
+     * the owner itself when it is a state, or the state a view model holds. The state, its queue and
+     * the songs are compiled into the app, so they are read with direct calls; another owner type
+     * is still read by name. Queue screens call this on every refresh.
+     */
     static Object state(Object owner) throws Exception {
-        if (owner == null) { return PlaybackReflect.field(Class.forName("com.music.spotui.di.SongPlayer"), "boundState"); }
+        if (owner == null) { return PlaybackReflect.field(com.music.spotui.di.SongPlayer.class, "boundState"); }
+        if (owner instanceof CurrentSongState) { return owner; }
         try { PlaybackReflect.method(owner.getClass(), "getSongId", 0); return owner; }
         catch (NoSuchMethodException error) { return PlaybackReflect.field(owner, "currentSongState"); }
     }
     @SuppressWarnings("unchecked")
-    private static List<Object> queue(Object state) throws Exception { return (List<Object>) PlaybackReflect.value(PlaybackReflect.call(state, "getQueue")); }
-    private static int id(Object song) throws Exception { return ((Number) PlaybackReflect.call(song, "getId")).intValue(); }
-    private static int currentId(Object state) throws Exception { return ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongId"))).intValue(); }
+    private static List<Object> queue(Object state) throws Exception {
+        if (state instanceof CurrentSongState) { return (List<Object>) (List<?>) ((CurrentSongState) state).getQueue().getValue(); }
+        return (List<Object>) PlaybackReflect.value(PlaybackReflect.call(state, "getQueue"));
+    }
+    private static int id(Object song) throws Exception {
+        if (song instanceof SongsModel) { return ((SongsModel) song).getId(); }
+        return ((Number) PlaybackReflect.call(song, "getId")).intValue();
+    }
+    private static int currentId(Object state) throws Exception {
+        if (state instanceof CurrentSongState) { return ((CurrentSongState) state).getSongId().getValue(); }
+        return ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongId"))).intValue();
+    }
     private static int at(List<Object> list, int id) throws Exception { for (int i = 0; i < list.size(); i++) { if (id(list.get(i)) == id) { return i; } } return -1; }
     private static Session session(Object state) throws Exception {
         Session value = SESSIONS.get(state);
@@ -75,7 +93,7 @@ public final class PlaybackQueue {
         List<Object> now = queue(state);
         if (value.base == null || now != value.projection) {
             value.base = new ArrayList<>(now); value.anchor = at(value.base, currentId(state));
-            int index = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongIndex"))).intValue();
+            int index = currentIndex(state);
             if (index >= 0 && index < value.base.size() && id(value.base.get(index)) == currentId(state)) { value.anchor = index; } value.current = null; value.history.clear();
             value.context = PlaybackReflect.value(PlaybackReflect.call(state, "getSpotifyPlaybackContext"));
             value.projection = now; if (!value.pending.isEmpty()) { project(value); }
@@ -119,10 +137,6 @@ public final class PlaybackQueue {
         } catch (Throwable error) { Context context = PlaybackAccounts.context(); if (context != null) { ProtectedDiagnostics.record(context, "Queue add all failed=" + error.getClass().getSimpleName()); } }
         if (added > 0) { changed(); }
         return added;
-    }
-    public static Object rowKey(int index, Object song) {
-        try { return "queue:" + index + ":" + id(song); }
-        catch (Throwable ignored) { return "queue:" + index; }
     }
     public static Snapshot snapshot(Object owner) {
         try {
@@ -269,7 +283,7 @@ public final class PlaybackQueue {
             try {
                 Session value = SESSIONS.get(state); if (value == null) { return; }
                 value = session(state);
-                int index = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongIndex"))).intValue();
+                int index = currentIndex(state);
                 int expected = Math.max(0, value.anchor + value.history.size() + (value.current == null ? 1 : 2));
                 if (!value.pending.isEmpty() && id(value.pending.peekFirst().song) == songId && index == expected) {
                     if (value.current != null) { value.history.add(value.current); }
@@ -304,7 +318,10 @@ public final class PlaybackQueue {
         } catch (Throwable ignored) { }
         return false;
     }
-    private static int currentIndex(Object state) throws Exception { return ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongIndex"))).intValue(); }
+    private static int currentIndex(Object state) throws Exception {
+        if (state instanceof CurrentSongState) { return ((CurrentSongState) state).getSongIndex().getValue(); }
+        return ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongIndex"))).intValue();
+    }
     private static void index(Object state, int index) throws Exception { PlaybackReflect.call(PlaybackReflect.call(state, "getSongIndex"), "setValue", index); }
     private static void adopt(List<Object> songs) {
         try { PlaybackReflect.stat("com.music.spotui.play.LocalShuffle", "adopt", songs); } catch (Throwable ignored) { }

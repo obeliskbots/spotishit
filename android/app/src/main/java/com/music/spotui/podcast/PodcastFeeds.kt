@@ -47,6 +47,9 @@ internal object PodcastFeeds {
     private const val FEED_PREFIX = "feed_"
     private const val INDEX_TTL_MS = 30L * 60_000L
     private const val MISS_TTL_MS = 6L * 60L * 60_000L
+
+    // Feed indexes kept at once; each can hold hundreds of episodes.
+    private const val MAX_INDEXES = 8
     private const val MAX_FEEDS_TRIED = 2
     private const val USER_AGENT = "Spotishit podcast player"
 
@@ -104,7 +107,9 @@ internal object PodcastFeeds {
             Log.i(TAG, "episode ${episode.id} found in the feed of \"$show\"")
             return entry.url to formatOf(entry)
         }
-        directoryMisses[storeKey] = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        directoryMisses.values.removeIf { now - it >= MISS_TTL_MS }
+        directoryMisses[storeKey] = now
         Log.i(TAG, "episode ${episode.id} not found in any feed of \"$show\" (${feeds.size} tried)")
         return null
     }
@@ -140,8 +145,21 @@ internal object PodcastFeeds {
                     true
                 }
             }
-            indexes[feed] = Index(entries, complete, System.currentTimeMillis())
+            keep(feed, Index(entries, complete, System.currentTimeMillis()))
             return found ?: if (complete) match(target, entries) else null
+        }
+    }
+
+    /**
+     * Stores [index] for [feed]. Expired indexes are dropped and only the [MAX_INDEXES] most
+     * recent are kept, since the time limit is otherwise checked only when a feed is read again.
+     */
+    private fun keep(feed: String, index: Index) {
+        indexes.values.removeIf { index.at - it.at >= INDEX_TTL_MS }
+        indexes[feed] = index
+        while (indexes.size > MAX_INDEXES) {
+            val oldest = indexes.entries.minByOrNull { it.value.at } ?: break
+            indexes.remove(oldest.key, oldest.value)
         }
     }
 

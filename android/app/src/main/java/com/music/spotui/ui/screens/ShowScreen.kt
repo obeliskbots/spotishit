@@ -40,7 +40,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,6 +82,7 @@ import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.ui.components.BeatReactiveTrackTitle
 import com.music.spotui.ui.components.Loader
+import com.music.spotui.ui.components.horizontalFadingEdges
 import com.music.spotui.ui.extensions.langFormat
 import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.theme.AppBackground
@@ -147,7 +147,7 @@ fun ShowScreen(navController: NavController, showId: String, showName: String = 
     val backdrop by animateColorAsState(tint, label = "show-tint")
     val cover = show?.cover?.ifBlank { null } ?: episodes.firstOrNull()?.cover.orEmpty()
     LaunchedEffect(cover) {
-        if (cover.isNotBlank()) Palette().extractSecondColorFromCoverUrl(context, cover) { tint = it }
+        if (cover.isNotBlank()) Palette().extractTintColor(context, cover) { tint = it }
     }
 
     val listState = rememberLazyListState()
@@ -263,8 +263,9 @@ fun ShowScreen(navController: NavController, showId: String, showName: String = 
                     GlideImage(
                         model = cover,
                         contentScale = ContentScale.Crop,
-                        failure = placeholder(R.drawable.placeholder),
-                        loading = placeholder(R.drawable.placeholder),
+                        requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
+                        failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                        loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                         modifier = Modifier
                             .size(196.dp)
                             .shadow(24.dp, RoundedCornerShape(10.dp))
@@ -381,10 +382,11 @@ fun ShowScreen(navController: NavController, showId: String, showName: String = 
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                val filterScroll = rememberScrollState()
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.horizontalFadingEdges(filterScroll).horizontalScroll(filterScroll),
                 ) {
                     FilterChip(Lang.t("All"), filter == EpisodeFilter.ALL) { filter = EpisodeFilter.ALL }
                     FilterChip(Lang.t("Unplayed"), filter == EpisodeFilter.UNPLAYED) { filter = EpisodeFilter.UNPLAYED }
@@ -468,8 +470,9 @@ private fun EpisodeRow(
             GlideImage(
                 model = episode.cover,
                 contentScale = ContentScale.Crop,
-                failure = placeholder(R.drawable.placeholder),
-                loading = placeholder(R.drawable.placeholder),
+                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
+                failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                 modifier = Modifier.size(64.dp).clip(LookUi.round(6f)),
                 contentDescription = null,
             )

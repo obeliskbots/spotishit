@@ -20,7 +20,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +39,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -59,7 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.connect.ConnectManager
-import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.orpheon.OrpheonRuntime
 import com.music.spotui.plugins.SpotishitPlugins
@@ -69,7 +66,6 @@ import com.music.spotui.tvsync.PhoneDownloadCatalog
 import com.music.spotui.tvsync.TvSyncApplier
 import com.music.spotui.tvsync.TvSyncStore
 import com.music.spotui.ui.theme.AppPalette
-import com.music.spotui.ui.theme.AppTitle
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroSurface
@@ -415,11 +411,11 @@ internal fun TvSettingsScreen(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             listOf(
-                                512L * 1024L * 1024L to "512 MB",
-                                1L shl 30 to "1 GB",
-                                2L shl 30 to "2 GB",
-                                4L shl 30 to "4 GB",
-                                8L shl 30 to "8 GB",
+                                500L * com.music.spotui.cache.CacheSettings.MB to "500 MB",
+                                1L * com.music.spotui.cache.CacheSettings.GB to "1 GB",
+                                2L * com.music.spotui.cache.CacheSettings.GB to "2 GB",
+                                4L * com.music.spotui.cache.CacheSettings.GB to "4 GB",
+                                8L * com.music.spotui.cache.CacheSettings.GB to "8 GB",
                             ).forEach { (bytes, label) ->
                                 TvFocusPill(
                                     label = label,

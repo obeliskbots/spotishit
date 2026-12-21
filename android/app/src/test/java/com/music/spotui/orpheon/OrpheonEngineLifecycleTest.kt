@@ -19,6 +19,7 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -34,8 +35,9 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 /**
  * Checks how the Orpheon engine runs a script's start-up code and answers: lookup instances do
  * not change state the main instance owns, the `online` event reaches the script once, array
- * answers from `download-source` reach the download path, and the host lists the `results`
- * feature that lets scripts answer with an outcome.
+ * answers from `download-source` reach the download path, the host lists the `results` feature
+ * that lets scripts answer with an outcome, instances of one extension share compiled code but
+ * not variables, and the input of a script's last regular expression is not kept between calls.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -243,6 +245,47 @@ class OrpheonEngineLifecycleTest {
         assertNull(hookAnswerMap(null))
     }
 
+    @Test
+    fun instancesOfOneExtensionShareCompiledCodeButNotState() {
+        val pkg = writePackage(
+            """
+            var calls = 0;
+            myspoti.provide('audio-source', function (input) {
+              calls++;
+              return { url: 'https://example.com/a.flac', calls: calls };
+            });
+            """,
+        )
+        val main = engine(pkg)
+        val lookup = engine(pkg, lookupOnly = true)
+        assertTrue(main.ensureLoadedBlocking(5_000L))
+        assertTrue(lookup.ensureLoadedBlocking(5_000L))
+        main.callHook("audio-source", mapOf("title" to "a"), 5_000L)
+        val fromMain = main.callHook("audio-source", mapOf("title" to "b"), 5_000L)
+        val fromLookup = lookup.callHook("audio-source", mapOf("title" to "c"), 5_000L)
+        assertEquals("the main instance counts its own calls", 2L, (fromMain?.get("calls") as Number).toLong())
+        assertEquals("the lookup instance has its own variables", 1L, (fromLookup?.get("calls") as Number).toLong())
+    }
+
+    @Test
+    fun theLastRegularExpressionInputIsNotKeptBetweenCalls() {
+        val pkg = writePackage(
+            """
+            myspoti.provide('audio-source', function (input) {
+              if (input.title === 'match') /b+/.exec('aaabbbccc');
+              return { url: 'https://example.com/a.flac', last: RegExp.lastMatch, input: RegExp.input };
+            });
+            """,
+        )
+        val main = engine(pkg)
+        assertTrue(main.ensureLoadedBlocking(5_000L))
+        val during = main.callHook("audio-source", mapOf("title" to "match"), 5_000L)
+        assertEquals("bbb", during?.get("last"))
+        val after = main.callHook("audio-source", mapOf("title" to "read"), 5_000L)
+        assertEquals("the next call starts without the earlier match", "", after?.get("last"))
+        assertEquals("the matched text is no longer held", "", after?.get("input"))
+    }
+
     private fun engine(pkg: OrpheonPackage, lookupOnly: Boolean = false): OrpheonEngine =
         OrpheonEngine(app, pkg, OrpheonSettingsStore(app), lookupOnly = lookupOnly).also { engines += it }
 
@@ -263,5 +306,29 @@ class OrpheonEngineLifecycleTest {
 
     private companion object {
         val counter = AtomicInteger()
+    }
+
+    @Test
+    fun releasedSourceTextLeavesFunctionsRunning() {
+        val context = org.mozilla.javascript.Context.enter()
+        try {
+            context.setOptimizationLevel(-1)
+            context.languageVersion = org.mozilla.javascript.Context.VERSION_ES6
+            val scope = context.initStandardObjects()
+            val source = "function add(a, b) { /* source marker */ return a + b; }\n" +
+                "var inner = function () { return function twice(x) { return 2 * x; }; }();"
+            val script = context.compileString(source, "release-test.js", 1, null)
+            OrpheonEngine.releaseSourceText(script)
+            script.exec(context, scope)
+
+            fun run(code: String): Any? = context.evaluateString(scope, code, "check.js", 1, null)
+            assertEquals(5.0, org.mozilla.javascript.Context.toNumber(run("add(2, 3)")), 0.0)
+            assertEquals(14.0, org.mozilla.javascript.Context.toNumber(run("inner(7)")), 0.0)
+            val text = org.mozilla.javascript.Context.toString(run("add.toString() + inner.toString()"))
+            assertFalse(text, text.contains("source marker"))
+            assertFalse(text, text.contains("2 * x"))
+        } finally {
+            org.mozilla.javascript.Context.exit()
+        }
     }
 }

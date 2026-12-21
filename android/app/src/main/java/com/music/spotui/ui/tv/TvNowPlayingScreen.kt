@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -78,7 +77,6 @@ import com.music.spotui.connect.ConnectManager
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.preferences.isSongLiked
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.tvsync.TvSyncStore
 import com.music.spotui.ui.theme.AppSans
@@ -100,19 +98,38 @@ private enum class NowPlayingPanel { NONE, QUEUE, ABOUT, DEVICES }
 internal data class TvPlaybackClock(val positionMs: Long, val durationMs: Long)
 
 /**
- * Samples the player position every [intervalMs]. Only composables that read the returned state
- * (the seek bar and the time labels) are redrawn, never the whole screen.
+ * Samples the player position using a local extrapolating clock, re-reading [SongPlayer] on track,
+ * playback-state, and [SongPlayer.positionMs] changes and every 8 s to correct drift. Stops
+ * ticking while paused so TV Now Playing does not wake when idle.
  */
 @Composable
 internal fun rememberPlaybackClock(intervalMs: Long): State<TvPlaybackClock> {
+    val currentState = SongPlayer.currentState()
+    val playing = currentState?.playingState?.value ?: false
+    val songId = currentState?.songId?.value ?: 0
+    val clock = remember { com.music.spotui.ui.components.PlaybackProgressClock() }
     val state = remember { mutableStateOf(TvPlaybackClock(0L, 0L)) }
-    LaunchedEffect(intervalMs) {
-        while (true) {
-            val position = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
-            val duration = SongPlayer.getDuration().coerceAtLeast(0L)
-            val next = TvPlaybackClock(position, duration)
-            if (next != state.value) state.value = next
-            delay(intervalMs)
+    val playingNow by androidx.compose.runtime.rememberUpdatedState(playing)
+    fun publish(now: Long = android.os.SystemClock.uptimeMillis()) {
+        val next = TvPlaybackClock(clock.positionAt(now), clock.durationMs)
+        if (next != state.value) state.value = next
+    }
+    LaunchedEffect(clock) {
+        SongPlayer.positionMs.collect {
+            clock.syncFromPlayer(playingNow)
+            publish()
+        }
+    }
+    LaunchedEffect(intervalMs, playing, songId) {
+        clock.syncFromPlayer(playing)
+        publish()
+        while (playing) {
+            com.music.spotui.ui.components.visibleDelay(intervalMs)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (clock.needsDriftResync(now)) {
+                clock.syncFromPlayer(playing, now)
+            }
+            publish(now)
         }
     }
     return state
@@ -187,7 +204,7 @@ fun TvNowPlayingScreen(
         while (true) {
             activeSource = SongPlayer.currentSource
             activeQuality = SongPlayer.currentQuality
-            delay(1_500L)
+            com.music.spotui.ui.components.visibleDelay(1_500L)
         }
     }
 

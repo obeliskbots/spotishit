@@ -29,106 +29,102 @@ import android.widget.TextView;
 
 /** Shows the notes for this release once as a full-screen themed page. */
 public final class WhatsNew {
-    static final String VERSION = "2.1.0";
-    static final String SINCE = "2.0.1";
+    static final String VERSION = "2.2.0";
+    static final String SINCE = "2.1.0";
     static final String SOURCE_URL = "https://github.com/obeliskbots";
     private static final String PREFS = "spotishit_whats_new";
     private static final String SHOWN_VERSION = "shown_version";
     private static final int BG = 0xff182225, SURFACE = 0xff202b2f, RAISED = 0xff2b363a, TEXT = 0xffc8ecfa, TEXT2 = 0xff829aa5, HIGH = 0xffff5364;
 
+    /** The points of the battery card. */
+    static final String[] LIGHTER_PERKS = {
+        "About 40 % less processor work while music plays on Home",
+        "Count plays on Spotify is much lighter: its hidden page is never drawn and no longer loads song videos",
+        "Liquid Glass uses one shared blur for the whole bottom bar and lets go of it when the bar hides",
+        "Animations and live updates pause whenever you can't see them",
+        "Extensions use less memory, and each one's script is loaded once and shared",
+        "Widgets, the live wallpaper and background clean-up do much less repeated work",
+        "Swipe Spotishit away from your recent apps and it closes completely: the music stops and nothing keeps running"
+    };
+
+    /** The points of the lossless card. */
     static final String[] LOSSLESS_PERKS = {
-        "Lossless FLAC and ALAC playback, up to 24-bit / 192 kHz Hi-Res",
-        "Six lossless extensions: Ak1ra, Cyan, Lossless FLAC, ARCOD, Monochrome and SpotiFLAC",
-        "New installs set all six up on first start, in the best order; everyone else adds them from the store's Lossless tab with one tap",
-        "Every lossless song is checked as it plays: Spotishit decodes the FLAC and reads its spectrum, so a file made from an MP3 is caught",
-        "Clear verdicts in Now Playing: Lossless verified, Hi-Res verified, Upsampled or Likely from a lossy file",
-        "Now Playing shows the source, format, bit depth and sample rate, for example Cyan · FLAC · 16-bit/44.1 kHz",
-        "Lossless sources are asked together, so a lossless song starts fast and no single source gets overloaded",
-        "If a source has a hiccup mid-song, Spotishit moves to another lossless source on its own",
-        "Choosing Lossless with no lossless source installed takes you straight to the Lossless tab"
+        "Now Playing names the quality in one word with its own glyph, Lossless, Hi-Res Lossless or High quality, next to where the song comes from. A song the check verified carries a seal, and one made from a lossy source a warning and the word Lossy",
+        "Downloaded and cached songs show in Spotify green, and each extension in its own colour, which you can change on its store page",
+        "Downloads an extension delivers as ALAC are saved as FLAC with exactly the same audio, tags and cover, and are checked like any other FLAC file",
+        "The lossless check now also runs on ALAC songs streamed from extensions such as Ak1ra",
+        "No more Lossless verified on files where noise or clipping hid a lossy encoder's cut-off, and a song's badge no longer carries over to the next song after a crossfade",
+        "Songs that were already checked show their verdict as soon as they start, with no second check",
+        "If an extension's stream breaks off mid-song, Spotishit picks the song up again from the same spot instead of going quiet",
+        "Songs prepared ahead are spread out over time, so each source gets only a few requests at once"
     };
 
-    static final String[] DOWNLOAD_PERKS = {
-        "Downloads save real lossless FLAC and ALAC files, and Lossless is the new default",
-        "Every lossless source is asked before a compressed file is accepted",
-        "Find the best quality: ask every lossless source and keep the best file",
-        "Lossless copies: swap songs you saved as MP3 or AAC for lossless versions",
-        "Songs that aren't found right away are tried again automatically, until a lossless file comes through",
-        "Every download is checked: the right recording, the right length, and real lossless audio",
-        "Download whole playlists, Liked Songs and albums, and Keep it downloaded keeps them in sync",
-        "Stop means stop: songs being saved stop at once, and kept playlists pause until you resume",
-        "The Downloads page shows where each song came from and whether its quality was verified"
-    };
-
-    static final String[] STORE_PERKS = {
-        "A brand-new extension store with Discover, Lossless, Search, Order and Installed tabs",
-        "New extensions: Ak1ra, Cyan, ARCOD, JioSaavn, Tidal, Qobuz, Home Server (WebDAV) and Live radio",
-        "Top charts show what other listeners really install",
-        "Full Orpheon support: their blocks on Home, Search, menus and the player, with settings and sign-in pages",
-        "Put as many sources in your play and download order as you like, per quality",
-        "Spotishit measures each source on your phone and recommends a faster order",
-        "Browser checks run quietly in the background, and only the extension you're using can show a warning",
-        "Busy sources are paced and given a break automatically, so they keep working for you"
+    /** The points of the Home and setup card. */
+    static final String[] HOME_PERKS = {
+        "New releases is now a Home block you can move in Customize \u203a Home layout",
+        "By default it sits right under Spotify's first row, such as Made for you",
+        "Spotify's first row and the rest of its rows are separate blocks, so you can place them apart",
+        "First start installs all your extensions at the same time, shown as a grid of progress rings that fits on one screen",
+        "A new Cached list in your Library holds every song Spotishit keeps in full, and plays it even with no connection",
+        "Music, Podcasts, Audiobooks and Wrapped open at once with what you saw last, and update in place when something changed"
     };
 
     static final String[][] SECTIONS = {
-        {"⚡", "Faster and lighter",
-            "The app is about 30 % smaller: 24 MB instead of 35 MB",
-            "Uses far less memory: Home went from about 240 MB to 160 MB",
-            "Animations are twice as snappy across the whole app",
-            "No more \"not responding\" when you tap play right after opening the app",
-            "Songs on screen are prepared ahead on Wi-Fi, so taps start sooner",
-            "Search answers faster",
-            "The phone stays cooler during long sessions"},
-        {"🎬", "Now Playing",
-            "Best part: one tap jumps to the most-replayed moment of a song",
-            "Song and Video: switch to the music video right over the cover",
-            "Lyrics under the cover, lit word by word",
-            "A new Speed and pitch card with Reverb and an 18 dB Bass boost tuned for phone speakers",
-            "AI karaoke: remove the vocals on your phone and sing along",
-            "Previews: swipe through new songs picked from what you're playing and what you love",
-            "Bit-perfect output to USB DACs",
-            "A redesigned Now Playing menu"},
-        {"🎤", "Lyrics",
-            "Studio lyrics: word-by-word sweep with glow, backing vocals and duets",
-            "Lyrics translation and Genius song meanings",
-            "Many more lyrics sources, so more songs have synced lyrics",
-            "Fine-tune the timing of any song's lyrics",
-            "Keep the screen on while lyrics play",
-            "A redesigned lyrics sheet"},
-        {"🎨", "Make it yours",
-            "A new Customize editor with a live preview of your own phone",
-            "Midnight Iris is the new default, plus 11 new colour palettes and Catppuccin, Dracula and Nord",
-            "Vibes: falling effects, hanging decorations, button styles and fun tap animations",
-            "A widget studio with 8 looks, synced lyrics on your home screen and better sizes"},
-        {"📻", "More to listen to",
-            "Live radio with its own page and a Search tile",
-            "Free audiobooks",
-            "A new podcast player, with ad breaks inside episodes skipped",
-            "Replay: your listening year in review",
-            "Scrobbling to Last.fm and ListenBrainz",
-            "Automix blends one song into the next, and a list can stop after its last song"},
-        {"📚", "Library and sharing",
-            "Edit a playlist's cover, and edit playlists with a long press",
-            "Likes work offline and sync later",
-            "Spotify Codes for sharing songs",
-            "Cast to Chromecast",
-            "New release notifications from artists you follow",
-            "Back up your settings to Google Drive, and a Quick Settings tile"},
-        {"⌚", "Every screen",
-            "Wear OS: control your music from your watch",
-            "Tablet, foldable and landscape layouts",
-            "Lock screen covers appear right away after a skip"},
-        {"⚙️", "Settings",
-            "A redesigned Settings with clean line icons",
-            "Search every setting",
-            "Fewer screens, each in one place"},
-    };
-
-    static final String[] AUTO_STEPS = {
-        "Open Android Auto settings on your phone and tap Version 10 times",
-        "Tap ⋮ → Developer settings and turn on Unknown sources",
-        "Connect to your car and pick Spotishit from the app list"
+        {"\uD83E\uDDE9", "Extensions",
+            "A clearer Needs your attention card in the store, with each problem shown in full",
+            "One Warning dots switch turns the yellow dots for extension problems on or off",
+            "Pick the colour an extension's name has in Now Playing on its store page",
+            "Install an extension from a file on your phone: Store \u203a Installed \u203a Settings",
+            "Browser checks such as Monochrome's run by themselves when they are due, and show a page only when the check needs you",
+            "ARCOD's sign-in waits until your new account is ready before it closes",
+            "Back from an extension page opened from the sidebar now leads to the store"},
+        {"\uD83C\uDFB5", "Playlists",
+            "A new playlist page: a large cover, your picture beside your name, and Download and Share side by side",
+            "The \u22EE button at the top opens every playlist action, from Share and Add to queue to Make private and Delete playlist",
+            "Add, Edit, Name & details, Sort and Select sit in small chips under the playlist, and stay under the top bar as you scroll",
+            "Pull down at the top of a playlist or album to find a song; the find bar follows your finger",
+            "Select songs to add them to another playlist, queue them or remove them",
+            "Add to playlist shows every playlist you can add to, with its song count, where the songs are already saved, Find, Sort and New playlist",
+            "Edit playlist removes and reorders songs in one place and opens at once, even on playlists of thousands of songs, and Sort takes the place of the Reorder button",
+            "Moves, removals and added songs show on the playlist at once, and are put back with a message if the change can't be saved",
+            "Select in Edit playlist moves the checked songs to the top or bottom, or removes them",
+            "Edit playlist has undo and redo arrows, as in the official app",
+            "The cover follows the songs: after a move, removal or addition it shows the first four albums in playlist order, as in the official app",
+            "Add to this playlist suggests songs and lists your Liked Songs and Recently played, with a glass search bar at the bottom",
+            "Tap a song's check mark again to take it back out; two songs like each one you add appear under it, and the message after adding has Show",
+            "Add to this playlist opens with the keyboard up and searches as fast as Search does, showing only songs that match what you typed",
+            "Hold a playlist in Your Library for the same actions as its \u22EE menu, plus Pin and Reorder, in a sheet you can pull up as in the official app",
+            "Song, playlist and Now Playing menus share one set of cleaner icons drawn after the official app's",
+            "A new name, description or picture shows on the playlist at once, and Make public or private closes Name & details",
+            "Name & details changes the picture, name and description, and makes a playlist private or deletes it",
+            "The cover folds away as you scroll and the top bar takes on its colours, with one back and one play button",
+            "Lists of 100 songs or more have a scroll bar you can drag, which hides after 3 seconds",
+            "Liked Songs has the same smaller header and blue gradient as the official app, with Add, Sort and Select",
+            "Downloaded and Cached look like playlists too, sort by extension, quality, size and more, show one extension's songs with Filter, and have Select",
+            "Playlists open as smoothly as Liked Songs: a visit reuses the saved songs instead of reading the whole playlist again"},
+        {"\uD83D\uDEE0\uFE0F", "Fixes and polish",
+            "The volume buttons control your music again while Spotishit plays in the background, instead of a Spotify Connect device",
+            "Messages such as Added to queue appear just above the player bar, also over sheets and dialogs",
+            "Count plays on Spotify skips the ads between songs, and an ad that still comes can no longer hold it up, so songs you play online are counted right away instead of being left to Spotify Catchup",
+            "Songs you play faster or slower, from 0.5x to 2x, are counted on Spotify as they play instead of being left to Spotify Catchup",
+            "Spotify Catchup no longer stops a play because of a reading from another Spotify app that was a few seconds old, and keeps nothing the hidden page already played",
+            "A cleaner Spotify Catchup page: a new All caught up look, only your last few sent plays, and its own Leave out advertisements switch",
+            "Shuffle covers the whole list, even very long playlists, and Shuffle again reshuffles the queue",
+            "Play on a shuffled playlist, album or Liked Songs starts at a random song",
+            "Offline mode moves past songs that aren't saved instead of waiting on them",
+            "Data and storage shows what uses space at a glance, and the storage limit has its own page where you can type any size",
+            "A 1 GB storage limit picked in 2.1 is 1 GB again instead of 1.1 GB, and the limit is kept with a little room to spare",
+            "Replay's settings moved to Settings \u203a Account",
+            "Join the Spotishit Discord from Settings \u203a About",
+            "A more compact sidebar and new Glass filter chips on Home",
+            "On TV, the lyrics screen's background is much cheaper to draw, so lyrics move more smoothly",
+            "Fixed web playback that could stay off after an update",
+            "Fixed a memory leak after signing in to Spotify"},
+        {"\u2728", "In case you missed 2.1",
+            "Spotify Catchup: plays made offline are sent to Spotify when you are back online",
+            "Real lossless FLAC and ALAC playback and downloads, checked as they play",
+            "A new extension store with Ak1ra, Cyan, ARCOD, Monochrome and more",
+            "Android Auto rebuilt for the car"},
     };
 
     private final Activity activity;
@@ -244,13 +240,12 @@ public final class WhatsNew {
         LinearLayout.LayoutParams tagSize = new LinearLayout.LayoutParams(-2, -2);
         body.addView(tag, tagSize);
         body.addView(text("What's new 🎉", 32, heavy, c(ThemeStore.map(TEXT))), margins(-1, -2, 0, 16, 0, 0));
-        body.addView(text("Our biggest update since v" + SINCE + ": real lossless audio, a new extension store, and hundreds of improvements. Here are the highlights.", 15, regular, c(ThemeStore.map(TEXT2))), margins(-1, -2, 0, 10, 0, 8));
+        body.addView(text("Since v" + SINCE + ": a much lighter app on your battery, a Home you can arrange around New releases, steadier lossless playback and a faster first start. Here are the highlights.", 15, regular, c(ThemeStore.map(TEXT2))), margins(-1, -2, 0, 10, 0, 8));
 
-        body.addView(lossless(), margins(-1, -2, 0, 18, 0, 0));
-        body.addView(downloads(), margins(-1, -2, 0, 12, 0, 0));
-        body.addView(store(), margins(-1, -2, 0, 12, 0, 0));
+        body.addView(lighter(), margins(-1, -2, 0, 18, 0, 0));
+        body.addView(lossless(), margins(-1, -2, 0, 12, 0, 0));
+        body.addView(home(), margins(-1, -2, 0, 12, 0, 0));
         for (String[] section : SECTIONS) body.addView(card(section), margins(-1, -2, 0, 12, 0, 0));
-        body.addView(auto(), margins(-1, -2, 0, 12, 0, 0));
         body.addView(text("Thanks for using Spotishit 💜", 14, regular, c(ThemeStore.map(TEXT2))), margins(-2, -2, 0, 24, 0, 4));
         ((LinearLayout.LayoutParams) body.getChildAt(body.getChildCount() - 1).getLayoutParams()).gravity = Gravity.CENTER_HORIZONTAL;
 
@@ -305,29 +300,25 @@ public final class WhatsNew {
         return card;
     }
 
+    private View lighter() {
+        LinearLayout card = hero(new int[] {0xff0f3a2c, 0xff145a40, 0xff1d3a5a}, "\uD83D\uDD0B BATTERY", "The focus of this update",
+                "Lighter on your battery", "Spotishit now does far less work while it plays, most of all with the screen on.");
+        for (String perk : LIGHTER_PERKS) bullet(card, perk, 0xffa8f0d8, 0xf0ffffff, 10);
+        return card;
+    }
+
     private View lossless() {
-        LinearLayout card = hero(new int[] {0xff3a2a08, 0xff5a3a10, 0xff2a1a40}, "💎 LOSSLESS", "The headline feature",
-                "Lossless audio, for real", "Hear every song the way it was mastered. Spotishit now plays true lossless FLAC and ALAC, and proves it.");
+        LinearLayout card = hero(new int[] {0xff3a2a08, 0xff5a3a10, 0xff2a1a40}, "\uD83D\uDC8E LOSSLESS", "Steadier and more honest",
+                "Lossless, at a glance", "A clean quality badge, more lossless songs checked, stricter verdicts, and a broken stream no longer ends the song.");
         for (String perk : LOSSLESS_PERKS) bullet(card, perk, 0xffffe08a, 0xf0ffffff, 10);
-        TextView how = text("Turn it on: pick Lossless as your quality in Settings", 13.5f, bold, 0xffffffff);
-        how.setPadding(dp(14), dp(12), dp(14), dp(12));
-        how.setBackground(shape(0x33ffffff, 16));
-        card.addView(how, margins(-1, -2, 0, 16, 0, 0));
         return card;
     }
 
-    private View downloads() {
-        LinearLayout card = hero(new int[] {0xff10302a, 0xff154038, 0xff1d3a5a}, "⬇️ DOWNLOADS", "Lossless, offline",
-                "Lossless downloads", "Save your music as real lossless files and keep whole playlists on your phone.");
-        for (String perk : DOWNLOAD_PERKS) bullet(card, perk, 0xffa8f0d8, 0xf0ffffff, 10);
-        return card;
-    }
-
-    private View store() {
-        LinearLayout card = hero(new int[] {0xff3a1450, 0xff5a1a5e, 0xff7a2a48}, "🧩 EXTENSIONS", "More sources than ever",
-                "A new extension store", "Find, install and order your sources in one place.");
-        for (String perk : STORE_PERKS) bullet(card, perk, 0xffffd2e6, 0xf0ffffff, 10);
-        TextView how = text("Open it: Settings → Extensions", 13.5f, bold, 0xffffffff);
+    private View home() {
+        LinearLayout card = hero(new int[] {0xff2c1a78, 0xff5a2a86, 0xff8a2c5c}, "\uD83C\uDFE0 HOME", "Your Home, your order",
+                "New releases where you want them", "Arrange Home around what matters to you, play cached songs offline, and get set up faster.");
+        for (String perk : HOME_PERKS) bullet(card, perk, 0xffd8ccff, 0xf0ffffff, 10);
+        TextView how = text("Arrange it: Customize \u203a Home layout", 13.5f, bold, 0xffffffff);
         how.setPadding(dp(14), dp(12), dp(14), dp(12));
         how.setBackground(shape(0x33ffffff, 16));
         card.addView(how, margins(-1, -2, 0, 16, 0, 0));
@@ -432,23 +423,6 @@ public final class WhatsNew {
     private View card(String[] section) {
         LinearLayout card = titled(section[0], section[1]);
         for (int i = 2; i < section.length; i++) bullet(card, section[i], c(ThemeStore.map(HIGH)), c(ThemeStore.map(TEXT2)), i == 2 ? 14 : 8);
-        return card;
-    }
-
-    private View auto() {
-        LinearLayout card = titled("🚗", "Android Auto");
-        card.addView(text("Rebuilt for the car: Home, Library, Podcasts and Search as big grids, synced lyrics and the queue on the car screen, voice requests, and Repeat and Song radio buttons.", 14.5f, regular, c(ThemeStore.map(TEXT2))), margins(-1, -2, 0, 14, 0, 4));
-        card.addView(text("Android Auto hides apps that aren't from the Play Store, so turn this on once:", 13.5f, regular, c(ThemeStore.map(TEXT2))), margins(-1, -2, 0, 8, 0, 2));
-        for (int i = 0; i < AUTO_STEPS.length; i++) {
-            LinearLayout row = new LinearLayout(activity);
-            TextView number = text(String.valueOf(i + 1), 12.5f, bold, 0xffffffff);
-            number.setGravity(Gravity.CENTER);
-            number.setBackground(shape(c(ThemeStore.map(HIGH)), 11));
-            row.addView(number, new LinearLayout.LayoutParams(dp(22), dp(22)));
-            row.addView(text(AUTO_STEPS[i], 14, regular, c(ThemeStore.map(TEXT))), margins(0, -2, 12, 2, 0, 0));
-            ((LinearLayout.LayoutParams) row.getChildAt(1).getLayoutParams()).weight = 1;
-            card.addView(row, margins(-1, -2, 0, 10, 0, 0));
-        }
         return card;
     }
 }

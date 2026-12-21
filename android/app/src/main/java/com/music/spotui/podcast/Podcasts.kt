@@ -105,6 +105,62 @@ object Podcasts {
 
     private val audio = ConcurrentHashMap<String, Audio>()
 
+    /**
+     * The service's own copy of an episode: a Widevine-protected MP4 file at [url] with the
+     * file id [fileId]. Its length is the catalog length of the episode, so it holds no
+     * advertisements that a publisher's host adds to its own file on request, and the episode's
+     * transcript and chapters line up with it. [durationMs] is the episode's catalog length, or 0
+     * when it could not be read.
+     */
+    data class ServiceCopy(val url: String, val fileId: String, val durationMs: Long = 0L)
+
+    private class CopyAnswer(val copy: ServiceCopy?, val at: Long, val generation: Long)
+
+    private val copies = ConcurrentHashMap<String, CopyAnswer>()
+
+    /**
+     * The service's own copy of [episodeId], or null when the catalog names none or the request
+     * fails. Answers are kept for [COPY_TTL_MS], shorter than the lifetime of the signed addresses.
+     */
+    suspend fun serviceCopy(context: Context, episodeId: String): ServiceCopy? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val generation = Api.HomeCache.generation()
+        copies[episodeId]?.takeIf { now - it.at < COPY_TTL_MS && it.generation == generation }?.let { return@withContext it.copy }
+        ready(context)
+        val result = audioSource(episodeId)
+            .onFailure { Log.w(TAG, "episode copy lookup failed for $episodeId: ${it.message}") }
+            .getOrNull() ?: return@withContext null
+        val address = result.copyUrls.firstOrNull { it.contains(".spotifycdn.com/") } ?: result.copyUrls.firstOrNull()
+        val copy = if (address != null && result.fileId.isNotEmpty()) {
+            // The Direct route clamps seeks to the length it expects, so the catalog length is read.
+            val length = Spotify.episodeDetails(episodeId).getOrNull()?.durationMs ?: 0L
+            ServiceCopy(address, result.fileId, length)
+        } else {
+            null
+        }
+        if (copies.size >= AUDIO_KEPT) copies.entries.removeIf { now - it.value.at >= COPY_TTL_MS }
+        if (Api.HomeCache.generation() == generation) copies[episodeId] = CopyAnswer(copy, now, generation)
+        copy
+    }
+
+    /** The catalog length of [episodeId] read with its service copy, or 0 when not known. */
+    fun knownLengthMs(episodeId: String): Long = copies[episodeId]?.copy?.durationMs ?: 0L
+
+    /** Whether episodes play from the service's own copy when it can be played (setting, on by default). */
+    @JvmStatic
+    fun serviceCopyEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_PLAYBACK, Context.MODE_PRIVATE).getBoolean(KEY_SERVICE_COPY, true)
+
+    /** Saves [serviceCopyEnabled]. */
+    @JvmStatic
+    fun setServiceCopyEnabled(context: Context, on: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_PLAYBACK, Context.MODE_PRIVATE).edit().putBoolean(KEY_SERVICE_COPY, on).apply()
+    }
+
+    private const val PREFS_PLAYBACK = "spotishit_podcast_playback"
+    private const val KEY_SERVICE_COPY = "service_copy"
+    private const val COPY_TTL_MS = 20L * 60_000L
+
     @Volatile
     private var followedReadAt = 0L
 

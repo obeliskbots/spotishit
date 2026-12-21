@@ -40,14 +40,22 @@ data class AutomixPlan(
     val incomingStartMs: Long,
     val bassSwap: Boolean,
     val style: AutomixStyle,
+    /** Length of one beat of the outgoing song in a beat-aligned blend, otherwise 0. */
+    val beatMs: Double = 0.0,
+    /**
+     * Speed of the incoming song during the blend. Tempo match sets it so both songs play at the
+     * outgoing song's tempo; afterwards the incoming song returns to its own speed.
+     */
+    val incomingSpeed: Float = 1f,
 ) {
     /** Time before the end of a song of [durationMs] at which the blend starts. */
     fun leadMs(durationMs: Long): Long = (durationMs - mixOutAtMs).coerceAtLeast(0)
 
     fun describe(): String = String.format(
-        Locale.ROOT, "%s blend %.1f s at %s, next from %s%s",
+        Locale.ROOT, "%s blend %.1f s at %s, next from %s%s%s",
         style.name.lowercase(Locale.ROOT), fadeMs / 1000.0, clock(mixOutAtMs), clock(incomingStartMs),
         if (bassSwap) ", bass swap" else "",
+        if (abs(incomingSpeed - 1f) > 0.001f) String.format(Locale.ROOT, ", next at %.1f %% speed", incomingSpeed * 100) else "",
     )
 
     private fun clock(ms: Long): String = String.format(Locale.ROOT, "%d:%04.1f", ms / 60_000, (ms % 60_000) / 1000.0)
@@ -59,9 +67,11 @@ data class AutomixPlan(
  * The rules follow BitChord's transition policy: a song's loud reference is its 85th percentile
  * level, music counts as audible within 10 dB of that reference, at most [MAX_DISCARDED_MS] of
  * audible music is cut from the end of the outgoing song, and tempos are compared after folding
- * them into the same octave. Spotishit does not change the speed of either song, so a beat-aligned
+ * them into the same octave. Without tempo match neither song changes speed, so a beat-aligned
  * blend is only chosen when the tempos match closely enough that the beats drift apart by at most
- * [MAX_BEAT_DRIFT_MS] over the blend.
+ * [MAX_BEAT_DRIFT_MS] over the blend. With tempo match the incoming song may play up to
+ * [Transitions.MAX_TEMPO_CHANGE] faster or slower during the blend, so its beats stay on the
+ * outgoing song's beats.
  */
 object AutomixPlanner {
     /** Longest blend when the Crossfade setting is off. */
@@ -95,9 +105,10 @@ object AutomixPlanner {
     /**
      * Plans the blend from [outgoing] (a song of [durationMs]) into [incoming], with blends no
      * longer than [maxFadeMs]. Returns null when the outgoing song's ending is not known yet; the
-     * live rule ([liveFade]) is used then.
+     * live rule ([liveFade]) is used then. With [tempoMatch] the incoming song may change speed
+     * by up to [Transitions.MAX_TEMPO_CHANGE] so the two songs blend on the beat.
      */
-    fun plan(outgoing: TrackShape?, incoming: TrackShape?, durationMs: Long, maxFadeMs: Int): AutomixPlan? {
+    fun plan(outgoing: TrackShape?, incoming: TrackShape?, durationMs: Long, maxFadeMs: Int, tempoMatch: Boolean = false): AutomixPlan? {
         if (outgoing == null || durationMs <= 0 || maxFadeMs <= 0) return null
         val ending = ending(outgoing, durationMs) ?: return null
         val opening = incoming?.let { opening(it) }
@@ -116,11 +127,18 @@ object AutomixPlanner {
         val outBpm = outgoing.bpm.toDouble()
         val inBpm = incoming?.bpm?.toDouble() ?: 0.0
         var beatMs = 0.0
+        var speed = 1f
         if (incoming != null && outBpm > 0 && inBpm > 0 &&
             outgoing.bpmConfidence >= MIN_TEMPO_CONFIDENCE && incoming.bpmConfidence >= MIN_TEMPO_CONFIDENCE &&
             outgoing.tailBeatMs >= 0 && incoming.headBeatMs >= 0
         ) {
-            val ratio = AutomixTempo.alignTempoOctave(outBpm, inBpm) / outBpm
+            val aligned = AutomixTempo.alignTempoOctave(outBpm, inBpm)
+            var ratio = aligned / outBpm
+            if (tempoMatch && abs(1 - ratio) > 0.002 && abs(1 - ratio) <= Transitions.MAX_TEMPO_CHANGE) {
+                // The incoming song plays at the outgoing song's tempo, so the beats do not drift.
+                speed = (outBpm / aligned).toFloat()
+                ratio = 1.0
+            }
             val longest = if (abs(1 - ratio) < 1e-6) Double.MAX_VALUE else MAX_BEAT_DRIFT_MS / abs(1 - ratio)
             beatMs = 60_000.0 / outBpm
             if (longest >= minOf(minFade.toDouble(), beatMs * 4)) {
@@ -166,7 +184,9 @@ object AutomixPlanner {
             bassHeavy(outgoing.tail, outgoing.tailLow, outgoing.tailStartMs, mixOut, fade, ending.refDb) &&
             incoming != null && opening != null &&
             bassHeavy(incoming.head, incoming.headLow, 0, incomingStart, fade, opening.refDb)
-        return AutomixPlan(mixOut, fade, incomingStart, bassSwap, style)
+        // A speed change only serves a beat-aligned blend.
+        if (style != AutomixStyle.BEAT) speed = 1f
+        return AutomixPlan(mixOut, fade, incomingStart, bassSwap, style, if (style == AutomixStyle.BEAT) beatMs else 0.0, speed)
     }
 
     /**

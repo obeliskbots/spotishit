@@ -233,11 +233,13 @@ public final class SettingsGlyphs extends Drawable {
                 return "M3.75 9.75h3l4.75-4v12.5l-4.75-4h-3a.75.75 0 0 1-.75-.75v-3a.75.75 0 0 1 .75-.75z"
                         + "M15.25 9.25a3.9 3.9 0 0 1 0 5.5M17.9 6.6a7.6 7.6 0 0 1 0 10.8";
             case "playback": return circle(12f, 12f, 8.6f) + "M10.3 8.6v6.8l5.6-3.4z";
+            case "pause": return circle(12f, 12f, 8.6f) + "M10 9.25v5.5M14 9.25v5.5";
             case "controls":
                 return "M9.5 15V5.25a1.5 1.5 0 0 1 3 0V11.5M12.5 10.25a1.5 1.5 0 0 1 3 0v1.25M15.5 11a1.5 1.5 0 0 1 3 0v3.25"
                         + "a6.25 6.25 0 0 1-6.25 6.25h-.4a5.75 5.75 0 0 1-4.6-2.3l-2.6-3.45a1.5 1.5 0 0 1 2.35-1.85L9.5 15";
             case "storage":
                 return "M3.5 14.5l2.1-8.4A2 2 0 0 1 7.55 4.6h8.9a2 2 0 0 1 1.95 1.5l2.1 8.4" + box(3.5f, 14.5f, 20.5f, 19.75f, 2.25f) + "M6.75 17.1h5";
+            case "battery": return box(3.5f, 7.25f, 18.5f, 16.75f, 2.25f) + "M21 10.5v3M8 12h5.5M10.75 9.25v5.5";
             case "account": return circle(12f, 12f, 8.6f) + circle(12f, 10f, 3.1f) + "M6.3 18.3a6.6 6.6 0 0 1 11.4 0";
             case "about": return circle(12f, 12f, 8.6f) + "M12 11v5.25";
             case "language":

@@ -26,7 +26,6 @@
     <!-- Vibration feedback for cover and mini-player gestures. -->
     <uses-permission android:name="android.permission.VIBRATE"/>
     <!-- Battery optimisation exemption offered in the setup screens. -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- Lock screen glow: restores the user's own wallpaper when the feature is turned off. -->
     <uses-permission android:name="android.permission.SET_WALLPAPER"/>
     <!-- Optional "All files access", which Android requires before an app may read the current
@@ -364,6 +363,18 @@
             android:exported="true"
             android:grantUriPermissions="false" />
 
+        <!-- The emoji library's start-up step is left out: no screen uses it, and it loaded its
+             emoji font and index at launch and checked every text for emoji. Emoji are drawn
+             by the system font. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
+
         <activity
             android:name="com.music.spotui.stream.PlaybackAccountActivity"
             android:exported="false"
@@ -526,6 +537,12 @@
         <!-- Local-network companion service that syncs configuration and streams downloaded tracks to paired TVs. -->
         <service
             android:name="com.music.spotui.tvsync.TvCompanionService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Shown only while Spotify Catchup sends plays that Spotify missed; keeps that work running in the background. -->
+        <service
+            android:name="com.music.spotui.playcount.CatchupService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 

@@ -40,6 +40,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebViewRenderProcess
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -78,7 +79,9 @@ import java.util.Locale
  *
  * Each extension gets its own WebView profile where the system WebView supports profiles, so its
  * cookies and site storage are kept apart from other extensions and from the app's own pages,
- * and persist between requests. The `X-Requested-With` header, which would otherwise carry the
+ * and persist between requests. A profile other than the default one runs in a renderer process
+ * of its own, which Chromium keeps alive after the page's WebView is destroyed; that renderer is
+ * ended when the page ends, because no other WebView uses it and it holds about 120 MB. The `X-Requested-With` header, which would otherwise carry the
  * app's package name on every request, is not sent where the WebView allows turning it off.
  *
  * One page is open at a time. The result is delivered to the extension's `auth` event through
@@ -287,8 +290,11 @@ object OrpheonAuthHost {
     /** One open page, from creation until its result is delivered. */
     private class Session(private val appContext: Context, val request: Request) {
         private val contextWrapper = MutableContextWrapper(appContext)
-        private val profileName = profileNameFor(request.extensionId)
+        val profileName = profileNameFor(request.extensionId)
         private val usesProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+        /** True once the page's WebView runs in this extension's own profile, see [releaseRenderer]. */
+        private var profileApplied = false
         private val webView: WebView = AuthWebView(contextWrapper)
         private var finished = false
         private var finishing = false
@@ -370,6 +376,7 @@ object OrpheonAuthHost {
                 runCatching {
                     ProfileStore.getInstance().getOrCreateProfile(profileName)
                     WebViewCompat.setProfile(view, profileName)
+                    if (view === webView) profileApplied = true
                 }.onFailure { Log.w(TAG, "WebView profile unavailable: ${it.message}") }
             }
             cookieManager(view).apply {
@@ -519,7 +526,12 @@ object OrpheonAuthHost {
                 return
             }
             if (offered) return
+            main.removeCallbacks(unanswered)
             if (resumed.get()?.takeIf { !it.isFinishing && !it.isDestroyed } == null) {
+                // No screen is in front (the app is hidden or the screen is off). The page waits
+                // for one as long as an offered page waits for the listener, not until its full
+                // time limit, so a hidden page and its renderer do not stay open in the background.
+                main.postDelayed(unanswered, ASK_WAIT_MS)
                 offerWhenScreen = true
                 return
             }
@@ -692,11 +704,13 @@ object OrpheonAuthHost {
             detachPanel()
             detachFromParent()
             cookieManager(webView).flush()
+            val renderer = if (profileApplied) runCatching { webView.webViewRenderProcess }.getOrNull() else null
             runCatching {
                 webView.stopLoading()
                 webView.destroy()
             }
             if (session === this) session = null
+            renderer?.let { releaseRenderer(it, profileName) }
             report(request, payload)
         }
 
@@ -798,6 +812,20 @@ object OrpheonAuthHost {
             fun postMessage(message: String?) {
                 main.post { onBridgeMessage(message) }
             }
+        }
+    }
+
+    /**
+     * Ends [renderer], the process of a page that ran in the extension profile [profile], once the
+     * page's WebView is destroyed. Renderers are never shared between profiles, so this ends no
+     * other page; a page of the same profile that opened in the meantime keeps it. Cookies and
+     * site storage live in the app's own process and were flushed before, so nothing is lost.
+     */
+    private fun releaseRenderer(renderer: WebViewRenderProcess, profile: String) {
+        main.post {
+            if (session?.profileName == profile) return@post
+            runCatching { if (renderer.terminate()) Log.i(TAG, "$profile: page renderer released") }
+                .onFailure { Log.w(TAG, "$profile: page renderer could not be released: ${it.javaClass.simpleName}") }
         }
     }
 

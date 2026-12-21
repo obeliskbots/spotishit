@@ -123,4 +123,90 @@ class PlaylistEditLogicTest {
         // No permission in the answer: the request itself succeeded, so it counts.
         assertTrue(PlaylistEditLogic.visibilityApplied(wantPublic = false, readBack = null))
     }
+
+    @Test fun listedRowsTakeItemIdsOnlyWhenTheSongsMatchInOrder() {
+        assertTrue(PlaylistEditLogic.sameOrder(listOf("a", "b", "a"), listOf("a", "b", "a")))
+        // A song added or moved elsewhere meanwhile: the rows are read again instead.
+        assertFalse(PlaylistEditLogic.sameOrder(listOf("a", "b"), listOf("b", "a")))
+        assertFalse(PlaylistEditLogic.sameOrder(listOf("a", "b"), listOf("a", "b", "c")))
+        // An item the playlist page left out (no song behind it) also means another list.
+        assertFalse(PlaylistEditLogic.sameOrder(listOf("a", "b"), listOf("a", "", "b")))
+    }
+    @Test fun aNewOrderKeepsRepeatedSongsAndDropsRowsNoLongerListed() {
+        val rows = listOf("a1", "b1", "a2", "c1")
+        val moved = PlaylistEditLogic.applyOrder(rows, listOf("c", "a", "b", "a")) { it.take(1) }
+        assertEquals(listOf("c1", "a1", "b1", "a2"), moved)
+        // A removed song is left out, and an id with no row (beyond a partial list) is skipped.
+        assertEquals(listOf("b1", "c1"), PlaylistEditLogic.applyOrder(rows, listOf("b", "c", "d")) { it.take(1) })
+        // Applying the same order twice gives the same list.
+        assertEquals(moved, PlaylistEditLogic.applyOrder(moved, listOf("c", "a", "b", "a")) { it.take(1) })
+    }
+
+    @Test fun pickedRowsMoveTogetherInTheirOrder() {
+        val rows = listOf("a", "b", "c", "d", "e")
+        val picked = setOf("b", "d")
+        assertEquals(listOf("b", "d", "a", "c", "e"), PlaylistEditLogic.moveGroup(rows, toTop = true) { it in picked })
+        assertEquals(listOf("a", "c", "e", "b", "d"), PlaylistEditLogic.moveGroup(rows, toTop = false) { it in picked })
+    }
+
+    @Test fun anUnsavedChangeIsTakenBackWithRowsAReloadAdded() {
+        val before = listOf("a", "b", "c")
+        // "b" was removed on screen, then a reload brought "d".
+        val current = listOf("a", "c", "d")
+        assertEquals(listOf("a", "b", "c", "d"), PlaylistEditLogic.restore(current, before) { it == "b" })
+        // A row removed elsewhere meanwhile, and not part of the change, stays out.
+        assertEquals(listOf("a", "b"), PlaylistEditLogic.restore(listOf("a"), before) { it == "b" })
+    }
+
+    private fun album(key: Char, size: String = "00001e02") = "https://i.scdn.co/image/ab67616d$size" + key.toString().repeat(24)
+
+    @Test fun anAutomaticCoverFollowsTheFirstFourDifferentAlbums() {
+        val songs = listOf(album('a'), album('a', "00004851"), album('b'), album('c'), album('d'), album('e'))
+        val mosaic = PlaylistEditLogic.MOSAIC_PREFIX + "abcd".map { "https://i.scdn.co/image/ab67616d00001e02" + it.toString().repeat(24) }.joinToString("|")
+        // The service's four-picture cover (its pictures ordered by id) is replaced by one drawn in
+        // playlist order; repeats of an album are skipped.
+        val service = "https://mosaic.scdn.co/640/" + "abdc".map { "ab67616d0000b273" + it.toString().repeat(24) }.joinToString("")
+        assertEquals(mosaic, PlaylistEditLogic.followingCover(service, songs))
+        assertEquals(4, PlaylistEditLogic.mosaicParts(mosaic)?.size)
+        // The same pictures in the same places count as unchanged.
+        assertEquals(null, PlaylistEditLogic.followingCover(mosaic, songs))
+        val stale = service
+        // Fewer than four albums: the first song's picture alone.
+        assertEquals(
+            "https://i.scdn.co/image/ab67616d0000b273" + "a".repeat(24),
+            PlaylistEditLogic.followingCover(mosaic, listOf(album('a'), album('b'), album('a'))),
+        )
+        // A picture the owner uploaded stays, and so does any cover when no song has an album picture.
+        assertEquals(null, PlaylistEditLogic.followingCover("https://image-cdn-ak.spotifycdn.com/image/ab67706c0000da84" + "f".repeat(24), songs))
+        assertEquals(null, PlaylistEditLogic.followingCover(stale, listOf("", "content://local/1")))
+        assertTrue(PlaylistEditLogic.isAutomaticCover(""))
+    }
+
+    @Test fun localMatchesNeedEveryWordAndIgnoreAccents() {
+        fun song(id: String, title: String, artists: String) = AddCandidate(id, title, artists, "", 0, false)
+        val pool = listOf(song("1", "Áurea Cósmica", "DJ Angeos"), song("2", "Aura", "Someone"), song("1", "Áurea Cósmica", "DJ Angeos"))
+        assertEquals(listOf("1"), PlaylistEditLogic.localMatches("aurea dj", pool).map { it.id })
+        assertEquals(listOf("1", "2"), PlaylistEditLogic.localMatches("au", pool).map { it.id })
+        assertEquals(emptyList<String>(), PlaylistEditLogic.localMatches("  ", pool).map { it.id })
+    }
+
+    @Test fun undoAndRedoWalkThroughTheChanges() {
+        val history = EditHistory<List<String>>()
+        var now = listOf("a", "b", "c")
+        history.record(now); now = listOf("b", "c")
+        history.record(now); now = listOf("c", "b")
+        now = history.undo(now)!!
+        assertEquals(listOf("b", "c"), now)
+        assertTrue(history.canRedo)
+        now = history.redo(now)!!
+        assertEquals(listOf("c", "b"), now)
+        now = history.undo(now)!!
+        now = history.undo(now)!!
+        assertEquals(listOf("a", "b", "c"), now)
+        assertFalse(history.canUndo)
+        // A new change after an undo drops what could have been redone.
+        history.record(now); now = listOf("a")
+        assertFalse(history.canRedo)
+        assertEquals(null, history.redo(now))
+    }
 }

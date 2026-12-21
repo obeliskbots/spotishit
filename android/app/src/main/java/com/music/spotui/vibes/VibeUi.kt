@@ -39,15 +39,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,6 +88,8 @@ import androidx.compose.ui.unit.dp
 import com.music.spotui.R
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.lyrics.SpicyPerformance
+import com.music.spotui.ui.components.DrawInvalidationSignal
+import com.music.spotui.ui.components.drawBehindSignal
 import com.music.spotui.ui.theme.ZiroAccent
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroRed
@@ -148,7 +149,11 @@ fun VibeLayer(onPlayer: Boolean, modifier: Modifier = Modifier) {
     val particles = if (show && s.falling) s.particles else Particles.OFF
     val decor = if (show) s.decor else Decor.NONE
     if (particles == Particles.OFF && decor == Decor.NONE) return
-    if (remember { Vibes.reducedMotion(context) }) return
+    // Observe the battery mode so switching between Off and Battery saver hides or restores the
+    // layer immediately without waiting for activity recreation.
+    remember(context) { com.music.spotui.power.PowerMode.mode(context) }
+    val powerMode by com.music.spotui.power.PowerMode.state.collectAsState()
+    if (remember(powerMode) { Vibes.reducedMotion(context) }) return
     val playing = SongPlayer.currentState()?.playingState?.value ?: false
     val density = LocalDensity.current
     val decorTop = with(density) { max(0f, WindowInsets.statusBars.getTop(this) - 9.dp.toPx()) }
@@ -200,10 +205,15 @@ fun VibeScene(
         if (particles == Particles.OFF) null else VibeField(particles, scaled, density, accentArgb, highlightArgb, seed)
     }
     val decorPainter = remember(density) { VibeDecor(density) }
-    val frame = remember { mutableLongStateOf(0L) }
-    val clock = remember { mutableFloatStateOf(if (animate) 0f else 1.7f) }
+    val drawSignal = remember { DrawInvalidationSignal() }
+    val clock = remember { floatArrayOf(if (animate) 0f else 1.7f) }
     val warmed = remember(field) { booleanArrayOf(false) }
     val playingNow = rememberUpdatedState(playing)
+    val decorCache = remember { DecorBitmapCache() }
+    val resting = remember { mutableStateOf(!animate || (restWhenPaused && particles == Particles.OFF && !playing)) }
+    androidx.compose.runtime.DisposableEffect(decorCache) {
+        onDispose { decorCache.release() }
+    }
     // With nothing chosen there is nothing to draw, so no frames are asked for.
     if (animate && (field != null || decor != Decor.NONE)) {
         LaunchedEffect(field, decor, lite, restWhenPaused) {
@@ -212,8 +222,10 @@ fun VibeScene(
             var last = 0L
             var energy = 1f
             // How fast the decoration's clock runs: 1 while the music plays, easing to 0 after
-            // it pauses when [rests] is on.
-            var pace = 1f
+            // it pauses when [rests] is on. Start settled when playback is already paused so
+            // opening Home draws a single still frame instead of decaying for several seconds.
+            var pace = if (rests && !playingNow.value) 0f else 1f
+            resting.value = rests && pace == 0f
             while (true) {
                 if (!SpicyPerformance.analyze()) {
                     last = 0L
@@ -221,8 +233,11 @@ fun VibeScene(
                     continue
                 }
                 if (rests && pace == 0f) {
+                    resting.value = true
                     // Settled: the last frame stays on screen until the music plays again.
                     snapshotFlow { playingNow.value }.first { it }
+                    resting.value = false
+                    decorCache.release()
                     last = 0L
                 }
                 awaitVibeFrame(step) { now ->
@@ -238,29 +253,120 @@ fun VibeScene(
                         pace += (wanted - pace) * min(1f, dt * 1.5f)
                         if (wanted == 0f && pace < 0.01f) pace = 0f
                     }
-                    clock.floatValue += dt * pace
-                    frame.longValue++
+                    clock[0] += dt * pace
+                    drawSignal.invalidate()
                 }
             }
         }
     }
-    Canvas(modifier.graphicsLayer()) {
-        frame.longValue
-        drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            field?.let {
-                it.resize(size.width, size.height)
-                if (!animate && !warmed[0]) {
-                    // A still card shows the effect a few seconds in, with particles spread out.
-                    warmed[0] = true
-                    repeat(70) { _ -> it.step(0.05f, 1f) }
+    androidx.compose.foundation.layout.Spacer(
+        modifier
+            .graphicsLayer()
+            .drawBehindSignal(drawSignal) {
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    field?.let {
+                        it.resize(size.width, size.height)
+                        if (!animate && !warmed[0]) {
+                            // A still card shows the effect a few seconds in, with particles spread out.
+                            warmed[0] = true
+                            repeat(70) { _ -> it.step(0.05f, 1f) }
+                        }
+                        it.draw(native)
+                    }
+                    if (decor != Decor.NONE) {
+                        if (field == null && (!animate || resting.value)) {
+                            decorCache.draw(native, decorPainter, decor, size.width, size.height, decorTop, clock[0], accentArgb, highlightArgb)
+                        } else {
+                            decorCache.release()
+                            decorPainter.draw(native, decor, size.width, decorTop, clock[0], accentArgb, highlightArgb)
+                        }
+                    }
                 }
-                it.draw(native)
-            }
-            if (decor != Decor.NONE) {
-                decorPainter.draw(native, decor, size.width, decorTop, clock.floatValue, accentArgb, highlightArgb)
-            }
+            },
+    )
+}
+
+/**
+ * Caches a settled top decoration into a tightly cropped bitmap so scrolling content underneath
+ * composites one small textured quad instead of redrawing dozens of translucent shapes or blending
+ * empty transparent pixels below the decoration on every frame.
+ */
+private class DecorBitmapCache {
+    private var bitmap: android.graphics.Bitmap? = null
+    private var key: String? = null
+    private var offsetY: Float = 0f
+
+    fun draw(
+        target: android.graphics.Canvas,
+        painter: VibeDecor,
+        decor: Decor,
+        width: Float,
+        height: Float,
+        top: Float,
+        time: Float,
+        accent: Int,
+        highlight: Int,
+    ) {
+        val iw = kotlin.math.ceil(width).toInt()
+        val ih = kotlin.math.ceil(height).toInt()
+        if (iw <= 0 || ih <= 0 || iw > 2048 || ih > 1024) {
+            painter.draw(target, decor, width, top, time, accent, highlight)
+            return
         }
+        val nextKey = "$iw:$ih:${decor.ordinal}:$top:$time:$accent:$highlight"
+        var bmp = bitmap
+        if (bmp == null || bmp.isRecycled || key != nextKey) {
+            bmp?.recycle()
+            bitmap = null
+            val full = android.graphics.Bitmap.createBitmap(iw, ih, android.graphics.Bitmap.Config.ARGB_8888)
+            val offscreen = android.graphics.Canvas(full)
+            painter.draw(offscreen, decor, width, top, time, accent, highlight)
+            val row = IntArray(iw)
+            var minY = ih
+            var maxY = -1
+            for (y in 0 until ih) {
+                full.getPixels(row, 0, iw, 0, y, iw, 1)
+                var hasInk = false
+                for (x in 0 until iw) {
+                    if ((row[x] ushr 24) != 0) {
+                        hasInk = true
+                        break
+                    }
+                }
+                if (hasInk) {
+                    if (y < minY) minY = y
+                    maxY = y
+                }
+            }
+            if (maxY < minY) {
+                full.recycle()
+                key = nextKey
+                offsetY = 0f
+                return
+            }
+            val cropTop = max(0, minY - 1)
+            val cropBottom = min(ih - 1, maxY + 1)
+            val cropH = cropBottom - cropTop + 1
+            bmp = if (cropTop == 0 && cropH == ih) {
+                full
+            } else {
+                android.graphics.Bitmap.createBitmap(full, 0, cropTop, iw, cropH).also { full.recycle() }
+            }
+            bitmap = bmp
+            offsetY = cropTop.toFloat()
+            key = nextKey
+        }
+        if (!bmp.isRecycled) {
+            target.drawBitmap(bmp, 0f, offsetY, null)
+        }
+    }
+
+    fun release() {
+        bitmap?.recycle()
+        bitmap = null
+        key = null
+        offsetY = 0f
     }
 }
 

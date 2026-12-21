@@ -51,7 +51,6 @@ import androidx.navigation.NavController
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
-import com.music.spotui.R
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.stream.LookUi
@@ -140,8 +139,9 @@ private fun CategoryGrid(entries: List<LibraryEntry>, navController: NavControll
                         .clip(LookUi.round(6f)),
                     model = entry.coverUri,
                     contentScale = ContentScale.Crop,
-                    failure = placeholder(R.drawable.placeholder),
-                    loading = placeholder(R.drawable.placeholder),
+                    requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
+                    failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                    loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                     contentDescription = "",
                 )
                 Text(

@@ -341,7 +341,9 @@ object EpisodeParsers {
                 replyCount = (item.long("numberOfRepliesWithThreads") ?: item.list("replies").size.toLong()).toInt(),
                 sensitive = item.bool("isSensitive"),
             )
-        }
+            // The comment list keys its rows by uri, so a comment named twice (for example
+            // pinned and also listed) is kept once.
+        }.distinctBy { it.uri }
         return CommentPage(
             comments = items,
             total = (page.long("totalCount") ?: items.size.toLong()).toInt(),

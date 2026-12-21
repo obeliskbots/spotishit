@@ -147,9 +147,11 @@ class CrossfadeAbortTest {
         val type = Class.forName("com.music.spotui.stream.CrossfadeStart\$Fade")
         val pendingType = Class.forName("com.music.spotui.stream.CrossfadeStart\$Pending")
         val constructor = type.getDeclaredConstructor(
-            pendingType, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+            pendingType, Int::class.javaPrimitiveType, com.music.spotui.automix.TransitionStyle::class.java,
+            Float::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Double::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
         ).apply { isAccessible = true }
-        return constructor.newInstance(pending, 4_000, false, false)
+        return constructor.newInstance(pending, 4_000, com.music.spotui.automix.TransitionStyle.FADE, 0f, true, 0.0, 1f)
     }
 
     private fun set(target: Any, name: String, value: Any?) {

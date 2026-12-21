@@ -30,6 +30,8 @@ class NewReleaseJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         if (!NewReleases.enabled(this)) return false
+        // Offline mode, and Data saver on mobile data: the check waits for the next run.
+        if (com.music.spotui.net.DataMode.savingNow(this)) return false
         work = scope.launch {
             val failed = runCatching { NewReleases.check(this@NewReleaseJob) }
                 .onFailure { Log.w("NewReleases", "check failed: ${it.message}") }

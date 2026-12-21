@@ -82,4 +82,23 @@ class LookGlassShadowTest {
             assertEquals(0.88f * k, alphas.last(), 1e-6f)
         }
     }
+
+    @Test
+    fun glassScaleUsesQuarterResolutionForFrostedPresets() {
+        assertEquals(0.25f, LookGlass.glassScale(10f), 0f)
+        assertEquals(0.25f, LookGlass.glassScale(26f), 0f)
+        assertEquals(0.5f, LookGlass.glassScale(4f), 0f)
+        assertEquals(1f, LookGlass.glassScale(0f), 0f)
+    }
+
+    @Test
+    fun hidingChromeOrTrimmingMemoryReleasesGlassState() {
+        LookUi.chromeVisible(true)
+        LookUi.backdropLive = true
+        LookUi.chromeVisible(false)
+        assertFalse(LookUi.backdropLive)
+        LookUi.chromeVisible(true)
+        LookUi.trimMemory()
+        assertFalse(LookUi.backdropLive)
+    }
 }

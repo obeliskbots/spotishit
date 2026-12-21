@@ -76,6 +76,25 @@ enum class Skip(val label: String) {
 enum class Art(val label: String) { STILL("Still"), BREATHE("Breathe"), FLOAT("Float"), VINYL("Vinyl"), GLOW("Glow") }
 
 /**
+ * The look of the filter chips at the top of Home (All, Music, Podcasts, Audiobooks and, at the
+ * end of the year, Wrapped), drawn by [com.music.spotui.home.FilterChipBar]. Each style moves
+ * only when a chip is tapped; the Wrapped chip keeps its own gradient in every style. Glass is
+ * the default: frosted pills with a lens that glides to the chosen one. Classic is solid pills,
+ * Segmented a track with a sliding thumb, Tabs words over a stretching underline, Neon pills that
+ * light up, Aurora a sweep of colour, Icons small pictures that pop, and Outline a drawn tick.
+ */
+enum class ChipStyle(val label: String) {
+    CLASSIC("Classic"),
+    GLASS("Glass"),
+    SEGMENTED("Segmented"),
+    TABS("Tabs"),
+    NEON("Neon"),
+    AURORA("Aurora"),
+    ICONS("Icons"),
+    OUTLINE("Outline"),
+}
+
+/**
  * Every Vibes choice. [enabled] is the master switch: while it is off the app shows its standard
  * look (see [Vibes.standard]) and the other choices are kept; changing any part switches it on
  * again. Falling effects are off until the listener picks one; [Particles.SEASONAL],
@@ -97,6 +116,7 @@ data class VibeSettings(
     val likeBurst: Boolean = true,
     val tabBounce: Boolean = true,
     val haptics: Boolean = false,
+    val chips: ChipStyle = ChipStyle.GLASS,
 ) {
     /** True when a falling effect is chosen. */
     val falling: Boolean get() = particles != Particles.OFF
@@ -246,6 +266,9 @@ object Vibes {
             likeBurst = p.getBoolean("like_burst", d.likeBurst),
             tabBounce = p.getBoolean("tab_bounce", d.tabBounce),
             haptics = p.getBoolean("haptics", d.haptics),
+            // Saved under "chip_style": test builds wrote "chips" before Glass became the default,
+            // and a value written there was never a choice of the listener's.
+            chips = p.choice("chip_style", d.chips),
         )
     }
 
@@ -269,6 +292,8 @@ object Vibes {
             .putBoolean("like_burst", next.likeBurst)
             .putBoolean("tab_bounce", next.tabBounce)
             .putBoolean("haptics", next.haptics)
+            .putString("chip_style", next.chips.name)
+            .remove("chips")
             .remove("vibe").remove("holidays").remove("falling").remove("picked").remove("snowcap")
             .putInt("version", VERSION)
             .apply()
@@ -347,9 +372,9 @@ object Vibes {
     /** The name of today's holiday, for the editor's note on seasonal choices. */
     fun holidayName(): String? = holiday()?.name
 
-    /** True when the system asks apps to remove animations. */
+    /** True when the system asks apps to remove animations, or a battery saving mode is on. */
     @JvmStatic
-    fun reducedMotion(context: Context): Boolean = try {
+    fun reducedMotion(context: Context): Boolean = com.music.spotui.power.PowerMode.saving(context) || try {
         android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     } catch (_: Throwable) {
         false

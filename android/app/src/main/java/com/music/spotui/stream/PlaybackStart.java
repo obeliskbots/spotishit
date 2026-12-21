@@ -106,9 +106,12 @@ public final class PlaybackStart {
     private static final AtomicLong ASSET_PREP_REUSES = new AtomicLong(0L);
     private static final AtomicLong CACHE_HITS = new AtomicLong(0L);
 
-    private static final Map<String, String> CACHE_HIT_QUERIES = new ConcurrentHashMap<>();
-    private static final Set<String> WARM_HIT_QUERIES = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private static final Set<String> RATE_LIMIT_QUERIES = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    // Notes about recent starts, by query. They are cleared when the same query is chosen again,
+    // which songs started by the queue rarely are, so only the most recent queries are kept.
+    private static final int RECENT_START_QUERIES = 64;
+    private static final Map<String, String> CACHE_HIT_QUERIES = com.music.spotui.cache.RecentMap.threadSafe(RECENT_START_QUERIES);
+    private static final Set<String> WARM_HIT_QUERIES = Collections.newSetFromMap(com.music.spotui.cache.RecentMap.threadSafe(RECENT_START_QUERIES));
+    private static final Set<String> RATE_LIMIT_QUERIES = Collections.newSetFromMap(com.music.spotui.cache.RecentMap.threadSafe(RECENT_START_QUERIES));
     private static final Map<String, Long> TRACK_LICENSE_REFUSALS = new ConcurrentHashMap<>();
     private static final Map<String, Long> RECENT_LICENSE_REFUSAL_TRACKS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AtomicLong> AUDIT_COUNTS = new ConcurrentHashMap<>();
@@ -161,7 +164,6 @@ public final class PlaybackStart {
         } catch (Throwable ignored) {
         }
     }
-    private static final Map<String, Long> START_TAP_ELAPSED_MS = new ConcurrentHashMap<>();
 
     private static final Map<String, RetainedPrep> RETAINED_PREPS = new LinkedHashMap<String, RetainedPrep>(32, 0.75f, true) {
         @Override
@@ -267,18 +269,6 @@ public final class PlaybackStart {
             this.source = source;
             this.parkedAtElapsedMs = parkedAtElapsedMs;
         }
-    }
-
-    public static long licenseRequestCount() {
-        return LICENSE_REQUESTS.get();
-    }
-
-    public static long sessionOpenCount() {
-        return SESSION_OPENS.get();
-    }
-
-    public static long sessionReuseCount() {
-        return SESSION_REUSES.get();
     }
 
     public static long cacheHitCount() {
@@ -772,31 +762,6 @@ public final class PlaybackStart {
         return true;
     }
 
-    public static boolean isDirectPlayingOrPreparing() {
-        try {
-            Object owner = PlaybackReflect.owner(OWNER);
-            if (ProtectedSpotify.owns()) {
-                if (ProtectedOwnership.preparing()) return true;
-                return Boolean.TRUE.equals(PlaybackReflect.call(owner, "isPlaying"));
-            }
-            String src = String.valueOf(PlaybackReflect.field(owner.getClass(), "currentSource"));
-            String req = String.valueOf(PlaybackReflect.field(owner.getClass(), "currentRequest"));
-            boolean directSource = src != null && src.startsWith("Direct");
-            if (!directSource) {
-                ParkedDirectSession resumed = activeResumedSession;
-                directSource = resumed != null && req != null && req.equals(resumed.query);
-            }
-            if (!directSource) return false;
-            Object p = PlaybackReflect.field(owner.getClass(), "player");
-            if (p == null) return false;
-            boolean playWhenReady = Boolean.TRUE.equals(PlaybackReflect.call(p, "getPlayWhenReady"));
-            boolean playing = Boolean.TRUE.equals(PlaybackReflect.call(p, "isPlaying"));
-            return playWhenReady || playing;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
     /**
      * Extension prewarming pauses while Direct is starting a track, during a Direct backoff and
      * while Spotify rate-limits requests. Steady Direct playback does not pause it: when Direct
@@ -843,10 +808,6 @@ public final class PlaybackStart {
         }
     }
 
-    public static String auditSummary() {
-        return AUDIT_COUNTS.toString();
-    }
-
     public static void noteCacheHit(Context context, String query, String kind) {
         if (query != null && !query.isEmpty()) {
             CACHE_HIT_QUERIES.put(query, kind);
@@ -867,13 +828,6 @@ public final class PlaybackStart {
 
     public static boolean wasWarmHit(String query) {
         return query != null && WARM_HIT_QUERIES.contains(query);
-    }
-
-    public static long elapsedSinceTapMs(String query) {
-        if (query == null) return 0L;
-        Long started = START_TAP_ELAPSED_MS.get(query);
-        if (started == null || started <= 0L) return 0L;
-        return Math.max(0L, SystemClock.elapsedRealtime() - started);
     }
 
     public static boolean webFirst(Context context, String query) {
@@ -909,7 +863,6 @@ public final class PlaybackStart {
     public static void selected(Context context, String query, boolean handoff) {
         ProviderBridge.current().selected(context, query);
         if (!handoff && query != null && !query.isEmpty()) {
-            START_TAP_ELAPSED_MS.put(query, SystemClock.elapsedRealtime());
             CACHE_HIT_QUERIES.remove(query);
             WARM_HIT_QUERIES.remove(query);
             RATE_LIMIT_QUERIES.remove(query);
@@ -1669,9 +1622,24 @@ public final class PlaybackStart {
         // No-op: visible rows must not fall back to Direct asset or license preparation.
     }
 
-    /** Offers the next track to external providers that support prefetch. */
+    /**
+     * Offers the next track to external providers that support prefetch, for a song that plays or
+     * is starting. A song that does neither, such as the song restored paused at start-up or one
+     * shown in Now Playing while paused, prepares nothing ahead: its start offers the next track
+     * again once it plays (see {@link #next(Context, List, int, boolean)}).
+     */
     public static void next(Context context, List<?> queue, int id) {
+        next(context, queue, id, false);
+    }
+
+    /**
+     * Offers the next track to external providers that support prefetch. {@code started} is true
+     * when the caller knows that the song with {@code id} has just started playing; otherwise the
+     * offer is made only while a song plays or is starting.
+     */
+    public static void next(Context context, List<?> queue, int id, boolean started) {
         if (context == null || NetworkNotice.isOffline(context)) return;
+        if (!started && !com.music.spotui.di.SongPlayer.INSTANCE.playingOrStarting()) return;
         if (queue != null) {
             // The predictive playback cache keeps the next songs whole and protected from eviction.
             List<com.music.spotui.data.entity.SongsModel> songs = new java.util.ArrayList<>();

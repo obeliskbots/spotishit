@@ -49,6 +49,13 @@ interface SpotifyHooks {
     /** Called after [Spotify.accessToken] changes, including when it is cleared. */
     fun accessTokenChanged() {}
 
+    /**
+     * Whether requests may use the network now. The host returns false while the listener has
+     * put the app in offline mode; requests then fail at once with an [java.io.IOException]
+     * instead of being sent. The default allows every request.
+     */
+    fun networkAllowed(): Boolean = true
+
     /** Records an outgoing Spotify HTTP request for host attribution and volume diagnostics. */
     fun recordNetworkRequest(category: String, detail: String, statusCode: Int = 0) {}
 

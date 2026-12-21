@@ -44,15 +44,6 @@ object TrustedExtensionKeys {
      */
     val OFFICIAL_KEYS: Set<String> = setOf(OFFICIAL_KEY)
 
-    /** The development key on its own, for callers that need to name it explicitly. */
-    val DEVELOPMENT_KEYS: Set<String> = setOf(DEVELOPMENT_KEY)
-
-    /**
-     * Backwards-compatible alias for [OFFICIAL_KEYS].
-     */
-    val PINNED_KEYS: Set<String>
-        get() = OFFICIAL_KEYS
-
     /**
      * Returns the catalog keys trusted in this run. [DEVELOPMENT_KEY] is added for debug builds
      * and when Developer mode is enabled, and only then.

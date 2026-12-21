@@ -12,6 +12,7 @@
 package com.music.spotui.playcount
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
@@ -54,6 +55,8 @@ import java.util.concurrent.Executors
 object PlayCountMirror : PlayCountPage.Listener {
     private const val TAG = "SpotishitPlayCount"
     private const val MAX_LOG = 80
+    private const val PAUSED_UNLOAD_MS = 5 * 60_000L
+    private const val HIDDEN_PAUSED_UNLOAD_MS = 30_000L
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { runnable ->
@@ -73,6 +76,12 @@ object PlayCountMirror : PlayCountPage.Listener {
 
     private var want: Want? = null
     private var landed = false
+
+    /**
+     * When the page began starting the wanted song (elapsed time): a new song, or a song that
+     * resumed after the page let it go. 0 once the song plays on the page or when nothing starts.
+     */
+    private var startingSince = 0L
     private var starts = 0
     private var failedTrackId: String? = null
     private var echoUntil = 0L
@@ -84,8 +93,17 @@ object PlayCountMirror : PlayCountPage.Listener {
     private var lastLocalDurationMs = 0L
     private var lastSkipReason: String? = null
 
+    /**
+     * The speed the page was last asked to play songs at ([matchRate]). A newly loaded page plays
+     * at 1x, so the value returns to 1 when the page reports that it is ready.
+     */
+    private var pageRate = 1f
+
     /** When the page began showing an advertisement item (elapsed time), or 0. */
     private var adSince = 0L
+
+    /** When a paused advertisement item on the page was last resumed (elapsed time), or 0. */
+    private var adResumedAt = 0L
 
     /** True while the page holds the account's playback for Spotishit's song. Read by Connect. */
     @Volatile
@@ -107,6 +125,7 @@ object PlayCountMirror : PlayCountPage.Listener {
     @JvmStatic
     fun init(context: Context) {
         if (app == null) app = context.applicationContext
+        SpotifyCatchup.init(context)
     }
 
     /** The setting changed: start with the current song, or stop and close the page. */
@@ -114,7 +133,7 @@ object PlayCountMirror : PlayCountPage.Listener {
     fun settingChanged(context: Context) {
         init(context)
         main.post {
-            if (PlayCountSettings.enabled(context)) {
+            if (PlayCountSettings.enabled(context) && !com.music.spotui.power.PowerMode.saving(context)) {
                 ConnectManager.currentSnapshot()?.let(::onLocal)
             } else {
                 release("the setting was turned off")
@@ -154,25 +173,53 @@ object PlayCountMirror : PlayCountPage.Listener {
     @JvmStatic
     fun onLocal(snapshot: ConnectSnapshot) {
         val context = app ?: return
+        if (!PlayCountSettings.enabled(context)) {
+            // Counting is off. The page was released and closed when the setting changed (see
+            // settingChanged), so none of its checks run here: the WebView feature check loads the
+            // WebView provider and the network checks call into the system. Spotify Catchup keeps
+            // no listen while counting is off and is told only whether Spotishit plays.
+            if (want != null) release("the setting was turned off")
+            lastLocalTrack = null
+            SpotifyCatchup.onLocalUncounted(snapshot.state == ConnectPlaybackState.PLAYING)
+            return
+        }
         val trackId = snapshot.spotifyTrackId?.takeIf(TrackUri::isValidTrackId)
             ?: TrackUri.extractTrackId(snapshot.trackUri)
         val active = snapshot.state == ConnectPlaybackState.PLAYING || snapshot.state == ConnectPlaybackState.PAUSED
+        val spDc = keptSpDc(context)
+        // The page is a whole browser renderer that streams the song a second time, so it does
+        // not run in the battery saving modes.
+        val reason = if (!active) null else if (com.music.spotui.power.PowerMode.saving(context)) "battery saver is on" else PlayCountRules.skipReason(
+            enabled = true,
+            signedIn = spDc.isNotBlank() && spDc != signedOutSpDc,
+            trackId = trackId,
+            providerLabel = snapshot.providerLabel,
+            speed = localSpeed(),
+            online = online(context),
+            dataSaver = dataSaver(context),
+            supported = pageSupported,
+        )
+        // Spotify Catchup follows every listen first: it learns whether the page counts this song,
+        // and it gives the page back at once when it was sending a play and Spotishit plays again.
+        val shown = lastPage
+        val w0 = want
+        val pageCounting = trackId != null && w0 != null && w0.trackId == trackId && landed && !lent &&
+            shown != null && shown.uri == w0.uri && !shown.paused && !shown.ad && !shown.buffering && shown.active != false
+        // The page is loading or starting this song and has not failed it yet: the time this takes
+        // is expected to be missing from the page's share of the listen.
+        val tickAt = SystemClock.elapsedRealtime()
+        val pageStarting = !pageCounting && reason == null && trackId != null && failedTrackId != trackId &&
+            (w0 == null || w0.trackId != trackId ||
+                (!landed && startingSince > 0L && tickAt - startingSince < PlayCountRules.START_ALLOWANCE_MS) ||
+                (landed && tickAt - lastStartAt < PlayCountRules.RESUME_ALLOWANCE_MS))
+        val restartedNow = trackId != null && lastLocalTrack == trackId &&
+            PlayCountRules.restarted(lastLocalPositionMs, lastLocalDurationMs, snapshot.positionMs)
+        SpotifyCatchup.onLocal(snapshot, trackId, reason, restartedNow, pageCounting, pageStarting)
         if (!active) {
             release("nothing plays")
             rememberLocal(null, snapshot)
             return
         }
-        val spDc = SpotifySession.spDc(context)
-        val reason = PlayCountRules.skipReason(
-            enabled = PlayCountSettings.enabled(context),
-            signedIn = spDc.isNotBlank() && spDc != signedOutSpDc,
-            trackId = trackId,
-            providerLabel = snapshot.providerLabel,
-            speed = ConnectManager.playbackSpeed,
-            online = online(context),
-            dataSaver = dataSaver(context),
-            supported = PlayCountPage.supported(),
-        )
         if (reason != null) {
             if (reason != lastSkipReason) log("not counted: $reason")
             lastSkipReason = reason
@@ -184,9 +231,20 @@ object PlayCountMirror : PlayCountPage.Listener {
         val id = requireNotNull(trackId)
         val playing = snapshot.state == ConnectPlaybackState.PLAYING
         main.removeCallbacks(unload)
+        if (playing) main.removeCallbacks(pausedUnload)
+        // A paused song (for example the one restored at start-up) does not load the page; it is
+        // loaded once the song plays. While Spotify Catchup sends a play on the page, a paused
+        // song leaves the page alone.
+        if (!playing && (page?.loaded != true || lent)) {
+            rememberLocal(id, snapshot)
+            return
+        }
+        if (lent) returnPage()
 
         val p = page ?: PlayCountPage(context, com.music.spotui.connect.ConnectDeviceName.of(context), this).also { page = it }
         if (!p.loaded) p.load(spDc, SpotifySession.spKey(context), PlayCountSettings.leaveOutAds(context))
+        // The page plays the song at the listener's speed, so it keeps step with what is heard.
+        matchRate(p, localSpeed())
 
         val restarted = lastLocalTrack == id &&
             PlayCountRules.restarted(lastLocalPositionMs, lastLocalDurationMs, snapshot.positionMs)
@@ -199,6 +257,7 @@ object PlayCountMirror : PlayCountPage.Listener {
             want = Want(id, playing)
             landed = false
             starts = 0
+            startingSince = if (playing) SystemClock.elapsedRealtime() else 0L
             // Answers to the page's earlier track are not taken for requests from now on.
             echo(PLAY_ECHO_MS)
             main.removeCallbacks(landCheck)
@@ -211,6 +270,7 @@ object PlayCountMirror : PlayCountPage.Listener {
             if (playing && pageOnIt) {
                 // Another Spotify app picked this track on the page, and Spotishit followed.
                 landed = true
+                startingSince = 0L
                 setHolds(true)
                 log("spotify:track:$id already plays on Spotify")
             } else if (playing) {
@@ -244,6 +304,7 @@ object PlayCountMirror : PlayCountPage.Listener {
                     p.run("resume")
                 } else {
                     cancelStart()
+                    startingSince = now
                     queueStart(0L)
                 }
             } else {
@@ -253,6 +314,8 @@ object PlayCountMirror : PlayCountPage.Listener {
                     log("paused on Spotify")
                     p.run("pause")
                 }
+                main.removeCallbacks(pausedUnload)
+                main.postDelayed(pausedUnload, pausedUnloadDelay())
             }
             return
         }
@@ -260,7 +323,7 @@ object PlayCountMirror : PlayCountPage.Listener {
         // Same song, same play state: keep the page's position in step.
         val state = lastPage
         if (playing && landed && now >= echoUntil && state != null && state.uri == w.uri && !state.paused && !state.ad) {
-            val pageMs = state.positionAt(System.currentTimeMillis())
+            val pageMs = state.positionAt(System.currentTimeMillis(), pageRate)
             if (PlayCountRules.shouldAlign(pageMs, snapshot.positionMs, now - lastAlignAt)) {
                 lastAlignAt = now
                 echo(PlayCountRules.ECHO_MS)
@@ -274,8 +337,13 @@ object PlayCountMirror : PlayCountPage.Listener {
 
     override fun onPageReady() {
         log("page ready")
+        pageRate = 1f
         page?.run("lowQuality")
         page?.run("state")
+        if (lent) {
+            SpotifyCatchup.onPageReadyChanged()
+            return
+        }
         ConnectManager.currentSnapshot()?.let(::onLocal)
     }
 
@@ -284,12 +352,20 @@ object PlayCountMirror : PlayCountPage.Listener {
         deviceId = id
         deviceIds = (deviceIds + id).let { if (it.size > 4) it.drop(it.size - 4).toSet() else it }
         log("page device ${id.take(8)}")
+        if (lent) {
+            SpotifyCatchup.onPageReadyChanged()
+            return
+        }
         ConnectManager.currentSnapshot()?.let(::onLocal)
     }
 
     override fun onPageState(state: PlayCountPage.PageState) {
         val before = lastPage
         lastPage = state
+        if (lent) {
+            SpotifyCatchup.onPageState(state)
+            return
+        }
         val w = want
         val now = SystemClock.elapsedRealtime()
         if (state.ad && before?.ad != true) {
@@ -309,10 +385,24 @@ object PlayCountMirror : PlayCountPage.Listener {
             }
             return
         }
-        if (state.ad) return
+        if (state.ad) {
+            // Spotify starts no track on the page until its advertisement item has played. An
+            // item that was paused (for example together with the song before it) would hold
+            // every later start, so the songs would play in Spotishit only and be left to Spotify
+            // Catchup. While Spotishit plays, such an item is resumed; the page plays it muted.
+            if (state.paused && w.playing && now >= echoUntil &&
+                PlayCountRules.resumeAd(now, adResumedAt)
+            ) {
+                adResumedAt = now
+                log("advertisement item paused on the page: resumed so the song can follow")
+                page?.run("resume")
+            }
+            return
+        }
         if (state.uri == w.uri && !state.paused && state.active != false) {
             if (!landed) {
                 landed = true
+                startingSince = 0L
                 main.removeCallbacks(landCheck)
                 log("${w.uri} plays on Spotify")
             }
@@ -334,6 +424,11 @@ object PlayCountMirror : PlayCountPage.Listener {
     }
 
     override fun onPageCommand(dealerText: String) {
+        if (lent) {
+            // Spotify Catchup holds the page: nothing it receives is run on Spotishit's player.
+            SpotifyCatchup.onPageCommand(dealerText)
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         val state = TrackPlaybackCommand.parse(dealerText)
         if (state == null) {
@@ -354,7 +449,7 @@ object PlayCountMirror : PlayCountPage.Listener {
     private fun followState(received: TrackPlaybackCommand, now: Long) {
         val shownBefore = lastPage
         val nearEnd = shownBefore != null && shownBefore.durationMs > 0L &&
-            shownBefore.positionAt(System.currentTimeMillis()) >= shownBefore.durationMs - 5_000L
+            shownBefore.positionAt(System.currentTimeMillis(), pageRate) >= shownBefore.durationMs - 5_000L
         val state = TrackPlaybackCommand.withMove(received, lastTrackState, nearEnd)
         lastTrackState = state
         lastTrackStateAt = now
@@ -371,7 +466,7 @@ object PlayCountMirror : PlayCountPage.Listener {
         val index = snapshot.queueIndex
         val shown = lastPage
         val pageNearEnd = shown != null && shown.durationMs > 0L &&
-            shown.positionAt(System.currentTimeMillis()) >= shown.durationMs - 5_000L
+            shown.positionAt(System.currentTimeMillis(), pageRate) >= shown.durationMs - 5_000L
         val follow = TrackPlaybackCommand.follow(
             command = state,
             localUri = localUri,
@@ -416,6 +511,15 @@ object PlayCountMirror : PlayCountPage.Listener {
     override fun onPageGone(reason: String, signedOut: Boolean) {
         log("page closed: $reason")
         if (signedOut) app?.let { signedOutSpDc = SpotifySession.spDc(it) }
+        if (lent) {
+            lent = false
+            page = null
+            deviceId = null
+            lastPage = null
+            setHolds(false)
+            SpotifyCatchup.onPageGone()
+            return
+        }
         val stillWanted = want
         release(reason, pausePage = false)
         if (!signedOut && stillWanted != null) {
@@ -425,6 +529,85 @@ object PlayCountMirror : PlayCountPage.Listener {
     }
 
     override fun onPageLog(line: String) = log(line)
+
+    // ---- Spotify Catchup ---------------------------------------------------------------------
+
+    /**
+     * True while Spotify Catchup holds the page ([lendPage]); the page's events then go to it. The
+     * page plays on the account during that time, so [holds] is true as well: Spotishit's own
+     * Connect device reports itself inactive and does not take the active slot from the page.
+     */
+    private var lent = false
+
+    /** Whether Spotishit plays a song that the page mirrors (or is about to). */
+    internal fun holdsPlayingSong(): Boolean = want?.playing == true
+
+    /**
+     * Gives the page to Spotify Catchup, loading it when needed, or returns null while Spotishit
+     * plays. A paused song that the page still held is let go first; it is started on the page
+     * again when it plays. Main thread.
+     */
+    internal fun lendPage(context: Context): PlayCountPage? {
+        if (want?.playing == true) return null
+        val spDc = SpotifySession.spDc(context)
+        if (spDc.isBlank() || spDc == signedOutSpDc || !PlayCountPage.supported()) return null
+        if (want != null) release("Spotify Catchup", pausePage = false)
+        main.removeCallbacks(unload)
+        main.removeCallbacks(pausedUnload)
+        main.removeCallbacks(strayCheck)
+        val p = page ?: PlayCountPage(context, com.music.spotui.connect.ConnectDeviceName.of(context), this).also { page = it }
+        if (!p.loaded) p.load(spDc, SpotifySession.spKey(context), PlayCountSettings.leaveOutAds(context))
+        lent = true
+        setHolds(true)
+        // Missed plays are sent at 1x, for exactly as long as they were heard.
+        matchRate(p, 1f)
+        log("page lent to Spotify Catchup")
+        return p
+    }
+
+    /**
+     * The speed Spotishit's player plays at, read from the player itself. The speed kept for
+     * Spotify Connect follows one watched player and can lag behind a speed set for the song.
+     */
+    internal fun localSpeed(): Float =
+        runCatching { com.music.spotui.di.SongPlayer.getPlaybackSpeed() }.getOrNull()?.takeIf { it > 0f }
+            ?: ConnectManager.playbackSpeed
+
+    /** Asks [p] to play songs at [speed] when it plays at another speed. */
+    private fun matchRate(p: PlayCountPage, speed: Float) {
+        if (kotlin.math.abs(speed - pageRate) <= 0.001f) return
+        pageRate = speed
+        // Sent to two decimals: the speed steps are 0.05, and a float widened to a double would
+        // carry digits the setting never had.
+        p.run("rate", mapOf("rate" to Math.round(speed * 100f) / 100.0))
+    }
+
+    /** Spotify Catchup is done with the page; it is closed after a short while unless a song plays. */
+    internal fun returnPage() {
+        if (!lent) return
+        lent = false
+        // A song that plays now takes the page and holds it again as it starts.
+        if (want == null) setHolds(false)
+        log("page back from Spotify Catchup")
+        if (want == null && page != null) {
+            main.removeCallbacks(unload)
+            main.postDelayed(unload, CATCHUP_UNLOAD_MS)
+        }
+    }
+
+    /** Whether the lent page can take a start: its script answered and it has a device id. */
+    internal fun lentPageReady(): Boolean = lent && page?.ready == true && deviceId != null
+
+    /** The lent page's Spotify Connect device id. */
+    internal fun lentDevice(): String? = if (lent) deviceId else null
+
+    /** The lent page's last player state. */
+    internal fun lentState(): PlayCountPage.PageState? = if (lent) lastPage else null
+
+    /** Runs a page script command on the lent page. */
+    internal fun lentRun(command: String, args: Map<String, Any?> = emptyMap()) {
+        if (lent) page?.run(command, args)
+    }
 
     // ---- internals ------------------------------------------------------------------------
 
@@ -505,6 +688,7 @@ object PlayCountMirror : PlayCountPage.Listener {
         }
         log("${w.uri} did not start on Spotify: it plays in Spotishit only")
         failedTrackId = w.trackId
+        startingSince = 0L
         page?.run("pause")
         setHolds(false)
     }
@@ -524,12 +708,43 @@ object PlayCountMirror : PlayCountPage.Listener {
         want = null
         landed = false
         starts = 0
+        startingSince = 0L
         setHolds(false)
         // The idle timer starts when a mirrored song ends; idle ticks after that do not move it.
         if (w != null && page?.loaded == true) {
             main.removeCallbacks(unload)
             main.postDelayed(unload, PlayCountRules.IDLE_UNLOAD_MS)
         }
+    }
+
+    /**
+     * How long a paused song keeps the page: [PAUSED_UNLOAD_MS] while Spotishit is on screen,
+     * where the listener is likely to resume soon, and [HIDDEN_PAUSED_UNLOAD_MS] otherwise.
+     */
+    private fun pausedUnloadDelay(): Long =
+        if (com.music.spotui.lyrics.SpicyPerformance.analyze()) PAUSED_UNLOAD_MS else HIDDEN_PAUSED_UNLOAD_MS
+
+    /**
+     * Spotishit left the screen. A song that is paused then keeps the page only for
+     * [HIDDEN_PAUSED_UNLOAD_MS]. Any thread; the check runs on the main thread.
+     */
+    @JvmStatic
+    fun appHidden() {
+        main.post {
+            if (want?.playing != false || page == null) return@post
+            main.removeCallbacks(pausedUnload)
+            main.postDelayed(pausedUnload, HIDDEN_PAUSED_UNLOAD_MS)
+        }
+    }
+
+    /**
+     * Closes the page after the song has stayed paused for [pausedUnloadDelay], so a paused
+     * player does not keep a browser renderer in memory. The page loads again when the song plays.
+     */
+    private val pausedUnload = Runnable {
+        if (want?.playing != false) return@Runnable
+        release("paused for a while", pausePage = false)
+        closePage("paused")
     }
 
     private fun stopStray() {
@@ -542,7 +757,7 @@ object PlayCountMirror : PlayCountPage.Listener {
     private fun closePage(reason: String) {
         main.removeCallbacks(unload)
         val p = page ?: return
-        if (want != null) return
+        if (want != null || lent) return
         log("page closed ($reason)")
         p.destroy()
         page = null
@@ -571,15 +786,66 @@ object PlayCountMirror : PlayCountPage.Listener {
         lastLocalDurationMs = snapshot.durationMs
     }
 
-    private fun online(context: Context): Boolean = runCatching {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }.getOrDefault(true)
+    /**
+     * Whether this WebView can host the page. The answer cannot change while the process runs (a
+     * WebView update restarts the app), and [onLocal] needs it about once a second, so it is asked
+     * once, when counting first needs it.
+     */
+    private val pageSupported: Boolean by lazy { PlayCountPage.supported() }
+
+    /**
+     * The stored `sp_dc` value as [onLocal] last read it (main thread). A change to the session
+     * preferences clears it through [sessionListener], so the next tick reads the new value; the
+     * preferences keep listeners weakly, so the listener is held here.
+     */
+    private var spDcKept: String? = null
+    private var sessionListening = false
+    private val sessionListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> spDcKept = null }
+
+    private fun keptSpDc(context: Context): String {
+        spDcKept?.let { return it }
+        if (!sessionListening) {
+            sessionListening = true
+            // The file SpotifySession stores the session cookies in.
+            context.getSharedPreferences("spotify_session", Context.MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(sessionListener)
+        }
+        return SpotifySession.spDc(context).also { spDcKept = it }
+    }
+
+    /** When [systemOnline] last asked the system; see [NETWORK_RECHECK_MS]. */
+    private var networkCheckedAt = Long.MIN_VALUE
+    private var systemOnlineKept = true
+
+    private fun online(context: Context): Boolean =
+        !com.music.spotui.net.DataMode.offlineNow() && systemOnline(context)
+
+    /**
+     * Whether the active network offers internet access. [onLocal] runs every second during
+     * playback, and each answer costs two calls into the system, so the answer is kept for
+     * [NETWORK_RECHECK_MS]. A page that starts loading just after the connection dropped fails
+     * and is unloaded as before; a song left uncounted meanwhile is sent later by Spotify Catchup.
+     */
+    private fun systemOnline(context: Context): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - networkCheckedAt < NETWORK_RECHECK_MS) return systemOnlineKept
+        networkCheckedAt = now
+        systemOnlineKept = runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+        return systemOnlineKept
+    }
 
     private fun dataSaver(context: Context): Boolean = runCatching {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
-        cm.isActiveNetworkMetered && cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        // Android's Data Saver, or Spotishit's Data saver on a metered connection. A song left
+        // uncounted for this reason is sent later by Spotify Catchup, on Wi-Fi. The metered state
+        // is kept between network changes, so on an unmetered network this asks the system nothing.
+        if (!com.music.spotui.net.MeteredNetwork.isMetered(context)) return@runCatching false
+        com.music.spotui.net.DataMode.mode() == com.music.spotui.net.DataMode.SAVER ||
+            context.getSystemService(ConnectivityManager::class.java)?.restrictBackgroundStatus ==
+            ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
     }.getOrDefault(false)
 
     private fun log(line: String) {
@@ -592,6 +858,9 @@ object PlayCountMirror : PlayCountPage.Listener {
     }
 
     /** A start is answered by the page within this time. */
+    /** How long [systemOnline] keeps its answer. */
+    private const val NETWORK_RECHECK_MS = 15_000L
+
     private const val PLAY_ECHO_MS = 6_000L
 
     /** After a command from another device, the page's track changes are its own for this long. */
@@ -611,4 +880,7 @@ object PlayCountMirror : PlayCountPage.Listener {
 
     /** How long the page may play without a mirrored song before it is paused. */
     private const val STRAY_MS = 4_000L
+
+    /** The page is closed this long after Spotify Catchup gave it back, unless a song plays. */
+    private const val CATCHUP_UNLOAD_MS = 20_000L
 }

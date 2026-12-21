@@ -73,32 +73,29 @@ final class NewReleaseSettings {
                     redo.run();
                 });
             });
-            SoundSettings.hint(c, content, "Spotishit checks about twice a day while the phone has a connection, a group of artists at a time, "
-                    + "so each artist you follow is checked at least once a day. The first check of an artist only notes the music they already have; "
-                    + "after that, releases from the last three weeks are announced once. Artists you follow in Spotishit count too.");
+            SoundSettings.hint(c, content, "Spotishit reads your What's New feed about every six hours and tells you once about each new release. "
+                    + "Artists you follow in Spotishit count too.");
         });
     }
 
-    /** "Last checked 2 hours ago · 120 artists you follow", or a note that no check has run. */
+    /** "Last checked 2 hours ago · 1 new", or a note that no check has run. */
     private static String lastCheck(Context c) {
         long last = NewReleases.lastRun(c);
         if (last <= 0) return "Not checked yet";
-        int followed = NewReleases.followedCount(c);
+        int found = NewReleases.lastFound(c);
         long now = System.currentTimeMillis();
         StringBuilder text = new StringBuilder(Lang.t("Last checked")).append(' ').append(now - last < DateUtils.MINUTE_IN_MILLIS
                 ? Lang.t("just now")
                 : DateUtils.getRelativeTimeSpanString(last, now, DateUtils.MINUTE_IN_MILLIS));
-        text.append(" · ").append(followed == 1 ? Lang.t("1 artist you follow") : Lang.t("{} artists you follow").replace("{}", String.valueOf(followed)));
+        if (found > 0) text.append(" · ").append(Lang.t("{} new").replace("{}", String.valueOf(found)));
         return text.toString();
     }
 
     private static void report(Context c, ReleaseCheck result) {
         if (result.getError() != null) {
             AppNotice.show(c, result.getError(), AppNoticeKind.WARNING);
-        } else if (result.getFollowed() == 0) {
-            AppNotice.show(c, Lang.t("You don't follow any artists yet"));
         } else if (result.getFound().isEmpty()) {
-            AppNotice.show(c, Lang.t("No new releases from the {} artists checked").replace("{}", String.valueOf(result.getChecked())));
+            AppNotice.show(c, Lang.t("Nothing new since the last check"));
         } else {
             int count = result.getFound().size();
             AppNotice.show(c, count == 1 ? Lang.t("Found 1 new release") : Lang.t("Found {} new releases").replace("{}", String.valueOf(count)),

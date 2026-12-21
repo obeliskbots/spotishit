@@ -29,6 +29,6 @@ public final class PlaybackOfflineNetwork {
         installed = true;
     }
     public static boolean offline() {
-        return app != null && NetworkNotice.isOffline(app);
+        return com.music.spotui.net.DataMode.offlineNow() || (app != null && NetworkNotice.isOffline(app));
     }
 }

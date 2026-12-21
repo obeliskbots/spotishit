@@ -18,7 +18,6 @@ import android.os.Looper
 import android.util.Log
 import com.music.spotui.plugin.host.debug.ExtensionDebug
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.stream.PlaybackQueue
 import java.io.Closeable
 import java.io.File
 import java.net.URI
@@ -47,11 +46,14 @@ import org.mozilla.javascript.BaseFunction
 import org.mozilla.javascript.Context as RhinoContext
 import org.mozilla.javascript.Function
 import org.mozilla.javascript.NativeArray
+import org.mozilla.javascript.Script
+import org.mozilla.javascript.ScriptRuntime
 import org.mozilla.javascript.Scriptable
 import org.mozilla.javascript.ScriptableObject
 import org.mozilla.javascript.Undefined
 import org.mozilla.javascript.WrapFactory
 import org.mozilla.javascript.Wrapper
+import org.mozilla.javascript.regexp.RegExpImpl
 import kotlin.math.abs
 
 /**
@@ -267,6 +269,7 @@ class OrpheonEngine(
             } catch (_: HookAbortedError) {
                 null
             } finally {
+                forgetRegExpInput()
                 activeCallCancelled.compareAndSet(callCancelled, null)
                 activeCallNetworkFailures.compareAndSet(networkFailures, null)
                 activeCallHttp.set(null)
@@ -358,6 +361,7 @@ class OrpheonEngine(
                             }
                     }
                 } finally {
+                    forgetRegExpInput()
                     watchdog.cancel(false)
                     activeCallCancelled.compareAndSet(stop, null)
                     activeCallHttp.set(null)
@@ -397,12 +401,12 @@ class OrpheonEngine(
 
     private fun currentSong(): SongsModel? {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return PlaybackQueue.snapshot(null).current as? SongsModel
+            return com.music.spotui.queue.QueueTools.selectedSong()
         }
         var result: SongsModel? = null
         val latch = java.util.concurrent.CountDownLatch(1)
         Handler(Looper.getMainLooper()).post {
-            result = runCatching { PlaybackQueue.snapshot(null).current as? SongsModel }.getOrNull()
+            result = runCatching { com.music.spotui.queue.QueueTools.selectedSong() }.getOrNull()
             latch.countDown()
         }
         latch.await(2, TimeUnit.SECONDS)
@@ -427,6 +431,10 @@ class OrpheonEngine(
         return try {
             context.setOptimizationLevel(-1)
             context.languageVersion = RhinoContext.VERSION_ES6
+            // Asks Rhino not to prepare source text for Function.prototype.toString. Rhino 1.8.1
+            // still hands the file's text to the compiled code, so compiledScript releases that
+            // text after compiling (releaseSourceText).
+            context.setGeneratingSource(false)
             // Strings, numbers and booleans returned by host methods (storage, settings, util,
             // locale) reach the script as JavaScript values, as in the Orpheon API. Rhino would
             // otherwise wrap them as Java objects, so `typeof` reports "object", `=== true` and
@@ -436,13 +444,13 @@ class OrpheonEngine(
             val host = Host(context, scope)
             ScriptableObject.putProperty(scope, "myspoti", RhinoContext.javaToJS(host, scope))
             ScriptableObject.putProperty(scope, "console", consoleObject(context, scope))
-            val source = File(pkg.directory, pkg.manifest.main).readText()
             onlineRequestedDuringLoad = false
             loadingScript = true
             try {
-                context.evaluateString(scope, source, pkg.manifest.main, 1, null)
+                compiledScript(context).exec(context, scope)
             } finally {
                 loadingScript = false
+                forgetRegExpInput()
             }
             rhinoContext = context
             rhinoScope = scope
@@ -470,8 +478,38 @@ class OrpheonEngine(
         }
     }
 
+    /**
+     * The extension's script compiled once for all of its instances (the main one, the lookup
+     * instance and the race lanes). Rhino's compiled code is read-only and each instance runs it
+     * in its own scope and context, so the instances share one copy instead of holding one each.
+     * The file's path, size and time identify the copy; an updated package compiles again.
+     */
+    private fun compiledScript(context: RhinoContext): Script {
+        val file = File(pkg.directory, pkg.manifest.main)
+        val key = "${file.absolutePath}|${file.length()}|${file.lastModified()}"
+        compiledScripts[pkg.manifest.id]?.takeIf { it.key == key }?.let { return it.script }
+        val script = context.compileString(file.readText(), pkg.manifest.main, 1, null)
+        releaseSourceText(script)
+        compiledScripts[pkg.manifest.id] = CompiledScript(key, script)
+        return script
+    }
+
+    /**
+     * Drops what the script's last regular expression matched. Rhino keeps the input of the last
+     * match (`RegExp.input`, `lastMatch`, `leftContext`, `rightContext`) in its context until the
+     * next match, and a script that matched against a large response would keep that whole text
+     * alive between calls. Runs on the engine thread after each load, hook call and event.
+     */
+    private fun forgetRegExpInput() {
+        val context = rhinoContext ?: RhinoContext.getCurrentContext() ?: return
+        runCatching { ScriptRuntime.setRegExpProxy(context, RegExpImpl()) }
+    }
+
     override fun close() {
         closed = true
+        // The main instance is closed when its extension is removed, disabled or replaced, so the
+        // compiled copy is no longer needed; a new instance of the same files compiles it again.
+        if (!lookupOnly && !raceLane) compiledScripts.remove(pkg.manifest.id)
         synchronized(raceEngines) {
             raceEngines.forEachIndexed { index, engine ->
                 runCatching { engine?.close() }
@@ -1340,6 +1378,57 @@ class OrpheonEngine(
         /** Free request slots a background lookup needs before it starts. */
         private const val LOOKUP_START_RESERVE = 8
         private val sharedStates = java.util.concurrent.ConcurrentHashMap<String, SharedState>()
+
+        /** A compiled script and the identity of the file it was compiled from. */
+        private class CompiledScript(val key: String, val script: Script)
+
+        /** The compiled script of each extension, see [compiledScript]. */
+        private val compiledScripts = java.util.concurrent.ConcurrentHashMap<String, CompiledScript>()
+
+        /**
+         * Rhino's `idata` field of an interpreted script and the `rawSource` and
+         * `itsNestedFunctions` fields of its compiled data, or null when they cannot be reached.
+         */
+        private val sourceFields: Triple<java.lang.reflect.Field, java.lang.reflect.Field, java.lang.reflect.Field>? by lazy {
+            runCatching {
+                val data = Class.forName("org.mozilla.javascript.InterpreterData")
+                val fields = Triple(
+                    Class.forName("org.mozilla.javascript.InterpretedFunction").getDeclaredField("idata"),
+                    data.getDeclaredField("rawSource"),
+                    data.getDeclaredField("itsNestedFunctions"),
+                )
+                fields.toList().forEach { it.isAccessible = true }
+                fields
+            }.onFailure { Log.w(TAG, "script source text is kept: ${it.javaClass.simpleName}") }.getOrNull()
+        }
+
+        private val sourceReleaseFailed = AtomicBoolean(false)
+
+        /**
+         * Releases the source text Rhino keeps with a compiled script. Rhino stores the whole text
+         * of the file in the compiled data of the script and of every function in it, and reads it
+         * only for `Function.prototype.toString`; for a large extension that text takes megabytes
+         * of memory for as long as the extension is loaded. After this, `toString` of an extension
+         * function returns Rhino's short placeholder instead of the function's text, and the code
+         * runs as before. When Rhino's fields cannot be reached, the text is kept.
+         */
+        internal fun releaseSourceText(script: Script) {
+            val (idata, rawSource, nested) = sourceFields ?: return
+            if (!idata.declaringClass.isInstance(script)) return
+            runCatching {
+                val pending = ArrayDeque<Any>()
+                idata.get(script)?.let(pending::addLast)
+                while (pending.isNotEmpty()) {
+                    val data = pending.removeLast()
+                    rawSource.set(data, null)
+                    (nested.get(data) as? Array<*>)?.forEach { child -> child?.let(pending::addLast) }
+                }
+            }.onFailure {
+                if (sourceReleaseFailed.compareAndSet(false, true)) {
+                    Log.w(TAG, "script source text could not be released: ${it.javaClass.simpleName}")
+                }
+            }
+        }
         private val FORBIDDEN_HEADERS = setOf("host", "content-length", "connection", "cookie", "transfer-encoding")
         private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
 

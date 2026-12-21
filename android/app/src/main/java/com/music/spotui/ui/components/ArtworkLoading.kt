@@ -33,17 +33,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.foundation.Image
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
 import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
@@ -54,7 +53,6 @@ import com.bumptech.glide.request.target.Target
 import com.music.spotui.stream.NowArtwork
 import com.music.spotui.stream.PlaybackArtwork
 import com.music.spotui.stream.PlaybackOfflineSignal
-import com.music.spotui.R
 import com.music.spotui.update.NetworkBannerState
 import com.music.spotui.update.NetworkNoticeStore
 import com.music.spotui.update.NetworkState
@@ -131,6 +129,114 @@ private object ArtworkNetwork {
 }
 
 /**
+ * Primitive FIFO ring set backed by two flat [IntArray]s: an insertion-order ring buffer and an
+ * open-addressed linear-probing hash table (with backward-shift deletion so no tombstones pile up).
+ *
+ * Replaces 6,000 boxed `Integer`s in a `ConcurrentHashMap` plus `ConcurrentLinkedQueue` (~480 KB
+ * across ~18,000 objects) with 24 KB across two arrays.
+ */
+internal class SeenHashRing(
+    private val capacity: Int = MAX_ENTRIES,
+) {
+    private val mask: Int
+    private val table: IntArray
+    private val order = IntArray(capacity)
+    private var head = 0
+    private var count = 0
+
+    init {
+        var size = 1
+        while (size < capacity * 2) size = size shl 1
+        mask = size - 1
+        table = IntArray(size)
+    }
+
+    val size: Int get() = count
+
+    private fun encode(hash: Int): Int = if (hash == 0) 1 else hash
+
+    fun contains(hash: Int): Boolean {
+        val key = encode(hash)
+        var slot = key and mask
+        while (true) {
+            val cur = table[slot]
+            if (cur == 0) return false
+            if (cur == key) return true
+            slot = (slot + 1) and mask
+        }
+    }
+
+    fun add(hash: Int): Boolean {
+        val key = encode(hash)
+        var slot = key and mask
+        while (true) {
+            val cur = table[slot]
+            if (cur == key) return false
+            if (cur == 0) break
+            slot = (slot + 1) and mask
+        }
+        if (count == capacity) {
+            val oldest = order[head]
+            removeFromTable(oldest)
+            order[head] = key
+            head = (head + 1) % capacity
+            insertIntoTable(key)
+        } else {
+            val tail = (head + count) % capacity
+            order[tail] = key
+            count++
+            table[slot] = key
+        }
+        return true
+    }
+
+    fun snapshot(): IntArray {
+        val out = IntArray(count)
+        for (i in 0 until count) {
+            out[i] = order[(head + i) % capacity]
+        }
+        return out
+    }
+
+    private fun insertIntoTable(key: Int) {
+        var slot = key and mask
+        while (table[slot] != 0) slot = (slot + 1) and mask
+        table[slot] = key
+    }
+
+    private fun removeFromTable(key: Int) {
+        var slot = key and mask
+        while (true) {
+            val cur = table[slot]
+            if (cur == 0) return
+            if (cur == key) break
+            slot = (slot + 1) and mask
+        }
+        // Backward-shift deletion keeps probe chains valid without tombstones.
+        var hole = slot
+        var next = (hole + 1) and mask
+        while (true) {
+            val cur = table[next]
+            if (cur == 0) {
+                table[hole] = 0
+                return
+            }
+            val natural = cur and mask
+            val wraps = if (hole <= next) natural <= hole || natural > next else natural <= hole && natural > next
+            if (wraps) {
+                table[hole] = cur
+                hole = next
+            }
+            next = (next + 1) and mask
+        }
+    }
+
+    companion object {
+        const val MAX_ENTRIES = 2_048
+    }
+}
+
+/**
  * Remembers which artwork addresses have been shown before, across app restarts.
  *
  * Glide keeps those images in its disk cache, so they appear within a few frames. For them no
@@ -140,10 +246,8 @@ private object ArtworkNetwork {
  */
 internal object ArtworkSeen {
     private const val FILE = "artwork-seen.txt"
-    private const val MAX_ENTRIES = 6_000
 
-    private val hashes: MutableSet<Int> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
-    private val order = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+    private val ring = SeenHashRing(SeenHashRing.MAX_ENTRIES)
 
     @Volatile
     private var file: java.io.File? = null
@@ -162,7 +266,7 @@ internal object ArtworkSeen {
             val target = java.io.File(context.applicationContext.noBackupFilesDir, FILE)
             runCatching {
                 if (target.isFile) {
-                    target.forEachLine { line -> line.toIntOrNull()?.let { if (hashes.add(it)) order.add(it) } }
+                    target.forEachLine { line -> line.toIntOrNull()?.let { ring.add(it) } }
                 }
             }
             file = target
@@ -182,24 +286,29 @@ internal object ArtworkSeen {
     fun contains(context: android.content.Context, url: String): Boolean {
         if (url.isEmpty()) return false
         load(context)
-        return url.hashCode() in hashes
+        val hash = url.hashCode()
+        return synchronized(this) { ring.contains(hash) }
     }
 
     fun add(context: android.content.Context, url: String) {
         if (url.isEmpty()) return
         load(context)
         val hash = url.hashCode()
-        if (!hashes.add(hash)) return
-        order.add(hash)
-        while (hashes.size > MAX_ENTRIES) order.poll()?.let { hashes.remove(it) } ?: break
-        if (saveScheduled) return
+        val added = synchronized(this) { ring.add(hash) }
+        if (!added || saveScheduled) return
         saveScheduled = true
         writer.schedule({
             saveScheduled = false
             val target = file ?: return@schedule
+            val snapshot = synchronized(this) { ring.snapshot() }
             runCatching {
                 val temp = java.io.File(target.path + ".tmp")
-                temp.bufferedWriter().use { out -> order.forEach { out.write(it.toString()); out.newLine() } }
+                temp.bufferedWriter().use { out ->
+                    for (entry in snapshot) {
+                        out.write(entry.toString())
+                        out.newLine()
+                    }
+                }
                 temp.renameTo(target)
             }
         }, 5, java.util.concurrent.TimeUnit.SECONDS)
@@ -212,71 +321,108 @@ internal object ArtworkSeen {
  * Displays a sleek dark gradient card with a diagonal glossy shimmer sweep and, for full-size
  * artwork (such as Now Playing), a soft breathing ring with animated audio-wave bars.
  */
+/** Static card background and shimmer palettes for [ArtworkLoadingPlaceholder]. */
+private val ARTWORK_LOADING_CARD_BRUSH = Brush.linearGradient(
+    colors = listOf(Color(0xFF1A1C24), Color(0xFF121319)),
+)
+private val ARTWORK_LOADING_SHIMMER_COMPACT = listOf(
+    Color.Transparent,
+    Color.White.copy(alpha = 0.08f),
+    Color.White.copy(alpha = 0.14f),
+    Color.White.copy(alpha = 0.08f),
+    Color.Transparent,
+)
+private val ARTWORK_LOADING_SHIMMER_FULL = listOf(
+    Color.Transparent,
+    Color.White.copy(alpha = 0.07f),
+    Color.White.copy(alpha = 0.12f),
+    Color.White.copy(alpha = 0.07f),
+    Color.Transparent,
+)
+private val ARTWORK_LOADING_BAR_ENVELOPE = floatArrayOf(0.55f, 0.85f, 1.0f, 0.85f, 0.55f)
+
+/** Maximum time a loading placeholder animates before settling on a still frame. */
+private const val ARTWORK_LOADING_MAX_ANIMATE_MS = 15_000L
+
 @Composable
 fun ArtworkLoadingPlaceholder(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
-    val transition = rememberInfiniteTransition(label = "artwork-loading")
-    val shimmer by transition.animateFloat(
-        initialValue = -0.6f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (compact) 1500 else 1700, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "shimmer",
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse",
-    )
-    val wavePhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "wave",
-    )
+    val active = rememberAnimationsActive()
+    var timedOut by remember { mutableStateOf(false) }
+    val animating = active && !timedOut
+    if (animating) {
+        LaunchedEffect(Unit) {
+            delay(ARTWORK_LOADING_MAX_ANIMATE_MS)
+            timedOut = true
+        }
+    }
+
+    val shimmerState: androidx.compose.runtime.State<Float>
+    val pulseState: androidx.compose.runtime.State<Float>
+    val waveState: androidx.compose.runtime.State<Float>
+    if (animating) {
+        val transition = rememberInfiniteTransition(label = "artwork-loading")
+        shimmerState = transition.animateFloat(
+            initialValue = -0.6f,
+            targetValue = 1.6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (compact) 1500 else 1700, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "shimmer",
+        )
+        pulseState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pulse",
+        )
+        waveState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "wave",
+        )
+    } else {
+        shimmerState = remember { mutableStateOf(-1f) }
+        pulseState = remember { mutableStateOf(0.5f) }
+        waveState = remember { mutableStateOf(0f) }
+    }
 
     Box(
-        modifier = modifier.background(
-            Brush.linearGradient(
-                colors = listOf(Color(0xFF1A1C24), Color(0xFF121319)),
-            ),
-        ),
+        modifier = modifier.background(ARTWORK_LOADING_CARD_BRUSH),
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize().graphicsLayer()) {
             val w = size.width
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
             val minDim = min(w, h)
             val center = Offset(w / 2f, h / 2f)
+            val shimmer = shimmerState.value
+            val pulse = pulseState.value
+            val wavePhase = waveState.value
 
-            // Diagonal shimmer highlight sweeping across the card.
-            val band = minDim * 0.55f
-            val startX = (w + band) * shimmer - band
-            val startY = (h + band) * shimmer - band
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.White.copy(alpha = if (compact) 0.08f else 0.07f),
-                        Color.White.copy(alpha = if (compact) 0.14f else 0.12f),
-                        Color.White.copy(alpha = if (compact) 0.08f else 0.07f),
-                        Color.Transparent,
+            // Diagonal shimmer highlight sweeping across the card while actively animating.
+            if (shimmer > -0.9f) {
+                val band = minDim * 0.55f
+                val startX = (w + band) * shimmer - band
+                val startY = (h + band) * shimmer - band
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = if (compact) ARTWORK_LOADING_SHIMMER_COMPACT else ARTWORK_LOADING_SHIMMER_FULL,
+                        start = Offset(startX, startY),
+                        end = Offset(startX + band, startY + band),
                     ),
-                    start = Offset(startX, startY),
-                    end = Offset(startX + band, startY + band),
-                ),
-            )
+                )
+            }
 
             if (compact) {
                 // Compact tile/mini-player emblem: soft pulsing ring and three miniature bars.
@@ -333,10 +479,9 @@ fun ArtworkLoadingPlaceholder(
                 val gap = barW * 1.15f
                 val totalW = barCount * barW + (barCount - 1) * gap
                 val left = center.x - totalW / 2f
-                val envelope = floatArrayOf(0.55f, 0.85f, 1.0f, 0.85f, 0.55f)
                 for (i in 0 until barCount) {
                     val wave = 0.35f + 0.65f * ((sin(wavePhase + i * 0.95f) + 1f) * 0.5f)
-                    val barH = minDim * 0.16f * envelope[i] * wave
+                    val barH = minDim * 0.16f * ARTWORK_LOADING_BAR_ENVELOPE[i] * wave
                     drawRoundRect(
                         color = Color.White.copy(alpha = 0.32f + 0.28f * wave),
                         topLeft = Offset(left + i * (barW + gap), center.y - barH / 2f),
@@ -376,42 +521,50 @@ fun ResilientArtworkImage(
     val offlineVersion = PlaybackOfflineSignal.currentVersion()
     val network = ArtworkNetwork.current.value
 
-    var isLoaded by remember(cleanUrl) { mutableStateOf(false) }
+    // Plain flags avoid allocating Compose MutableStates or recomposing already-seen covers when
+    // Glide finishes loading from disk; only placeholder visibility and retries write snapshot state.
+    val loaded = remember(cleanUrl) { booleanArrayOf(false) }
+    val autoRetried = remember(cleanUrl, network.connectivityGeneration) { booleanArrayOf(false) }
+    var showPlaceholder by remember(cleanUrl) { mutableStateOf(!seenBefore) }
     var retryGen by remember(cleanUrl) { mutableIntStateOf(0) }
     val resolvedModel = remember(cleanUrl, offlineVersion) { PlaybackArtwork.model(cleanUrl, null) }
     val cacheOnly = network.offline
     val requestHighRes = highRes && (cacheOnly || network.state == NetworkState.ONLINE)
     var failed by remember(resolvedModel, retryGen, cacheOnly, requestHighRes) { mutableStateOf(false) }
-    var autoRetried by remember(cleanUrl, network.connectivityGeneration) { mutableStateOf(false) }
 
     // Both waits below exist only while their condition holds, so a cover that has loaded, or
     // one shown before, runs no coroutine of its own.
-    if (failed && !isLoaded && !autoRetried && !cacheOnly && network.state == NetworkState.ONLINE) {
-        LaunchedEffect(Unit) {
+    if (failed && !loaded[0] && !autoRetried[0] && !cacheOnly && network.state == NetworkState.ONLINE) {
+        LaunchedEffect(retryGen, network.connectivityGeneration) {
             delay(2_000)
-            autoRetried = true
+            autoRetried[0] = true
             retryGen++
         }
     }
 
-    var showLoading by remember(cleanUrl, retryGen, cacheOnly, failed) { mutableStateOf(false) }
-    if (!isLoaded && cleanUrl.isNotEmpty() && !cacheOnly && !failed && !seenBefore) {
+    // Small covers use the shared animated placeholder from the first frame; only the large
+    // Now Playing cover switches to its own fuller animation after a short wait.
+    val showLoading = if (!compact && showPlaceholder && cleanUrl.isNotEmpty() && !cacheOnly && !failed) {
+        var delayed by remember(cleanUrl, retryGen, cacheOnly, failed) { mutableStateOf(false) }
         LaunchedEffect(cleanUrl, retryGen) {
             delay(ARTWORK_LOADING_DELAY_MS)
-            showLoading = true
+            delayed = true
         }
+        delayed
+    } else {
+        false
     }
 
     Box(modifier = modifier) {
-        if (!isLoaded && !(seenBefore && !failed)) {
+        if (showPlaceholder || failed) {
             if (showLoading) {
                 ArtworkLoadingPlaceholder(modifier = Modifier.fillMaxSize(), compact = compact)
             } else {
-                Image(
-                    painterResource(R.drawable.placeholder),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                // One shared painter with no bitmap; it moves only while it is on screen.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .paint(if (failed) ArtworkSkeleton.failed else artworkSkeleton(), contentScale = ContentScale.FillBounds),
                 )
             }
         }
@@ -435,7 +588,7 @@ fun ResilientArtworkImage(
                                 target: Target<Drawable>,
                                 isFirstResource: Boolean,
                             ): Boolean {
-                                if (!isLoaded) failed = true
+                                if (!loaded[0]) failed = true
                                 return false
                             }
 
@@ -446,8 +599,9 @@ fun ResilientArtworkImage(
                                 dataSource: DataSource,
                                 isFirstResource: Boolean,
                             ): Boolean {
-                                isLoaded = true
-                                failed = false
+                                loaded[0] = true
+                                if (showPlaceholder) showPlaceholder = false
+                                if (failed) failed = false
                                 ArtworkSeen.add(context, cleanUrl)
                                 return false
                             }

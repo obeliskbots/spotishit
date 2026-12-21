@@ -13,14 +13,10 @@ package com.music.spotui.ui.components
 
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,16 +25,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,53 +45,62 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.painter.BitmapPainter
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.AccountModel
-import com.music.spotui.stream.HomeGlow
+import com.music.spotui.playcount.SpotifyCatchup
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.PluginRoutes
-import com.music.spotui.stream.SettingsHome
 import com.music.spotui.tvsync.TvCast
 import com.music.spotui.tvsync.TvMode
 import com.music.spotui.tvsync.TvSyncStore
-import com.music.spotui.ui.theme.AppPalette
-import com.music.spotui.ui.theme.ZiroBackground
-import com.music.spotui.ui.theme.ZiroRed
-import com.music.spotui.ui.theme.ZiroSurface
-import com.music.spotui.ui.theme.ZiroSurfaceRaised
-import com.music.spotui.ui.theme.ZiroTextPrimary
-import com.music.spotui.ui.theme.ZiroTextSecondary
 import java.util.Locale
 
-/** Badge colours shared with the Settings home tiles. */
-private val Violet = Color(0xFF7C5CFF)
-private val Green = Color(0xFF22A861)
-private val Amber = Color(0xFFE0A100)
-private val Blue = Color(0xFF3D8BFF)
-private val Teal = Color(0xFF139E8F)
-private val Red = Color(0xFFE5484D)
-private val Gray = Color(0xFF6B7280)
-private val Pink = Color(0xFFE2457A)
+/** The colours of the Spotify Catchup card, shared with its page. */
+internal val CatchupViolet = Color(0xFF6A4BFF)
+internal val CatchupPink = Color(0xFFD63C82)
 
 /**
- * The profile sidebar: the account header (opens the account page), rows for Appearance,
- * Spotishit TV with its live state, Extensions, Listening history and Settings, and at the bottom
- * a slim library sync line and a one-line About entry. Rows slide in one after another.
+ * The colours of each sidebar row's cover tile, two stops of a diagonal gradient. Every row has
+ * its own, so the list reads at a glance.
+ */
+private object TileColors {
+    val Catchup = listOf(CatchupViolet, CatchupPink)
+    val Appearance = listOf(Color(0xFFFF5F8F), Color(0xFFFF9A3D))
+    val Tv = listOf(Color(0xFF2F7BFF), Color(0xFF23C8F0))
+    val Extensions = listOf(Color(0xFF14B86A), Color(0xFF2BD9B5))
+    val History = listOf(Color(0xFFFF8A1F), Color(0xFFFFC93C))
+    val DataSaver = listOf(Color(0xFF11B85A), Color(0xFF9BE15D))
+    val Offline = listOf(Color(0xFFE98A15), Color(0xFFFFC56B))
+    val Settings = listOf(Color(0xFF5E6675), Color(0xFF8E97A8))
+    val About = listOf(Color(0xFF7A6CF0), Color(0xFF5AA9FF))
+}
+
+private val LiveRed = Color(0xFFFF453A)
+
+/**
+ * The profile sidebar in the Settings look: true black and rounded groups with hairlines. Each
+ * row leads with a small cover tile in its own colours. It holds the account card, the featured
+ * Spotify Catchup card, rows for Appearance, Spotishit TV with its live state and Extensions,
+ * Listening history and Data saver (which opens the data sheet), and Settings and About. Its rows
+ * are compact (see [SidebarRowSize]) so the whole list fits on one screen; it still scrolls on a
+ * short screen or with large text. Spotify accounts are in Settings › Account, and Home and Your
+ * Library reload on their own when shown.
+ *
+ * To keep its memory small the sidebar is composed only while it is open, draws its icons as
+ * vector paths instead of bitmaps, loads the account picture at its shown size, and has no
+ * per-row layers or running animations (only the TV LIVE dot pulses, and only while casting).
  */
 @Composable
 fun SpotuiProfileHub(
@@ -107,19 +111,11 @@ fun SpotuiProfileHub(
     onTv: () -> Unit,
     onExtensions: () -> Unit,
     onHistory: () -> Unit,
-    onRefresh: () -> Unit,
     onAbout: () -> Unit,
     modifier: Modifier = Modifier,
-    onReplay: () -> Unit = {},
+    onCatchup: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { shown = true }
-
-    val glow = remember {
-        runCatching { HomeGlow.color(context) }.getOrDefault(HomeGlow.DARK)
-            .let { if (it == HomeGlow.DARK) ZiroRed else Color(it) }
-    }
     val sources = remember {
         runCatching {
             PluginRoutes.sourceRows(context).take(2).joinToString(" › ") { it.displayName }
@@ -135,245 +131,234 @@ fun SpotuiProfileHub(
     val castName by TvCast.tvName.collectAsState()
     LaunchedEffect(Unit) { runCatching { TvSyncStore.pairedTvs(context) } }
     val tvStatus = when {
-        castName != null -> "Playing on ${TvMode.friendlyName(castName)}"
+        castName != null -> "On ${TvMode.friendlyName(castName)}"
         paired.isEmpty() -> ""
-        paired.size == 1 -> "${TvMode.friendlyName(paired.first().tvName)} is ready"
-        else -> "${paired.size} TVs ready"
+        paired.size == 1 -> "Ready"
+        else -> "${paired.size} ready"
     }
 
-    Surface(
-        modifier = modifier.fillMaxHeight(),
-        color = ZiroBackground,
-        contentColor = ZiroTextPrimary,
+    // With button navigation the list ends above the buttons, as in Settings; with gesture
+    // navigation it scrolls under the handle and ends with the navigation-bar inset.
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .background(SettingsLook.Background)
+            .buttonNavigationPadding(),
     ) {
-        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-            ProfileHeader(account = account, glow = glow, onAccount = onAccount)
-            Entrance(shown, 0) {
-                HubRow("Appearance", "", "palette", Pink, onAppearance)
-            }
-            Entrance(shown, 0) {
-                HubRow("Spotishit TV", tvStatus, "tv", Red, onTv, live = castName != null)
-            }
-            Entrance(shown, 1) {
-                HubRow("Extensions", sources, "grid", Blue, onExtensions)
-            }
-            Entrance(shown, 1) {
-                val pool by com.music.spotui.accounts.SpotifyAccountPool.state.collectAsState()
-                LaunchedEffect(Unit) { com.music.spotui.accounts.SpotifyAccountPool.install(context) }
-                val extra = pool.accounts.size
-                HubRow(
-                    "Spotify accounts",
-                    when (extra) {
-                        0 -> ""
-                        1 -> "Main account + 1 more"
-                        else -> "Main account + $extra more"
+    androidx.compose.runtime.CompositionLocalProvider(LocalSettingsRowSize provides SidebarRowSize) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(bottom = 12.dp),
+    ) {
+        Text(
+            text = "Spotishit",
+            color = SettingsLook.Text,
+            fontSize = 27.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier.padding(start = SettingsLook.Inset + 4.dp, top = 12.dp, bottom = 10.dp),
+        )
+
+        SettingsGroup { ProfileRow(account, onAccount) }
+
+        Spacer(Modifier.height(GROUP_GAP))
+        CatchupCard(onCatchup)
+
+        Spacer(Modifier.height(GROUP_GAP))
+        SettingsGroup {
+            PanelRow("Appearance", "palette", TileColors.Appearance, onAppearance)
+            TileDivider()
+            PanelRow(
+                title = "Spotishit TV",
+                icon = "tv",
+                colors = TileColors.Tv,
+                onClick = onTv,
+                trailing = {
+                    if (castName != null) LivePill()
+                    if (tvStatus.isNotEmpty()) {
+                        Text(
+                            tvStatus,
+                            color = SettingsLook.Muted,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 8.dp).weight(1f, fill = false),
+                        )
+                    }
+                    LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
+                },
+            )
+            TileDivider()
+            val issues by com.music.spotui.extensions.ExtensionIssues.dotIssues.collectAsState()
+            if (issues.isEmpty()) {
+                PanelRow("Extensions", "extensions", TileColors.Extensions, onExtensions, value = sources)
+            } else {
+                // Extensions that need the listener: a yellow dot and what to fix, instead of the
+                // source order.
+                PanelRow(
+                    title = "Extensions",
+                    icon = "extensions",
+                    colors = TileColors.Extensions,
+                    onClick = onExtensions,
+                    trailing = {
+                        AttentionDot(Modifier.padding(end = 8.dp))
+                        Text(
+                            text = if (issues.size == 1) {
+                                issues[0].name + " " + com.music.spotui.stream.Lang.t("needs you")
+                            } else {
+                                "${issues.size} " + com.music.spotui.stream.Lang.t("need you")
+                            },
+                            color = AttentionDotColor,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
                     },
-                    "account",
-                    Green,
-                    { com.music.spotui.accounts.SpotifyAccountsActivity.open(context) },
                 )
-            }
-            Entrance(shown, 2) {
-                HubRow("Listening history", "", "history", Amber, onHistory)
-            }
-            Entrance(shown, 2) {
-                HubRow(
-                    com.music.spotui.stream.Lang.t("Replay"),
-                    "",
-                    "spark",
-                    Violet,
-                    onReplay,
-                )
-            }
-            Entrance(shown, 3) {
-                HubRow("Settings", "", "gear", Gray, onSettings)
-            }
-            Spacer(Modifier.weight(1f))
-            Entrance(shown, 4) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(role = Role.Button, onClick = onRefresh)
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                ) {
-                    Image(
-                        painter = glyph("cloud", 16),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        alpha = 0.6f,
-                    )
-                    Text(
-                        "Sync your library",
-                        color = ZiroTextSecondary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(start = 10.dp),
-                    )
-                }
-            }
-            Entrance(shown, 4) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(role = Role.Button, onClick = onAbout)
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                ) {
-                    Image(
-                        painter = glyph("info", 16),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        alpha = 0.6f,
-                    )
-                    Text(
-                        text = buildString {
-                            append("Spotishit")
-                            if (version.isNotBlank()) append(" ").append(version)
-                            append("  ·  Made by O.B.L.")
-                        },
-                        color = ZiroTextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(start = 10.dp),
-                    )
-                    Text("About ›", color = ZiroTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
             }
         }
+
+        Spacer(Modifier.height(GROUP_GAP))
+        SettingsGroup {
+            PanelRow("Listening history", "history", TileColors.History, onHistory)
+            TileDivider()
+            DataSaverRow()
+        }
+
+        Spacer(Modifier.height(GROUP_GAP))
+        SettingsGroup {
+            PanelRow("Settings", "gear", TileColors.Settings, onSettings)
+            TileDivider()
+            PanelRow("About", "about", TileColors.About, onAbout, value = version)
+        }
+        SettingsFooter("Spotishit · Made by O.B.L.")
+    }
+    }
     }
 }
 
-/** Fades and slides a block of the sidebar in, [index] steps after the sidebar opened. */
-@Composable
-private fun Entrance(shown: Boolean, index: Int, content: @Composable () -> Unit) {
-    val progress by animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(durationMillis = 320, delayMillis = 60 + index * 45),
-        label = "profile-hub-entrance",
-    )
-    Box(
-        Modifier.graphicsLayer {
-            alpha = progress
-            translationX = (1f - progress) * -28.dp.toPx()
-        },
-    ) {
-        content()
-    }
-}
+/** The sidebar's compact rows: 48 dp with the cover tile, instead of the 56 dp of Settings. */
+private val SidebarRowSize = SettingsRowSize(vertical = 8.dp, minHeight = 44.dp)
 
-/** A Settings icon drawn in white at [sizeDp], for the coloured badges. */
-@Composable
-private fun glyph(name: String, sizeDp: Int = 20): Painter {
-    val px = with(LocalDensity.current) { sizeDp.dp.roundToPx() }
-    return remember(name, px) {
-        BitmapPainter(SettingsHome.glyph(name, 0xFFFFFFFF.toInt(), px).toBitmap(px, px).asImageBitmap())
-    }
-}
-
-/** An icon on a rounded tile with a diagonal gradient of [color]. */
-@Composable
-private fun Badge(name: String, color: Color, size: Int = 38, iconSize: Int = 21) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(size.dp)
-            .clip(RoundedCornerShape((size * 0.3f).dp))
-            .background(Brush.linearGradient(listOf(lerp(color, Color.White, 0.18f), color))),
-    ) {
-        Image(painter = glyph(name, iconSize), contentDescription = null, modifier = Modifier.size(iconSize.dp))
-    }
-}
-
-private fun lerp(from: Color, to: Color, amount: Float): Color = Color(
-    red = from.red + (to.red - from.red) * amount,
-    green = from.green + (to.green - from.green) * amount,
-    blue = from.blue + (to.blue - from.blue) * amount,
-    alpha = 1f,
-)
+/** The space between the sidebar's groups. */
+private val GROUP_GAP = 14.dp
 
 /**
- * The account header on the Home glow: the picture, the name (shrunk and wrapped to fit, never
- * cut off), the plan and a white Manage account button. The whole header opens the account page.
+ * The account row: the picture, the name (shrunk to fit, never cut off) and the plan. The picture
+ * is decoded at its shown size.
  */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun ProfileHeader(account: AccountModel, glow: Color, onAccount: () -> Unit) {
+private fun ProfileRow(account: AccountModel, onAccount: () -> Unit) {
     val initial = account.name.trim().firstOrNull()?.toString()?.uppercase(Locale.ROOT) ?: "•"
     val name = account.name.ifBlank { "Your account" }
-    var nameSize by remember(name) { mutableStateOf(24f) }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(glow.copy(alpha = 0.6f), glow.copy(alpha = 0.2f), ZiroBackground))),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+    var nameSize by remember(name) { mutableStateOf(19f) }
+    SettingsPressRow(onAccount) {
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .clickable(role = Role.Button, onClick = onAccount)
-                .padding(horizontal = 18.dp, vertical = 24.dp),
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(SettingsLook.Pressed),
         ) {
+            if (account.imageUrl.isBlank()) {
+                Text(text = initial, color = SettingsLook.Text, fontSize = 22.sp, fontWeight = FontWeight.Black)
+            } else {
+                GlideImage(
+                    requestBuilderTransform = LeanArtwork.transform,
+                    model = account.imageUrl,
+                    contentDescription = "Account profile picture",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            // The name first shrinks to fit one line; below 15 sp it may wrap. It is never
+            // shortened with an ellipsis.
+            val wrap = nameSize <= 15f
+            Text(
+                text = name,
+                color = SettingsLook.Text,
+                fontSize = nameSize.sp,
+                lineHeight = (nameSize * 1.15f).sp,
+                fontWeight = FontWeight.Bold,
+                softWrap = wrap,
+                maxLines = if (wrap) 3 else 1,
+                overflow = TextOverflow.Visible,
+                onTextLayout = { layout ->
+                    if (layout.hasVisualOverflow && nameSize > 12f) nameSize -= 1f
+                },
+            )
+            Text(
+                text = account.plan.ifBlank { Lang.t("Manage account") },
+                color = SettingsLook.Muted,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
+    }
+}
+
+/**
+ * The Spotify Catchup row, first under the profile. It shows how many plays wait or which one is
+ * being sent, with a thin progress line while a play is sent, and opens the Catchup page.
+ */
+@Composable
+private fun CatchupCard(onClick: () -> Unit) {
+    val state by SpotifyCatchup.state.collectAsState()
+    val running = state.running
+    val value = when {
+        !state.enabled -> "Off"
+        running != null -> "${running.number} of ${running.total}"
+        state.pending.isNotEmpty() -> state.pending.size.toString() + " to send"
+        else -> ""
+    }
+    SettingsGroup {
+        SettingsPressRow(onClick) {
+            CoverTile("spark", TileColors.Catchup)
+            // The title is measured at its full width and never shortened; the count on the
+            // right takes what is left and is the part that gives way on a narrow screen.
+            Text(
+                "Spotify Catchup",
+                color = SettingsLook.Text,
+                fontSize = 16.sp,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(start = 14.dp),
+            )
+            Text(
+                value,
+                color = if (state.pending.isNotEmpty() && state.enabled) SettingsLook.Text else SettingsLook.Muted,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                modifier = Modifier.weight(1f).padding(start = 10.dp),
+            )
+            LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
+        }
+        if (running != null) {
+            val fraction = if (running.targetMs > 0) (running.heardMs.toFloat() / running.targetMs).coerceIn(0f, 1f) else 0f
             Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(Color.White, glow)))
-                    .padding(2.dp)
-                    .clip(CircleShape)
-                    .background(ZiroSurfaceRaised),
-            ) {
-                if (account.imageUrl.isBlank()) {
-                    Text(text = initial, color = ZiroTextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Black)
-                } else {
-                    GlideImage(
-                        model = account.imageUrl,
-                        contentDescription = "Account profile picture",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                // The name first shrinks to fit one line; below 16 sp it may wrap. It is never
-                // shortened with an ellipsis.
-                val wrap = nameSize <= 16f
-                Text(
-                    text = name,
-                    color = Color.White,
-                    fontSize = nameSize.sp,
-                    lineHeight = (nameSize * 1.15f).sp,
-                    fontWeight = FontWeight.Black,
-                    softWrap = wrap,
-                    maxLines = if (wrap) 3 else 1,
-                    overflow = TextOverflow.Visible,
-                    onTextLayout = { layout ->
-                        if (layout.hasVisualOverflow && nameSize > 12f) nameSize -= 1f
+                Modifier
+                    .padding(start = TILE_TEXT_INSET, end = 16.dp, bottom = 12.dp)
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .drawBehind {
+                        val radius = CornerRadius(size.height / 2f)
+                        drawRoundRect(SettingsLook.Line, cornerRadius = radius)
+                        drawRoundRect(SettingsLook.Accent, size = size.copy(width = size.width * fraction), cornerRadius = radius)
                     },
-                )
-                if (account.plan.isNotBlank()) {
-                    Text(
-                        text = account.plan,
-                        color = Color.White.copy(alpha = 0.75f),
-                        fontSize = 13.sp,
-                    )
-                }
-                Text(
-                    text = "Manage account  ›",
-                    color = Color(0xFF121212),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
+            )
         }
     }
 }
@@ -381,66 +366,133 @@ private fun ProfileHeader(account: AccountModel, glow: Color, onAccount: () -> U
 /** A small "LIVE" label with a pulsing dot, shown while a TV is the playback output. */
 @Composable
 private fun LivePill() {
-    val pulse by rememberInfiniteTransition(label = "tv-live").animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-        label = "tv-live-dot",
-    )
+    val active = rememberAnimationsActive()
+    val pulse = if (active) {
+        rememberInfiniteTransition(label = "tv-live").animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+            label = "tv-live-dot",
+        )
+    } else null
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .padding(start = 8.dp)
             .clip(RoundedCornerShape(50))
-            .background(Red)
+            .background(LiveRed)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
         Box(
             Modifier
                 .size(6.dp)
-                .graphicsLayer { alpha = pulse }
-                .clip(CircleShape)
-                .background(Color.White),
+                .graphicsLayer()
+                .drawBehind { drawCircle(Color.White.copy(alpha = pulse?.value ?: 1f)) },
         )
         Text(" LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 0.6.sp)
     }
 }
 
+/** Size of a row's cover tile. */
+private val TILE = 32.dp
+
+/** Where a row's text starts after its tile; the hairlines between rows start there too. */
+private val TILE_TEXT_INSET = 16.dp + TILE + 14.dp
+
+/**
+ * A row's cover tile: a rounded square in [colors] with a soft light across its upper half and
+ * the row's line icon in white, in the manner of a small album cover.
+ */
 @Composable
-private fun HubRow(
-    title: String,
-    subtitle: String,
-    icon: String,
-    color: Color,
-    onClick: () -> Unit,
-    live: Boolean = false,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 68.dp)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-    ) {
-        Badge(icon, color)
-        Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                if (live) LivePill()
-            }
-            // Only live state is shown under a title; a blank subtitle leaves the row a single line.
-            if (subtitle.isNotBlank()) {
-                Text(
-                    subtitle,
-                    color = ZiroTextSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
+private fun CoverTile(icon: String, colors: List<Color>, modifier: Modifier = Modifier) {
+    val fill = remember(colors) { Brush.linearGradient(colors) }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(TILE)
+            .clip(RoundedCornerShape(9.dp))
+            .background(fill)
+            .drawBehind {
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.22f),
+                        0.55f to Color.White.copy(alpha = 0f),
+                    ),
                 )
-            }
-        }
-        Text("›", color = ZiroTextSecondary, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp))
+            },
+    ) {
+        LineIcon(icon, Color.White, 19.dp)
     }
 }
+
+/** The hairline between two sidebar rows, starting where the text starts. */
+@Composable
+private fun TileDivider() = SettingsDivider(start = TILE_TEXT_INSET)
+
+/** A sidebar row: its cover tile, the title, and a value or [trailing] content. */
+@Composable
+private fun PanelRow(
+    title: String,
+    icon: String,
+    colors: List<Color>,
+    onClick: () -> Unit,
+    value: String = "",
+    chevron: Boolean = true,
+    trailing: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? = null,
+) {
+    SettingsRow(
+        title = title,
+        onClick = onClick,
+        value = value,
+        chevron = chevron,
+        leading = {
+            CoverTile(icon, colors)
+            Spacer(Modifier.width(14.dp))
+        },
+        trailing = trailing,
+    )
+}
+
+/**
+ * The Data saver row: the current mode on the right, and the data sheet (Online, Data saver,
+ * Offline, Start offline) when tapped. Its tile turns amber in Offline mode.
+ */
+@Composable
+private fun DataSaverRow() {
+    val context = LocalContext.current
+    com.music.spotui.net.DataMode.init(context)
+    val mode by com.music.spotui.net.DataMode.state.collectAsState()
+    var open by remember { mutableStateOf(false) }
+    val offline = mode == com.music.spotui.net.DataMode.OFFLINE
+    val value = when (mode) {
+        com.music.spotui.net.DataMode.SAVER -> Lang.t("On")
+        com.music.spotui.net.DataMode.OFFLINE -> Lang.t("Offline")
+        else -> Lang.t("Off")
+    }
+    SettingsRow(
+        title = "Data saver",
+        onClick = { open = true },
+        value = value,
+        leading = {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(TILE)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Brush.linearGradient(if (offline) TileColors.Offline else TileColors.DataSaver))
+                    .drawBehind {
+                        drawRect(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.22f), 0.55f to Color.White.copy(alpha = 0f)))
+                    },
+            ) {
+                com.music.spotui.net.DataModeGlyph(
+                    if (offline) com.music.spotui.net.DataMode.OFFLINE else com.music.spotui.net.DataMode.SAVER,
+                    Color.White,
+                    19.dp,
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+        },
+    )
+    if (open) com.music.spotui.net.DataModeSheet(emptyList(), onDismiss = { open = false })
+}
+

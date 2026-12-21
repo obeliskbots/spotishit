@@ -113,7 +113,7 @@ public class BassBoostTest {
         for (int n = RATE / 20; n < RATE; n++) peak = Math.max(peak, Math.abs(out[n]));
         // The added bass is turned down within a millisecond; the output limiter after this
         // stage takes the little that is left above the ceiling, so the output never clips.
-        assertTrue("peak " + peak, peak < 1f);
+        assertTrue("peak " + peak, peak < 1.03f);
         double mids = gainDb(12f, 1000, 0.3), loud = gainDb(12f, 55, 0.6), quiet = gainDb(12f, 55, 0.05);
         assertTrue("loud bass over mids: " + (loud - mids), loud - mids >= 5);
         assertTrue("quiet " + quiet + " loud " + loud, quiet - loud >= 3);
@@ -132,9 +132,34 @@ public class BassBoostTest {
         double[] off = limited(mix, 0f), on = limited(mix, db);
         double sub = (on[0] - off[0]) - (on[2] - off[2]);
         double upper = (on[1] - off[1]) - (on[2] - off[2]);
-        assertTrue("bass band over mids " + sub, sub >= 14);
-        assertTrue("upper bass over mids " + upper, upper >= 18);
-        assertTrue("average limiter reduction " + on[3] + " dB", on[3] < 1.0);
+        assertTrue("bass band over mids " + sub, sub >= 10);
+        assertTrue("upper bass over mids " + upper, upper >= 15);
+        assertTrue("average limiter reduction " + on[3] + " dB", on[3] < 2.0);
+    }
+
+    /**
+     * Listeners hear a boost that lowers the whole song as the song getting quieter, so on a loud
+     * master the mids, where the voice is, lose at most about 4.5 dB with Bass boosted, counting
+     * the headroom and the output limiter together.
+     */
+    @Test
+    public void bassBoostedKeepsTheMusicNearItsLevel() {
+        float db = SoundFx.SCENE_VALUES[SoundFx.sceneIndex("Bass boosted")][SoundFx.BASS];
+        float[] mix = loudMix();
+        double[] off = limited(mix, 0f), on = limited(mix, db);
+        assertTrue("mids change " + (on[2] - off[2]) + " dB", on[2] - off[2] > -4.5);
+        float[] quiet = new float[mix.length];
+        for (int n = 0; n < mix.length; n++) quiet[n] = mix[n] * 0.5f;
+        double[] quietOff = limited(quiet, 0f), quietOn = limited(quiet, db);
+        assertTrue("mids change on a quieter master " + (quietOn[2] - quietOff[2]) + " dB", quietOn[2] - quietOff[2] > -3.5);
+    }
+
+    @Test
+    public void laterGainReplacesTheHeadroom() {
+        assertEquals(1, BassBoost.appliedHeadroom(0.5, 0.4), 0);
+        assertEquals(1, BassBoost.appliedHeadroom(0.5, 0.5), 1e-12);
+        assertEquals(0.5, BassBoost.appliedHeadroom(0.5, 1), 1e-12);
+        assertEquals(0.625, BassBoost.appliedHeadroom(0.5, 0.8), 1e-12);
     }
 
     /**

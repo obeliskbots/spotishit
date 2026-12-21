@@ -31,6 +31,20 @@ object ConnectManager {
     private const val PREFS_NAME = "spotishit_connect"
     private const val PLAYING_SAMPLE_INTERVAL_MS = 1_000L
 
+    /**
+     * Sample interval while a song plays on without changes and nothing needs a sample each
+     * second (see [sampleInterval]). The coordinator measures the time between samples, so its
+     * played time and position checks hold at this interval too.
+     */
+    internal const val STEADY_SAMPLE_INTERVAL_MS = 5_000L
+
+    /**
+     * Samples run each second when the song is this close to its end, so the end of a track, a
+     * restart of the same track and the next track are seen within a second, as the restart
+     * checks of the coordinator and of the play count page expect.
+     */
+    internal const val END_WINDOW_MS = STEADY_SAMPLE_INTERVAL_MS + 3_500L
+
     /** How long after a playback change the loop keeps sampling while nothing plays yet. */
     private const val CHANGE_WINDOW_MS = 5_000L
 
@@ -61,6 +75,16 @@ object ConnectManager {
     @Volatile
     private var lastReportedPlaying: Boolean = false
     private var lastReportedTrackId: String? = null
+
+    /** Position, duration and time of the last snapshot, written on the main thread. */
+    @Volatile
+    private var lastSamplePositionMs = 0L
+
+    @Volatile
+    private var lastSampleDurationMs = 0L
+
+    @Volatile
+    private var lastSampleAtMs = 0L
 
     /** Monotonic time of the last [notifyPlaybackChanged]; guarded by [lock] when written. */
     @Volatile
@@ -102,11 +126,13 @@ object ConnectManager {
                 clientTokenClient = clientToken,
                 softwareVersion = BuildConfig.VERSION_NAME,
                 displayName = ConnectDeviceName.of(app),
-                isModeEnabled = { SpotifyMode.enabled(app) },
+                // Offline mode closes the Connect connection until the listener goes online.
+                isModeEnabled = { SpotifyMode.enabled(app) && !com.music.spotui.net.DataMode.offlineNow() },
                 mirrorHolds = { com.music.spotui.playcount.PlayCountMirror.holds },
                 mirrorDeviceIds = { com.music.spotui.playcount.PlayCountMirror.deviceIds },
             )
             coordinator = coord
+            com.music.spotui.net.DataMode.addListener { coord.reevaluate() }
             com.music.spotui.data.api.Api.HomeCache.addRetireListener(forgetAccountDevices)
             ConnectState.init(app)
             PlaybackQueue.listen(queueListener, true)
@@ -191,6 +217,14 @@ object ConnectManager {
     @JvmStatic
     fun getRemoteDevices(): List<ConnectDevice> = coordinator?.getRemoteDevices().orEmpty()
 
+    /** See [ConnectSessionCoordinator.otherDevicePlaying]. Null when Connect is not ready. Call off the main thread. */
+    @JvmStatic
+    fun otherDevicePlaying(): Boolean? = coordinator?.otherDevicePlaying()
+
+    /** Whether [deviceId] is one of this phone's devices: its Connect device, its observer or the play count page. */
+    @JvmStatic
+    fun isOwnDevice(deviceId: String): Boolean = coordinator?.isOwnDevice(deviceId) == true
+
     @JvmStatic
     fun transferToRemote(deviceId: String, spotifyTrackId: String, positionMs: Long): ConnectResult =
         coordinator?.transferToRemote(deviceId, spotifyTrackId, positionMs)
@@ -219,6 +253,8 @@ object ConnectManager {
     @JvmStatic
     fun onPositionDiscontinuity(positionMs: Long, durationMs: Long) {
         coordinator?.onPositionDiscontinuity(positionMs, durationMs)
+        // A seek can move the song close to its end, which the steady interval would see late.
+        wakeSamples()
     }
 
     @JvmStatic
@@ -286,8 +322,7 @@ object ConnectManager {
                 ConnectState.updateNowPlaying(state.title.value, state.singer.value)
             }
             val snap = bridge.currentSnapshot()
-            lastReportedPlaying = snap.state == ConnectPlaybackState.PLAYING
-            lastReportedTrackId = snap.spotifyTrackId
+            noteSnapshot(snap)
             // The play count page is told first, so a hold it takes is seen by the coordinator.
             com.music.spotui.playcount.PlayCountMirror.onLocal(snap)
             coord.onPlaybackSnapshot(snap)
@@ -317,11 +352,11 @@ object ConnectManager {
                 if (lastReportedPlaying || castPlaying() || changedRecently()) {
                     val coord = coordinator ?: return@scheduleWithFixedDelay
                     val bridge = playerBridge ?: return@scheduleWithFixedDelay
-                    if (sampleIntervalMs != PLAYING_SAMPLE_INTERVAL_MS) scheduleSamples(PLAYING_SAMPLE_INTERVAL_MS)
+                    val wanted = currentSampleInterval()
+                    if (sampleIntervalMs != wanted) scheduleSamples(wanted)
                     mainHandler.post {
                         val snap = bridge.currentSnapshot()
-                        lastReportedPlaying = snap.state == ConnectPlaybackState.PLAYING
-                        lastReportedTrackId = snap.spotifyTrackId
+                        noteSnapshot(snap)
                         com.music.spotui.playcount.PlayCountMirror.onLocal(snap)
                         coord.onPlaybackSnapshot(snap)
                     }
@@ -338,6 +373,48 @@ object ConnectManager {
                 }
             }, intervalMs, intervalMs, TimeUnit.MILLISECONDS)
         }
+    }
+
+    /** Records what the loop needs from [snap]. Main thread. */
+    private fun noteSnapshot(snap: ConnectSnapshot) {
+        lastReportedPlaying = snap.state == ConnectPlaybackState.PLAYING
+        lastReportedTrackId = snap.spotifyTrackId
+        lastSamplePositionMs = snap.positionMs
+        lastSampleDurationMs = snap.durationMs
+        lastSampleAtMs = snap.timestampElapsedMs
+    }
+
+    /** [sampleInterval] for the current state. Safe to call from the loop's thread. */
+    private fun currentSampleInterval(): Long = sampleInterval(
+        changedRecently = changedRecently(),
+        castPlaying = castPlaying(),
+        speed = playbackSpeed,
+        pageHolds = com.music.spotui.playcount.PlayCountMirror.holds,
+        nearEnd = nearTrackEnd(
+            lastSamplePositionMs, lastSampleDurationMs, lastSampleAtMs,
+            android.os.SystemClock.elapsedRealtime(), playbackSpeed,
+        ),
+    )
+
+    /**
+     * How often the player is sampled while the loop runs: each second shortly after a change,
+     * near the end of a song, at a speed other than normal, while a paired TV or speaker plays
+     * (its state reaches Connect only through samples), and while the play count page holds the
+     * playback (it keeps its page in step with each sample and adds up to 2.5 seconds of page
+     * time per sample). Otherwise every [STEADY_SAMPLE_INTERVAL_MS]: play, pause, seek, track and
+     * queue changes still send a sample at once through [notifyPlaybackChanged].
+     */
+    internal fun sampleInterval(changedRecently: Boolean, castPlaying: Boolean, speed: Float, pageHolds: Boolean, nearEnd: Boolean): Long =
+        if (changedRecently || castPlaying || speed != 1f || pageHolds || nearEnd) PLAYING_SAMPLE_INTERVAL_MS else STEADY_SAMPLE_INTERVAL_MS
+
+    /**
+     * Whether a song at [positionMs] of [durationMs] when sampled at [sampledAtMs], playing on at
+     * [speed], is now within [END_WINDOW_MS] of its end. False when the duration is unknown.
+     */
+    internal fun nearTrackEnd(positionMs: Long, durationMs: Long, sampledAtMs: Long, nowMs: Long, speed: Float): Boolean {
+        if (durationMs <= 0L) return false
+        val now = positionMs + ((nowMs - sampledAtMs).coerceAtLeast(0L) * speed.coerceAtLeast(0f)).toLong()
+        return durationMs - now <= END_WINDOW_MS
     }
 
     /** True for [CHANGE_WINDOW_MS] after a playback change, while a start may still be loading. */

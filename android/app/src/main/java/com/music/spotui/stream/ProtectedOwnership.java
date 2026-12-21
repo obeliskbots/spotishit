@@ -11,42 +11,25 @@
 
 package com.music.spotui.stream;
 
-import java.util.Map;
-
+/**
+ * Answers whether the protected playback path owns, or is preparing, the current playback.
+ *
+ * <p>Earlier builds also asked the former native streamer's per-query session table, through
+ * reflection, on every call. That table ({@code NbStream.BY_QUERY}) is never filled in this build,
+ * because streaming sessions are tracked by {@link NativePrefetch}, so the lookup always reported
+ * no session. The lookup ran on every playback position and state query on the main thread
+ * (about 8 percent of the main thread's processor time on Home during playback, measured on a
+ * Pixel 7a) and was removed.
+ */
 public final class ProtectedOwnership {
     private ProtectedOwnership() {
     }
 
-    static boolean matches(String str, long j, String str2, long j2, int i, boolean z) {
-        return str != null && str.equals(str2) && j == j2 && j > 0 && i != 3 && z;
-    }
-
-    private static Object field(Object obj, String str) throws Exception {
-        return PlaybackReflect.field(obj, str);
-    }
-
     public static boolean nativeOwns() {
-        return ProtectedSpotify.owns() || providerState() >= 0;
+        return ProtectedSpotify.owns();
     }
 
     public static boolean preparing() {
-        return ProtectedSpotify.preparing() || providerState() == 0;
-    }
-
-    private static int providerState() {
-        int iIntValue;
-        try {
-            Class<?> cls = Class.forName("com.music.spotui.di.SongPlayer");
-            String str = (String) field(cls, "currentRequest");
-            long jLongValue = ((Number) field(cls, "currentRequestToken")).longValue();
-            Class<?> cls2 = Class.forName("com.music.spotui.stream.NbStream");
-            synchronized (field(cls2, "LOCK")) {
-                Object obj = ((Map) field(cls2, "BY_QUERY")).get(str);
-                iIntValue = (obj == null || !matches(str, jLongValue, (String) field(obj, "query"), ((Number) field(obj, "token")).longValue(), ((Number) field(obj, "state")).intValue(), Boolean.TRUE.equals(field(obj, "play")))) ? -1 : ((Number) field(obj, "state")).intValue();
-            }
-            return iIntValue;
-        } catch (Throwable unused) {
-            return -1;
-        }
+        return ProtectedSpotify.preparing();
     }
 }

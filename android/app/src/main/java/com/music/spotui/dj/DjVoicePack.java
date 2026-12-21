@@ -32,23 +32,40 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Downloads, verifies and loads the optional KittenTTS 2 Pico voice pack.
+ * Downloads, verifies and loads the optional on-device DJ voice and the ONNX Runtime it uses.
  *
- * <p>Builds that leave the voice out of the APK can fetch it once from the
- * project site. The pack holds the speech model files and the ONNX Runtime
- * native libraries for the device's ABI. Each archive is pinned by size and
- * SHA-256 in this class, so only the exact published bytes are installed.
+ * <p>Builds that leave the voice out of the APK can fetch it once from the project site, in two
+ * parts: a runtime pack per ABI with the ONNX Runtime native libraries, which karaoke's vocal
+ * separation also uses, and the Supertonic 3 voice pack with the model files, the same for every
+ * ABI. Each archive is pinned by size and SHA-256 in this class, so only the exact published
+ * bytes are installed.
+ *
+ * <p>Installs from before the split kept the runtime inside the KittenTTS voice folder
+ * ({@code dj-voice/lib}); those libraries are still used, and are moved to the runtime folder
+ * when the new voice is installed over the old one.
  */
 final class DjVoicePack {
-    /** Raised when the published archive changes; older installs are replaced. */
-    static final String VERSION = "1";
+    /** Raised when the published voice archive changes; older installs are replaced. */
+    static final String VERSION = "supertonic3-2";
     private static final String BASE = "https://obeliskbots.us/spotishit/dj-voice/";
     private static final String ARM64 = "arm64-v8a";
     private static final String ARMV7 = "armeabi-v7a";
-    private static final long ARM64_SIZE = 18334381L;
-    private static final String ARM64_SHA256 = "c8021a5eb5be3f4d2e5fb9edea7b1b717c53ffb8d3edc9bd8cdee9df18a3d341";
-    private static final long ARMV7_SIZE = 17536594L;
-    private static final String ARMV7_SHA256 = "28cf263423976729298e706f2c22d322208514d6f938608e471b5d7cc8b818d3";
+    private static final String VOICE_ARCHIVE = "dj-voice-supertonic3-2.zip";
+    private static final long VOICE_SIZE = 109956524L;
+
+    /**
+     * The model files of a voice pack, as the speech engine opens them. They are listed here so
+     * that checking a pack needs no ONNX Runtime classes, which the TV build does not carry.
+     */
+    static final String[] VOICE_MODELS = {"duration_predictor.onnx", "text_encoder.onnx", "vector_estimator.onnx", "vocoder.onnx"};
+    private static final String VOICE_SHA256 = "82ee21e25c00db980b1f10ad50ca16a1cfb633823b9c5ecbc277789fdf5c3d79";
+    private static final String RUNTIME_VERSION = "1.24.3";
+    private static final long RUNTIME_ARM64_SIZE = 9443516L;
+    private static final String RUNTIME_ARM64_SHA256 = "44a71f8b64541cbd830b692694d9b5960d8b3c059ac5d724ad0afe932ceff71b";
+    private static final long RUNTIME_ARMV7_SIZE = 8645729L;
+    private static final String RUNTIME_ARMV7_SHA256 = "31faca2b7f3e7773591834cb2de958a61f8081c626ffb66b04cc934d2e8bb527";
+    /** The marker the KittenTTS pack wrote before the runtime had its own pack. */
+    private static final String LEGACY_VERSION = "1";
     private static final String RUNTIME = "libonnxruntime.so";
     private static final String JNI = "libonnxruntime4j_jni.so";
     private static final String MARKER = "pack-version";
@@ -69,6 +86,11 @@ final class DjVoicePack {
         return new File(context.getFilesDir(), "dj-voice");
     }
 
+    /** The folder of the runtime pack; its native libraries are in {@code lib/}. */
+    static File runtimeDir(Context context) {
+        return new File(context.getFilesDir(), "onnx-runtime");
+    }
+
     /** Returns the ABI of the pack this device needs, or null when none is published for it. */
     static String abi() {
         String primary = android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : "";
@@ -78,10 +100,18 @@ final class DjVoicePack {
         return Process.is64Bit() ? ARM64 : ARMV7;
     }
 
-    /** Download size in bytes for this device, or 0 when no pack fits it. */
+    /** Download size in bytes of the runtime pack for this device, or 0 when none fits it. */
     static long downloadSize() {
         String abi = abi();
-        return abi == null ? 0L : ARM64.equals(abi) ? ARM64_SIZE : ARMV7_SIZE;
+        return abi == null ? 0L : ARM64.equals(abi) ? RUNTIME_ARM64_SIZE : RUNTIME_ARMV7_SIZE;
+    }
+
+    /** Bytes the voice download takes on this device: the voice pack, and the runtime if missing. */
+    static long voiceDownloadSize(Context context) {
+        if (abi() == null) {
+            return 0L;
+        }
+        return (installed(context) ? 0L : VOICE_SIZE) + (runtimeAvailable(context) ? 0L : downloadSize());
     }
 
     /** True when the ONNX Runtime Java classes are part of this build. */
@@ -100,28 +130,55 @@ final class DjVoicePack {
         return libs != null && new File(libs, JNI).isFile();
     }
 
-    /** True when a verified pack for the current version is installed. */
+    /** True when a verified voice pack of the current version is installed. */
     static boolean installed(Context context) {
         File dir = dir(context);
-        File marker = new File(dir, MARKER);
-        String abi = abi();
-        if (abi == null || !marker.isFile()) {
+        if (!VERSION.equals(marker(new File(dir, MARKER)))) {
             return false;
         }
+        for (String model : VOICE_MODELS) {
+            if (!new File(dir, model).isFile()) {
+                return false;
+            }
+        }
+        return new File(dir, "indexer.bin").isFile();
+    }
+
+    /** The folder with the installed runtime libraries, or null when none is installed. */
+    static File runtimeLib(Context context) {
+        String abi = abi();
+        if (abi == null) {
+            return null;
+        }
+        File current = new File(runtimeDir(context), "lib");
+        if ((RUNTIME_VERSION + "-" + abi).equals(marker(new File(runtimeDir(context), MARKER))) && hasLibraries(current)) {
+            return current;
+        }
+        File legacy = new File(dir(context), "lib");
+        if ((LEGACY_VERSION + "-" + abi).equals(marker(new File(dir(context), MARKER))) && hasLibraries(legacy)) {
+            return legacy;
+        }
+        return null;
+    }
+
+    private static boolean hasLibraries(File lib) {
+        return new File(lib, RUNTIME).isFile() && new File(lib, JNI).isFile();
+    }
+
+    private static String marker(File file) {
+        if (!file.isFile()) {
+            return "";
+        }
         try {
-            String value = new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8).trim();
-            return value.equals(VERSION + "-" + abi)
-                    && new File(dir, "pico.onnx").isFile()
-                    && new File(new File(dir, "lib"), RUNTIME).isFile()
-                    && new File(new File(dir, "lib"), JNI).isFile();
+            return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim();
         } catch (IOException error) {
-            return false;
+            return "";
         }
     }
 
     /** True when speech can be rendered: the Java classes exist and native code is available. */
     static boolean runtimeAvailable(Context context) {
-        return runtimeClassesPresent() && (bundledRuntime(context) || installed(context));
+        return runtimeClassesPresent() && (bundledRuntime(context) || runtimeLib(context) != null);
     }
 
     /**
@@ -135,10 +192,10 @@ final class DjVoicePack {
             runtimeLoaded = true;
             return;
         }
-        if (!installed(context)) {
-            throw new IllegalStateException("The DJ voice pack is not installed");
+        File lib = runtimeLib(context);
+        if (lib == null) {
+            throw new IllegalStateException("The ONNX Runtime pack is not installed");
         }
-        File lib = new File(dir(context), "lib");
         System.load(new File(lib, RUNTIME).getAbsolutePath());
         System.load(new File(lib, JNI).getAbsolutePath());
         Class<?> ort = Class.forName("ai.onnxruntime.OnnxRuntime");
@@ -160,7 +217,7 @@ final class DjVoicePack {
             loaded.setBoolean(null, true);
         }
         runtimeLoaded = true;
-        Log.d(DjSource.TAG, "DJ voice pack runtime loaded from " + lib);
+        Log.d(DjSource.TAG, "ONNX Runtime loaded from " + lib);
     }
 
     private static Field field(Class<?> owner, String name) throws NoSuchFieldException {
@@ -176,26 +233,69 @@ final class DjVoicePack {
     }
 
     /**
-     * Downloads the pack for this device, checks its size and SHA-256 against
-     * the pinned values, and installs it into {@link #dir}. Runs on the
-     * calling thread; call it off the main thread.
+     * Downloads the voice pack, and the runtime pack when it is missing, checks each against
+     * its pinned size and SHA-256, and installs them. Runs on the calling thread; call it off the
+     * main thread. [progress] counts both downloads together.
      */
     static synchronized void download(Context context, Progress progress) throws Exception {
-        String abi = abi();
-        if (abi == null) {
+        if (abi() == null) {
             throw new IOException("No DJ voice pack is published for this processor");
         }
+        long runtime = runtimeAvailable(context) ? 0L : downloadSize();
+        long total = runtime + (installed(context) ? 0L : VOICE_SIZE);
+        if (runtime > 0L) {
+            downloadRuntime(context, progress == null ? null : (done, size) -> progress.update(done, total));
+        }
+        if (!installed(context)) {
+            File archive = new File(context.getCacheDir(), VOICE_ARCHIVE + ".part");
+            try {
+                fetch(BASE + VOICE_ARCHIVE, archive, VOICE_SIZE, VOICE_SHA256,
+                        progress == null ? null : (done, size) -> progress.update(runtime + done, total));
+                keepLegacyRuntime(context);
+                install(context, archive, dir(context), VERSION);
+            } finally {
+                archive.delete();
+            }
+        }
+    }
+
+    /** Downloads and installs the runtime pack for this device. Worker thread only. */
+    static synchronized void downloadRuntime(Context context, Progress progress) throws Exception {
+        String abi = abi();
+        if (abi == null) {
+            throw new IOException("No ONNX Runtime pack is published for this processor");
+        }
         boolean arm64 = ARM64.equals(abi);
-        long size = arm64 ? ARM64_SIZE : ARMV7_SIZE;
-        String expected = arm64 ? ARM64_SHA256 : ARMV7_SHA256;
-        String name = "kittentts-pico-" + VERSION + "-" + abi + ".zip";
+        String name = "onnxruntime-" + RUNTIME_VERSION + "-" + abi + ".zip";
         File archive = new File(context.getCacheDir(), name + ".part");
         try {
-            fetch(BASE + name, archive, size, expected, progress);
-            install(context, archive, abi);
+            fetch(BASE + name, archive, arm64 ? RUNTIME_ARM64_SIZE : RUNTIME_ARMV7_SIZE,
+                    arm64 ? RUNTIME_ARM64_SHA256 : RUNTIME_ARMV7_SHA256, progress);
+            install(context, archive, runtimeDir(context), RUNTIME_VERSION + "-" + abi);
         } finally {
             archive.delete();
         }
+    }
+
+    /**
+     * Moves the runtime libraries of an install from before the split out of the voice folder,
+     * which installing the new voice replaces, into the runtime folder.
+     */
+    static void keepLegacyRuntime(Context context) throws IOException {
+        String abi = abi();
+        File legacy = new File(dir(context), "lib");
+        if (abi == null || !(LEGACY_VERSION + "-" + abi).equals(marker(new File(dir(context), MARKER))) || !hasLibraries(legacy)) {
+            return;
+        }
+        File target = runtimeDir(context);
+        if ((RUNTIME_VERSION + "-" + abi).equals(marker(new File(target, MARKER)))) {
+            return;
+        }
+        deleteTree(target);
+        if (!target.mkdirs() || !legacy.renameTo(new File(target, "lib"))) {
+            throw new IOException("Could not keep the installed ONNX Runtime");
+        }
+        Files.write(new File(target, MARKER).toPath(), (RUNTIME_VERSION + "-" + abi).getBytes(StandardCharsets.UTF_8));
     }
 
     private static void fetch(String address, File target, long size, String expected, Progress progress)
@@ -238,9 +338,8 @@ final class DjVoicePack {
         }
     }
 
-    private static void install(Context context, File archive, String abi) throws IOException {
-        File dir = dir(context);
-        File staging = new File(context.getFilesDir(), "dj-voice.staging");
+    static void install(Context context, File archive, File dir, String version) throws IOException {
+        File staging = new File(context.getFilesDir(), dir.getName() + ".staging");
         deleteTree(staging);
         if (!new File(staging, "lib").mkdirs()) {
             throw new IOException("Could not prepare the voice pack folder");
@@ -266,34 +365,24 @@ final class DjVoicePack {
                 }
             }
         }
-        Files.write(new File(staging, MARKER).toPath(), (VERSION + "-" + abi).getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(staging, MARKER).toPath(), version.getBytes(StandardCharsets.UTF_8));
         deleteTree(dir);
         if (!staging.renameTo(dir)) {
             throw new IOException("Could not install the voice pack");
         }
     }
 
-    /** Removes the installed pack. Takes effect for speech after the app restarts. */
+    /**
+     * Removes the installed voice pack. The runtime pack stays, since karaoke's vocal separation
+     * may use it; it is small next to the voice.
+     */
     static synchronized void remove(Context context) {
+        try {
+            keepLegacyRuntime(context);
+        } catch (IOException error) {
+            Log.w(DjSource.TAG, "Could not keep the installed ONNX Runtime", error);
+        }
         deleteTree(dir(context));
-    }
-
-    static long installedBytes(Context context) {
-        return treeSize(dir(context));
-    }
-
-    private static long treeSize(File file) {
-        if (file.isFile()) {
-            return file.length();
-        }
-        long total = 0L;
-        File[] children = file.listFiles();
-        if (children != null) {
-            for (File child : children) {
-                total += treeSize(child);
-            }
-        }
-        return total;
     }
 
     private static void deleteTree(File file) {

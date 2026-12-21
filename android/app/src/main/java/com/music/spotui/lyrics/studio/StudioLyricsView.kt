@@ -21,6 +21,9 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.vector.toPath
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -48,7 +51,6 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -180,6 +182,18 @@ class StudioUiState {
      * lyrics settings. It never raises the note pill, so lookups stay silent while listening.
      */
     var catalogNote by mutableStateOf("")
+    /**
+     * The space the system's navigation buttons take at the left, right and bottom edges, in
+     * pixels; zeros with gesture navigation. The full-screen controls stay clear of it.
+     */
+    var buttons by mutableStateOf(NavigationButtons.NONE)
+}
+
+/** The space system navigation buttons take on the screen's edges, in pixels. */
+data class NavigationButtons(val left: Int, val right: Int, val bottom: Int) {
+    companion object {
+        val NONE = NavigationButtons(0, 0, 0)
+    }
 }
 
 /**
@@ -249,6 +263,12 @@ class StudioLyricsView(
 
     override fun setActive(active: Boolean) {
         state.active = active
+    }
+
+    override fun setNavigationButtons(left: Int, right: Int, bottom: Int): Boolean {
+        if (inline) return false
+        state.buttons = NavigationButtons(left, right, bottom)
+        return true
     }
 
     override fun setLyrics(title: String?, artist: String?, id: String?, data: JSONObject?, isLoading: Boolean, status: String?) {
@@ -492,7 +512,14 @@ private fun rememberStudioClock(state: StudioUiState): MutableLongState {
         engine.restart()
         // One callback object for every frame, instead of a new one per frame.
         val onFrame: (Long) -> Unit = { frame -> clock.longValue = engine.frame(nowMs(frame), state.reading) }
-        while (true) withFrameNanos(onFrame)
+        while (true) {
+            if (!com.music.spotui.lyrics.SpicyPerformance.analyze()) {
+                com.music.spotui.ui.components.awaitVisible()
+                engine.restart()
+                continue
+            }
+            withFrameNanos(onFrame)
+        }
     }
     return clock
 }
@@ -589,6 +616,11 @@ private fun StudioScreen(state: StudioUiState, inline: Boolean, actions: StudioA
     // The screen is kept on by the lyrics host (SpicyLyrics.applyAwake), for every renderer.
     val autoHide = !inline && config.controls == StudioPrefs.CONTROLS_AUTO
     val controls = rememberControlsVisibility(autoHide, playing, sheetOpen || menuLine != null)
+    // While the controls show over the lines (auto-hiding controls), the lines fade out above
+    // them instead of running under the seek line and buttons.
+    val footerHeight = remember { mutableIntStateOf(0) }
+    val footerShown = animateFloatAsState(if (autoHide && controls.visible) 1f else 0f, tween(300), label = "footerBand")
+    val footerInset = with(LocalDensity.current) { FOOTER_FADE_OVERLAP.toPx() }
     val ownBackground = config.background != StudioPrefs.BACKGROUND_MOVING || config.darken > 0
     CompositionLocalProvider(LocalStudioFont provides chrome, LocalLyricLineFont provides lineFont) {
         Box(
@@ -597,7 +629,14 @@ private fun StudioScreen(state: StudioUiState, inline: Boolean, actions: StudioA
                 .then(if (autoHide) Modifier.noticeTouches(controls::touch) else Modifier),
         ) {
             StudioBackground(state, config)
-            Column(Modifier.fillMaxSize()) {
+            // With button navigation the background reaches behind the buttons, while the lines
+            // and controls stay beside them (left and right) and above them (the footer).
+            val density = LocalDensity.current
+            val buttons = state.buttons
+            val sideStart = with(density) { buttons.left.toDp() }
+            val sideEnd = with(density) { buttons.right.toDp() }
+            val bottomButtons = with(density) { buttons.bottom.toDp() }
+            Column(Modifier.fillMaxSize().padding(start = sideStart, end = sideEnd)) {
                 Header(state, inline, config)
                 Box(
                     Modifier.weight(1f).fillMaxWidth().then(
@@ -619,6 +658,7 @@ private fun StudioScreen(state: StudioUiState, inline: Boolean, actions: StudioA
                         modifier = Modifier.fillMaxSize(),
                         highlight = highlight,
                         onLineMenu = { menuLine = it },
+                        clearBottom = { ((footerHeight.intValue - footerInset) * footerShown.value).coerceAtLeast(0f) },
                     )
                     if (state.lines.isEmpty() && !state.loading) EmptyState(state, inline, actions)
                     if (autoHide) {
@@ -627,11 +667,16 @@ private fun StudioScreen(state: StudioUiState, inline: Boolean, actions: StudioA
                             enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 4 },
                             exit = fadeOut(tween(320)) + slideOutVertically(tween(320)) { it / 4 },
                             modifier = Modifier.align(Alignment.BottomCenter),
-                        ) { Footer(state, clock, actions, onSettings = { sheetOpen = true }) }
+                        ) {
+                            Footer(
+                                state, clock, actions, bottomButtons, onSettings = { sheetOpen = true },
+                                modifier = Modifier.onSizeChanged { footerHeight.intValue = it.height },
+                            )
+                        }
                     }
                     pinchSize?.let { SizeBadge(it, Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) }
                 }
-                if (inline) InlineFooter(actions) else if (!autoHide) Footer(state, clock, actions, onSettings = { sheetOpen = true })
+                if (inline) InlineFooter(actions) else if (!autoHide) Footer(state, clock, actions, bottomButtons, onSettings = { sheetOpen = true })
             }
             if (!sheetOpen) NotePill(state, Modifier.align(Alignment.TopCenter).padding(top = if (inline) 8.dp else 40.dp))
             menuLine?.let { line ->
@@ -874,7 +919,7 @@ private object Glyphs {
 
 private val glyphCache = HashMap<String, Path>()
 
-private fun glyph(d: String): Path = glyphCache.getOrPut(d) { PathParser().parsePathString(d).toPath() }
+private fun glyph(d: String): Path = glyphCache.getOrPut(d) { com.music.spotui.ui.components.svgPathNodes(d).toPath() }
 
 /** Draws a 24-unit glyph scaled to the canvas, filled or stroked 2 units wide with round ends. */
 private fun DrawScope.drawGlyph(d: String, color: Color, fill: Boolean) {
@@ -925,9 +970,22 @@ private fun GlyphButton(
     }
 }
 
+/** How far into the top of the controls the lines may still fade (see [StudioScreen]). */
+private val FOOTER_FADE_OVERLAP = 20.dp
+
+/** Screens shorter than this (in dp) get the smaller full-screen transport. */
+private const val COMPACT_FOOTER_HEIGHT_DP = 680
+
 /** The seek line, times and transport of the classic lyrics screen. */
 @Composable
-private fun Footer(state: StudioUiState, clock: MutableLongState, actions: StudioActions, onSettings: () -> Unit) {
+private fun Footer(
+    state: StudioUiState,
+    clock: MutableLongState,
+    actions: StudioActions,
+    bottomButtons: Dp,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val duration = state.durationMs
     var dragging by remember(state.trackId) { mutableStateOf(false) }
     val dragFraction = remember(state.trackId) { mutableFloatStateOf(0f) }
@@ -937,14 +995,28 @@ private fun Footer(state: StudioUiState, clock: MutableLongState, actions: Studi
     val font = LocalStudioFont.current
     val timeStyle = TextStyle(fontFamily = font, fontSize = fixedSp(10f), fontFeatureSettings = "tnum")
     val gutter = studioGutter(state.config.margin, inline = false)
-    // Over the lyrics (when the controls hide while playing) the shade is darker so the
-    // transport stays readable on top of the lines.
-    val shade = if (state.config.controls == StudioPrefs.CONTROLS_AUTO) listOf(Color.Transparent, Color(0xC00B0910))
-    else listOf(Color.Transparent, Color(0x50100D19))
+    // Short screens (480x800 phones and similar) get a smaller transport, so it covers fewer lines.
+    val compact = LocalConfiguration.current.screenHeightDp < COMPACT_FOOTER_HEIGHT_DP
+    val overLines = state.config.controls == StudioPrefs.CONTROLS_AUTO
+    // Over the lyrics (when the controls hide while playing) the lines fade out above the
+    // controls (StudioScreen), and a darker shade keeps the transport readable on any background.
+    val shade = if (overLines) {
+        Brush.verticalGradient(0f to Color.Transparent, 0.35f to Color(0x990B0910), 1f to Color(0xD90B0910))
+    } else {
+        Brush.verticalGradient(listOf(Color.Transparent, Color(0x50100D19)))
+    }
+    val playSize = if (compact) 56.dp else 64.dp
+    val sideButton = if (compact) 40.dp else 44.dp
+    val stepButton = if (compact) 42.dp else 45.dp
     Column(
-        Modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(shade))
-            .padding(start = gutter, end = gutter, top = 20.dp, bottom = 24.dp),
+        modifier.fillMaxWidth()
+            .background(shade)
+            .padding(
+                start = gutter,
+                end = gutter,
+                top = if (overLines) (if (compact) 30.dp else 40.dp) else 20.dp,
+                bottom = (if (compact) 14.dp else 24.dp) + bottomButtons,
+            ),
     ) {
         Row(Modifier.fillMaxWidth()) {
             TimeLabel(clock, state, dragging, dragFraction, timeStyle)
@@ -992,25 +1064,25 @@ private fun Footer(state: StudioUiState, clock: MutableLongState, actions: Studi
             drawLine(Color.White.copy(alpha = 0.93f), Offset(start, y), Offset(x, y), 3f * unit, StrokeCap.Round)
             drawCircle(Color.White, radius = (if (dragging) 6f else 4f) * unit, center = Offset(x, y))
         }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphButton("Lyrics settings", 44.dp, 24.dp, alpha = 0.65f, onClick = onSettings) { drawSettingsGlyph(it) }
+        Row(Modifier.fillMaxWidth().padding(top = if (compact) 4.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphButton("Lyrics settings", sideButton, 24.dp, alpha = 0.65f, onClick = onSettings) { drawSettingsGlyph(it) }
             Spacer(Modifier.weight(1f))
-            GlyphButton("Previous track", 45.dp, 24.dp, onClick = { actions.action("previous") }) { drawGlyph(Glyphs.PREVIOUS, it, fill = true) }
+            GlyphButton("Previous track", stepButton, 24.dp, onClick = { actions.action("previous") }) { drawGlyph(Glyphs.PREVIOUS, it, fill = true) }
             Spacer(Modifier.width(12.dp))
             val playing = state.isPlaying
             Box(
-                Modifier.size(64.dp).shadow(16.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.13f), spotColor = Color.Black.copy(alpha = 0.13f))
+                Modifier.size(playSize).shadow(16.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.13f), spotColor = Color.Black.copy(alpha = 0.13f))
                     .clip(CircleShape).background(Color.White.copy(alpha = 0.93f))
                     .clickable(onClickLabel = if (playing) "Pause" else "Play") { actions.action("play") }
                     .semantics { contentDescription = if (playing) "Pause" else "Play" },
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(Modifier.size(28.dp)) { drawGlyph(if (playing) Glyphs.PAUSE else Glyphs.PLAY, Color(0xFF2C1826), fill = true) }
+                Canvas(Modifier.size(if (compact) 24.dp else 28.dp)) { drawGlyph(if (playing) Glyphs.PAUSE else Glyphs.PLAY, Color(0xFF2C1826), fill = true) }
             }
             Spacer(Modifier.width(12.dp))
-            GlyphButton("Next track", 45.dp, 24.dp, onClick = { actions.action("next") }) { drawGlyph(Glyphs.NEXT, it, fill = true) }
+            GlyphButton("Next track", stepButton, 24.dp, onClick = { actions.action("next") }) { drawGlyph(Glyphs.NEXT, it, fill = true) }
             Spacer(Modifier.weight(1f))
-            GlyphButton("Return to player", 44.dp, 24.dp, alpha = 0.65f, onClick = { actions.action("fullscreen") }) { drawGlyph(Glyphs.COLLAPSE, it, fill = false) }
+            GlyphButton("Return to player", sideButton, 24.dp, alpha = 0.65f, onClick = { actions.action("fullscreen") }) { drawGlyph(Glyphs.COLLAPSE, it, fill = false) }
         }
     }
 }

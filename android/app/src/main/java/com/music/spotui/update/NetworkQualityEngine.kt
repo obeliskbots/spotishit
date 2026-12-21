@@ -123,24 +123,6 @@ class NetworkQualityEngine(
     }
 
     @Synchronized
-    fun onPlaybackStartTick(token: Long, active: Boolean, songTitle: String, nowMs: Long) {
-        if (!active) {
-            if (activeStartToken == token) {
-                activeStartToken = 0L
-            }
-            return
-        }
-        if (activeStartToken == 0L || activeStartToken != token) {
-            activeStartToken = token
-            activeStartAtMs = nowMs
-            activeStartLocal = false
-        }
-        if (songTitle.isNotBlank()) {
-            activeStartTitle = songTitle.trim()
-        }
-    }
-
-    @Synchronized
     fun onPlaybackStartEnded(token: Long, succeeded: Boolean, timedOut: Boolean, nowMs: Long) {
         val matches = activeStartToken != 0L && (token == 0L || token == activeStartToken)
         if (matches) {

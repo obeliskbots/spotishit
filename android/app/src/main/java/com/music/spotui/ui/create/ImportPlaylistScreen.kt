@@ -509,7 +509,7 @@ private fun FoundRow(song: ImportedSong, onPlay: () -> Unit, onRemove: () -> Uni
             contentAlignment = Alignment.Center,
         ) {
             if (song.cover.isNotBlank()) {
-                GlideImage(model = song.cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                GlideImage(model = song.cover, contentDescription = null, contentScale = ContentScale.Crop, requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform, modifier = Modifier.fillMaxSize())
             } else {
                 NotePlaceholder()
             }

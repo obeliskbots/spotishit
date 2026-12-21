@@ -51,6 +51,11 @@ object DownloadSources {
          * empty when the file was not checked (lossy formats, or the check has not run yet).
          */
         val verdict: String = "",
+        /**
+         * The codec the source delivered when the saved file was converted from it, for example
+         * "alac" for an ALAC download stored as FLAC; empty when the file was saved as delivered.
+         */
+        val convertedFrom: String = "",
     ) {
         /** The check's word for the file, for example "Verified" or "Lossy source", or null. */
         val checkLabel: String?
@@ -78,7 +83,7 @@ object DownloadSources {
          */
         val format: String
             get() = when {
-                !lossless && isLosslessCodec(codec, container) -> "${codecLabel(codec, container)} · lossy source"
+                fromLossyStream -> "${codecLabel(codec, container)} · lossy source"
                 lossless && bitDepth > 0 -> {
                     val rate = if (sampleRateHz > 0 && sampleRateHz != 44_100) " · ${khz(sampleRateHz)}" else ""
                     "${codecLabel(codec, container)} $bitDepth-bit$rate"
@@ -87,12 +92,24 @@ object DownloadSources {
                 else -> codecLabel(codec, container)
             }
 
+        /** True when a lossless container holds audio decoded from a lossy stream. */
+        val fromLossyStream: Boolean get() = !lossless && isLosslessCodec(codec, container)
+
+        /** [format] without the lossy-stream note, for lines that show the note as a mark. */
+        val formatName: String get() = if (fromLossyStream) codecLabel(codec, container) else format
+
         /** "SpotiFLAC · FLAC 16-bit", with the check's word when there is one. */
         val label: String get() = "$name · $format" + (checkLabel?.let { " · $it" } ?: "")
     }
 
     private const val TAG = "SpotishitDownloads"
     private const val FILE = "downloads/sources.json"
+
+    /**
+     * Version of the stored records. Version 1 verdicts of "verified" came from a check that could
+     * verify a file made from a lossy one; they are cleared when read and the files are checked again.
+     */
+    private const val VERSION = 2
     private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "Spotishit-download-sources").apply { isDaemon = true } }
     /** Runs the spectrum check on saved FLAC files one at a time, at low priority. */
     private val checker = Executors.newSingleThreadExecutor { r ->
@@ -123,8 +140,11 @@ object DownloadSources {
         Log.i(TAG, "download source removed ${removed.name}")
     }
 
-    /** Records that [providerId] saved the song with address [url] with the stream properties in [audio]. */
-    fun record(context: Context, url: String, providerId: String, audio: AudioMetadata?) {
+    /**
+     * Records that [providerId] saved the song with address [url] with the stream properties in
+     * [audio]. [convertedFrom] names the codec the file was converted from, if it was.
+     */
+    fun record(context: Context, url: String, providerId: String, audio: AudioMetadata?, convertedFrom: String = "") {
         if (url.isBlank() || providerId.isBlank()) return
         val source = Source(
             providerId = providerId,
@@ -136,6 +156,7 @@ object DownloadSources {
             kbps = audio?.bitrateKbps ?: 0,
             lossless = audio?.lossless == true || isLosslessCodec(audio?.codec, audio?.container),
             savedAt = System.currentTimeMillis(),
+            convertedFrom = convertedFrom.lowercase(Locale.ROOT),
         )
         record(context, url, source)
     }
@@ -316,15 +337,31 @@ object DownloadSources {
 
     private fun map(context: Context): MutableMap<String, Source> {
         loaded?.let { return it }
+        val read: MutableMap<String, Source>
         synchronized(lock) {
             loaded?.let { return it }
-            val read = runCatching { read(context.applicationContext) }.getOrElse {
+            read = runCatching { read(context.applicationContext) }.getOrElse {
                 Log.w(TAG, "download sources unreadable: ${it.javaClass.simpleName}")
                 HashMap()
             }
             loaded = read
-            return read
         }
+        recheckUnverified(context.applicationContext, read)
+        return read
+    }
+
+    /**
+     * Queues the check for saved lossless files whose record has no verdict: files saved while
+     * the app stopped before their check ran, and files whose version 1 verdict was cleared.
+     * The checks run one at a time at low priority (see [verifyLater]).
+     */
+    private fun recheckUnverified(app: Context, records: MutableMap<String, Source>) {
+        val urls = synchronized(lock) {
+            records.filter { (_, s) -> s.verdict.isEmpty() && (s.codec == "flac" || s.container == "flac" || s.codec == "alac") }.keys.toList()
+        }
+        if (urls.isEmpty()) return
+        Log.i(TAG, "checking ${urls.size} saved lossless files without a verdict")
+        urls.forEach { verifyLater(app, it) }
     }
 
     private fun file(context: Context) = AtomicFile(File(context.filesDir, FILE))
@@ -335,6 +372,7 @@ object DownloadSources {
         if (!target.isFile) return out
         val root = JSONObject(String(file(context).readFully(), Charsets.UTF_8))
         val items = root.optJSONObject("sources") ?: return out
+        val older = root.optInt("version", 1) < VERSION
         for (url in items.keys()) {
             val o = items.optJSONObject(url) ?: continue
             out[url] = Source(
@@ -347,7 +385,11 @@ object DownloadSources {
                 kbps = o.optInt("kbps"),
                 lossless = o.optBoolean("lossless"),
                 savedAt = o.optLong("at"),
-                verdict = o.optString("check"),
+                verdict = o.optString("check").let { check ->
+                    val verified = check == LosslessVerdict.Kind.VERIFIED.name || check == LosslessVerdict.Kind.HIRES_VERIFIED.name
+                    if (older && verified) "" else check
+                },
+                convertedFrom = o.optString("from"),
             )
         }
         return out
@@ -369,14 +411,15 @@ object DownloadSources {
                     .put("kbps", s.kbps)
                     .put("lossless", s.lossless)
                     .put("at", s.savedAt)
-                    .put("check", s.verdict),
+                    .put("check", s.verdict)
+                    .apply { if (s.convertedFrom.isNotEmpty()) put("from", s.convertedFrom) },
             )
         }
         val target = file(context)
         File(context.filesDir, "downloads").mkdirs()
         val out = runCatching { target.startWrite() }.getOrNull() ?: return
         try {
-            out.write(JSONObject().put("version", 1).put("sources", items).toString().toByteArray(Charsets.UTF_8))
+            out.write(JSONObject().put("version", VERSION).put("sources", items).toString().toByteArray(Charsets.UTF_8))
             target.finishWrite(out)
         } catch (error: Exception) {
             target.failWrite(out)

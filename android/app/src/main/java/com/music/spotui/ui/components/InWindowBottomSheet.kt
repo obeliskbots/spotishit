@@ -18,8 +18,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -107,9 +106,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-// Motion values of Material 3's modal bottom sheet (material3 1.3.2, SheetDefaults.kt and
-// SheetState.kt), so this sheet opens, follows a finger and settles the same way.
-private val SheetAnimationSpec: AnimationSpec<Float> = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+// The sheet opens on a short decelerating curve and leaves on a shorter accelerating one, with
+// the scrim fading over about the same time, measured frame by frame from the official app's
+// option sheets (most of the travel lands in the first 100 ms). Material 3's sheet takes 300 ms.
+private val SheetOpenSpec: AnimationSpec<Float> = tween(durationMillis = 210, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f))
+private val SheetCloseSpec: AnimationSpec<Float> = tween(durationMillis = 170, easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f))
+private val ScrimSpec: AnimationSpec<Float> = tween(durationMillis = 190, easing = LinearEasing)
 private val SheetMaxWidth = 640.dp
 private val PositionalThreshold = 56.dp
 private val VelocityThreshold = 125.dp
@@ -381,8 +383,8 @@ fun AppModalBottomSheet(
 /**
  * A modal bottom sheet drawn inside the activity window.
  *
- * It follows the layout, motion and gestures of Material 3's ModalBottomSheet: a 32 % scrim that
- * closes the sheet when tapped, a sheet that slides up over 300 ms with the standard drag handle,
+ * It follows the layout and gestures of Material 3's ModalBottomSheet: a scrim that closes the
+ * sheet when tapped, a sheet that slides up over about 200 ms with the standard drag handle,
  * dragging and list over-scroll that move the sheet, a release that settles it open or closes it,
  * Back to close it (with Material's predictive Back motion where the system sends gesture progress),
  * a pane title for accessibility services, and the content beneath kept out of reach of keyboard
@@ -447,7 +449,7 @@ fun InWindowBottomSheet(
             val from = motion.offset
             val to = if (open) motion.expandedAt else motion.hiddenAt
             if (!from.isNaN() && !to.isNaN() && from != to) {
-                animate(from, to, animationSpec = SheetAnimationSpec) { value, _ -> motion.offset = value }
+                animate(from, to, animationSpec = if (open) SheetOpenSpec else SheetCloseSpec) { value, _ -> motion.offset = value }
             }
             // The resting places can move during the animation (for example when the keyboard
             // opens), so the sheet ends on the current one.
@@ -553,7 +555,7 @@ fun InWindowBottomSheet(
             .focusGroup(),
     ) {
         val scrimShown = motion.animationTarget ?: motion.target(0f)
-        val scrimAlpha by animateFloatAsState(if (scrimShown) 1f else 0f, TweenSpec(), label = "sheet-scrim")
+        val scrimAlpha by animateFloatAsState(if (scrimShown) 1f else 0f, ScrimSpec, label = "sheet-scrim")
         // The scrim takes every touch, as the separate window of Material's sheet does, so nothing
         // beneath the sheet reacts while it is open.
         Canvas(

@@ -37,14 +37,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -103,6 +104,7 @@ internal fun extensionStatusPhrase(listing: ExtensionListing): String = when {
 internal fun extensionStatusColor(listing: ExtensionListing): Color = when {
     listing.phase is ExtensionPhase.Broken -> ZiroRed
     listing.enabled && listing.account is ExtensionAccount.SignedOut -> extensionWarningColor()
+    listing.enabled && listing.setupNeeded -> extensionWarningColor()
     else -> ZiroTextSecondary
 }
 
@@ -342,19 +344,55 @@ internal fun ExtensionPill(
     }
 }
 
-/** Click handling without the Material press ripple, matching the rest of the app. */
+/**
+ * Click handling for the extension screens: no Material ripple, matching the rest of the app.
+ * While pressed, the element sinks slightly and dims, and a tap gives a light haptic tick, so
+ * every tap target answers the finger the same way.
+ */
 internal fun Modifier.quietClick(
     enabled: Boolean = true,
     role: Role? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
-    clickable(
-        interactionSource = remember { MutableInteractionSource() },
-        indication = null,
-        enabled = enabled,
-        role = role,
-        onClick = onClick,
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val press by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed && enabled) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 900f),
+        label = "press",
     )
+    val view = androidx.compose.ui.platform.LocalView.current
+    this
+        .graphicsLayer {
+            val scale = 1f - 0.025f * press
+            scaleX = scale
+            scaleY = scale
+            alpha = 1f - 0.18f * press
+        }
+        .clickable(
+            interactionSource = source,
+            indication = null,
+            enabled = enabled,
+            role = role,
+        ) {
+            storeTick(view)
+            onClick()
+        }
+}
+
+/** A light haptic tick for a tap in the extension screens. */
+internal fun storeTick(view: android.view.View) {
+    view.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+}
+
+/** A firmer haptic for a main action such as Install, Save key or Sign in. */
+internal fun storeConfirm(view: android.view.View) {
+    val constant = if (android.os.Build.VERSION.SDK_INT >= 30) {
+        android.view.HapticFeedbackConstants.CONFIRM
+    } else {
+        android.view.HapticFeedbackConstants.VIRTUAL_KEY
+    }
+    view.performHapticFeedback(constant)
 }
 
 /** Themed enable switch using [AppPalette] and [ZiroSurfaceRaised]. */
@@ -365,9 +403,17 @@ internal fun ExtensionSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    val view = androidx.compose.ui.platform.LocalView.current
     Switch(
         checked = checked,
-        onCheckedChange = onCheckedChange,
+        onCheckedChange = { on ->
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                view.performHapticFeedback(if (on) android.view.HapticFeedbackConstants.TOGGLE_ON else android.view.HapticFeedbackConstants.TOGGLE_OFF)
+            } else {
+                storeTick(view)
+            }
+            onCheckedChange(on)
+        },
         enabled = enabled,
         modifier = modifier,
         colors = SwitchDefaults.colors(
@@ -424,6 +470,7 @@ internal fun ExtensionIcon(
                 model = iconUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                 modifier = Modifier.size(size),
             )
         }

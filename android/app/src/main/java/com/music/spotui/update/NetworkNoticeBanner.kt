@@ -43,8 +43,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -143,6 +145,8 @@ internal data class NetworkNoticeSpec(
 /** Maps the published [NetworkBannerState] to a connectivity notice, or null when online. */
 internal fun resolveNetworkNoticeSpec(banner: NetworkBannerState): NetworkNoticeSpec? {
     if (banner.state == NetworkState.ONLINE) return null
+    // Offline mode was chosen by the listener and is shown on Home; no notice is needed.
+    if (banner.reason == "offline_mode") return null
     val recovering = banner.state == NetworkState.OFFLINE && !banner.offline && banner.reason != "forced_test"
     return when {
         recovering -> NetworkNoticeSpec("Back online", NetworkNoticeTone.RECOVERED)
@@ -204,15 +208,46 @@ internal fun showPlaylistDeletedNotice() {
 
 /**
  * What the pill draws now. [dismiss] ends the notice after a tap; [action] runs the button of a
- * brief message.
+ * brief message. The holder is stable so providing it at the app root does not recompose the root
+ * shell when network or brief notices change; only composables that read [spec] recompose.
  */
+@Stable
 internal class NoticePillState(
-    val spec: NetworkNoticeSpec?,
-    val dismiss: () -> Unit,
+    initialSpec: NetworkNoticeSpec? = null,
+    val dismiss: () -> Unit = {},
     val action: () -> Unit = {},
-)
+) {
+    internal var networkSpec by mutableStateOf<NetworkNoticeSpec?>(initialSpec)
+    internal var briefItem by mutableStateOf<AppNotice.Item?>(null)
+    internal var playbackNotice by mutableStateOf<NetworkNoticeSpec?>(null)
+    internal var dismissedTone by mutableStateOf<NetworkNoticeTone?>(null)
 
-internal val LocalNoticePill = compositionLocalOf { NoticePillState(null, {}) }
+    val spec: NetworkNoticeSpec? by derivedStateOf {
+        val brief = briefItem
+        when {
+            brief != null -> brief.toSpec()
+            playbackNotice != null -> playbackNotice
+            networkSpec != null && dismissedTone == networkSpec?.tone -> null
+            else -> networkSpec
+        }
+    }
+
+    internal fun dismissCurrent() {
+        val brief = briefItem
+        val current = spec
+        when {
+            brief != null -> AppNotice.dismiss(brief.id)
+            current?.tone == NetworkNoticeTone.PLAYBACK_LIMITED -> playbackNotice = null
+            current != null -> dismissedTone = current.tone
+        }
+    }
+
+    internal fun runCurrentAction() {
+        briefItem?.let { AppNotice.runAction(it.id) }
+    }
+}
+
+internal val LocalNoticePill = compositionLocalOf { NoticePillState() }
 
 /**
  * Combines the brief messages of [AppNotice], the Direct rate-limit notice and the connection
@@ -226,36 +261,38 @@ internal fun rememberNoticePillState(): NoticePillState {
         AppNotice.attachHost(view)
         onDispose { AppNotice.detachHost(view) }
     }
-    val network by NetworkNoticeStore.state.collectAsState()
-    val brief by AppNotice.hosted.collectAsState()
-    val networkSpec = resolveNetworkNoticeSpec(network)
-    var dismissed by remember(networkSpec?.tone) { mutableStateOf(false) }
-    var playbackNotice by remember { mutableStateOf<NetworkNoticeSpec?>(null) }
-    LaunchedEffect(Unit) {
-        ExtensionEvents.events.filterIsInstance<ExtensionEvent.DirectRateLimited>().collectLatest {
-            playbackNotice = it.noticeSpec()
-            delay(5_000)
-            playbackNotice = null
+    val state = remember {
+        lateinit var holder: NoticePillState
+        holder = NoticePillState(
+            initialSpec = resolveNetworkNoticeSpec(NetworkNoticeStore.state.value),
+            dismiss = { holder.dismissCurrent() },
+            action = { holder.runCurrentAction() },
+        )
+        holder.briefItem = AppNotice.hosted.value
+        holder
+    }
+    LaunchedEffect(state) {
+        NetworkNoticeStore.state.collect { network ->
+            val next = resolveNetworkNoticeSpec(network)
+            if (next?.tone != state.networkSpec?.tone) {
+                state.dismissedTone = null
+            }
+            state.networkSpec = next
         }
     }
-    val briefItem = brief
-    val spec = when {
-        briefItem != null -> briefItem.toSpec()
-        playbackNotice != null -> playbackNotice
-        dismissed -> null
-        else -> networkSpec
+    LaunchedEffect(state) {
+        AppNotice.hosted.collect { brief ->
+            state.briefItem = brief
+        }
     }
-    return NoticePillState(
-        spec = spec,
-        dismiss = {
-            when {
-                briefItem != null -> AppNotice.dismiss(briefItem.id)
-                spec?.tone == NetworkNoticeTone.PLAYBACK_LIMITED -> playbackNotice = null
-                else -> dismissed = true
-            }
-        },
-        action = { if (briefItem != null) AppNotice.runAction(briefItem.id) },
-    )
+    LaunchedEffect(state) {
+        ExtensionEvents.events.filterIsInstance<ExtensionEvent.DirectRateLimited>().collectLatest {
+            state.playbackNotice = it.noticeSpec()
+            delay(5_000)
+            state.playbackNotice = null
+        }
+    }
+    return state
 }
 
 @Composable

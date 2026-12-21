@@ -23,18 +23,31 @@ final class PlaybackReflect {
     private static final ConcurrentHashMap<Class<?>, ConcurrentHashMap<String, Field>> FIELDS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Class<?>, ConcurrentHashMap<String, Method>> MATCHES = new ConcurrentHashMap<>();
     private PlaybackReflect() { }
+    /** Finds a method by name and parameter count; every answer is kept per class. */
     static Method method(Class<?> type, String name, int count) throws Exception {
-        ConcurrentHashMap<String, Method> getters = GETTERS.computeIfAbsent(type, key -> new ConcurrentHashMap<>());
-        Method cached = count == 0 ? getters.get(name) : null;
+        ConcurrentHashMap<String, Method> getters = GETTERS.get(type);
+        if (getters == null) getters = GETTERS.computeIfAbsent(type, key -> new ConcurrentHashMap<>());
+        String key = count == 0 ? name : name + '#' + count;
+        Method cached = getters.get(key);
         if (cached != null) return cached;
-        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+        Method found = null;
+        for (Class<?> current = type; current != null && found == null; current = current.getSuperclass()) {
             for (Method method : current.getDeclaredMethods()) {
-                if (method.getName().equals(name) && method.getParameterCount() == count) { method.setAccessible(true); if (count == 0) getters.putIfAbsent(name, method); return method; }
+                if (method.getName().equals(name) && method.getParameterCount() == count) { found = method; break; }
             }
         }
-        for (Method method : type.getMethods()) { if (method.getName().equals(name) && method.getParameterCount() == count) { method.setAccessible(true); if (count == 0) getters.putIfAbsent(name, method); return method; } }
-        LookupLog.missingMethod(type, name, count);
-        throw new NoSuchMethodException(name);
+        if (found == null) {
+            for (Method method : type.getMethods()) {
+                if (method.getName().equals(name) && method.getParameterCount() == count) { found = method; break; }
+            }
+        }
+        if (found == null) {
+            LookupLog.missingMethod(type, name, count);
+            throw new NoSuchMethodException(name);
+        }
+        found.setAccessible(true);
+        getters.putIfAbsent(key, found);
+        return found;
     }
     private static boolean accepts(Class<?> type, Object value) {
         if (value == null) { return !type.isPrimitive(); }
@@ -49,7 +62,8 @@ final class PlaybackReflect {
         StringBuilder signature = new StringBuilder(name);
         for (Object arg : args) signature.append('|').append(arg == null ? "null" : arg.getClass().getName());
         String key = signature.toString();
-        ConcurrentHashMap<String, Method> matches = MATCHES.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>());
+        ConcurrentHashMap<String, Method> matches = MATCHES.get(type);
+        if (matches == null) matches = MATCHES.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>());
         Method cached = matches.get(key);
         if (cached != null) return cached;
         Method found = search(type, name, args);
@@ -85,7 +99,8 @@ final class PlaybackReflect {
     }
     static Object field(Object target, String name) throws Exception {
         Class<?> type = target instanceof Class ? (Class<?>) target : target.getClass();
-        ConcurrentHashMap<String, Field> fields = FIELDS.computeIfAbsent(type, key -> new ConcurrentHashMap<>());
+        ConcurrentHashMap<String, Field> fields = FIELDS.get(type);
+        if (fields == null) fields = FIELDS.computeIfAbsent(type, key -> new ConcurrentHashMap<>());
         Field cached = fields.get(name);
         if (cached != null) return cached.get(target instanceof Class ? null : target);
         for (Class<?> current = type; current != null; current = current.getSuperclass()) {

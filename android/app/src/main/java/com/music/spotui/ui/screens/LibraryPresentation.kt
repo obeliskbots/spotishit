@@ -22,6 +22,9 @@ private const val LIKED_SONGS_ID = "liked-songs"
 /** Id of the shortcut entry that lists downloaded songs. */
 private const val DOWNLOADS_ID = "downloaded-offline"
 
+/** Id of the shortcut entry that lists songs the playback cache plays offline. */
+private const val CACHED_ID = "cached-offline"
+
 /** Separator between the item kind and the owner in playlist subtitles. */
 private const val SUBTITLE_SEPARATOR = '•'
 
@@ -92,8 +95,12 @@ fun buildLibraryUiItems(
     }
 
     val positions = LibraryPins.pinned.withIndex().associate { (index, key) -> key to index }
-    return pinned.sortedBy { positions[it.stableKey] ?: -1 } +
-        listOfNotNull(dj?.takeUnless(::isPinnedItem)) + sortedRest
+    // The Library grid keys its rows by stableKey, and a repeated key stops the list. A saved
+    // library or a list of artists can hold one item twice, so each key is kept once.
+    return (
+        pinned.sortedBy { positions[it.stableKey] ?: -1 } +
+            listOfNotNull(dj?.takeUnless(::isPinnedItem)) + sortedRest
+        ).distinctBy { it.stableKey }
 }
 
 /** Applies saved positions to the current Library. New items follow in their default order. */
@@ -134,7 +141,7 @@ private fun matchesOwnerFilter(
     accountName: String,
 ): Boolean {
     if (ownerFilter == PlaylistOwnerFilter.ALL) return true
-    if (entry.spotifyId == LIKED_SONGS_ID || entry.spotifyId == DOWNLOADS_ID) return true
+    if (entry.spotifyId == LIKED_SONGS_ID || entry.spotifyId == DOWNLOADS_ID || entry.spotifyId == CACHED_ID) return true
     val owner = entry.subtitle.substringAfter(SUBTITLE_SEPARATOR, "").trim()
     return when (ownerFilter) {
         PlaylistOwnerFilter.ALL -> true
@@ -157,10 +164,11 @@ fun isPinnedShortcut(item: LibraryUiItem): Boolean =
 fun isPinnedItem(item: LibraryUiItem): Boolean =
     isPinnedShortcut(item) || (!canTogglePin(item) && item.stableKey in LibraryPins.pinned)
 
-/** True for the shortcuts that can be pinned or unpinned: Liked Songs and Downloaded. */
+/** True for the shortcuts that can be pinned or unpinned: Liked Songs, Downloaded and Cached. */
 fun canTogglePin(item: LibraryUiItem): Boolean {
     if (item !is LibraryUiItem.Entry) return false
-    return item.value.spotifyId == LIKED_SONGS_ID || item.value.spotifyId == DOWNLOADS_ID
+    val id = item.value.spotifyId
+    return id == LIKED_SONGS_ID || id == DOWNLOADS_ID || id == CACHED_ID
 }
 
 /**

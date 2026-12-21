@@ -83,6 +83,8 @@ data class CatalogEntry(
      * `lossless` key or a `lossless` feature token. Null when the catalog does not say.
      */
     val lossless: Boolean? = null,
+    /** What the listener has to do before the extension serves audio (entry key `setup`). */
+    val setup: ExtensionSetup? = null,
 ) {
     val isAvailable: Boolean get() = bundleUrl.isNotBlank()
 }
@@ -271,6 +273,7 @@ object ExtensionCatalogClient {
                     readStringList(obj.optJSONArray("features")).any { it.equals("lossless", ignoreCase = true) } -> true
                     else -> null
                 },
+                setup = ExtensionSetup.parse(obj.optJSONObject("setup")),
             )
         }
         return CatalogIndex(
@@ -340,11 +343,6 @@ object ExtensionCatalogClient {
         val index = parseIndex(String(catalogBytes, StandardCharsets.UTF_8), sourceBaseDir = null)
         return VerifiedCatalog(index = index, rawBytes = catalogBytes, signatureBase64 = sigText)
     }
-
-    /** Downloads a catalog JSON document over HTTPS. */
-    @Throws(IOException::class)
-    fun fetchHttps(url: String): String =
-        String(fetchHttpsBytes(url, MAX_INDEX_BYTES, accept = "application/json"), StandardCharsets.UTF_8)
 
     /** Downloads bounded bytes over HTTPS. */
     @Throws(IOException::class)

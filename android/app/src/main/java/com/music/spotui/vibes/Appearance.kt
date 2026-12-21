@@ -33,6 +33,8 @@ internal data class AppearanceSnapshot(
     val glow: Int?,
     val glowCustom: Int?,
     val seek: String,
+    /** The Home layout ([com.music.spotui.home.HomeModules.Arrangement.encode]). */
+    val home: String = "",
 )
 
 /** Reads, changes and restores the appearance stores for the Customize editor. */
@@ -53,6 +55,7 @@ internal object Appearance {
             glow = if (glow.contains(HomeGlow.KEY)) glow.getInt(HomeGlow.KEY, HomeGlow.DEFAULT) else null,
             glowCustom = if (glow.contains(GLOW_CUSTOM)) glow.getInt(GLOW_CUSTOM, 0) else null,
             seek = SeekStudio.state(context),
+            home = com.music.spotui.home.HomeModules.let { it.init(context); it.state.value.encode() },
         )
     }
 
@@ -75,6 +78,9 @@ internal object Appearance {
         if (snapshot.glowCustom != null) glow.putInt(GLOW_CUSTOM, snapshot.glowCustom) else glow.remove(GLOW_CUSTOM)
         glow.apply()
         SeekStudio.restore(context, snapshot.seek)
+        if (snapshot.home.isNotEmpty() && com.music.spotui.home.HomeModules.state.value.encode() != snapshot.home) {
+            com.music.spotui.home.HomeModules.restore(context, snapshot.home)
+        }
     }
 
     /**
@@ -98,7 +104,7 @@ internal object Appearance {
     /** The ten colours of [palette] (in [ThemeStore] text format) as they would show, black mode included. */
     fun shown(context: Context, palette: String): IntArray {
         val colors = try { ThemeStore.palette(palette) } catch (_: Throwable) { ThemeStore.DEFAULT.clone() }
-        return if (ThemeStore.amoled(context)) ThemeStore.black(colors) else colors
+        return if (ThemeStore.amoled(context) || com.music.spotui.power.PowerMode.extreme(context)) ThemeStore.black(colors) else colors
     }
 
     /** Name given to colours made from one picked colour. */
@@ -140,7 +146,8 @@ internal object Appearance {
     /**
      * Makes the app look like the classic Spotify client: its black and green colours, the plain
      * Classic style (a docked tab bar and a plain mini player), no glow behind Home, the thin seek
-     * bar, a plain white play button, and no decorations, falling effects, snow or tap animations.
+     * bar, a plain white play button, solid Classic filter chips, and no decorations, falling
+     * effects, snow or tap animations.
      * Vibrate on taps is kept. One Undo step puts everything back.
      */
     fun ogSpotify(context: Context) {
@@ -152,7 +159,7 @@ internal object Appearance {
         Vibes.save(context, VibeSettings(
             decor = Decor.NONE, snow = SnowCap.OFF, particles = Particles.OFF, button = ButtonStyle.CLASSIC,
             glyph = Glyph.FADE, press = Press.OFF, skip = Skip.SLIDE, art = Art.STILL, likeBurst = false,
-            tabBounce = false, haptics = Vibes.saved.haptics,
+            tabBounce = false, haptics = Vibes.saved.haptics, chips = ChipStyle.CLASSIC,
         ))
     }
 

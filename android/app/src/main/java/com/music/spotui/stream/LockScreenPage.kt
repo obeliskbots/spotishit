@@ -94,16 +94,34 @@ object LockScreenPage {
         )
     }
 
+    // Clears [LockGlow.onChanged] if it is still [callback]. A rebuilt page has already set its
+    // own callback, which is kept.
+    private fun clearOnChanged(callback: Runnable) {
+        if (LockGlow.onChanged === callback) LockGlow.onChanged = null
+    }
+
     @JvmStatic
     fun page(context: Context, host: SoundSettings.Host) {
         // The setup screen reports back here so the page shows the new state when it closes.
-        LockGlow.onChanged = Runnable {
-            // Rebuilt only while this page is still the one shown.
-            if (host.content().findViewWithTag<View>(MARKER) != null) page(context, host)
+        // The callback holds this page's activity and views through [context] and [host], and
+        // LockGlow keeps it in a static field, so it is cleared once the page is gone: when its
+        // marker view leaves the window, or when it runs and the marker is no longer shown.
+        val callback = object : Runnable {
+            override fun run() {
+                // Rebuilt only while this page is still the one shown.
+                if (host.content().findViewWithTag<View>(MARKER) != null) page(context, host)
+                else clearOnChanged(this)
+            }
         }
+        LockGlow.onChanged = callback
         host.open(TITLE, "Appearance") {
             val content = host.content()
-            content.addView(View(context).apply { tag = MARKER }, LinearLayout.LayoutParams(0, 0))
+            val marker = View(context).apply { tag = MARKER }
+            marker.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) = Unit
+                override fun onViewDetachedFromWindow(view: View) = clearOnChanged(callback)
+            })
+            content.addView(marker, LinearLayout.LayoutParams(0, 0))
             val enabled = LockGlow.enabled(context)
             val active = LockGlow.activeOnLockScreen(context)
 

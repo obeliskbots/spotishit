@@ -21,6 +21,11 @@ import java.util.Locale
  * filter: no recording or mastering chain applies one there. Between 19.6 and 21.2 kHz both a
  * high-bitrate lossy file (320 kbps MP3 cuts at about 20.5 kHz) and the filter of a sample-rate
  * conversion leave the same mark, so the file is reported as unconfirmed rather than lossy.
+ *
+ * A file is verified only on positive evidence: content up to the top of the band that is not
+ * noise, no sharp step below 20.5 kHz even when something quieter fills the band above it, and at
+ * least [CONFIRM_WINDOWS] loud windows of audio. The format of the file plays no part; a FLAC
+ * file made from a lossy one is judged by its audio like any other.
  */
 data class LosslessVerdict(
     val kind: Kind,
@@ -93,6 +98,23 @@ data class LosslessVerdict(
         /** Fewest loud windows (about 6 seconds of audio) needed for a result. */
         const val MIN_LOUD_WINDOWS = 60
 
+        /**
+         * Fewest loud windows (about 11 seconds of audio) needed to verify a file. With less, a
+         * file without a lossy cut-off is reported as not confirmed.
+         */
+        const val CONFIRM_WINDOWS = 120
+
+        /**
+         * True when [result] might change with more audio: too little was measured for a result,
+         * or for more than [Kind.UNSURE]. The check then tries again once more audio is available.
+         */
+        fun wantsMoreAudio(result: LosslessAnalysis.Result): Boolean {
+            val kind = result.verdict.kind
+            if (kind == Kind.TOO_QUIET || kind == Kind.UNREADABLE) return true
+            val windows = result.report?.loudWindows ?: return true
+            return kind == Kind.UNSURE && windows < CONFIRM_WINDOWS
+        }
+
         fun unreadable() = LosslessVerdict(
             Kind.UNREADABLE,
             label = "",
@@ -139,6 +161,7 @@ data class LosslessVerdict(
                 }
                 if (padded) return padded(report)
                 if (report.topHz >= HIRES_ABOVE_HZ) {
+                    if (report.loudWindows < CONFIRM_WINDOWS) return tooLittle(report, report.topHz)
                     return LosslessVerdict(
                         Kind.HIRES_VERIFIED,
                         label = "Hi-Res verified",
@@ -170,7 +193,20 @@ data class LosslessVerdict(
                 )
             }
             val top = maxOf(report.topHz, cutoff ?: 0)
+            val step = report.stepHz
+            if (top >= FULL_BAND_HZ - 700 && step != null) {
+                return LosslessVerdict(
+                    Kind.UNSURE,
+                    label = "Not confirmed",
+                    detail = "The level falls sharply (${report.stepDb.toInt()} dB) at ${khz(step)} kHz, where " +
+                        "${encoderHint(step)} cuts it off, and only quieter content follows. That content can " +
+                        "come from clipping or added noise after a lossy file was decoded, so the file is not confirmed.",
+                    topHz = top,
+                    usedBits = report.usedBits,
+                )
+            }
             if (top >= FULL_BAND_HZ - 700) {
+                if (report.loudWindows < CONFIRM_WINDOWS) return tooLittle(report, top)
                 return LosslessVerdict(
                     Kind.VERIFIED,
                     label = "Lossless verified",
@@ -180,10 +216,29 @@ data class LosslessVerdict(
                     usedBits = report.usedBits,
                 )
             }
+            val noise = report.noiseFromHz
             return LosslessVerdict(
                 Kind.UNSURE,
                 label = "Not confirmed",
-                detail = "No lossy cut-off, but the recording has little content above ${khz(top)} kHz to judge by.",
+                detail = if (noise != null) {
+                    "No lossy cut-off was found, but above ${khz(noise)} kHz there is only noise that rises toward " +
+                        "the top of the band, like the shaped dither added when audio is reduced to " +
+                        "${report.bitsPerSample} bits, so the file could not be confirmed."
+                } else {
+                    "No lossy cut-off, but the recording has little content above ${khz(top)} kHz to judge by."
+                },
+                topHz = top,
+                usedBits = report.usedBits,
+            )
+        }
+
+        private fun tooLittle(report: SpectrumCheck.Report, top: Int): LosslessVerdict {
+            val seconds = report.loudWindows * (SpectrumCheck.fftSize(report.sampleRate) / 2) / report.sampleRate
+            return LosslessVerdict(
+                Kind.UNSURE,
+                label = "Not confirmed",
+                detail = "Content reaches ${khz(top)} kHz with no lossy cut-off, but only about $seconds seconds of " +
+                    "audio could be measured, too little to confirm the file.",
                 topHz = top,
                 usedBits = report.usedBits,
             )
@@ -201,7 +256,8 @@ data class LosslessVerdict(
         private fun encoderHint(cutoff: Int): String = when {
             cutoff < 15_500 -> "a low-bitrate lossy encoder (about 96 kbps or less)"
             cutoff < 17_200 -> "a lossy encoder at about 128 kbps"
-            else -> "a lossy encoder at about 160 to 256 kbps"
+            cutoff < LOSSY_BELOW_HZ -> "a lossy encoder at about 160 to 256 kbps"
+            else -> "a lossy encoder at about 320 kbps"
         }
 
         internal fun khz(hz: Int): String {

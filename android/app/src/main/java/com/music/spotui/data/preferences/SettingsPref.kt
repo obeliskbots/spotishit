@@ -12,9 +12,7 @@
 package com.music.spotui.data.preferences
 
 import android.content.Context
-import android.net.ConnectivityManager
 import com.metrolist.music.constants.AudioQuality
-import com.music.spotui.di.SpotifyWebPlayer
 
 /**
  * Audio quality tiers offered in the playback settings. Each tier selects a format
@@ -43,26 +41,15 @@ private const val KEY_DL_Q = "download_quality"
 private const val KEY_PRELOAD = "preload_enabled"
 private const val KEY_CROSSFADE_MS = "crossfade_duration_ms"
 private const val KEY_CROSSFADE_DJ = "crossfade_dj_mode"
-private const val KEY_WEB_PLAYBACK = "web_playback_enabled"
 private const val KEY_SPOTIFY_PLAYBACK_CACHE = "spotify_playback_cache_enabled"
 private const val KEY_AUTO_DOWNLOAD_AFTER_PLAY = "auto_download_after_play_enabled"
-private const val KEY_LOSSLESS_STREAMING = "lossless_streaming_enabled"
-private const val KEY_YOUTUBE_AUDIO = "youtube_audio_enabled"
-private const val KEY_VIDEO_FALLBACK = "video_fallback_enabled"
 private const val KEY_LIBRARY_GRID = "library_grid_view"
 private const val KEY_LIBRARY_SORT = "library_sort_order"
 private const val KEY_LIBRARY_CUSTOM_ORDER = "library_custom_order"
 private const val KEY_LIBRARY_PLAYLIST_FILTER = "library_playlist_filter_active"
-private const val KEY_YT_COOKIE = "youtube_cookie"
-
-/** Shortest crossfade overlap; zero disables crossfade. */
-const val CROSSFADE_MIN_MS = 0
 
 /** Longest crossfade overlap accepted by the setting and by the web player. */
 const val CROSSFADE_MAX_MS = 12000
-
-/** Overlap offered by the settings UI when the user first enables crossfade. */
-const val CROSSFADE_DEFAULT_MS = 6000
 
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -79,8 +66,6 @@ fun getWifiQuality(c: Context): StreamQuality = readQ(c, KEY_WIFI_Q, StreamQuali
 fun setWifiQuality(c: Context, q: StreamQuality) = writeQ(c, KEY_WIFI_Q, q)
 
 fun getCellularQuality(c: Context): StreamQuality = readQ(c, KEY_CELL_Q, StreamQuality.HIGH)
-
-fun setCellularQuality(c: Context, q: StreamQuality) = writeQ(c, KEY_CELL_Q, q)
 
 fun getDownloadQuality(c: Context): StreamQuality = readQ(c, KEY_DL_Q, StreamQuality.LOSSLESS)
 
@@ -123,54 +108,13 @@ fun setLibraryPlaylistFilterActive(c: Context, active: Boolean) =
 
 fun isPreloadEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_PRELOAD, true)
 
-fun setPreloadEnabled(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_PRELOAD, v).apply()
-
-/**
- * YouTube account cookie captured by the in-app sign-in page. The InnerTube client uses it
- * for videos that require a signed-in viewer; empty when the user has not signed in.
- */
-fun getYoutubeCookie(c: Context): String = prefs(c).getString(KEY_YT_COOKIE, "") ?: ""
-
-fun setYoutubeCookie(c: Context, v: String) = prefs(c).edit().putString(KEY_YT_COOKIE, v).apply()
-
-fun isYoutubeLoggedIn(c: Context): Boolean = getYoutubeCookie(c).contains("SAPISID")
-
-/** Playback through the web player instead of the native pipeline. Defaults to on. */
-fun isWebPlaybackEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_WEB_PLAYBACK, true)
-
-fun setWebPlaybackEnabled(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_WEB_PLAYBACK, v).apply()
-
 /** Reuse the media cache of the protected playback path. Defaults to on. */
 fun isSpotifyPlaybackCacheEnabled(c: Context): Boolean =
     prefs(c).getBoolean(KEY_SPOTIFY_PLAYBACK_CACHE, true)
 
-fun setSpotifyPlaybackCacheEnabled(c: Context, v: Boolean) =
-    prefs(c).edit().putBoolean(KEY_SPOTIFY_PLAYBACK_CACHE, v).apply()
-
 /** Save a track once it has been played. Defaults to off. */
 fun isAutoDownloadAfterPlayEnabled(c: Context): Boolean =
     prefs(c).getBoolean(KEY_AUTO_DOWNLOAD_AFTER_PLAY, false)
-
-fun setAutoDownloadAfterPlayEnabled(c: Context, v: Boolean) =
-    prefs(c).edit().putBoolean(KEY_AUTO_DOWNLOAD_AFTER_PLAY, v).apply()
-
-/** Prefer lossless sources for streaming. Defaults to off. */
-fun isLosslessStreamingEnabled(c: Context): Boolean =
-    prefs(c).getBoolean(KEY_LOSSLESS_STREAMING, false)
-
-fun setLosslessStreamingEnabled(c: Context, v: Boolean) =
-    prefs(c).edit().putBoolean(KEY_LOSSLESS_STREAMING, v).apply()
-
-/** Include YouTube as an audio source. Defaults to off. */
-fun isYoutubeAudioEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_YOUTUBE_AUDIO, false)
-
-fun setYoutubeAudioEnabled(c: Context, v: Boolean) =
-    prefs(c).edit().putBoolean(KEY_YOUTUBE_AUDIO, v).apply()
-
-fun isVideoFallbackEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_VIDEO_FALLBACK, true)
-
-fun setVideoFallbackEnabled(c: Context, v: Boolean) =
-    prefs(c).edit().putBoolean(KEY_VIDEO_FALLBACK, v).apply()
 
 /**
  * Crossfade overlap in milliseconds (0 = off). When positive, the end of each track is
@@ -178,28 +122,18 @@ fun setVideoFallbackEnabled(c: Context, v: Boolean) =
  */
 fun getCrossfadeMs(c: Context): Int = prefs(c).getInt(KEY_CROSSFADE_MS, 0)
 
-/**
- * Stores the overlap, clamped to [CROSSFADE_MIN_MS]..[CROSSFADE_MAX_MS]. The web player
- * receives the requested value unchanged.
- */
-fun setCrossfadeMs(c: Context, ms: Int) {
-    prefs(c).edit().putInt(KEY_CROSSFADE_MS, ms.coerceIn(CROSSFADE_MIN_MS, CROSSFADE_MAX_MS)).apply()
-    SpotifyWebPlayer.setCrossfadeDurationMs(ms)
-}
-
-fun isCrossfadeEnabled(c: Context): Boolean = getCrossfadeMs(c) > 0
-
 /** DJ-style mixing: low-pass the outgoing track and high-pass the incoming one during the blend. */
 fun isCrossfadeDjMode(c: Context): Boolean = prefs(c).getBoolean(KEY_CROSSFADE_DJ, false)
 
-fun setCrossfadeDjMode(c: Context, v: Boolean) =
-    prefs(c).edit().putBoolean(KEY_CROSSFADE_DJ, v).apply()
-
 /**
  * The quality to use on the active network: the cellular setting on a metered connection
- * (mobile data or a metered hotspot), the Wi-Fi setting otherwise.
+ * (mobile data or a metered hotspot), the Wi-Fi setting otherwise. With Spotishit's Data saver
+ * on, a metered connection uses the Data saver quality whatever the cellular setting says.
  */
 fun currentStreamingQuality(c: Context): StreamQuality {
-    val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    return if (cm.isActiveNetworkMetered) getCellularQuality(c) else getWifiQuality(c)
+    // Read every second during playback; the metered state is kept until the network changes.
+    if (!com.music.spotui.net.MeteredNetwork.isMetered(c)) return getWifiQuality(c)
+    val chosen = getCellularQuality(c)
+    val saver = com.music.spotui.net.DataMode.mode() == com.music.spotui.net.DataMode.SAVER
+    return if (saver && chosen.ordinal > StreamQuality.NORMAL.ordinal) StreamQuality.NORMAL else chosen
 }

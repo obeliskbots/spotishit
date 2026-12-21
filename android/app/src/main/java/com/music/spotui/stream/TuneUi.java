@@ -78,13 +78,6 @@ public final class TuneUi {
         return i < 0 ? row.getDisplayName() : Tune.SOURCE_NAMES[i];
     }
 
-    static String navigationSummary(Context c) {
-        List<String> tabs = Controls.tabNames(c);
-        List<String> names = new ArrayList<>();
-        for (String t : tabs) names.add(Controls.TAB_NAMES[Controls.index(Controls.TABS, t)]);
-        return android.text.TextUtils.join(" · ", names);
-    }
-
     static String percent(float v) { return Math.round(v * 100) + "%"; }
 
     static void effects(Context c, SoundSettings.Host host, String parent) {

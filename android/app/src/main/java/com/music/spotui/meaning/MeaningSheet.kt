@@ -49,7 +49,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
@@ -74,10 +73,10 @@ val MeaningYellow = Color(0xFFFFE45E)
 val MeaningIcon: ImageVector by lazy {
     ImageVector.Builder(name = "Meaning", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
         .addPath(
-            pathData = PathParser().parsePathString(
+            pathData = com.music.spotui.ui.components.svgPathNodes(
                 "M9,16.2C7.2,15 6,12.9 6,10.5A6,6 0 0 1 18,10.5C18,12.9 16.8,15 15,16.2V17.8H9Z" +
                     "M10,20.6H14M10.6,12.2L12,13.6L13.4,12.2M12,13.6V16.2",
-            ).toNodes(),
+            ),
             fill = null,
             stroke = SolidColor(Color.White),
             strokeLineWidth = 1.7f,
@@ -238,7 +237,7 @@ private fun Header(request: SongMeanings.Request, art: String?) {
             // The bulb stays underneath, so it shows while the picture loads or when it cannot load.
             Icon(MeaningIcon, contentDescription = null, tint = MeaningYellow, modifier = Modifier.size(28.dp))
             if (art != null) {
-                GlideImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(52.dp))
+                GlideImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform, modifier = Modifier.size(52.dp))
             }
         }
         Spacer(Modifier.width(14.dp))

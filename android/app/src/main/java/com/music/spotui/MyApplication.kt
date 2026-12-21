@@ -102,6 +102,12 @@ class MyApplication : Application() {
         com.music.spotui.ui.motion.QuickMotion.install(this)
         com.music.spotui.update.AppNotice.install(this)
         com.music.spotui.orpheon.OrpheonAuthHost.install(this)
+        // Data mode first: with "Start offline" on, nothing below may reach the internet.
+        com.music.spotui.net.DataMode.init(this)
+        // The transition style decides whether each new player keeps its transition processor,
+        // so it is read before the first player is built.
+        com.music.spotui.automix.Transitions.refresh(this)
+        com.metrolist.innertube.InnerTube.networkAllowed = { !com.music.spotui.net.DataMode.offlineNow() }
         runCatching { NetworkNotice.initialize(this) }
         com.music.spotui.diag.DiagnosticLog.start(this)
         // Extension debug reports go to Android/data/<package>/files/extension-debug, which a
@@ -143,6 +149,8 @@ class MyApplication : Application() {
         // Opens the playback cache and its listening history off the main thread, then schedules
         // the start-up pass of the predictive cache.
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            // Offline mode keeps the image loader on its caches.
+            com.music.spotui.net.OfflineGlide.install(this@MyApplication)
             runCatching { PredictiveCache.start(this@MyApplication) }
             // A limited state caused only by slow extensions keeps caching on: the connection has
             // room, and a cached copy is what spares the listener the next slow start.
@@ -182,14 +190,26 @@ class MyApplication : Application() {
             } finally {
                 startupContentCacheReady = true
             }
-            // Home already refreshes these feeds when it opens. On low-end phones the
-            // duplicate launch-time requests compete with the first frame and cache hydration.
+            // Home already refreshes the Home feed when it opens. On low-end phones the
+            // duplicate launch-time request competes with the first frame and cache hydration;
+            // albums and artists are only needed as fallbacks if the Home feed fails.
             if (BuildConfig.IS_TV || !com.music.spotui.cache.BackgroundBudget.lowEndDevice(this@MyApplication)) {
                 val api = Api(this@MyApplication)
                 launch { runCatching { api.getHomeFeed().collect {} } }
-                launch { runCatching { api.getAlbums().collect {} } }
-                launch { runCatching { api.getArtists().collect {} } }
             }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            runCatching { com.music.spotui.stream.LookUi.trimMemory() }
+        }
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { com.music.spotui.ui.widget.WidgetArt.clearMemory() }
+            runCatching { com.music.spotui.lyrics.SpicyArt.trim() }
+            runCatching { com.music.spotui.lyrics.SpicyData.trim() }
+            runCatching { com.music.spotui.stream.LookUi.trimMemory() }
         }
     }
 
@@ -226,5 +246,7 @@ class MyApplication : Application() {
         override fun recordNetworkRequest(category: String, detail: String, statusCode: Int) {
             com.music.spotui.stream.PlaybackStart.auditNetworkRequest(category, detail, statusCode)
         }
+
+        override fun networkAllowed(): Boolean = !com.music.spotui.net.DataMode.offlineNow()
     }
 }

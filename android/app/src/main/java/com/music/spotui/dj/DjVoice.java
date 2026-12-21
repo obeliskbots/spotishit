@@ -36,20 +36,30 @@ final class DjVoice {
     private DjVoice() {
     }
 
-    /** True when the next announcement will use KittenTTS rather than the phone's voice. */
-    static boolean usesKitten(Context context, DjSettings settings) {
-        return settings.voiceEngine() != DjSettings.ENGINE_PHONE
+    /** True when the next announcement will use the on-device Supertonic voice rather than the phone's voice. */
+    static boolean usesOnDeviceVoice(Context context, DjSettings settings) {
+        return settings.voiceEngine() == DjSettings.ENGINE_ON_DEVICE
                 && DjOfflineVoice.isAvailable(context.getApplicationContext());
     }
 
     /**
-     * Renders an announcement to a WAV file. KittenTTS is used when it is selected
-     * and installed; the phone's text-to-speech engine is used otherwise and as the
-     * fallback when KittenTTS fails.
+     * Renders an announcement to an audio file. The online Gemini voice is used when it is
+     * selected and a Gemini API key is saved, and the Supertonic voice when it is selected and
+     * installed. When the online voice fails or there is no connection, the Supertonic voice is
+     * used if it is installed.
+     * The phone's text-to-speech engine is used otherwise and as the last fallback.
      */
     static boolean render(Context context, DjSettings settings, String text, File out) {
         Context app = context.getApplicationContext();
-        if (usesKitten(app, settings) && DjOfflineVoice.render(app, settings, text, out)) {
+        if (settings.voiceEngine() == DjSettings.ENGINE_ONLINE) {
+            if (DjGeminiTts.render(app, settings, text, out)) {
+                return true;
+            }
+            if (DjOfflineVoice.isAvailable(app) && DjOfflineVoice.render(app, settings, text, out)) {
+                return true;
+            }
+        }
+        if (usesOnDeviceVoice(app, settings) && DjOfflineVoice.render(app, settings, text, out)) {
             return true;
         }
         return DjPhoneVoice.render(app, settings, text, out);
@@ -186,11 +196,17 @@ final class DjVoice {
 
     private static MediaPlayer speaker(File file) throws Exception {
         MediaPlayer mp = new MediaPlayer();
-        mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-        mp.setDataSource(file.getPath());
-        mp.prepare();
-        mp.setVolume(1f, 1f);
+        try {
+            mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+            mp.setDataSource(file.getPath());
+            mp.prepare();
+            mp.setVolume(1f, 1f);
+        } catch (Exception error) {
+            // A file that cannot be prepared would otherwise leave the player's native decoder open.
+            mp.release();
+            throw error;
+        }
         try {
             android.media.audiofx.LoudnessEnhancer boost = new android.media.audiofx.LoudnessEnhancer(mp.getAudioSessionId());
             boost.setTargetGain(650);
@@ -334,9 +350,5 @@ final class DjVoice {
         } else {
             unduck(resume ? 700 : 250);
         }
-    }
-
-    static boolean speakingNow() {
-        return speaking != null;
     }
 }

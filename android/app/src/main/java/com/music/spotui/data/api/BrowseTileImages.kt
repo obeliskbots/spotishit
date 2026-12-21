@@ -23,7 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -62,9 +61,6 @@ object BrowseTileImages {
     /** Saved categories older than this are looked up again by [warm] on an unmetered network. */
     private const val FRESH_MS = 24L * 60 * 60 * 1000
 
-    /** Wait after the app opens before [warm] makes requests, so Home loads first. */
-    private const val WARM_DELAY_MS = 2_500L
-
     /** The search query of every Browse all tile, in the order the tiles are shown. */
     val queries = listOf(
         "Top hits",
@@ -96,6 +92,7 @@ object BrowseTileImages {
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Saved?>>()
     private val restored = AtomicBoolean(false)
     private val warmed = AtomicBoolean(false)
+    private val networkWarmed = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** The saved cover of [genre], or an empty string; never makes a request. */
@@ -130,9 +127,9 @@ object BrowseTileImages {
     }
 
     /**
-     * Prepares the Browse all tiles when the app opens: reads the saved categories, and on an
-     * unmetered network refreshes missing or day-old ones and stores their covers in the image
-     * disk cache. Runs once per process.
+     * Restores the saved Browse all categories from disk off the main thread when the app opens.
+     * Network refreshes are deferred until Search opens ([warmNetworkIfNeeded]) so idling on Home
+     * issues no catalog or image requests for the Search tab.
      */
     @JvmStatic
     fun warm(context: Context) {
@@ -140,7 +137,18 @@ object BrowseTileImages {
         val app = context.applicationContext
         scope.launch {
             restore(app)
-            delay(WARM_DELAY_MS)
+        }
+    }
+
+    /**
+     * On an unmetered network, refreshes missing or day-old Browse all categories and stores their
+     * tile covers in the image disk cache. Called once per process when Search is opened.
+     */
+    fun warmNetworkIfNeeded(context: Context) {
+        if (!networkWarmed.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        scope.launch {
+            restore(app)
             if (!BackgroundBudget.unmetered(app)) {
                 Log.d(TAG, "Browse tiles: ${saved.size} saved, metered network, no lookups")
                 return@launch

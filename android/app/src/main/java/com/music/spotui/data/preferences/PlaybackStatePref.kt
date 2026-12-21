@@ -54,7 +54,6 @@ import org.json.JSONObject
 private const val PREF = "PlaybackState"
 private const val KEY_SONG = "song"
 private const val KEY_SESSION = "session"
-private const val KEY_POSITION = "positionMs"
 private const val QUEUE_DIR = "playback-session"
 private const val TAG = "PlaybackSession"
 private val QUEUE_NAME = Regex("queue-[a-z0-9-]{1,48}\\.json")
@@ -344,10 +343,6 @@ fun hasStoredPlaybackSession(context: Context): Boolean {
     val preferences = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
     return preferences.contains(KEY_SESSION) || preferences.contains(KEY_SONG)
 }
-
-/** The session track and its stored position, or null when there is no session. */
-fun loadLastPlayback(context: Context): Pair<SongsModel, Long>? =
-    loadLastPlaybackSession(context)?.let { it.song to it.positionMs }
 
 /** Reads the serialized session; null when absent or when the document cannot be decoded. */
 private fun loadSessionRecord(preferences: SharedPreferences): PlaybackSessionRecord? =

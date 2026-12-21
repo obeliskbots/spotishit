@@ -43,6 +43,13 @@ sealed interface ExtensionEvent {
     data object PlaybackUnavailable : ExtensionEvent
 
     /**
+     * Emitted instead of [PlaybackUnavailable] when the license service has declined Direct on
+     * this device (see DirectDeviceVerdict) and no installed extension can stream, so no source
+     * is left that could play any song.
+     */
+    data object NoSourceOnDevice : ExtensionEvent
+
+    /**
      * Emitted when Direct playback fails or is deferred because requests are temporarily
      * rate-limited.
      */

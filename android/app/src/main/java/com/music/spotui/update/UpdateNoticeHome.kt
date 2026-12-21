@@ -13,15 +13,28 @@ package com.music.spotui.update
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 
 /**
- * Places the update card inline in the Home feed, below the greeting and filter row. The card
- * takes no height while no newer version is offered.
+ * Places the update card inline in the Home feed, below the greeting and filter row. No Android
+ * View hierarchy is inflated while no newer version is offered.
  */
 @Composable
 fun UpdateNoticeCard() {
+    var offered by remember { mutableStateOf(UpdateNotice.hasOffer()) }
+    DisposableEffect(Unit) {
+        val listener = Runnable { offered = UpdateNotice.hasOffer() }
+        UpdateNotice.addOfferListener(listener)
+        offered = UpdateNotice.hasOffer()
+        onDispose { UpdateNotice.removeOfferListener(listener) }
+    }
+    if (!offered) return
     AndroidView(
         factory = { context -> UpdateNotice.card(context) },
         modifier = Modifier.fillMaxWidth(),

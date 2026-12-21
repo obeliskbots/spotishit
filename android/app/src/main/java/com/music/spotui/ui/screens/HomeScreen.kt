@@ -16,10 +16,12 @@ import com.music.spotui.update.RefreshCatalogOnConnectionChange
 
 import com.music.spotui.ui.navigation.bottomChromeInset
 import android.os.Build
-import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -34,17 +36,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.lazy.LazyRow
@@ -61,6 +56,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -68,10 +64,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -99,10 +103,7 @@ import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.HomeSection
 import com.music.spotui.local.LocalGroupRow
-import com.music.spotui.local.LocalGroupRowDivider
-import com.music.spotui.local.LocalGroupSectionHeader
 import com.music.spotui.local.LocalGroupSheet
-import com.music.spotui.local.LocalGroupedCard
 import com.music.spotui.local.LocalLibraryStore
 import com.music.spotui.local.LocalPermissionCard
 import com.music.spotui.local.LocalSong
@@ -151,6 +152,15 @@ private fun greetingForHour(hour: Int): String = when {
 private class HomeGlowFrame {
     var top by androidx.compose.runtime.mutableFloatStateOf(0f)
     var height by androidx.compose.runtime.mutableFloatStateOf(0f)
+
+    /**
+     * How far the glow is covered by the plain page colour, from 0 to 1. The Wrapped filter
+     * covers it, as that page sits on the plain dark background; it is read while drawing.
+     */
+    var shade by androidx.compose.runtime.mutableFloatStateOf(0f)
+
+    /** The plain page colour that [shade] lays over the glow. */
+    var plain: Color = Color.Black
 }
 
 /** Records the Home screen's position for [glowSlice]. */
@@ -161,20 +171,77 @@ private fun Modifier.glowFrame(frame: HomeGlowFrame): Modifier = this.onGlobally
 
 /**
  * Draws the slice of the Home glow ([stops], laid out over [frame]) that lies behind this element,
- * so a pinned header matches the background exactly at every scroll position.
+ * so a pinned header matches the background exactly at every scroll position without rebuilding
+ * the gradient shader on each scroll pixel.
  */
-private fun Modifier.glowSlice(stops: Array<Pair<Float, Color>>, frame: HomeGlowFrame): Modifier = composed {
-    var top by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    this
-        .onGloballyPositioned { top = it.positionInRoot().y }
-        // The gradient is built again only when the element or the screen moves or resizes,
-        // not on every frame that redraws the header.
-        .drawWithCache {
-            val height = if (frame.height > 0f) frame.height else size.height
-            val start = frame.top - top
-            val brush = Brush.verticalGradient(*stops, startY = start, endY = start + height)
-            onDrawBehind { drawRect(brush) }
+private fun Modifier.glowSlice(stops: Array<Pair<Float, Color>>, frame: HomeGlowFrame): Modifier =
+    this.then(GlowSliceElement(stops, frame))
+
+private class GlowSliceElement(
+    private val stops: Array<Pair<Float, Color>>,
+    private val frame: HomeGlowFrame,
+) : ModifierNodeElement<GlowSliceNode>() {
+    override fun create(): GlowSliceNode = GlowSliceNode(stops, frame)
+
+    override fun update(node: GlowSliceNode) {
+        node.update(stops, frame)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "glowSlice"
+    }
+
+    override fun equals(other: Any?): Boolean =
+        other is GlowSliceElement && stops === other.stops && frame === other.frame
+
+    override fun hashCode(): Int = stops.hashCode() * 31 + frame.hashCode()
+}
+
+private class GlowSliceNode(
+    private var stops: Array<Pair<Float, Color>>,
+    private var frame: HomeGlowFrame,
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+    private var top = 0f
+    private var cachedStops: Array<Pair<Float, Color>>? = null
+    private var cachedHeight = -1f
+    private var cachedBrush: Brush? = null
+
+    fun update(newStops: Array<Pair<Float, Color>>, newFrame: HomeGlowFrame) {
+        if (stops !== newStops || frame !== newFrame) {
+            stops = newStops
+            frame = newFrame
+            cachedBrush = null
+            invalidateDraw()
         }
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        val nextTop = coordinates.positionInRoot().y
+        if (nextTop != top) {
+            top = nextTop
+            invalidateDraw()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val height = if (frame.height > 0f) frame.height else size.height
+        val brush = if (cachedBrush != null && cachedStops === stops && cachedHeight == height) {
+            cachedBrush!!
+        } else {
+            Brush.verticalGradient(*stops, startY = 0f, endY = height).also {
+                cachedStops = stops
+                cachedHeight = height
+                cachedBrush = it
+            }
+        }
+        val offset = frame.top - top
+        translate(top = offset) {
+            drawRect(brush = brush, topLeft = Offset(0f, -offset), size = size)
+        }
+        val shade = frame.shade
+        if (shade > 0f) drawRect(frame.plain.copy(alpha = shade), size = size)
+        drawContent()
+    }
 }
 
 /**
@@ -197,9 +264,12 @@ internal fun homeAmbienceStops(): Array<Pair<Float, Color>> {
     // Home feed, which receives it through a static composition local, is not recomposed
     // whenever the Home screen itself recomposes.
     val background = AppBackground
-    return remember(color, background) {
-        // "Dark" turns the glow off: the page background runs from the top.
-        if (color == HomeGlow.DARK) return@remember arrayOf(0f to background, 1f to background)
+    remember(context) { com.music.spotui.power.PowerMode.mode(context) }
+    val powerMode by com.music.spotui.power.PowerMode.state.collectAsState()
+    return remember(color, background, powerMode) {
+        // "Dark" turns the glow off: the page background runs from the top. Extreme battery mode
+        // does the same, so the page stays pure black.
+        if (color == HomeGlow.DARK || powerMode == com.music.spotui.power.PowerMode.EXTREME) return@remember arrayOf(0f to background, 1f to background)
         val top = Color(color)
         val middle = if (color == HomeGlow.DEFAULT) Color(0xFF4A1A27)
             else androidx.compose.ui.graphics.lerp(top, background, 0.48f)
@@ -217,7 +287,7 @@ internal fun homeAmbienceStops(): Array<Pair<Float, Color>> {
 @Composable
 fun HomeScreen(
     navController: NavController,
-    onOpenProfilePanel: (AccountModel, () -> Unit) -> Unit = { _, _ -> navController.navigate(Routes.Settings.route) },
+    onOpenProfilePanel: (AccountModel) -> Unit = { navController.navigate(Routes.Settings.route) },
 ){
 
     val context = LocalContext.current
@@ -231,8 +301,6 @@ fun HomeScreen(
 
     val homeViewModel : HomeViewModel = hiltViewModel()
     val home by homeViewModel.home.collectAsState()
-    val albums by homeViewModel.albums.collectAsState()
-    val artists by homeViewModel.artists.collectAsState()
     LaunchedEffect(Unit) { homeViewModel.refreshIfStale() }
     RefreshCatalogOnConnectionChange(homeViewModel::refresh)
     LaunchedEffect(context) {
@@ -240,38 +308,43 @@ fun HomeScreen(
         homeViewModel.warmLikedSongs(context)
     }
 
-    // The account handed to the profile panel, and the refresh it asks for on close.
-    val openProfilePanel = remember(onOpenProfilePanel, homeViewModel) {
+    // The account handed to the profile panel.
+    val openProfilePanel = remember(onOpenProfilePanel) {
         {
             onOpenProfilePanel(
                 AccountModel(
                     name = ProfileCache.name ?: "",
                     imageUrl = ProfileCache.imageUrl ?: "",
                 ),
-            ) { homeViewModel.refresh() }
+            )
         }
     }
 
     val glowStops = homeAmbienceStops()
+    val glowBrush = remember(glowStops) { Brush.verticalGradient(*glowStops) }
     val glowFrame = remember { HomeGlowFrame() }
-    Box(modifier = Modifier.fillMaxSize().glowFrame(glowFrame).background(Brush.verticalGradient(*glowStops))) {
+    glowFrame.plain = AppBackground
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .glowFrame(glowFrame)
+            .background(glowBrush)
+            .drawBehind {
+                val shade = glowFrame.shade
+                if (shade > 0f) drawRect(glowFrame.plain.copy(alpha = shade))
+            },
+    ) {
         val feed = (home as? Response.Success)?.data
         // The feed draws its own pinned header under the status bar; the other
         // states keep the plain status bar inset.
         val feedReady = feed != null && feed.sections.isNotEmpty()
         Box(modifier = if (feedReady) Modifier.fillMaxSize() else Modifier.fillMaxSize().statusBarsPadding()) {
-            // Each feed resolves independently — albums (new releases) often succeeds
-            // while artists (personalized) gets rate-limited. Render whatever arrived
-            // instead of casting blindly (which crashed when one feed was an Error).
-            val albumsList = (albums as? Response.Success)?.data.orEmpty()
-            val artistsList = (artists as? Response.Success)?.data.orEmpty()
-
             when {
                 // Preferred: the real personalized Spotify home feed.
-                feedReady -> {
+                feed != null && feed.sections.isNotEmpty() -> {
                     val glow = remember(glowStops, glowFrame) { glowStops to glowFrame }
                     CompositionLocalProvider(LocalHomeGlow provides glow) {
-                        HomeFeedContent(navController, feed!!, openProfilePanel)
+                        HomeFeedContent(navController, feed, openProfilePanel)
                     }
                 }
 
@@ -283,21 +356,43 @@ fun HomeScreen(
                     Loader()
                 }
 
-                // Fallback: home feed errored but new-releases / artists came through.
-                albumsList.isNotEmpty() || artistsList.isNotEmpty() -> {
-                    SumUpHomeScreen(
+                // Fallback: collect albums and artists only when the main Home feed failed or
+                // returned no sections, so successful Home opens never recompose on fallback feeds.
+                else -> {
+                    HomeFallbackContent(
                         navController = navController,
-                        albums = albumsList,
-                        artists = artistsList,
+                        homeViewModel = homeViewModel,
                         onOpenControlPanel = openProfilePanel,
                     )
                 }
-
-                else -> {
-                    CatalogUnavailable("Couldn't load Home", Modifier.fillMaxSize(), homeViewModel::refresh)
-                }
             }
         }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.O)
+@Composable
+private fun HomeFallbackContent(
+    navController: NavController,
+    homeViewModel: HomeViewModel,
+    onOpenControlPanel: () -> Unit,
+) {
+    LaunchedEffect(homeViewModel) { homeViewModel.ensureFallbackLoaded() }
+    val albums by homeViewModel.albums.collectAsState()
+    val artists by homeViewModel.artists.collectAsState()
+    val albumsList = (albums as? Response.Success)?.data.orEmpty()
+    val artistsList = (artists as? Response.Success)?.data.orEmpty()
+    if (albumsList.isNotEmpty() || artistsList.isNotEmpty()) {
+        SumUpHomeScreen(
+            navController = navController,
+            albums = albumsList,
+            artists = artistsList,
+            onOpenControlPanel = onOpenControlPanel,
+        )
+    } else if (albums is Response.Loading || artists is Response.Loading) {
+        Loader()
+    } else {
+        CatalogUnavailable("Couldn't load Home", Modifier.fillMaxSize(), homeViewModel::refresh)
     }
 }
 
@@ -324,29 +419,37 @@ fun HomeFeedContent(
     // section the web home starts with — if the feed leads with a titled section
     // ("Jump back in", "Made For …"), it renders as a titled carousel first,
     // not force-squeezed into the grid.
-    val sections = HomeLayout.sections(feed.sections) as List<HomeSection>
-    val gridSection = sections.firstOrNull()?.takeIf { it.title.isBlank() }
-    val carousels = if (gridSection != null) sections.drop(1) else sections
+    @Suppress("UNCHECKED_CAST")
+    val sections = remember(feed.sections) { HomeLayout.sections(feed.sections) as List<HomeSection> }
+    val gridSection = remember(sections) { sections.firstOrNull()?.takeIf { it.title.isBlank() } }
+    val carousels = remember(sections, gridSection) { if (gridSection != null) sections.drop(1) else sections }
 
     val listState = rememberLazyListState()
     val greeting = HomeLayout.greeting()
     val hasGreeting = !greeting.isNullOrEmpty()
-    // The filter row pins to the top like the official client. Once the feed has
-    // scrolled, the row and the status bar area take a solid page background so
-    // content passes underneath instead of showing through the ambience tint.
-    val scrolled by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
-    }
     // With the greeting on, the avatar sits in the greeting row; it moves into the
     // pinned row once the greeting has scrolled away.
     val greetingGone by remember(listState, hasGreeting) {
         derivedStateOf { hasGreeting && listState.firstVisibleItemIndex > 0 }
     }
     // The pinned row and the status bar area show the glow behind them, so the feed passes
-    // underneath without a band or a fade.
+    // underneath without a band or a fade. Only observe scroll offset when no glow is provided.
     val glow = LocalHomeGlow.current
-    val headerBackground = if (glow != null) Modifier.glowSlice(glow.first, glow.second)
-        else Modifier.background(if (scrolled) AppBackground else Color.Transparent)
+    val headerBackground = if (glow != null) {
+        Modifier.glowSlice(glow.first, glow.second)
+    } else {
+        val scrolled by remember(listState) {
+            derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+        }
+        Modifier.background(if (scrolled) AppBackground else Color.Transparent)
+    }
+
+    val context = LocalContext.current
+    com.music.spotui.home.HomeModules.init(context)
+    val arrangement by com.music.spotui.home.HomeModules.state.collectAsState()
+    var editing by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val suggestions = remember(gridSection, navController) { downloadSuggestions(navController, gridSection) }
+    val openEditor = remember { { editing = true } }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -356,16 +459,139 @@ fun HomeFeedContent(
                     .then(headerBackground)
                     .statusBarsPadding(),
             )
-            HomeFeedList(
-                navController = navController,
-                listState = listState,
-                greeting = greeting,
-                headerBackground = headerBackground,
-                showHeaderAvatar = !hasGreeting || greetingGone,
-                gridSection = gridSection,
-                carousels = carousels,
-                onOpenControlPanel = onOpenControlPanel,
+            if (arrangement.layout == com.music.spotui.home.HomeModules.Layout.MINIMAL) {
+                MinimalHome(
+                    navController = navController,
+                    greeting = greeting,
+                    gridSection = gridSection,
+                    tiles = arrangement.tiles,
+                    suggestions = suggestions,
+                    onOpenControlPanel = onOpenControlPanel,
+                    onCustomize = openEditor,
+                )
+            } else {
+                HomeFeedList(
+                    navController = navController,
+                    listState = listState,
+                    greeting = greeting,
+                    headerBackground = headerBackground,
+                    showHeaderAvatar = !hasGreeting || greetingGone ||
+                        arrangement.shown.firstOrNull() != com.music.spotui.home.HomeModules.Module.GREETING,
+                    gridSection = gridSection,
+                    carousels = carousels,
+                    arrangement = arrangement,
+                    suggestions = suggestions,
+                    onOpenControlPanel = onOpenControlPanel,
+                    onCustomize = openEditor,
+                )
+            }
+        }
+    }
+    DataSaverPrompt(suggestions)
+    if (editing) {
+        com.music.spotui.home.HomeLayoutDialog(
+            onDismiss = { editing = false },
+            onSpotifyRows = {
+                editing = false
+                com.music.spotui.stream.SettingsHome.startAt("Home layout")
+                navController.navigate(Routes.Settings.route)
+            },
+        )
+    }
+}
+
+/** The pinned playlists offered for download in the data sheet and the mobile data suggestion. */
+private fun downloadSuggestions(navController: NavController, grid: HomeSection?): List<com.music.spotui.net.DownloadSuggestion> =
+    grid?.items.orEmpty()
+        .filterIsInstance<HomeItem.Playlist>()
+        .filter { it.id.isNotBlank() }
+        .take(4)
+        .map { item -> com.music.spotui.net.DownloadSuggestion(item.name) { navController.navigate(playlistRoute(item.id, item.name)) } }
+
+/**
+ * Shows the Data saver suggestion once Home has been open for a few seconds on a metered
+ * connection, at most twice and never within three weeks of the last answer (DataMode rules).
+ */
+@Composable
+private fun DataSaverPrompt(suggestions: List<com.music.spotui.net.DownloadSuggestion>) {
+    val context = LocalContext.current
+    var show by remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(4_000L)
+        show = com.music.spotui.net.DataMode.shouldSuggest(context)
+    }
+    if (show) {
+        com.music.spotui.net.DataSaverSuggestion(suggestions) { useSaver ->
+            show = false
+            com.music.spotui.net.DataMode.suggestionAnswered(context)
+            if (useSaver) {
+                com.music.spotui.net.DataMode.set(context, com.music.spotui.net.DataMode.SAVER)
+                com.music.spotui.update.AppNotice.success(com.music.spotui.stream.Lang.t("Data saver is on. Change it from the button at the top of Home."))
+            }
+        }
+    }
+}
+
+/**
+ * The Minimal Home: the greeting row with the profile and data buttons, the pinned playlists as
+ * pills, and the player filling the rest of the screen. Nothing scrolls and nothing else is shown.
+ */
+@Composable
+private fun MinimalHome(
+    navController: NavController,
+    greeting: String?,
+    gridSection: HomeSection?,
+    tiles: Int,
+    suggestions: List<com.music.spotui.net.DownloadSuggestion>,
+    onOpenControlPanel: () -> Unit,
+    onCustomize: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
+        ) {
+            HomeProfileButton(onOpenControlPanel = onOpenControlPanel)
+            com.music.spotui.net.DataModeTag(suggestions, Modifier.padding(start = 10.dp))
+            Text(
+                text = greeting ?: com.music.spotui.stream.Lang.t("Home"),
+                color = ZiroTextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp)
+                    .combinedClickable(onClick = {}, onLongClick = onCustomize),
             )
+            HomeEditButton(onCustomize, Modifier.padding(start = 6.dp))
+        }
+        gridSection?.let { HomeShortcutGrid(navController, it.items.take(tiles)) }
+        com.music.spotui.home.MinimalPlayer(
+            navController = navController,
+            modifier = Modifier.weight(1f).padding(bottom = bottomChromeInset(0.dp)),
+        )
+    }
+}
+
+/** A small round button with sliders that opens the Home layout editor. */
+@Composable
+private fun HomeEditButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(GridBackground)
+            .semantics { contentDescription = com.music.spotui.stream.Lang.t("Customize Home") }
+            .clickable(onClick = onClick),
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+            val w = size.width
+            listOf(0.25f to 0.68f, 0.5f to 0.3f, 0.75f to 0.6f).forEach { (y, knob) ->
+                drawLine(ZiroTextPrimary, androidx.compose.ui.geometry.Offset(0f, w * y), androidx.compose.ui.geometry.Offset(w, w * y), strokeWidth = w * 0.09f)
+                drawCircle(ZiroTextPrimary, w * 0.13f, androidx.compose.ui.geometry.Offset(w * knob, w * y))
+            }
         }
     }
 }
@@ -381,12 +607,46 @@ private fun HomeFeedList(
     showHeaderAvatar: Boolean,
     gridSection: HomeSection?,
     carousels: List<HomeSection>,
+    arrangement: com.music.spotui.home.HomeModules.Arrangement,
+    suggestions: List<com.music.spotui.net.DownloadSuggestion>,
     onOpenControlPanel: () -> Unit,
+    onCustomize: () -> Unit,
 ) {
+    val context = LocalContext.current
     // The chosen filter chip. Music falls back to the regular feed when the account has no
     // Music chip of its own, since that feed holds only music rows.
     var facet by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(HomeFacet.ALL) }
     var musicFallback by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    // The Wrapped chip shows in the year-end weeks, or while the account's feed has one.
+    val wrappedShown = remember { com.music.spotui.wrapped.WrappedSeason.inSeason(java.time.LocalDate.now()) } ||
+        HomeFacets.hasChip(HomeFacet.WRAPPED)
+    if (facet == HomeFacet.WRAPPED && !wrappedShown) facet = HomeFacet.ALL
+    // The Wrapped page sits on the plain dark background: the Home glow fades out behind it and
+    // back in on another filter. The first value is set before the first frame is drawn, so Home
+    // reopened on Wrapped does not flash the glow, and changes are immediate while the phone saves
+    // battery. The glow is restored when the feed leaves the screen.
+    val glowFrame = LocalHomeGlow.current?.second
+    val glowCovered = facet == HomeFacet.WRAPPED
+    val glowStill = remember(context) { com.music.spotui.power.PowerMode.heatFloor(context) != com.music.spotui.cache.ThermalGuard.NONE }
+    val glowFirst = remember { booleanArrayOf(true) }
+    androidx.compose.runtime.SideEffect {
+        if (glowFirst[0] && glowFrame != null) {
+            glowFirst[0] = false
+            glowFrame.shade = if (glowCovered) 1f else 0f
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(glowFrame) {
+        onDispose { glowFrame?.shade = 0f }
+    }
+    LaunchedEffect(glowFrame, glowCovered) {
+        val frame = glowFrame ?: return@LaunchedEffect
+        val target = if (glowCovered) 1f else 0f
+        if (glowStill || frame.shade == target) {
+            frame.shade = target
+            return@LaunchedEffect
+        }
+        androidx.compose.animation.core.animate(frame.shade, target, animationSpec = tween(300)) { value, _ -> frame.shade = value }
+    }
     val showFeed = facet == HomeFacet.ALL ||
         (facet == HomeFacet.MUSIC && (musicFallback || !HomeFacets.hasChip(HomeFacet.MUSIC)))
     LazyColumn(
@@ -394,9 +654,11 @@ private fun HomeFeedList(
         modifier = Modifier.fillMaxSize(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomChromeInset()),
     ) {
-        if (!greeting.isNullOrEmpty()) {
+        val shown = arrangement.shown
+        val greetingFirst = shown.firstOrNull() == com.music.spotui.home.HomeModules.Module.GREETING
+        if (!greeting.isNullOrEmpty() && greetingFirst) {
             item(key = "home-greeting") {
-                GreetingSection(onOpenControlPanel = onOpenControlPanel, greeting = greeting)
+                GreetingSection(onOpenControlPanel = onOpenControlPanel, greeting = greeting, suggestions = suggestions)
             }
         } else {
             // Space above the filter row before the feed scrolls; it scrolls away
@@ -406,6 +668,7 @@ private fun HomeFeedList(
         stickyHeader(key = "home-filters") {
             HomeHeaderRow(
                 selected = facet,
+                wrappedShown = wrappedShown,
                 onSelect = { chosen ->
                     if (chosen != facet) {
                         facet = chosen
@@ -414,30 +677,75 @@ private fun HomeFeedList(
                 },
                 onOpenControlPanel = onOpenControlPanel,
                 showAvatar = showHeaderAvatar,
+                suggestions = suggestions,
                 modifier = headerBackground,
             )
         }
-        item {
+        item(key = "home-update-notice", contentType = "update") {
             UpdateNoticeCard()
         }
         if (showFeed) {
             GithubNudge.item(this)
-            gridSection?.let { section ->
-                item {
-                    HomeShortcutGrid(navController, section.items.take(8))
+            // The blocks in the listener's order (Customize Home); hidden blocks are left out.
+            shown.forEachIndexed { position, module ->
+                when (module) {
+                    com.music.spotui.home.HomeModules.Module.GREETING -> if (position > 0 && !greeting.isNullOrEmpty()) {
+                        item(key = "home-greeting-inline", contentType = "greeting") {
+                            Text(
+                                text = greeting,
+                                color = ZiroTextPrimary,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(16.dp, 14.dp, 16.dp, 4.dp),
+                            )
+                        }
+                    }
+                    com.music.spotui.home.HomeModules.Module.SHORTCUTS -> gridSection?.let { section ->
+                        item(key = "home-shortcuts", contentType = "shortcuts") {
+                            HomeShortcutGrid(navController, section.items.take(8))
+                        }
+                    }
+                    com.music.spotui.home.HomeModules.Module.NOW_PLAYING ->
+                        item(key = "home-now-playing", contentType = "now-playing") {
+                            com.music.spotui.home.NowPlayingCard(navController)
+                        }
+                    com.music.spotui.home.HomeModules.Module.NEW_RELEASES ->
+                        item(key = "home-new-releases", contentType = "new-releases") {
+                            HomeNewReleasesBlock(navController)
+                        }
+                    // Spotify's first row and the rest are separate blocks, so other blocks such
+                    // as New releases can sit between them.
+                    com.music.spotui.home.HomeModules.Module.SPOTIFY_TOP -> carousels.firstOrNull()?.let { section ->
+                        item(key = "home-carousel-0-${section.title}", contentType = "carousel") {
+                            HomeFeedSection(navController, section)
+                        }
+                    }
+                    com.music.spotui.home.HomeModules.Module.SPOTIFY -> itemsIndexed(
+                        items = if (carousels.size > 1) carousels.subList(1, carousels.size) else emptyList(),
+                        key = { i, section -> "home-carousel-${i + 1}-${section.title}" },
+                        contentType = { _, _ -> "carousel" },
+                    ) { _, section ->
+                        HomeFeedSection(navController, section)
+                    }
+                    com.music.spotui.home.HomeModules.Module.EXTENSIONS ->
+                        item(key = "home-extension-blocks", contentType = "extensions") {
+                            ExtensionHomeBlocksSection(navController)
+                        }
+                    com.music.spotui.home.HomeModules.Module.ORPHEON ->
+                        item(key = "home-orpheon-sections", contentType = "orpheon") {
+                            com.music.spotui.ui.extensions.OrpheonHomeSections(navController)
+                        }
                 }
             }
-            items(carousels.size) { i ->
-                HomeFeedSection(navController, carousels[i])
+            item(key = "home-customize", contentType = "customize") {
+                com.music.spotui.home.CustomizeHomeLink(onCustomize)
             }
-            item(key = "home-extension-blocks") {
-                ExtensionHomeBlocksSection(navController)
-            }
-            item(key = "home-orpheon-sections") {
-                com.music.spotui.ui.extensions.OrpheonHomeSections(navController)
+        } else if (facet == HomeFacet.WRAPPED) {
+            item(key = "home-wrapped", contentType = "wrapped") {
+                com.music.spotui.wrapped.WrappedFeed(navController)
             }
         } else {
-            item(key = "home-facet-${facet.name}") {
+            item(key = "home-facet-${facet.name}", contentType = "facet") {
                 HomeFacetFeed(navController, facet, onUnavailable = { musicFallback = true })
             }
         }
@@ -456,14 +764,12 @@ private fun LocalHomeScreen(navController: NavController) {
     val listState = rememberLazyListState()
     val greeting = HomeLayout.greeting()
     val hasGreeting = !greeting.isNullOrEmpty()
-    val scrolled by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
-    }
     val glowStops = homeAmbienceStops()
+    val glowBrush = remember(glowStops) { Brush.verticalGradient(*glowStops) }
     val glowFrame = remember { HomeGlowFrame() }
     val headerBackground = Modifier.glowSlice(glowStops, glowFrame)
 
-    val filters = listOf("All", "Songs", "Albums", "Artists")
+    val filters = remember { listOf("All", "Songs", "Albums", "Artists") }
     var selectedFilter by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("All") }
     var sheetState by remember { androidx.compose.runtime.mutableStateOf<Triple<String, String, List<LocalSong>>?>(null) }
 
@@ -477,7 +783,7 @@ private fun LocalHomeScreen(navController: NavController) {
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize().glowFrame(glowFrame).background(Brush.verticalGradient(*glowStops))) {
+    Box(modifier = Modifier.fillMaxSize().glowFrame(glowFrame).background(glowBrush)) {
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(
                 modifier = Modifier
@@ -572,23 +878,9 @@ private fun LocalHomeScreen(navController: NavController) {
                     if (selectedFilter == "All" || selectedFilter == "Songs") {
                         val recent = snapshot.recentlyAdded.take(20)
                         item {
-                            Text(
-                                text = Lang.t("Recently added"),
-                                color = ZiroTextPrimary,
-                                fontSize = 21.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp),
-                            )
-                            LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
-                                items(recent.size) { i ->
-                                    val song = recent[i]
-                                    LocalHomeCard(
-                                        title = song.title,
-                                        subtitle = song.artist,
-                                        artUri = song.albumArtUri,
-                                        circle = false,
-                                        onClick = { playLocalSongs(recent, i, playerViewModel, context) },
-                                    )
+                            LocalHomeCarousel(Lang.t("Recently added"), recent) { i, song ->
+                                LocalHomeCard(song.title, song.artist, song.albumArtUri, false) {
+                                    playLocalSongs(recent, i, playerViewModel, context)
                                 }
                             }
                         }
@@ -596,105 +888,50 @@ private fun LocalHomeScreen(navController: NavController) {
                     if (selectedFilter == "Songs" && snapshot.songs.isNotEmpty()) {
                         item {
                             Spacer(Modifier.height(14.dp))
-                            LocalGroupedCard {
-                                LocalGroupSectionHeader(
-                                    title = Lang.t("All songs"),
-                                    countText = snapshot.songs.size.toString(),
-                                )
-                                snapshot.songs.forEachIndexed { i, song ->
-                                    if (i > 0) LocalGroupRowDivider()
-                                    LocalSongRow(
-                                        song = song,
-                                        onClick = { playLocalSongs(snapshot.songs, i, playerViewModel, context) },
-                                    )
-                                }
+                            LocalSectionCard(Lang.t("All songs"), snapshot.songs, countText = snapshot.songs.size.toString()) { i, song ->
+                                LocalSongRow(song = song, onClick = { playLocalSongs(snapshot.songs, i, playerViewModel, context) })
                             }
                         }
                     }
                     if ((selectedFilter == "All" || selectedFilter == "Albums") && snapshot.albums.isNotEmpty()) {
-                        if (selectedFilter == "Albums") {
-                            item {
+                        item {
+                            if (selectedFilter == "Albums") {
                                 Spacer(Modifier.height(8.dp))
-                                LocalGroupedCard {
-                                    LocalGroupSectionHeader(
-                                        title = Lang.t("Albums"),
-                                        countText = snapshot.albums.size.toString(),
+                                LocalSectionCard(Lang.t("Albums"), snapshot.albums, countText = snapshot.albums.size.toString()) { _, album ->
+                                    LocalGroupRow(
+                                        title = album.name,
+                                        subtitle = "${album.artist} · ${localCountLabel("{} songs", album.songs.size)}",
+                                        artUri = album.artUri,
+                                        onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
                                     )
-                                    snapshot.albums.forEachIndexed { i, album ->
-                                        if (i > 0) LocalGroupRowDivider()
-                                        LocalGroupRow(
-                                            title = album.name,
-                                            subtitle = "${album.artist} · ${Lang.t("{} songs").replace("{}", album.songs.size.toString())}",
-                                            artUri = album.artUri,
-                                            onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
-                                        )
-                                    }
                                 }
-                            }
-                        } else {
-                            item {
-                                Text(
-                                    text = Lang.t("Albums"),
-                                    color = ZiroTextPrimary,
-                                    fontSize = 21.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp),
-                                )
-                                LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
-                                    items(snapshot.albums.size) { i ->
-                                        val album = snapshot.albums[i]
-                                        LocalHomeCard(
-                                            title = album.name,
-                                            subtitle = album.artist,
-                                            artUri = album.artUri,
-                                            circle = false,
-                                            onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
-                                        )
+                            } else {
+                                LocalHomeCarousel(Lang.t("Albums"), snapshot.albums) { _, album ->
+                                    LocalHomeCard(album.name, album.artist, album.artUri, false) {
+                                        sheetState = Triple(album.name, album.artist, album.songs)
                                     }
                                 }
                             }
                         }
                     }
                     if ((selectedFilter == "All" || selectedFilter == "Artists") && snapshot.artists.isNotEmpty()) {
-                        if (selectedFilter == "Artists") {
-                            item {
+                        item {
+                            if (selectedFilter == "Artists") {
                                 Spacer(Modifier.height(8.dp))
-                                LocalGroupedCard {
-                                    LocalGroupSectionHeader(
-                                        title = Lang.t("Artists"),
-                                        countText = snapshot.artists.size.toString(),
+                                LocalSectionCard(Lang.t("Artists"), snapshot.artists, countText = snapshot.artists.size.toString()) { _, artist ->
+                                    val count = localCountLabel("{} songs", artist.songs.size)
+                                    LocalGroupRow(
+                                        title = artist.name,
+                                        subtitle = count,
+                                        artUri = artist.artUri,
+                                        circleArt = true,
+                                        onClick = { sheetState = Triple(artist.name, count, artist.songs) },
                                     )
-                                    snapshot.artists.forEachIndexed { i, artist ->
-                                        if (i > 0) LocalGroupRowDivider()
-                                        LocalGroupRow(
-                                            title = artist.name,
-                                            subtitle = Lang.t("{} songs").replace("{}", artist.songs.size.toString()),
-                                            artUri = artist.artUri,
-                                            circleArt = true,
-                                            onClick = { sheetState = Triple(artist.name, Lang.t("{} songs").replace("{}", artist.songs.size.toString()), artist.songs) },
-                                        )
-                                    }
                                 }
-                            }
-                        } else {
-                            item {
-                                Text(
-                                    text = Lang.t("Artists"),
-                                    color = ZiroTextPrimary,
-                                    fontSize = 21.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp),
-                                )
-                                LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
-                                    items(snapshot.artists.size) { i ->
-                                        val artist = snapshot.artists[i]
-                                        LocalHomeCard(
-                                            title = artist.name,
-                                            subtitle = Lang.t("Artist"),
-                                            artUri = artist.artUri,
-                                            circle = true,
-                                            onClick = { sheetState = Triple(artist.name, Lang.t("{} songs").replace("{}", artist.songs.size.toString()), artist.songs) },
-                                        )
+                            } else {
+                                LocalHomeCarousel(Lang.t("Artists"), snapshot.artists) { _, artist ->
+                                    LocalHomeCard(artist.name, Lang.t("Artist"), artist.artUri, true) {
+                                        sheetState = Triple(artist.name, localCountLabel("{} songs", artist.songs.size), artist.songs)
                                     }
                                 }
                             }
@@ -709,6 +946,20 @@ private fun LocalHomeScreen(navController: NavController) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun <T> LocalHomeCarousel(title: String, items: List<T>, card: @Composable (Int, T) -> Unit) {
+    Text(
+        text = title,
+        color = ZiroTextPrimary,
+        fontSize = 21.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp),
+    )
+    LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
+        items(items.size) { i -> card(i, items[i]) }
     }
 }
 
@@ -861,32 +1112,22 @@ private fun LocalSettingsPillButton(
     }
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun LocalHomeCard(
+private fun HomeSquareCard(
     title: String,
     subtitle: String,
-    artUri: android.net.Uri?,
     circle: Boolean,
     onClick: () -> Unit,
+    artwork: @Composable () -> Unit,
 ) {
     Column(
         horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
         modifier = Modifier
             .width(150.dp)
             .padding(6.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() },
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
     ) {
-        // Files without embedded artwork show a themed tile with a library/artist icon; the
-        // artwork, when present, is drawn over it.
-        LocalArtworkThumb(
-            artUri = artUri,
-            size = 150.dp,
-            circleArt = circle,
-        )
+        artwork()
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = title,
@@ -906,76 +1147,91 @@ private fun LocalHomeCard(
     }
 }
 
+@Composable
+private fun LocalHomeCard(
+    title: String,
+    subtitle: String,
+    artUri: android.net.Uri?,
+    circle: Boolean,
+    onClick: () -> Unit,
+) {
+    HomeSquareCard(title, subtitle, circle, onClick) {
+        LocalArtworkThumb(artUri = artUri, size = 150.dp, circleArt = circle)
+    }
+}
+
 /** Spotify-style top row: profile avatar on the left (opens Settings, like the
  *  official app's profile drawer), then the filter pills — one single row. */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 private fun HomeHeaderRow(
     selected: HomeFacet,
+    wrappedShown: Boolean,
     onSelect: (HomeFacet) -> Unit,
     onOpenControlPanel: () -> Unit,
     showAvatar: Boolean,
+    suggestions: List<com.music.spotui.net.DownloadSuggestion>,
     modifier: Modifier = Modifier,
 ) {
+    // The chip bar keeps 8 dp above and below its chips, inside the area where its glows may
+    // spill, so the row itself has no vertical padding.
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 8.dp),
+        modifier = modifier.fillMaxWidth(),
     ) {
         if (showAvatar) {
             HomeProfileButton(
                 onOpenControlPanel = onOpenControlPanel,
                 modifier = Modifier.padding(start = 16.dp),
             )
+            // Data saver or Offline, beside the profile picture; nothing while online.
+            com.music.spotui.net.DataModeTag(suggestions, Modifier.padding(start = 8.dp))
         }
-        // Filter pills. Each one switches the feed below to that kind of content (HomeFacets).
-        val filters = HomeFacet.values()
-        LazyRow(
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Filter chips in the style chosen in Customize > Filter chips. Each one switches the feed
+        // below to that kind of content (HomeFacets); a second tap on the chosen filter returns to
+        // the whole feed. The bar is a plain scrolling Row, which avoids a nested SubcomposeLayout
+        // inside the sticky header, and it fades out at the ends where more chips wait.
+        val facets = remember(wrappedShown) { HomeFacet.entries.filter { it != HomeFacet.WRAPPED || wrappedShown } }
+        val items = remember(facets) { com.music.spotui.home.filterChipItems(facets) }
+        com.music.spotui.home.FilterChipBar(
+            items = items,
+            selected = facets.indexOf(selected),
+            onSelect = { index ->
+                val chip = facets[index]
+                onSelect(if (chip == selected && chip != HomeFacet.ALL) HomeFacet.ALL else chip)
+            },
+            style = com.music.spotui.vibes.Vibes.current.chips,
+            colors = com.music.spotui.home.ChipColors.theme(),
             modifier = Modifier.weight(1f),
-        ) {
-            items(filters.size) { i ->
-                val chip = filters[i]
-                val isSel = chip == selected
-                Box(
-                    modifier = LookUi.bgd(
-                        Modifier
-                            .clip(RoundedCornerShape(50)),
-                        if (isSel) AppPalette.value.toLong() else GridBackground.value.toLong(),
-                        null,
-                        2,
-                        null,
-                    )
-                        .clickable {
-                            // A second tap on the chosen filter returns to the whole feed.
-                            onSelect(if (isSel && chip != HomeFacet.ALL) HomeFacet.ALL else chip)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = Lang.t(chip.label),
-                        color = if (isSel) ZiroBackground else ZiroTextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        }
+        )
     }
+}
+
+/** The New releases block: the newest releases from followed artists, loaded once per Home load. */
+@Composable
+private fun HomeNewReleasesBlock(navController: NavController) {
+    val homeViewModel: HomeViewModel = hiltViewModel()
+    LaunchedEffect(homeViewModel) { homeViewModel.ensureNewReleases() }
+    val albums by homeViewModel.albums.collectAsState()
+    val list = (albums as? Response.Success)?.data.orEmpty()
+    com.music.spotui.home.NewReleasesRow(navController, list)
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 private fun HomeProfileButton(onOpenControlPanel: () -> Unit, modifier: Modifier = Modifier) {
-    val avatarUrl = ProfileCache.imageUrl
+    // An account without a picture has an empty address, not a missing one; it shows the initial.
+    val avatarUrl = ProfileCache.imageUrl?.takeIf { it.isNotBlank() }
     val initial = ProfileCache.name
         ?.trim()?.firstOrNull()?.uppercase() ?: "•"
+    val issues by com.music.spotui.extensions.ExtensionIssues.dotIssues.collectAsState()
+    // The yellow dot sits outside the clipped circle, at its upper right, while an extension needs
+    // the listener; the profile panel's Extensions entry leads to it.
+    Box(modifier) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = LookUi.bgd(
-            modifier
+            Modifier
                 .size(34.dp)
                 .clip(CircleShape),
             Color(0xFFE8622C).value.toLong(),
@@ -988,21 +1244,40 @@ private fun HomeProfileButton(onOpenControlPanel: () -> Unit, modifier: Modifier
                 indication = null,
             ) { onOpenControlPanel() },
     ) {
+        // The initial is drawn under the picture, so it shows while the picture loads and when it
+        // fails. The line box is trimmed to the font size, which puts the capital's middle at the
+        // circle's middle instead of leaving room for descenders below it.
+        Text(
+            text = initial,
+            color = Color.Black,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            style = androidx.compose.ui.text.TextStyle(
+                lineHeight = 15.sp,
+                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                    alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                    trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
+                ),
+            ),
+        )
         if (avatarUrl != null) {
             GlideImage(
+                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                 model = avatarUrl,
                 contentScale = ContentScale.Crop,
                 contentDescription = "Profile and controls",
                 modifier = Modifier.size(34.dp),
             )
-        } else {
-            Text(
-                text = initial,
-                color = Color.Black,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-            )
         }
+    }
+    if (issues.isNotEmpty()) {
+        com.music.spotui.ui.components.AttentionDot(
+            modifier = Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp),
+            size = 12.dp,
+            ring = ZiroBackground,
+        )
+    }
     }
 }
 
@@ -1092,13 +1367,23 @@ private fun HomeFeedSection(navController: NavController, section: HomeSection) 
         modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp),
     )
     LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
-        items(section.items.size) { i ->
-            HomeFeedCard(section.items[i]) { onHomeItemClick(navController, section.items[i]) }
+        itemsIndexed(
+            items = section.items,
+            key = { i, item ->
+                val itemId = when (item) {
+                    is HomeItem.Artist -> item.id
+                    is HomeItem.Playlist -> item.id
+                    is HomeItem.Album -> item.name
+                }
+                "${i}_${itemId.ifBlank { item.name }}"
+            },
+            contentType = { _, item -> if (item is HomeItem.Artist) "artist" else "card" },
+        ) { _, item ->
+            HomeFeedCard(item) { onHomeItemClick(navController, item) }
         }
     }
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 private fun HomeFeedCard(item: HomeItem, onClick: () -> Unit) {
     val isArtist = item is HomeItem.Artist
@@ -1107,54 +1392,24 @@ private fun HomeFeedCard(item: HomeItem, onClick: () -> Unit) {
         is HomeItem.Playlist -> item.subtitle
         is HomeItem.Artist -> "Artist"
     }
-    Column(
-        horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start,
-        modifier = Modifier
-            .width(150.dp)
-            .padding(6.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() },
-    ) {
+    val artMod = Modifier.size(150.dp).clip(if (isArtist) CircleShape else LookUi.round(8f))
+    HomeSquareCard(item.name, subtitle, isArtist, onClick) {
         if (item.imageUrl.isNotBlank()) {
             com.music.spotui.ui.components.ResilientArtworkImage(
                 url = item.imageUrl,
-                modifier = Modifier
-                    .size(150.dp)
-                    .clip(if (isArtist) CircleShape else LookUi.round(8f)),
+                modifier = artMod,
                 highRes = false,
                 compact = true,
                 contentDescription = "",
             )
         } else {
-            androidx.compose.foundation.Image(
+            Image(
                 painter = painterResource(R.drawable.widget_placeholder),
                 contentDescription = "",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(150.dp)
-                    .clip(if (isArtist) CircleShape else LookUi.round(8f)),
+                modifier = artMod,
             )
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = item.name,
-            // The theme helper returns a packed colour, so it enters Color through
-            // the ULong constructor rather than the ARGB Long overload.
-            color = Color(ThemeStore.cardText(Color.White.value.toLong()).toULong()),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            textAlign = if (isArtist) TextAlign.Center else TextAlign.Start,
-        )
-        Text(
-            text = subtitle,
-            color = Color(ThemeStore.cardText(Color(0xFFB3B3B3).value.toLong()).toULong()),
-            fontSize = 11.sp,
-            maxLines = 2,
-            textAlign = if (isArtist) TextAlign.Center else TextAlign.Start,
-        )
     }
 }
 
@@ -1172,10 +1427,7 @@ fun SumUpHomeScreen(
             .verticalScroll(rememberScrollState())
             .padding(bottom = bottomChromeInset())
     ){
-
         GreetingSection(onOpenControlPanel = onOpenControlPanel)
-        //ChipSection(chip = listOf(" All ", "Music", "Podcasts"))
-
         if (albums.isNotEmpty()) {
             HomePlaylistGrid(navController, albums)
             HomeAlbums(album = albums, navController)
@@ -1196,6 +1448,7 @@ fun SumUpHomeScreen(
 fun GreetingSection(
     onOpenControlPanel: () -> Unit = {},
     greeting: String = greetingForHour(LocalTime.now().hour),
+    suggestions: List<com.music.spotui.net.DownloadSuggestion> = emptyList(),
 ) {
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1226,38 +1479,11 @@ fun GreetingSection(
                 )
             }
         }
+        // Data saver or Offline, beside the profile picture; nothing while online.
+        com.music.spotui.net.DataModeTag(suggestions, Modifier.padding(end = 10.dp))
         HomeProfileButton(onOpenControlPanel = onOpenControlPanel)
     }
 }
-
-//@Composable
-//fun ChipSection(
-//    chip : List<String>
-//) {
-//    var selectedChip by remember {
-//        mutableStateOf(0)
-//    }
-//    LazyRow{
-//        items(chip.size){
-//            Box(contentAlignment = Alignment.Center,
-//                modifier = Modifier
-//                    .padding(15.dp, 0.dp, 0.dp, 0.dp)
-//                    .clickable {
-//                        selectedChip = it
-//                    }
-//                    .clip(RoundedCornerShape(50.dp))
-//                    .background(
-//                        if (selectedChip == it) Color.Green
-//                        else Color.Gray
-//                    )
-//                    .padding(10.dp, 5.dp)
-//
-//            ){
-//                Text(text = chip[it], color = Color.White)
-//            }
-//        }
-//    }
-//}
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
@@ -1267,7 +1493,6 @@ fun HomePlaylistGrid(navController: NavController, albums: List<AlbumsModel>) {
     val gridAlbums = albums.take(8)
 
     val chunkedAlbums = gridAlbums.chunked(2)
-    Log.d("giveme", chunkedAlbums.toString())
     Column(
         modifier = Modifier
             .padding(0.dp, 10.dp)
@@ -1299,16 +1524,16 @@ fun HomePlaylistGrid(navController: NavController, albums: List<AlbumsModel>) {
                                 indication = null
                             ) {
                                 val albumModel = chunkedAlbums[it][album]
-                                Log.d("check", albumModel.name)
                                 navController.navigate(albumRoute(albumModel.name, albumModel.artists))
                             }
                     ) {
                         GlideImage(modifier = Modifier
                             .size(55.dp),
+                            requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                             contentScale = ContentScale.Crop,
                             model = chunkedAlbums[it][album].coverUri,
-                            loading = placeholder(R.drawable.placeholder),
-                            failure = placeholder(R.drawable.placeholder),
+                            loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
+                            failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
                             contentDescription = "Profile")
                         Text(modifier = Modifier.padding(5.dp),
                             text = chunkedAlbums[it][album].name,
@@ -1328,101 +1553,69 @@ fun HomePlaylistGrid(navController: NavController, albums: List<AlbumsModel>) {
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-fun HomeAlbums(
-    album : List<AlbumsModel>,
-    navController: NavController
+private fun <T> HomeFallbackRow(
+    heading: String,
+    headingSize: androidx.compose.ui.unit.TextUnit,
+    cardHeight: androidx.compose.ui.unit.Dp,
+    items: List<T>,
+    coverOf: (T) -> String,
+    onClick: (T) -> Unit,
+    caption: @Composable (T) -> Unit,
 ) {
-    val reversedAlbum = album.reversed().dropLast(1)
-    Text(modifier = Modifier
-        .padding(20.dp, 10.dp, 0.dp, 0.dp),
-        text = "Albums",
-        color = Color.White,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold)
-        LazyRow(modifier = Modifier.padding(6.dp)){
-            items(reversedAlbum.size){ album ->
-                Box(modifier = Modifier
+    Text(heading, color = Color.White, fontSize = headingSize, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp, 10.dp, 0.dp, 0.dp))
+    LazyRow(modifier = Modifier.padding(6.dp)) {
+        items(items.size) { i ->
+            val entry = items[i]
+            Box(
+                modifier = Modifier
                     .padding(10.dp)
                     .width(150.dp)
-                    .height(195.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        navController.navigate(albumRoute(reversedAlbum[album].name, reversedAlbum[album].artists))
-                    }
-            ){
-                Column(
-                    horizontalAlignment = Alignment.Start,
-                    ) {
-
-                    GlideImage(modifier = Modifier
-                        .size(150.dp),
+                    .height(cardHeight)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick(entry) },
+            ) {
+                Column(horizontalAlignment = Alignment.Start) {
+                    GlideImage(
+                        modifier = Modifier.size(150.dp),
+                        requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                         contentScale = ContentScale.Crop,
-                        model = reversedAlbum[album].coverUri,
-                        loading = placeholder(R.drawable.placeholder),
-                        failure = placeholder(R.drawable.placeholder),
-                        contentDescription = "Albums")
-                    Text(
-                        fontSize = 13.sp,
-                        text = reversedAlbum[album].name,
-                        textAlign = TextAlign.Center,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold)
-                    Text(
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                        text = reversedAlbum[album].artists,
-                        color = Color.LightGray)
+                        model = coverOf(entry),
+                        loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
+                        failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                        contentDescription = "Albums",
+                    )
+                    caption(entry)
                 }
-
             }
         }
     }
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-fun HomeArtists(
-    artists : List<ArtistsModel>,
-    navController: NavController
-) {
-    Text(modifier = Modifier
-        .padding(20.dp, 10.dp, 0.dp, 0.dp),
-        text = "Best of Artists",
-        color = Color.White,
-        fontSize = 23.sp,
-        fontWeight = FontWeight.Bold)
-    LazyRow(modifier = Modifier.padding(6.dp)){
-        items(artists.size){artist ->
-            Box(modifier = Modifier
-                .padding(10.dp)
-                .width(150.dp)
-                .height(200.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    Log.d("check", artists[artist].name)
-                    navController.navigate(artistRoute(artists[artist].name, artists[artist].id))
-                }
-            ){
-                Column(horizontalAlignment = Alignment.Start) {
-                    GlideImage(modifier = Modifier
-                        .size(150.dp),
-                        contentScale = ContentScale.Crop,
-                        model = artists[artist].coverUri,
-                        loading = placeholder(R.drawable.placeholder),
-                        failure = placeholder(R.drawable.placeholder),
-                        contentDescription = "Albums")
-                    Text(modifier = Modifier.padding(2.dp),
-                        text = "This is ${artists[artist].name}",
-                        color = Color.LightGray,
-                        fontSize = 11.sp)
-                }
+fun HomeAlbums(album: List<AlbumsModel>, navController: NavController) {
+    HomeFallbackRow(
+        heading = "Albums",
+        headingSize = 22.sp,
+        cardHeight = 195.dp,
+        items = album.reversed().dropLast(1),
+        coverOf = { it.coverUri },
+        onClick = { navController.navigate(albumRoute(it.name, it.artists)) },
+    ) { item ->
+        Text(item.name, fontSize = 13.sp, textAlign = TextAlign.Center, color = Color.White, fontWeight = FontWeight.Bold)
+        Text(item.artists, fontSize = 12.sp, textAlign = TextAlign.Center, color = Color.LightGray)
+    }
+}
 
-            }
-        }
+@Composable
+fun HomeArtists(artists: List<ArtistsModel>, navController: NavController) {
+    HomeFallbackRow(
+        heading = "Best of Artists",
+        headingSize = 23.sp,
+        cardHeight = 200.dp,
+        items = artists,
+        coverOf = { it.coverUri },
+        onClick = { navController.navigate(artistRoute(it.name, it.id)) },
+    ) { artist ->
+        Text("This is ${artist.name}", modifier = Modifier.padding(2.dp), color = Color.LightGray, fontSize = 11.sp)
     }
 }
 
@@ -1466,10 +1659,11 @@ fun ImageCard(
                 ) {
                     GlideImage(
                         modifier = Modifier.fillMaxSize(),
+                        requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                         model = albums[album].coverUri,
                         contentDescription = "artists",
-                        loading = placeholder(R.drawable.placeholder),
-                        failure = placeholder(R.drawable.placeholder),
+                        loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
+                        failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
                         contentScale = ContentScale.Crop
                     )
                     Box(

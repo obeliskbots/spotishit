@@ -33,7 +33,13 @@ public final class LyricsProviders {
     private static final long HIT_TTL = 6L * 60 * 60 * 1000;
     private static final long MISS_TTL = 2L * 60 * 1000;
     private static final long TOLERANCE = 2500;
-    private static final Map<String, Cached> RESULTS = lru(96);
+    /**
+     * Recent lookups with every result found. Each entry holds the full lyrics of up to four
+     * providers (several hundred JSON objects), and lyrics are saved to storage once chosen, so
+     * only the last few tracks are kept: enough for a lookup in progress, the timing check that
+     * follows it and short-lived misses. 96 entries grew to about 20 MB in a long session.
+     */
+    private static final Map<String, Cached> RESULTS = lru(8);
     private static final Map<String, String[]> IDENTITY = lru(256);
     static volatile Http http = LyricsProviders::get;
 

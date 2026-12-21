@@ -114,6 +114,8 @@ class PluginBindingManager(
          * call that was never sent does not count as use: its idle window keeps this start.
          */
         var lastActivityMs: Long = 0L
+        /** Monotonic time (ms) at which the last call that counts as use returned. */
+        var lastUseMs: Long = 0L
         var reconnectJob: Job? = null
         var inFlightBind: Deferred<PluginHostResult<BoundPluginSession>>? = null
         /**
@@ -218,6 +220,18 @@ class PluginBindingManager(
      */
     @Volatile
     var idleUnbindPolicy: ((pluginId: String) -> Long?)? = null
+
+    /**
+     * Most extensions kept bound at once; 0, the default, sets no limit. When a bind brings the
+     * number of bound extensions above the limit, the extensions that have been idle longest are
+     * closed until it is met again. Only extensions without a call in progress, a hold
+     * ([holdLease], for example a stream that is playing) or a playback observer subscription are
+     * closed, and never the one just bound, so the limit can be exceeded while more extensions
+     * are working. Each extension runs in its own process, so the limit bounds the memory that
+     * extensions keep while they wait for work.
+     */
+    @Volatile
+    var boundSessionLimit: Int = 0
 
     /**
      * Applies the current [idleUnbindPolicy] to every bound extension that has no call in
@@ -352,11 +366,6 @@ class PluginBindingManager(
     /** Connection lifecycle state per plugin ID. */
     val connectionStates: StateFlow<Map<String, PluginConnectionState>> = _connectionStates.asStateFlow()
 
-    private val _cachedPluginInfos = MutableStateFlow<Map<String, PluginInfo>>(emptyMap())
-
-    /** Last verified [PluginInfo] received after binding, keyed by plugin ID. */
-    val cachedPluginInfos: StateFlow<Map<String, PluginInfo>> = _cachedPluginInfos.asStateFlow()
-
     private val _latestStatuses = MutableStateFlow<Map<String, PluginStatus>>(emptyMap())
 
     /** Most recent [PluginStatus] observed from each plugin (on bind or via callback). */
@@ -401,6 +410,11 @@ class PluginBindingManager(
      * With [onlyIfBound] the call runs only on a session that is already bound and never binds
      * one; when there is none it fails with [BindingFailed] carrying [SESSION_NOT_RUNNING].
      *
+     * With [extendsIdle] false the call does not count as use: an idle session keeps the start of
+     * its idle window, so it still closes when the window ends. This is for speculative calls
+     * (for example prefetch hints to a fallback extension that is running anyway), which should
+     * not keep an extension process alive on their own.
+     *
      * Never executes Binder IPC on the Android main thread.
      */
     suspend fun <T> execute(
@@ -409,11 +423,12 @@ class PluginBindingManager(
         timeoutMs: Long,
         foreground: Boolean = operationName in FOREGROUND_OPERATIONS,
         onlyIfBound: Boolean = false,
+        extendsIdle: Boolean = true,
         block: (BoundPluginSession) -> PluginHostResult<T>,
     ): PluginHostResult<T> {
         val started = System.currentTimeMillis()
         val result = try {
-            executeInner(plugin, operationName, timeoutMs, foreground, onlyIfBound, block)
+            executeInner(plugin, operationName, timeoutMs, foreground, onlyIfBound, extendsIdle, block)
         } catch (cancel: CancellationException) {
             ExtensionDebug.record(
                 plugin.pluginId, ExtensionDebug.Kind.CALL, ExtensionDebug.Level.DEBUG,
@@ -442,11 +457,18 @@ class PluginBindingManager(
         timeoutMs: Long,
         foreground: Boolean,
         onlyIfBound: Boolean,
+        extendsIdle: Boolean,
         block: (BoundPluginSession) -> PluginHostResult<T>,
     ): PluginHostResult<T> {
         val trustFailure = validateTrustAndCompatibility(plugin)
         if (trustFailure != null) {
             return PluginHostResult.Failure(trustFailure)
+        }
+        // For a call that does not count as use, the start of the current idle window, which the
+        // session keeps afterwards; -1 when the session is not idle now (the call then counts).
+        val passiveSince = if (extendsIdle) -1L else synchronized(lock) {
+            val entry = entries[plugin.pluginId]
+            if (entry?.session != null && entry.idleSinceMs > 0L) entry.idleSinceMs else -1L
         }
 
         // The lease is taken before the session is looked up, so an idle close that is due cannot
@@ -476,12 +498,12 @@ class PluginBindingManager(
                     foreground = foreground,
                     onUnclaimed = { late -> unclaimedReturned(plugin.pluginId, operationName, late.getOrNull()) },
                 ) {
-                    markActivity(plugin.pluginId)
+                    if (passiveSince < 0L) markActivity(plugin.pluginId)
                     try {
                         mainThreadGuard.requireBackgroundThread(operationName)
                         block(session)
                     } finally {
-                        markActivity(plugin.pluginId)
+                        if (passiveSince < 0L) markActivity(plugin.pluginId)
                     }
                 }
                 sent = outcome !is DeadlineCalls.Outcome.Withdrawn
@@ -534,7 +556,7 @@ class PluginBindingManager(
             sent = true
             throw cancel
         } finally {
-            releaseLease(plugin.pluginId, leaseGeneration, unsent = !sent)
+            releaseLease(plugin.pluginId, leaseGeneration, unsent = !sent, passiveSince = passiveSince)
         }
     }
 
@@ -844,6 +866,7 @@ class PluginBindingManager(
             // the lock, so a withdrawal after this check is seen as a cancel below.
             val stillApproved = validateTrustAndCompatibility(plugin)
 
+            var overLimit: List<DetachedSession> = emptyList()
             val installed = synchronized(lock) {
                 // A cancel after the last suspension point is seen here, because the cancel is
                 // made under the same lock. The session is then released instead of installed.
@@ -871,7 +894,17 @@ class PluginBindingManager(
                 if (entry.activeLeases == 0) {
                     scheduleIdleUnbindLocked(entry)
                 }
+                overLimit = detachOverLimitLocked(keep = entry)
                 true
+            }
+            // Extensions closed for the limit are torn down on the manager's scope, so this bind
+            // returns without waiting for their shutdown.
+            for (detached in overLimit) {
+                ExtensionDebug.record(
+                    detached.entry.pluginId, ExtensionDebug.Kind.LIFECYCLE, ExtensionDebug.Level.INFO,
+                    "closed while idle: more than $boundSessionLimit extensions were running", 0L,
+                )
+                scope.launch { teardownSession(detached.session, detached.recipient, detached.entry, detached.teardown) }
             }
             if (installed == null) {
                 runCatching { handle.unlinkToDeath(deathRecipient) }
@@ -1336,22 +1369,30 @@ class PluginBindingManager(
      * as use: the idle window runs from the extension's last real activity, and repeated calls to
      * an extension that does not answer cannot keep it bound.
      */
-    private fun releaseLease(pluginId: String, generation: Long, unsent: Boolean = false) {
+    private fun releaseLease(pluginId: String, generation: Long, unsent: Boolean = false, passiveSince: Long = -1L) {
         synchronized(lock) {
             val entry = entries[pluginId] ?: return
             if (entry.leaseGeneration == generation) {
                 entry.activeLeases = (entry.activeLeases - 1).coerceAtLeast(0)
             }
+            if (passiveSince < 0L && !unsent) entry.lastUseMs = System.nanoTime() / 1_000_000L
             // A lease from an earlier session is not counted, but a session bound since then still
             // needs its idle window once nothing holds it.
             if (entry.activeLeases == 0 && entry.session != null &&
                 (entry.leaseGeneration == generation || entry.idleJob == null)
             ) {
-                if (unsent && entry.lastActivityMs > 0L) {
-                    entry.idleSinceMs = entry.lastActivityMs
-                    scheduleIdleUnbindLocked(entry, keepIdleSince = true)
-                } else {
-                    scheduleIdleUnbindLocked(entry)
+                when {
+                    unsent && entry.lastActivityMs > 0L -> {
+                        entry.idleSinceMs = entry.lastActivityMs
+                        scheduleIdleUnbindLocked(entry, keepIdleSince = true)
+                    }
+                    // A call that does not count as use leaves the window where it was, unless a
+                    // call that does count returned while it ran.
+                    passiveSince > 0L -> {
+                        entry.idleSinceMs = maxOf(passiveSince, entry.lastUseMs)
+                        scheduleIdleUnbindLocked(entry, keepIdleSince = true)
+                    }
+                    else -> scheduleIdleUnbindLocked(entry)
                 }
             }
         }
@@ -1420,6 +1461,48 @@ class PluginBindingManager(
             teardown = beginTeardownLocked(entry, session)
         }
         teardownSession(sessionToClose, recipientToUnlink, entry, teardown)
+    }
+
+    /** A session taken off its entry under the lock, to be torn down outside it. */
+    private class DetachedSession(
+        val entry: ManagedPlugin,
+        val session: BoundPluginSession,
+        val recipient: IBinder.DeathRecipient?,
+        val teardown: CompletableDeferred<Unit>?,
+    )
+
+    /**
+     * Takes the sessions beyond [boundSessionLimit] off their entries, the longest idle first, and
+     * returns them for teardown. [keep] (the session just bound), sessions with a lease and
+     * sessions with a playback observer subscription are never taken. Called with [lock] held.
+     */
+    private fun detachOverLimitLocked(keep: ManagedPlugin): List<DetachedSession> {
+        val limit = boundSessionLimit
+        if (limit <= 0) return emptyList()
+        val bound = entries.values.filter { it.session != null }
+        var excess = bound.size - limit
+        if (excess <= 0) return emptyList()
+        val candidates = bound
+            .filter { it !== keep && it.activeLeases == 0 && !observerFanOut.isSubscribed(it.pluginId) }
+            .sortedBy { it.lastActivityMs }
+        val detached = mutableListOf<DetachedSession>()
+        for (entry in candidates) {
+            if (excess <= 0) break
+            val session = entry.session ?: continue
+            entry.idleJob?.cancel()
+            entry.idleJob = null
+            entry.reconnectJob?.cancel()
+            entry.reconnectJob = null
+            cancelInFlightBindLocked(entry)
+            val recipient = entry.deathRecipient
+            entry.session = null
+            entry.deathRecipient = null
+            entry.leaseGeneration += 1
+            updateStateLocked(entry, PluginConnectionState.IDLE)
+            detached += DetachedSession(entry, session, recipient, beginTeardownLocked(entry, session))
+            excess--
+        }
+        return detached
     }
 
     /**
@@ -1550,7 +1633,6 @@ class PluginBindingManager(
 
     private fun updateCachedInfoLocked(entry: ManagedPlugin, info: PluginInfo) {
         entry.cachedPluginInfo = info
-        _cachedPluginInfos.value = _cachedPluginInfos.value + (entry.pluginId to info)
     }
 
     private fun buildHostConfig(conditions: DeviceConditions): Bundle {

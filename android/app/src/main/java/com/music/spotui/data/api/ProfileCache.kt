@@ -93,6 +93,7 @@ object ProfileCache {
             if (SpotifyTokenProvider.ensureToken(context)) {
                 profileSource().onSuccess { user ->
                     val account = user.toAccountModel()
+                    android.util.Log.i("SpotishitProfile", "profile picture ${pictureKind(account.imageUrl)}, ${user.images.size} size(s)")
                     Api.HomeCache.saveAccount(context, accountKey, generation, account) {
                         name = account.name
                         imageUrl = account.imageUrl
@@ -133,6 +134,18 @@ object ProfileCache {
             imageUrl = account.imageUrl
             restoredFromSnapshot = true
         }
+    }
+
+    /**
+     * Describes a profile picture address for the log without identifying the account: "none",
+     * or the host and the first 12 characters of the image name, which name the kind of image
+     * (for example "i.scdn.co ab6775700000" for a picture the listener uploaded).
+     */
+    internal fun pictureKind(url: String): String {
+        if (url.isBlank()) return "none"
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return "unparsed"
+        val name = uri.path.orEmpty().substringAfterLast('/')
+        return "${uri.host.orEmpty()} ${name.take(12)}"
     }
 
     /** The request that reads the signed-in profile; tests replace it. */

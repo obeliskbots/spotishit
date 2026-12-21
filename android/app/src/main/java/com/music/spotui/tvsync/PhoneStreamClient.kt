@@ -12,15 +12,10 @@
 package com.music.spotui.tvsync
 
 import android.content.Context
-import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.CacheWriter
-import com.music.spotui.cache.PlaybackCache
 import com.music.spotui.data.entity.SongsModel
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -40,7 +35,6 @@ object PhoneStreamClient {
 
     private const val TAG = "PhoneStreamClient"
     private const val CONFIRMED_TTL_MS = 6L * 60_000L
-    private const val PREPARE_BYTES = 768L * 1024L
     // The phone asks its sources in order, which can take as long as a tap on the phone does
     // (a slow source times out after several seconds before the next is asked).
     private const val PROBE_READ_TIMEOUT_MS = 16_000

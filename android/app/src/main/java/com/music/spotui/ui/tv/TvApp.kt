@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.navigation.compose.rememberNavController
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.entity.AccountModel
@@ -36,7 +35,6 @@ import com.music.spotui.tvsync.PhoneDownloadCatalog
 import com.music.spotui.tvsync.TvPairingServer
 import com.music.spotui.tvsync.TvRemote
 import com.music.spotui.tvsync.TvSyncStore
-import com.music.spotui.ui.screens.SpotifyLoginScreen
 import com.music.spotui.ui.theme.SpotuiTheme
 import com.music.spotui.ui.viewmodel.AlbumViewModel
 import com.music.spotui.ui.viewmodel.ArtistViewModel
@@ -339,83 +337,34 @@ fun TvApp() {
                     },
                 )
 
-                TvDestination.LikedSongs -> TvLikedSongsScreen(
-                    likedSongsViewModel = likedSongsViewModel,
-                    playerViewModel = playerViewModel,
-                    account = account,
-                    nowPlayingTitle = nowPlayingTitle,
-                    nowPlayingArtist = nowPlayingArtist,
-                    nowPlayingCover = nowPlayingCover,
-                    isPlaying = isPlaying,
-                    phoneOnline = phoneOnline,
-                    onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
-                    onSelectHome = { navigateTo(TvDestination.Home) },
-                    onSelectSearch = { navigateTo(TvDestination.Search) },
-                    onSelectLibrary = { navigateTo(TvDestination.Library) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
-                    onOpenAlbum = { name, artist -> navigateTo(TvDestination.Album(name, artist)) },
-                )
-
-                is TvDestination.Playlist -> TvPlaylistScreen(
-                    playlistId = current.id,
-                    initialName = current.name,
-                    playlistViewModel = playlistViewModel,
-                    playerViewModel = playerViewModel,
-                    account = account,
-                    nowPlayingTitle = nowPlayingTitle,
-                    nowPlayingArtist = nowPlayingArtist,
-                    nowPlayingCover = nowPlayingCover,
-                    isPlaying = isPlaying,
-                    phoneOnline = phoneOnline,
-                    onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
-                    onSelectHome = { navigateTo(TvDestination.Home) },
-                    onSelectSearch = { navigateTo(TvDestination.Search) },
-                    onSelectLibrary = { navigateTo(TvDestination.Library) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
-                    onOpenAlbum = { name, artist -> navigateTo(TvDestination.Album(name, artist)) },
-                )
-
-                is TvDestination.Album -> TvAlbumScreen(
-                    albumName = current.name,
-                    artistName = current.artist,
-                    albumViewModel = albumViewModel,
-                    playerViewModel = playerViewModel,
-                    account = account,
-                    nowPlayingTitle = nowPlayingTitle,
-                    nowPlayingArtist = nowPlayingArtist,
-                    nowPlayingCover = nowPlayingCover,
-                    isPlaying = isPlaying,
-                    phoneOnline = phoneOnline,
-                    onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
-                    onSelectHome = { navigateTo(TvDestination.Home) },
-                    onSelectSearch = { navigateTo(TvDestination.Search) },
-                    onSelectLibrary = { navigateTo(TvDestination.Library) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
-                    onOpenAlbum = { name, artist -> navigateTo(TvDestination.Album(name, artist)) },
-                )
-
-                is TvDestination.Artist -> TvArtistScreen(
-                    artistName = current.name,
-                    artistId = current.id,
-                    artistViewModel = artistViewModel,
-                    playerViewModel = playerViewModel,
-                    account = account,
-                    nowPlayingTitle = nowPlayingTitle,
-                    nowPlayingArtist = nowPlayingArtist,
-                    nowPlayingCover = nowPlayingCover,
-                    isPlaying = isPlaying,
-                    phoneOnline = phoneOnline,
-                    onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
-                    onSelectHome = { navigateTo(TvDestination.Home) },
-                    onSelectSearch = { navigateTo(TvDestination.Search) },
-                    onSelectLibrary = { navigateTo(TvDestination.Library) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
-                    onOpenAlbum = { name, artist -> navigateTo(TvDestination.Album(name, artist)) },
-                )
+                TvDestination.LikedSongs,
+                is TvDestination.Playlist,
+                is TvDestination.Album,
+                is TvDestination.Artist -> {
+                    val detailChrome = TvDetailChrome(
+                        playerViewModel = playerViewModel,
+                        account = account,
+                        nowPlayingTitle = nowPlayingTitle,
+                        nowPlayingArtist = nowPlayingArtist,
+                        nowPlayingCover = nowPlayingCover,
+                        isPlaying = isPlaying,
+                        phoneOnline = phoneOnline,
+                        onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
+                        onSelectHome = { navigateTo(TvDestination.Home) },
+                        onSelectSearch = { navigateTo(TvDestination.Search) },
+                        onSelectLibrary = { navigateTo(TvDestination.Library) },
+                        onOpenSettings = { navigateTo(TvDestination.Settings) },
+                        onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
+                        onOpenAlbum = { name, artist -> navigateTo(TvDestination.Album(name, artist)) },
+                    )
+                    when (current) {
+                        TvDestination.LikedSongs -> TvLikedSongsScreen(likedSongsViewModel, detailChrome)
+                        is TvDestination.Playlist -> TvPlaylistScreen(current.id, current.name, playlistViewModel, detailChrome)
+                        is TvDestination.Album -> TvAlbumScreen(current.name, current.artist, albumViewModel, detailChrome)
+                        is TvDestination.Artist -> TvArtistScreen(current.name, current.id, artistViewModel, detailChrome)
+                        else -> Unit
+                    }
+                }
 
                 TvDestination.NowPlaying -> TvNowPlayingScreen(
                     playerViewModel = playerViewModel,

@@ -39,7 +39,7 @@ import android.view.View;
  */
 public final class LookPreview extends View {
     /** Parts of the picture that {@link #part} can locate. */
-    public static final int PART_DECOR = 0, PART_HEADER = 1, PART_TILES = 2, PART_CARDS = 3, PART_MINI = 4, PART_NAV = 5;
+    public static final int PART_DECOR = 0, PART_HEADER = 1, PART_TILES = 2, PART_CARDS = 3, PART_MINI = 4, PART_NAV = 5, PART_CHIPS = 6;
     static final float W = 360f;
     static final int[][] ART = {
         {0xffff3d6e, 0xff7b2ff7}, {0xff00d2ff, 0xff3a47d5}, {0xfff7971e, 0xffffd200}, {0xff11998e, 0xff38ef7d},
@@ -57,7 +57,9 @@ public final class LookPreview extends View {
     private final LookGlass.Slot nav = new LookGlass.Slot(), orb = new LookGlass.Slot(), mini = new LookGlass.Slot();
     private final LookGlass.Bar bar = new LookGlass.Bar();
     private final LookGlass.Motion motion = new LookGlass.Motion();
-    private RenderNode content;
+    private RenderNode content, blurSource, blurred;
+    private long contentGen;
+    private String blurredKey;
     private Looks.Look look;
     private int[] colors;
     private final boolean animated;
@@ -72,6 +74,8 @@ public final class LookPreview extends View {
     private int glow = 0;
     /** The listener's own page, or null for the made-up one. */
     private Content page;
+    /** Whether the filter pills are drawn; the Customize editor draws the real ones over the picture. */
+    private boolean chips = true;
     private final Matrix matrix = new Matrix();
 
     /**
@@ -142,6 +146,35 @@ public final class LookPreview extends View {
         this.look = Looks.sane(look); this.colors = colors;
         motion.mode = look.i(Looks.MOTION);
         nav.key = null; orb.key = null; mini.key = null;
+        blurredKey = null;
+        invalidate();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (content != null) { content.discardDisplayList(); content = null; }
+        if (blurSource != null) {
+            if (Build.VERSION.SDK_INT >= 31) blurSource.setRenderEffect(null);
+            blurSource.discardDisplayList();
+            blurSource = null;
+        }
+        if (blurred != null) {
+            blurred.setUseCompositingLayer(false, null);
+            blurred.discardDisplayList();
+            blurred = null;
+        }
+        blurredKey = null;
+        nav.release();
+        orb.release();
+        mini.release();
+        scene.backdrop = null;
+        scene.blurred = null;
+    }
+
+    /** Leaves the filter pills out when [shown] is false, for a caller that draws its own over them. */
+    public void setChips(boolean shown) {
+        if (chips == shown) return;
+        chips = shown;
         invalidate();
     }
 
@@ -199,6 +232,7 @@ public final class LookPreview extends View {
             Canvas rc = content.beginRecording(getWidth(), getHeight());
             drawContent(rc, s, H, scroll);
             content.endRecording();
+            contentGen++;
             canvas.drawRenderNode(content);
         } else drawContent(canvas, s, H, scroll);
         drawChrome(canvas, s, H, hw ? content : null);
@@ -206,7 +240,7 @@ public final class LookPreview extends View {
         line.setStrokeWidth(Math.max(1, s * 0.8f)); line.setColor(0x26ffffff); line.setShader(null);
         r.set(line.getStrokeWidth() / 2, line.getStrokeWidth() / 2, getWidth() - line.getStrokeWidth() / 2, getHeight() - line.getStrokeWidth() / 2);
         canvas.drawRoundRect(r, radius, radius, line);
-        if ((animated || moving) && isShown()) postInvalidateOnAnimation();
+        if ((animated || moving) && isShown() && com.music.spotui.lyrics.SpicyPerformance.analyze()) postInvalidateOnAnimation();
     }
 
     private void drawContent(Canvas c, float s, float H, float scroll) {
@@ -226,17 +260,19 @@ public final class LookPreview extends View {
         c.drawText(fit(k == null ? "Good evening" : or(k.greeting, "Good evening"), W - 80), 18, 66, text);
         paint.setColor(c(8)); c.drawCircle(W - 34, 58, 17, paint);
         paint.setColor(c(0)); c.drawCircle(W - 34, 58, 3.2f, paint);
-        String[] chips = {"All", "Music", "Podcasts", "Audiobooks"};
-        float x = 18;
-        text.setTextSize(13);
-        for (int i = 0; i < chips.length; i++) {
-            text.setTypeface(i == 0 ? bold : regular);
-            float w = text.measureText(chips[i]) + 30;
-            r.set(x, 86, x + w, 118);
-            surface(c, r, corner(16), i == 0 ? c(4) : c(3), i == 0);
-            text.setColor(i == 0 ? c(0) : c(4));
-            c.drawText(chips[i], x + 15, 107, text);
-            x += w + 8;
+        if (chips) {
+            String[] names = {"All", "Music", "Podcasts", "Audiobooks"};
+            float x = 18;
+            text.setTextSize(13);
+            for (int i = 0; i < names.length; i++) {
+                text.setTypeface(i == 0 ? bold : regular);
+                float w = text.measureText(names[i]) + 30;
+                r.set(x, 86, x + w, 118);
+                surface(c, r, corner(16), i == 0 ? c(4) : c(3), i == 0);
+                text.setColor(i == 0 ? c(0) : c(4));
+                c.drawText(names[i], x + 15, 107, text);
+                x += w + 8;
+            }
         }
         for (int i = 0; i < 6; i++) {
             float tx = 18 + (i % 2) * 166, ty = 130 + (i / 2) * 60;
@@ -366,7 +402,8 @@ public final class LookPreview extends View {
         RectF out;
         switch (part) {
             case PART_DECOR: out = new RectF(0, 0, W, 34); break;
-            case PART_HEADER: out = new RectF(0, 34, W, 122); break;
+            case PART_HEADER: out = new RectF(0, 34, W, 80); break;
+            case PART_CHIPS: out = new RectF(10, 80, W - 10, 124); break;
             case PART_TILES: out = new RectF(10, 124, W - 10, Math.min(314, bottom)); break;
             case PART_CARDS: out = new RectF(10, 322, W - 10, Math.min(578, bottom)); break;
             case PART_MINI: out = new RectF(b[2], b[0], W - b[2], b[0] + b[1]); break;
@@ -378,7 +415,7 @@ public final class LookPreview extends View {
     }
 
     private void drawChrome(Canvas c, float s, float H, RenderNode backdrop) {
-        scene.look = look; scene.colors = colors; scene.density = s; scene.backdrop = backdrop; scene.cover = 0xffc2346b; scene.preview = true;
+        scene.look = look; scene.colors = colors; scene.density = s; scene.backdrop = backdrop; scene.backdropGen = contentGen; scene.cover = 0xffc2346b; scene.preview = true;
         boolean classic = look.classic();
         float inset = 16;
         float navH = classic ? 56 : look.f(Looks.NAV_HEIGHT), lift = classic ? 0 : look.f(Looks.NAV_LIFT);
@@ -390,6 +427,43 @@ public final class LookPreview extends View {
         float miniGap = classic ? 8 : LookUi.miniBottomFor(look, 8);
         float miniMargin = classic ? 13 : miniDock ? 0 : look.f(Looks.MINI_MARGIN);
         float miniTop = navTop - miniGap - miniH;
+        float blurDp = look.f(Looks.GLASS_BLUR);
+        float blurPx = blurDp * s;
+        float scale = LookGlass.glassScale(blurDp);
+        float blurScaled = blurPx * scale;
+        if (!classic && look.glass() && blurScaled >= 0.5f && backdrop != null && Build.VERSION.SDK_INT >= 31 && getWidth() > 0 && getHeight() > 0) {
+            int bandTop = Math.max(0, (int) Math.floor(miniTop * s - Math.max(blurPx * 2f, 16f * s)));
+            int bandH = Math.max(1, getHeight() - bandTop);
+            int bw = Math.max(1, (int) Math.ceil(getWidth() * scale));
+            int bh = Math.max(1, (int) Math.ceil(bandH * scale));
+            if (blurSource == null) blurSource = new RenderNode("spotishit-preview-blur");
+            if (blurred == null) blurred = new RenderNode("spotishit-preview-band");
+            blurSource.setPosition(0, 0, bw, bh);
+            String key = blurPx + ":" + scale;
+            if (!key.equals(blurredKey)) {
+                blurSource.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(blurScaled, blurScaled, Shader.TileMode.CLAMP));
+                blurredKey = key;
+            }
+            Canvas sc = blurSource.beginRecording(bw, bh);
+            sc.drawColor(c(0));
+            sc.clipRect(0, 0, bw, bh);
+            sc.scale(scale, scale);
+            sc.translate(0f, -bandTop);
+            sc.drawRenderNode(backdrop);
+            blurSource.endRecording();
+            blurred.setPosition(0, 0, bw, bh);
+            blurred.setUseCompositingLayer(true, LookGlass.LAYER_PAINT);
+            Canvas bc = blurred.beginRecording(bw, bh);
+            bc.drawRenderNode(blurSource);
+            blurred.endRecording();
+            scene.blurred = blurred;
+            scene.blurScale = scale;
+            scene.blurTop = bandTop;
+        } else {
+            scene.blurred = null;
+            scene.blurScale = 1f;
+            scene.blurTop = 0f;
+        }
         float k = classic ? 1 : look.f(Looks.STRIP);
         int material = classic ? Looks.CLEAR : look.i(Looks.NAV_MATERIAL);
         boolean dockedNav = !classic && look.i(Looks.NAV_LAYOUT) == Looks.DOCKED;
@@ -433,15 +507,6 @@ public final class LookPreview extends View {
         if (material == Looks.CLEAR) {
             paint.setShader(new LinearGradient(0, 0, local.width(), 0, new int[]{LookGlass.alpha(c(0), 0.88f), LookGlass.alpha(0xff7a2a4a, 0.62f), LookGlass.alpha(c(0), 0.82f)}, null, Shader.TileMode.CLAMP));
             c.drawRect(local, paint); paint.setShader(null);
-        }
-        boolean sweep = classic || look.i(Looks.MINI_SWEEP) == 1;
-        if (sweep) {
-            line.setShader(null); line.setStrokeWidth(1.4f * s); line.setColor(LookGlass.alpha(c(8), 0.8f));
-            float per = 2 * (local.width() + local.height());
-            line.setPathEffect(new DashPathEffect(new float[]{per * 0.06f, per * 0.94f}, -((SystemClock.uptimeMillis() % 4000) / 4000f) * per));
-            RectF in = new RectF(1.5f * s, 1.5f * s, local.width() - 1.5f * s, local.height() - 1.5f * s);
-            c.drawRoundRect(in, Math.max(0, radius - 1.5f * s), Math.max(0, radius - 1.5f * s), line);
-            line.setPathEffect(null);
         }
         c.restore();
         float pad = classic ? 9 : LookUi.miniInsetFor(look, 9);

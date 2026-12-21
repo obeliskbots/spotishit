@@ -55,10 +55,18 @@ public final class LookUi {
     static final LookGlass.Slot NAV = new LookGlass.Slot(), ORB = new LookGlass.Slot(), MINI = new LookGlass.Slot();
     static final LookGlass.Bar bar = new LookGlass.Bar();
     static final LookGlass.Motion motion = new LookGlass.Motion();
-    static RenderNode backdrop;
+    static RenderNode backdrop, blurSource, blurredBand;
     static float backX, backY, navX, navY, miniX, miniY;
+    static int backdropW, backdropH, bandTop;
+    static float bandScale = 1f;
+    static long backdropGen, blurredBandGen = -1L;
+    static String blurredBandEffectKey;
     static boolean backdropLive;
-    static int count, selected = -1, labelsShown = 1;
+    static volatile boolean chromeVisible = true;
+    static final RectF edgeBox = new RectF();
+    static android.graphics.Shader edgeShader;
+    static float edgeShaderW, edgeShaderH;
+    static int count, selected = -1;
     static int cover;
     static MutableFloatState tick;
     static boolean running;
@@ -83,11 +91,47 @@ public final class LookUi {
         motion.mode = look.i(Looks.MOTION);
         synchronized (shapes) { shapes.clear(); }
         NAV.key = null; ORB.key = null; MINI.key = null;
+        trimMemory();
         scene.look = look; scene.density = density;
     }
 
+    /** Releases cached RenderNodes, shaders and filters when hidden, theme-changed or trimmed. */
+    public static void trimMemory() {
+        releaseBackdropNodes();
+        edgeShader = null;
+        LookGlass.clearCache();
+    }
+
+    /** Reports whether the bottom bar chrome is shown; hides release glass RenderNodes at once. */
+    public static void chromeVisible(boolean visible) {
+        if (chromeVisible == visible) return;
+        chromeVisible = visible;
+        if (!visible) releaseBackdropNodes();
+    }
+
+    static void releaseBackdropNodes() {
+        backdropLive = false;
+        blurredBandGen = -1L;
+        blurredBandEffectKey = null;
+        if (backdrop != null) { backdrop.discardDisplayList(); backdrop = null; }
+        if (blurSource != null) {
+            if (Build.VERSION.SDK_INT >= 31) blurSource.setRenderEffect(null);
+            blurSource.discardDisplayList();
+            blurSource = null;
+        }
+        if (blurredBand != null) {
+            blurredBand.setUseCompositingLayer(false, null);
+            blurredBand.discardDisplayList();
+            blurredBand = null;
+        }
+        NAV.release();
+        ORB.release();
+        MINI.release();
+        scene.backdrop = null;
+        scene.blurred = null;
+    }
+
     static int role(int i) { return ThemeStore.map(ThemeStore.DEFAULT[i]); }
-    public static float miniTextFade(float original) { return "Bubblegum".equals(look.name) ? 5f : original; }
     static int[] palette() { int[] p = new int[ThemeStore.DEFAULT.length]; for (int i = 0; i < p.length; i++) p[i] = role(i); return p; }
     static float dp(float v) { return v * density; }
     static long packed(int argb) { return ((long) argb & 0xffffffffL) << 32; }
@@ -160,10 +204,11 @@ public final class LookUi {
     }
 
     static void animate() {
-        if (running) return;
+        if (running || !com.music.spotui.lyrics.SpicyPerformance.analyze()) return;
         running = true; last = System.nanoTime();
         Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
             @Override public void doFrame(long now) {
+                if (!com.music.spotui.lyrics.SpicyPerformance.analyze()) { running = false; return; }
                 float dt = (now - last) / 1e9f; last = now;
                 boolean more = motion.step(dt <= 0 ? 0.016f : dt);
                 tickle();
@@ -296,10 +341,105 @@ public final class LookUi {
         } catch (Throwable e) { return modifier; }
     }
 
-    static void prepare(float x, float y) {
+    static void prepare(float x, float y, int material) {
         scene.look = look; scene.density = density; scene.colors = palette(); scene.cover = cover;
         scene.backdrop = backdropLive ? backdrop : null;
+        scene.backdropGen = backdropGen;
         scene.bx = x - backX; scene.by = y - backY;
+        if (liveGlass(material)) {
+            ensureBlurredBand(scene.by);
+            boolean ready = blurredBand != null && blurredBand.hasDisplayList();
+            scene.blurred = ready ? blurredBand : null;
+            scene.blurScale = ready ? bandScale : 1f;
+            scene.blurTop = ready ? bandTop : 0f;
+        } else {
+            scene.blurred = null;
+            scene.blurScale = 1f;
+            scene.blurTop = 0f;
+        }
+    }
+
+    static boolean liveGlass(int material) {
+        return Build.VERSION.SDK_INT >= 31 && material == Looks.GLASSY && backdropLive && backdrop != null;
+    }
+
+    /**
+     * Records and blurs the bottom chrome region of [backdrop] once per frame at reduced scale,
+     * shared by MINI, NAV and ORB so only one small blurred RenderNode is allocated.
+     */
+    static void ensureBlurredBand(float surfaceTopLocal) {
+        if (Build.VERSION.SDK_INT < 31 || backdrop == null || backdropW <= 0 || backdropH <= 0) return;
+        float blurDp = look.f(Looks.GLASS_BLUR);
+        float blurPx = blurDp * density;
+        float scale = LookGlass.glassScale(blurDp);
+        float blurScaled = blurPx * scale;
+        if (blurScaled < 0.5f) {
+            // Clear glass needs no shared blur band; release any previous band nodes so the
+            // slots sample the backdrop directly within their own clipped bounds.
+            if (blurSource != null) {
+                blurSource.setRenderEffect(null);
+                blurSource.discardDisplayList();
+                blurSource = null;
+            }
+            if (blurredBand != null) {
+                blurredBand.setUseCompositingLayer(false, null);
+                blurredBand.discardDisplayList();
+                blurredBand = null;
+            }
+            blurredBandGen = -1L;
+            blurredBandEffectKey = null;
+            return;
+        }
+        float margin = Math.max(blurPx * 2f, 16f * density) + 8f * density;
+        float minTop = surfaceTopLocal > 0f ? surfaceTopLocal : Float.MAX_VALUE;
+        if (miniY > 0f) minTop = Math.min(minTop, miniY - backY);
+        else if (navY > 0f) minTop = Math.min(minTop, navY - backY - dp(look.f(Looks.MINI_HEIGHT) + 28f));
+        if (navY > 0f) minTop = Math.min(minTop, navY - backY);
+        if (minTop == Float.MAX_VALUE) {
+            minTop = Math.max(0f, backdropH - dp(look.f(Looks.NAV_HEIGHT) + look.f(Looks.NAV_LIFT) + look.f(Looks.MINI_HEIGHT) + 48f));
+        }
+        int wantTop = Math.max(0, Math.min(backdropH - 1, ((int) Math.floor(minTop - margin)) & ~31));
+        int bgColor = scene.colors[0];
+        String effectKey = blurPx + ":" + scale + ":" + bgColor;
+        if (blurredBand != null && blurredBand.hasDisplayList() && blurredBandGen == backdropGen
+            && bandTop == wantTop && effectKey.equals(blurredBandEffectKey)) {
+            return;
+        }
+        if (wantTop != bandTop) {
+            MINI.drawnKey = null;
+            NAV.drawnKey = null;
+            ORB.drawnKey = null;
+        }
+        int bandH = Math.max(1, backdropH - wantTop);
+        int bw = Math.max(1, (int) Math.ceil(backdropW * scale));
+        int bh = Math.max(1, (int) Math.ceil(bandH * scale));
+        if (blurSource == null) blurSource = new RenderNode("spotishit-glass-blur");
+        if (blurredBand == null) blurredBand = new RenderNode("spotishit-glass-band");
+        blurSource.setPosition(0, 0, bw, bh);
+        if (!effectKey.equals(blurredBandEffectKey)) {
+            blurSource.setRenderEffect(
+                android.graphics.RenderEffect.createBlurEffect(blurScaled, blurScaled, android.graphics.Shader.TileMode.CLAMP)
+            );
+            blurredBandEffectKey = effectKey;
+        }
+        android.graphics.RecordingCanvas sc = blurSource.beginRecording(bw, bh);
+        sc.drawColor(bgColor);
+        // Clip strictly to the band bounds so Skia's blur filter never expands to full backdrop size.
+        sc.clipRect(0, 0, bw, bh);
+        sc.scale(scale, scale);
+        sc.translate(0f, -wantTop);
+        sc.drawRenderNode(backdrop);
+        blurSource.endRecording();
+        // Bake the blurred reduced-resolution node into a compositing layer once at 1:1 scale so
+        // MINI, NAV and ORB sample the cached blurred texture instead of re-blurring when upscaled.
+        blurredBand.setPosition(0, 0, bw, bh);
+        blurredBand.setUseCompositingLayer(true, LookGlass.LAYER_PAINT);
+        android.graphics.RecordingCanvas bc = blurredBand.beginRecording(bw, bh);
+        bc.drawRenderNode(blurSource);
+        blurredBand.endRecording();
+        bandTop = wantTop;
+        bandScale = scale;
+        blurredBandGen = backdropGen;
     }
 
     static void drawNav(DrawScope s) {
@@ -309,14 +449,14 @@ public final class LookUi {
             long size = size(s);
             float w = width(size), h = height(size);
             int n = Math.max(count, 1);
-            LookGlass.layout(bar, look, density, w, h, n);
-            prepare(navX, navY);
             int material = look.i(Looks.NAV_MATERIAL);
             boolean docked = look.i(Looks.NAV_LAYOUT) == Looks.DOCKED;
+            if (!motion.live && selected >= 0) motion.to(selected);
+            LookGlass.layout(bar, look, density, w, h, n);
+            prepare(navX, navY, material);
             // The bar's shadow stays below its top edge, so it does not darken the gap under the mini player.
             LookGlass.material(c, scene, NAV, bar.pill, bar.radius, material, true, docked, LookGlass.SHADOW_BELOW);
             if (bar.split) LookGlass.material(c, scene, ORB, bar.orb, bar.orbRadius, material, true, false, LookGlass.SHADOW_BELOW);
-            if (!motion.live && selected >= 0) motion.to(selected);
             LookGlass.indicator(c, scene, bar, motion, n, look.i(Looks.NAV_LABELS) != Looks.HIDDEN, accent());
         } catch (Throwable ignored) { }
     }
@@ -457,10 +597,12 @@ public final class LookUi {
             android.graphics.Canvas c = AndroidCanvas_androidKt.getNativeCanvas(s.getDrawContext().getCanvas());
             long size = size(s);
             float w = width(size), h = height(size);
-            prepare(miniX, miniY);
-            RectF r = new RectF(0, 0, w, h);
+            int material = look.i(Looks.MINI_MATERIAL);
             boolean docked = look.i(Looks.MINI_SHAPE) == Looks.DOCK;
-            LookGlass.material(c, scene, MINI, r, miniRadius(w, h), look.i(Looks.MINI_MATERIAL), false, docked, miniShadow(miniOverTabs));
+            int shadowMode = miniShadow(miniOverTabs);
+            prepare(miniX, miniY, material);
+            edgeBox.set(0, 0, w, h);
+            LookGlass.material(c, scene, MINI, edgeBox, miniRadius(w, h), material, false, docked, shadowMode);
         } catch (Throwable ignored) { }
     }
 
@@ -485,21 +627,12 @@ public final class LookUi {
         try { return solid(0); } catch (Throwable e) { return brush; }
     }
 
-    /** Returns true when the active look displays the animated edge sweep around the mini player. */
-    public static boolean miniEdgeShown() {
-        return classic || look.i(Looks.MINI_SWEEP) == 1;
-    }
-
-    public static Object miniEdge(Object modifier) {
-        if (miniEdgeShown()) return modifier;
-        try { return ((Modifier) modifier).then(DrawModifierKt.drawWithContent(Modifier.Companion, (ContentDrawScope s) -> kotlin.Unit.INSTANCE)); }
-        catch (Throwable e) { return modifier; }
-    }
-
     public static Object backdrop() {
         Modifier none = Modifier.Companion;
-        backdropLive = false;
-        if (classic || !look.glass() || Build.VERSION.SDK_INT < 31) return none;
+        if (classic || !look.glass() || Build.VERSION.SDK_INT < 31) {
+            backdropLive = false;
+            return none;
+        }
         try {
             Modifier m = OnGloballyPositionedModifierKt.onGloballyPositioned(none, (LayoutCoordinates c) -> {
                 long p = LayoutCoordinatesKt.positionInRoot(c); backX = Float.intBitsToFloat((int) (p >>> 32)); backY = Float.intBitsToFloat((int) p); return kotlin.Unit.INSTANCE;
@@ -509,6 +642,11 @@ public final class LookUi {
     }
 
     static void record(ContentDrawScope s) {
+        if (!chromeVisible) {
+            backdropLive = false;
+            s.drawContent();
+            return;
+        }
         android.graphics.Canvas native_;
         DrawContext context;
         try {
@@ -533,7 +671,13 @@ public final class LookUi {
             context.setCanvas(old);
             node.endRecording();
         }
-        if (ok) { native_.drawRenderNode(node); backdropLive = true; }
+        if (ok) {
+            native_.drawRenderNode(node);
+            backdropW = w;
+            backdropH = h;
+            backdropGen++;
+            backdropLive = true;
+        }
     }
 
     public static RoundedCornerShape round(float radius) {
@@ -603,12 +747,17 @@ public final class LookUi {
             long size = size(s); float w = width(size), h = height(size);
             float stroke = Math.max(1f, dp(glass ? 0.8f : 1f));
             float r = circle ? Math.min(w, h) / 2f : Math.min(Math.min(w, h) / 2f, dp(radiusDp));
-            RectF box = new RectF(stroke / 2, stroke / 2, w - stroke / 2, h - stroke / 2);
+            edgeBox.set(stroke / 2, stroke / 2, w - stroke / 2, h - stroke / 2);
             if (glass) {
-                edgePaint.setShader(new android.graphics.LinearGradient(0, 0, w * 0.35f, h, new int[]{0x40ffffff, 0x0cffffff, 0x18ffffff}, null, android.graphics.Shader.TileMode.CLAMP));
+                if (edgeShader == null || edgeShaderW != w || edgeShaderH != h) {
+                    edgeShaderW = w;
+                    edgeShaderH = h;
+                    edgeShader = new android.graphics.LinearGradient(0, 0, w * 0.35f, h, new int[]{0x40ffffff, 0x0cffffff, 0x18ffffff}, null, android.graphics.Shader.TileMode.CLAMP);
+                }
+                edgePaint.setShader(edgeShader);
             } else { edgePaint.setShader(null); edgePaint.setColor(role(7)); }
             edgePaint.setStrokeWidth(stroke);
-            c.drawRoundRect(box, Math.max(0, r - stroke / 2), Math.max(0, r - stroke / 2), edgePaint);
+            c.drawRoundRect(edgeBox, Math.max(0, r - stroke / 2), Math.max(0, r - stroke / 2), edgePaint);
             edgePaint.setShader(null);
         } catch (Throwable ignored) { }
     }
@@ -702,16 +851,14 @@ public final class LookUi {
         if (montserratFace != null) return montserratFace;
         try {
             if (Build.VERSION.SDK_INT >= 29) {
-                int[] ids = {
-                    com.music.spotui.R.font.montserrat_regular,
-                    com.music.spotui.R.font.montserrat_bold,
-                    com.music.spotui.R.font.montserrat_extrabold,
-                    com.music.spotui.R.font.montserrat_black,
-                };
-                int[] weights = {400, 700, 800, 900};
+                int[] weights = {400, 500, 600, 700, 800, 900};
                 android.graphics.fonts.FontFamily.Builder builder = null;
-                for (int i = 0; i < ids.length; i++) {
-                    android.graphics.fonts.Font f = new android.graphics.fonts.Font.Builder(c.getResources(), ids[i]).setWeight(weights[i]).build();
+                for (int weight : weights) {
+                    android.graphics.fonts.Font f = new android.graphics.fonts.Font.Builder(
+                            c.getResources(), com.music.spotui.R.font.montserrat_variable)
+                        .setWeight(weight)
+                        .setFontVariationSettings("'wght' " + weight)
+                        .build();
                     if (builder == null) builder = new android.graphics.fonts.FontFamily.Builder(f); else builder.addFont(f);
                 }
                 montserratFace = new Typeface.CustomFallbackBuilder(builder.build()).build();

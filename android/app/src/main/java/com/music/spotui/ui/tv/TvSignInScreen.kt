@@ -53,7 +53,6 @@ import com.music.spotui.auth.SocialLoginWebViewSupport
 import com.music.spotui.auth.SpotifyLoginTransport
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.ui.theme.AppTitle
-import kotlinx.coroutines.delay
 
 /**
  * Signing in on the TV without a phone: Spotify's own email and password page, shown in a large
@@ -83,7 +82,7 @@ fun TvSignInScreen(onSignedIn: () -> Unit, onBack: () -> Unit) {
     LaunchedEffect(ready) {
         if (!ready) return@LaunchedEffect
         while (true) {
-            delay(700L)
+            com.music.spotui.ui.components.visibleDelay(700L)
             val spDc = spotifyCookie("sp_dc")
             if (!spDc.isNullOrBlank()) {
                 SpotifySession.setSession(context, spDc, spotifyCookie("sp_key").orEmpty())

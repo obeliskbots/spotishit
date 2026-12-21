@@ -49,7 +49,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  */
 internal object ArtworkPreload {
     /** Rows read ahead of the viewport: fewer on low-end phones, which have less memory. */
-    fun aheadFor(lowEnd: Boolean): Int = if (lowEnd) 6 else 12
+    fun aheadFor(lowEnd: Boolean): Int = if (lowEnd) 4 else 8
 
     /**
      * Indexes to read ahead of a viewport that shows [first] to [last] of [total] items, nearest

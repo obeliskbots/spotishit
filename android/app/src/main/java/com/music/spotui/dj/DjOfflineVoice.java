@@ -11,42 +11,40 @@
 
 package com.music.spotui.dj;
 
-import ai.onnxruntime.OnnxTensor;
-import ai.onnxruntime.OrtEnvironment;
-import ai.onnxruntime.OrtSession;
 import android.content.Context;
 import android.os.SystemClock;
 import android.util.Log;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.text.Normalizer;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import org.json.JSONObject;
 
-/** Synthesizes short English DJ announcements with the KittenTTS model, bundled or downloaded. */
+/**
+ * Synthesizes DJ announcements on the device with the Supertonic 3 speech model (Supertone Inc.,
+ * OpenRAIL-M), from the downloaded voice pack or from files bundled into the APK.
+ *
+ * <p>{@link SupertonicEngine} runs the model; this class finds its files, loads ONNX Runtime,
+ * writes the result as a WAV file, and keeps one engine open between announcements. The engine
+ * is closed after 90 seconds without an announcement, so the model does not hold memory while
+ * the DJ is quiet.
+ */
 final class DjOfflineVoice {
-    static final String[] NAMES = {"Otis", "Eleanor", "Frank", "Edith"};
-    private static final int RATE = 24000;
-    private static final int STYLE_WIDTH = 256;
-    private static final int CHUNK = 240;
-    private static final String[] DIGITS = {"zero", "one", "two", "three", "four",
-            "five", "six", "seven", "eight", "nine"};
-    private static final Pattern PIECES = Pattern.compile("[A-Za-z]+(?:'[A-Za-z]+)*|[0-9]+|[.!?,:;]");
+    /** Voice names shown in DJ settings, in the order of {@link SupertonicEngine#STYLES}. */
+    static final String[] NAMES = {"Otis", "Eleanor", "Frank", "Edith", "Miles", "June", "Theo", "Iris", "Felix", "Nora"};
+    /** A file every complete pack contains, used to tell whether the voice is present. */
+    static final String MARKER_MODEL = SupertonicEngine.MODELS[2];
+    static final String[] MODELS = SupertonicEngine.MODELS;
+    private static final String BUNDLED = "dj-voice-bundled";
     private static final ScheduledExecutorService IDLE = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread worker = new Thread(r, "dj-voice-idle");
         worker.setDaemon(true);
@@ -55,40 +53,24 @@ final class DjOfflineVoice {
     private static DjOfflineVoice current;
     private static ScheduledFuture<?> release;
 
-    private final Context context;
-    private final OrtEnvironment ort = OrtEnvironment.getEnvironment();
-    private final OrtSession pico;
-    private final JSONObject dictionary;
-    private final JSONObject vocab;
-    private final String graphemes;
-    private final String phonemes;
-    private final Map<String, String> generated = new HashMap<>();
-    private OrtSession g2p;
-    private int speaker = -1;
-    private ByteBuffer style;
+    private final SupertonicEngine engine;
 
     private DjOfflineVoice(Context context) throws Exception {
-        this.context = context;
-        dictionary = json("lexicon.json");
-        vocab = json("vocab.json");
-        JSONObject alphabet = json("g2p-alphabet.json");
-        graphemes = alphabet.getString("graphemes");
-        phonemes = alphabet.getString("phonemes");
-        pico = session("pico.onnx");
+        // Two threads keep synthesis well ahead of playback without taking the cores the music
+        // decoder and the interface use.
+        engine = new SupertonicEngine(modelFolder(context), 2);
     }
 
     static boolean isAvailable(Context context) {
-        if (context == null) {
+        if (context == null || !DjVoicePack.runtimeAvailable(context)) {
             return false;
         }
-        if (!DjVoicePack.runtimeAvailable(context)) {
-            return false;
-        }
-        File localModel = new File(new File(context.getFilesDir(), "dj-voice"), "pico.onnx");
-        if (localModel.isFile() && localModel.length() > 0L) {
-            return true;
-        }
-        try (InputStream ignored = context.getAssets().open("dj-voice/pico.onnx")) {
+        return DjVoicePack.installed(context) || bundled(context);
+    }
+
+    /** Whether the APK itself carries the voice (builds made with spotishit.bundleDjVoice). */
+    static boolean bundled(Context context) {
+        try (InputStream ignored = context.getAssets().open("dj-voice/" + MARKER_MODEL)) {
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -112,16 +94,17 @@ final class DjOfflineVoice {
             if (current == null) {
                 DjVoicePack.loadRuntime(context);
                 current = new DjOfflineVoice(context);
+                Log.d(DjSource.TAG, "Supertonic sessions ready in " + (SystemClock.elapsedRealtime() - started) + " ms");
             }
-            byte[] wav = current.synthesize(text.substring(0, Math.min(650, text.length())),
-                    settings.localVoice(), Math.max(0.7f, Math.min(1.5f, settings.speechRate())));
+            float speed = Math.max(0.7f, Math.min(1.5f, settings.speechRate()));
+            byte[] wav = wav(current.engine.synthesize(text.substring(0, Math.min(650, text.length())), settings.localVoice(), speed));
             if (wav.length <= 44) {
                 return false;
             }
             temporary = File.createTempFile("dj-", ".wav", out.getParentFile());
             Files.write(temporary.toPath(), wav);
             Files.move(temporary.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            Log.d(DjSource.TAG, "Offline DJ voice rendered " + (wav.length - 44) / 48 + " ms of speech in "
+            Log.d(DjSource.TAG, "Offline DJ voice rendered " + (wav.length - 44) / (SupertonicEngine.RATE * 2 / 1000) + " ms of speech in "
                     + (SystemClock.elapsedRealtime() - started) + " ms");
             return true;
         } catch (Exception | LinkageError error) {
@@ -138,10 +121,7 @@ final class DjOfflineVoice {
     private static synchronized void releaseIdle() {
         if (current != null) {
             try {
-                current.pico.close();
-                if (current.g2p != null) {
-                    current.g2p.close();
-                }
+                current.engine.close();
             } catch (Exception error) {
                 Log.w(DjSource.TAG, "Could not close the offline speech model", error);
             } finally {
@@ -150,178 +130,60 @@ final class DjOfflineVoice {
         }
     }
 
-    private byte[] asset(String name) throws Exception {
-        File local = new File(new File(context.getFilesDir(), "dj-voice"), name);
-        if (local.isFile() && local.length() > 0L) {
-            return Files.readAllBytes(local.toPath());
+    /**
+     * The folder holding the model files: the installed pack, or for a build that bundles the
+     * voice, a copy of the bundled files (ONNX Runtime reads models from a path, which keeps
+     * them out of the Java heap).
+     */
+    private static File modelFolder(Context context) throws IOException {
+        if (DjVoicePack.installed(context)) {
+            return DjVoicePack.dir(context);
         }
-        try (InputStream in = context.getAssets().open("dj-voice/" + name);
-             ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[16384];
-            for (int size; (size = in.read(buffer)) != -1; ) {
-                bytes.write(buffer, 0, size);
-            }
-            return bytes.toByteArray();
+        File folder = new File(context.getNoBackupFilesDir(), BUNDLED);
+        File stamp = new File(folder, ".installed");
+        // The copy is made once per installed APK, identified by its update time.
+        String want;
+        try {
+            want = String.valueOf(context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime);
+        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+            want = "unknown";
         }
-    }
-
-    private JSONObject json(String name) throws Exception {
-        return new JSONObject(new String(asset(name), StandardCharsets.UTF_8));
-    }
-
-    private OrtSession session(String model) throws Exception {
-        try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-            options.setIntraOpNumThreads(1);
-            return ort.createSession(asset(model), options);
+        if (stamp.isFile() && want.equals(new String(Files.readAllBytes(stamp.toPath()), StandardCharsets.UTF_8))) {
+            return folder;
         }
-    }
-
-    private String word(String text) throws Exception {
-        String key = text.toLowerCase(Locale.ROOT);
-        String known = dictionary.optString(key);
-        if (!known.isEmpty()) {
-            return known;
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            throw new IOException("Could not prepare the bundled voice folder");
         }
-        String previous = generated.get(text);
-        if (previous != null) {
-            return previous;
+        String[] names = context.getAssets().list("dj-voice");
+        if (names == null || names.length == 0) {
+            throw new IOException("The bundled voice is missing");
         }
-        if (g2p == null) {
-            g2p = session("g2p.onnx");
-        }
-        StringBuilder out = new StringBuilder();
-        for (int offset = 0; offset < text.length(); offset += 62) {
-            String part = text.substring(offset, Math.min(offset + 62, text.length()));
-            long[] ids = new long[part.length() + 2];
-            ids[0] = 1;
-            for (int i = 0; i < part.length(); i++) {
-                ids[i + 1] = Math.max(3, graphemes.indexOf(part.charAt(i)));
-            }
-            ids[ids.length - 1] = 2;
-            try (OnnxTensor input = OnnxTensor.createTensor(ort, new long[][] {ids})) {
-                Map<String, OnnxTensor> inputs = new HashMap<>();
-                inputs.put("word", input);
-                long[] decoded = new long[64];
-                decoded[0] = 1;
-                for (int i = 1; i < decoded.length; i++) {
-                    int next;
-                    try (OnnxTensor prefix = OnnxTensor.createTensor(ort, new long[][] {Arrays.copyOf(decoded, i)})) {
-                        inputs.put("phonemes", prefix);
-                        try (OrtSession.Result result = g2p.run(inputs)) {
-                            next = (int) ((long[]) result.get(0).getValue())[0];
-                        }
-                    }
-                    if (next == 2) {
-                        break;
-                    }
-                    decoded[i] = next;
-                    if (next > 3 && next < phonemes.length()) {
-                        out.append(phonemes.charAt(next));
-                    }
+        byte[] buffer = new byte[65536];
+        for (String name : names) {
+            File part = new File(folder, name + ".part");
+            try (InputStream in = context.getAssets().open("dj-voice/" + name); OutputStream copy = new FileOutputStream(part)) {
+                for (int read; (read = in.read(buffer)) != -1; ) {
+                    copy.write(buffer, 0, read);
                 }
             }
+            Files.move(part.toPath(), new File(folder, name).toPath(), StandardCopyOption.REPLACE_EXISTING);
         }
-        String spoken = out.toString().replace('ɾ', 'T').replace('ʔ', 't');
-        if (generated.size() < 256) {
-            generated.put(text, spoken);
-        }
-        return spoken;
+        Files.write(stamp.toPath(), want.getBytes(StandardCharsets.UTF_8));
+        return folder;
     }
 
-    private byte[] synthesize(String text, int voice, float rate) throws Exception {
-        if (speaker != voice) {
-            style = ByteBuffer.wrap(asset(NAMES[voice].toLowerCase(Locale.ROOT) + ".f32")).order(ByteOrder.LITTLE_ENDIAN);
-            speaker = voice;
-        }
-        String normal = Normalizer.normalize(text, Normalizer.Form.NFKD).replaceAll("\\p{M}", "")
-                .replace('’', '\'').replace("…", "...").replace(" & ", " and ");
-        Matcher matcher = PIECES.matcher(normal);
-        ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-        StringBuilder chunk = new StringBuilder(CHUNK);
-        boolean hasSpeech = false;
-        while (matcher.find()) {
-            String token = matcher.group();
-            char first = token.charAt(0);
-            if (first >= '0' && first <= '9') {
-                StringBuilder number = new StringBuilder();
-                for (int i = 0; i < token.length(); i++) {
-                    number.append(word(DIGITS[token.charAt(i) - '0'])).append(' ');
-                }
-                chunk.append(' ').append(number);
-                hasSpeech = true;
-            } else if (Character.isLetter(first)) {
-                String spoken = word(token);
-                if (!spoken.isEmpty()) {
-                    chunk.append(' ').append(spoken);
-                    hasSpeech = true;
-                }
-            } else if (chunk.length() > 0) {
-                chunk.append(token);
-            }
-            if (chunk.length() >= CHUNK || chunk.length() >= 45 && ".?!".indexOf(first) >= 0) {
-                append(pcm, chunk.toString().trim(), rate);
-                chunk.setLength(0);
-            }
-        }
-        if (hasSpeech && chunk.length() > 0) {
-            append(pcm, chunk.toString().trim(), rate);
-        }
-        byte[] audio = pcm.toByteArray();
-        ByteBuffer wav = ByteBuffer.allocate(44 + audio.length).order(ByteOrder.LITTLE_ENDIAN);
-        wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + audio.length);
+    /** 16-bit mono WAV bytes of [samples] at the model's rate. */
+    static byte[] wav(float[] samples) {
+        int rate = SupertonicEngine.RATE;
+        ByteBuffer wav = ByteBuffer.allocate(44 + samples.length * 2).order(ByteOrder.LITTLE_ENDIAN);
+        wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + samples.length * 2);
         wav.put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16);
-        wav.putShort((short) 1).putShort((short) 1).putInt(RATE).putInt(RATE * 2);
+        wav.putShort((short) 1).putShort((short) 1).putInt(rate).putInt(rate * 2);
         wav.putShort((short) 2).putShort((short) 16);
-        wav.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(audio.length).put(audio);
+        wav.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(samples.length * 2);
+        for (float sample : samples) {
+            wav.putShort((short) Math.round(Math.max(-1f, Math.min(1f, sample)) * 32767));
+        }
         return wav.array();
-    }
-
-    private void append(ByteArrayOutputStream pcm, String sounds, float rate) throws Exception {
-        long[] tokens = new long[Math.min(500, sounds.length()) + 3];
-        int used = 1;
-        for (int i = 0; i < sounds.length() && used < tokens.length - 2; i++) {
-            int token = vocab.optInt(String.valueOf(sounds.charAt(i)), -1);
-            if (token >= 0) {
-                tokens[used++] = token;
-            }
-        }
-        if (used == 1) {
-            return;
-        }
-        tokens[used++] = 10;
-        tokens = Arrays.copyOf(tokens, used + 1);
-        float[][] voice = new float[1][STYLE_WIDTH];
-        style.position((tokens.length - 1) * STYLE_WIDTH * Float.BYTES);
-        style.asFloatBuffer().get(voice[0]);
-        try (OnnxTensor ids = OnnxTensor.createTensor(ort, new long[][] {tokens});
-             OnnxTensor embedding = OnnxTensor.createTensor(ort, voice);
-             OnnxTensor speed = OnnxTensor.createTensor(ort, new float[] {rate})) {
-            Map<String, OnnxTensor> inputs = new HashMap<>();
-            inputs.put("input_ids", ids);
-            inputs.put("style", embedding);
-            inputs.put("speed", speed);
-            try (OrtSession.Result result = pico.run(inputs)) {
-                float[] waveform = (float[]) result.get("waveform").get().getValue();
-                long[] durations = (long[]) result.get("durations").get().getValue();
-                long frames = Arrays.stream(durations).sum();
-                int samplesPerFrame = Math.max(1, Math.round(waveform.length / (float) Math.max(1, frames)));
-                int start = pcm.size() == 0 ? 0 : (int) Math.max(0, durations[0] - 1) * samplesPerFrame;
-                int end = waveform.length - (int) Math.max(0, durations[durations.length - 1] - 1) * samplesPerFrame;
-                if (end - start <= samplesPerFrame) {
-                    start = 0;
-                    end = waveform.length;
-                }
-                if (pcm.size() > 0) {
-                    pcm.write(new byte[7200]);
-                }
-                int fade = Math.max(1, Math.min(120, (end - start) / 8));
-                for (int i = start; i < end; i++) {
-                    float gain = Math.min(1f, Math.min(i - start, end - 1 - i) / (float) fade);
-                    int sample = Math.round(Math.max(-1f, Math.min(1f, waveform[i])) * gain * 32767);
-                    pcm.write(sample);
-                    pcm.write(sample >> 8);
-                }
-            }
-        }
     }
 }

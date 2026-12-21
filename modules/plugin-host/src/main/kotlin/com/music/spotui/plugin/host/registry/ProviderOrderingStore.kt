@@ -104,13 +104,6 @@ class ProviderOrderingStore(
         }
     }
 
-    /** Clears any user override for [capability] (and optional [qualityTier]), reverting to defaults. */
-    fun clearProviderOrder(capability: ProviderCapability, qualityTier: String? = null) {
-        synchronized(lock) {
-            storage.clearOrder(storageKey(capability, qualityTier))
-        }
-    }
-
     /**
      * Returns the configured order for [capability] and [qualityTier]. If a quality-specific
      * override is absent, falls back to the capability-wide order. When the user has saved neither,

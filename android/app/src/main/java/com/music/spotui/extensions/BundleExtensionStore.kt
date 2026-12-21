@@ -12,7 +12,6 @@ package com.music.spotui.extensions
 
 import com.music.spotui.plugin.host.registry.ProviderCapability
 import com.music.spotui.plugin.host.registry.ProviderDefaults
-import com.music.spotui.stream.Lang
 import com.music.spotui.ui.plugins.ProviderQualityTiers
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -29,7 +28,6 @@ import com.music.spotui.BuildConfig
 import com.music.spotui.orpheon.OrpheonPackage
 import com.music.spotui.orpheon.OrpheonRuntime
 import com.music.spotui.plugin.host.PluginHost
-import com.music.spotui.plugin.host.bundle.BundleInspectionResult
 import com.music.spotui.plugin.host.bundle.BundleInstallResult
 import com.music.spotui.plugin.host.bundle.BundleInstaller
 import com.music.spotui.plugin.host.bundle.BundleRepository
@@ -1455,12 +1453,39 @@ class BundleExtensionStore(
             else -> ExtensionPhase.Installed
         }
 
-        val account = computeAccount(host, plugin, status)
+        val setup = ExtensionSetups.resolve(
+            plugin.pluginId,
+            plugin.setup ?: installedBundle?.manifest?.setup,
+            catalogEntry?.setup,
+        )
+        // Before the extension has reported a status (it is started when first used), a sign-in
+        // it keeps under its setup's ready key, such as ARCOD's token, counts as signed in, so a
+        // fresh start does not report it as signed out. So does a sign-in result the extension
+        // has not taken yet: right after the sign-in window closes, the extension is still starting.
+        val account = computeAccount(host, plugin, status).let { computed ->
+            val readyKey = setup?.readyKey
+            val storage = if (plugin.isSandboxedBundle) host.bundleRepository.storageBrokerFor(plugin.pluginId) else null
+            if (computed is ExtensionAccount.SignedOut && status == null && readyKey != null && storage != null &&
+                (!storage.getString(readyKey, null).isNullOrBlank() ||
+                    !storage.getString(ExtensionStorage.KEY_AUTH_DONE_URL, null).isNullOrBlank())
+            ) {
+                ExtensionAccount.SignedIn(
+                    host.bundleRepository.storageBrokerFor(plugin.pluginId)
+                        .getString(ExtensionStorage.KEY_AUTH_ACCOUNT_NAME, null)?.takeIf { it.isNotBlank() },
+                )
+            } else {
+                computed
+            }
+        }
+        val setupNeeded = setup != null && !ExtensionSetups.isDone(setup, status, account) { key ->
+            if (plugin.isSandboxedBundle) host.bundleRepository.storageBrokerFor(plugin.pluginId).getString(key, null) else null
+        }
         val statusText = when {
             revokedMsg != null -> revokedMsg
             phase is ExtensionPhase.Broken -> phase.message
             !enabled -> "Off"
             account is ExtensionAccount.SignedOut -> "Sign in needed"
+            setupNeeded && status?.statusText.isNullOrBlank() -> setupNeededPhrase(setup!!)
             !status?.statusText.isNullOrBlank() -> status!!.statusText
             else -> "Ready"
         }
@@ -1523,6 +1548,11 @@ class BundleExtensionStore(
                 installedBundle?.manifest?.lossless ?: plugin.declaresLossless ?: catalogEntry?.lossless,
             ),
             browserCheck = AutomaticChecks.applies(plugin),
+            setup = setup,
+            setupNeeded = setupNeeded,
+            // Only a browser check that was not accepted needs the listener; an extension whose
+            // sign-in is optional (YouTube) also reports "not authenticated" while it plays fine.
+            needsAction = status?.authenticated == false && AutomaticChecks.applies(plugin),
         )
     }
 
@@ -1683,6 +1713,7 @@ class BundleExtensionStore(
             origin = entry.origin,
             category = entry.category,
             lossless = ProviderDefaults.returnsLossless(entry.id, entry.lossless),
+            setup = ExtensionSetups.resolve(entry.id, null, entry.setup),
         )
     }
 

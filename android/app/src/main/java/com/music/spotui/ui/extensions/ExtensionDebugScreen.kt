@@ -82,7 +82,6 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -145,7 +144,7 @@ fun ExtensionDebugScreen(
         while (true) {
             ownLog = withContext(Dispatchers.IO) { ExtensionDebug.extensionLog(extensionId, 400) }
             if (filter != DebugFilter.ExtensionLog) break
-            delay(2_000L)
+            com.music.spotui.ui.components.visibleDelay(2_000L)
         }
     }
 

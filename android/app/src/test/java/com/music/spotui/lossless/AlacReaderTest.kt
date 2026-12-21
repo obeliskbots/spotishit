@@ -68,6 +68,27 @@ class AlacReaderTest {
     }
 
     @Test
+    fun decodesTheCompletePacketsOfATruncatedStream() {
+        // The start of a stream as the playback cache holds it: cut in the middle of the audio.
+        val bytes = fixture("tone_24_48_stereo_alac.m4a")
+        val config = assertNotNullValue(AlacReader.config(bytes))
+        val full = ArrayList<Int>()
+        AlacReader.decode(bytes, 0, bytes.size, config) { frame ->
+            for (i in 0 until frame.blockSize) full += frame.samples[0][i]
+            true
+        }
+        for (cut in intArrayOf(900, 5_000, 20_000, 30_000)) {
+            val part = ArrayList<Int>()
+            AlacReader.decode(bytes, 0, cut, config) { frame ->
+                for (i in 0 until frame.blockSize) part += frame.samples[0][i]
+                true
+            }
+            assertTrue("cut at $cut gave ${part.size} samples", part.size < full.size)
+            assertEquals(full.subList(0, part.size), part)
+        }
+    }
+
+    @Test
     fun losslessAnalysisDecodesAlacFrames() {
         val bytes = fixture("tone_24_48_stereo_alac.m4a")
         val result = LosslessAnalysis.analyseAlac(bytes, skipSeconds = 0.0, maxSeconds = 1.0)

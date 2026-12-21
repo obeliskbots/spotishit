@@ -12,13 +12,11 @@
 package com.music.spotui.ui.onboarding
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,20 +37,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -111,15 +105,15 @@ private enum class PermissionsStep { REQUESTS, ACCOUNTS, SETUP }
  * Permissions step of the first start, shown after sign-in and before the setup screen.
  *
  * Two short groups, each item a single line with a toggle:
- * - Recommended: notifications (playback controls on the lock screen; Android 13 and later only)
- *   and background play (no battery restrictions, so playback is not paused with the screen off).
+ * - Recommended: notifications (playback controls on the lock screen; Android 13 and later only).
+ *   Background playback runs as a media playback service, which Android keeps running without
+ *   an exemption from battery optimization, so that exemption is not requested.
  * - Optional: music files (needed for Local; otherwise used to find saved songs).
  * Spotify listeners are offered extra accounts after leaving the permissions screen.
  *
  * "Turn on recommended" asks for the recommended items one after another; nothing is required to
  * continue. A permission the system no longer shows a dialog for opens the app's system settings.
- * Turning a toggle on lights its icon with a short pulse. Leaving without background play records
- * that choice, so the battery question is not asked again later on top of Home.
+ * Turning a toggle on lights its icon with a short pulse.
  */
 @Composable
 fun PermissionsScreen(navController: NavController) {
@@ -131,7 +125,6 @@ fun PermissionsScreen(navController: NavController) {
     var revision by remember { mutableIntStateOf(0) }
     val denied = remember { mutableStateOf(setOf<Perm>()) }
     var step by rememberSaveable { mutableStateOf(PermissionsStep.REQUESTS) }
-    var chainBattery by remember { mutableStateOf(false) }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -147,24 +140,14 @@ fun PermissionsScreen(navController: NavController) {
         !needsNotificationAsk ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
-    val batteryOn = remember(revision) { unrestrictedBattery(context) }
     val filesOn = remember(revision) { LocalLibraryStore.hasAudioPermission(context) }
     val accountsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         step = PermissionsStep.SETUP
     }
 
-    val batteryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        revision++
-    }
-    val askBattery: () -> Unit = { batteryLauncher.launch(batteryIntent(context)) }
-
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) denied.value = denied.value + Perm.NOTIFICATIONS
         revision++
-        if (chainBattery) {
-            chainBattery = false
-            if (!unrestrictedBattery(context)) askBattery()
-        }
     }
     val filesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -185,13 +168,10 @@ fun PermissionsScreen(navController: NavController) {
         else filesLauncher.launch(LocalLibraryStore.audioPermission())
     }
 
-    val recommendedMissing = (needsNotificationAsk && !notificationsOn) || !batteryOn
+    val recommendedMissing = needsNotificationAsk && !notificationsOn
     val turnOnRecommended: () -> Unit = {
         if (needsNotificationAsk && !notificationsOn && Perm.NOTIFICATIONS !in denied.value) {
-            chainBattery = !batteryOn
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else if (!batteryOn) {
-            askBattery()
         } else if (needsNotificationAsk && !notificationsOn) {
             openAppSettings(context)
         }
@@ -199,15 +179,10 @@ fun PermissionsScreen(navController: NavController) {
 
     val next: () -> Unit = {
         if (step == PermissionsStep.REQUESTS) {
-            // The regular start-up asks once for saved-music access and for background play; this
-            // screen already offered both.
+            // The regular start-up asks once for saved-music access; this screen already offered it.
             context.getSharedPreferences("spotishit_music_folder", Context.MODE_PRIVATE)
                 .edit().putBoolean("asked_audio_access", true).apply()
             OnboardingState.markNotificationsAsked(context)
-            if (!unrestrictedBattery(context)) {
-                context.getSharedPreferences("spotishit_desk", Context.MODE_PRIVATE)
-                    .edit().putBoolean("battery_never", true).apply()
-            }
             if (spotify) {
                 step = PermissionsStep.ACCOUNTS
                 accountsLauncher.launch(SpotifyAccountsActivity.intent(context, onboarding = true))
@@ -280,15 +255,7 @@ fun PermissionsScreen(navController: NavController) {
                     )
                     Spacer(Modifier.height(10.dp))
                 }
-                ToggleRow(
-                    title = Lang.t("Background play"),
-                    caption = Lang.t("No pauses with the screen off"),
-                    on = batteryOn,
-                    onTurnOn = askBattery,
-                    icon = { BatteryGlyph() },
-                    modifier = Modifier.riseIn(300, 16.dp),
-                )
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(12.dp))
                 GroupLabel(Lang.t("Optional"), Modifier.riseIn(360))
                 ToggleRow(
                     title = Lang.t("Music files"),
@@ -327,22 +294,6 @@ fun PermissionsScreen(navController: NavController) {
             Spacer(Modifier.height(14.dp))
         }
     }
-}
-
-/** True when Android does not restrict Spotishit's background work for battery saving. */
-private fun unrestrictedBattery(context: Context): Boolean {
-    val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
-    return power.isIgnoringBatteryOptimizations(context.packageName)
-}
-
-/** The system dialog that lifts battery restrictions, or the closest settings page when missing. */
-@SuppressLint("BatteryLife")
-private fun batteryIntent(context: Context): Intent {
-    val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + context.packageName))
-    if (direct.resolveActivity(context.packageManager) != null) return direct
-    val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-    if (list.resolveActivity(context.packageManager) != null) return list
-    return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
 }
 
 /** Opens this app's page in the system settings, for permissions the dialog no longer offers. */
@@ -467,31 +418,6 @@ private fun GlowToggle(on: Boolean, light: Float) {
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.7f + 0.3f * light)),
         )
-    }
-}
-
-/** A battery with a play triangle: the glyph for background play. */
-@Composable
-private fun BatteryGlyph() {
-    Canvas(Modifier.size(22.dp)) {
-        val stroke = 2.2.dp.toPx()
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            Color.White,
-            topLeft = Offset(w * 0.04f, h * 0.24f),
-            size = androidx.compose.ui.geometry.Size(w * 0.8f, h * 0.52f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
-            style = Stroke(stroke),
-        )
-        drawLine(Color.White, Offset(w * 0.93f, h * 0.42f), Offset(w * 0.93f, h * 0.58f), strokeWidth = stroke, cap = StrokeCap.Round)
-        val path = androidx.compose.ui.graphics.Path().apply {
-            moveTo(w * 0.34f, h * 0.36f)
-            lineTo(w * 0.58f, h * 0.5f)
-            lineTo(w * 0.34f, h * 0.64f)
-            close()
-        }
-        drawPath(path, Color.White)
     }
 }
 

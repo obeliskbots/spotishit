@@ -31,6 +31,8 @@ data class AlbumDetails(
     val label: String = "",
     /** Copyright lines, each with its © or ℗ sign. */
     val copyrights: List<String> = emptyList(),
+    /** The album's Spotify id, used to save it to the library; empty when unknown. */
+    val id: String = "",
 ) {
     /** The four-digit release year, or empty when the date is unknown. */
     val year: String get() = yearOf(releaseDate)

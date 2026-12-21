@@ -31,7 +31,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -63,7 +62,6 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.models.SpotifyPlaylist
-import com.music.spotui.R
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.play.LikeBus
@@ -270,8 +268,9 @@ fun SavedInSheet(
                                         .clip(LookUi.round(4f)),
                                     model = pl.images.firstOrNull()?.url,
                                     contentScale = ContentScale.Crop,
-                                    failure = placeholder(R.drawable.placeholder),
-                                    loading = placeholder(R.drawable.placeholder),
+                                    requestBuilderTransform = LeanArtwork.transform,
+                                    failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                                    loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                                     contentDescription = "",
                                 )
                             },
@@ -322,9 +321,9 @@ private fun SavedInRow(
             }
         }
         if (saved) {
-            Icon(Icons.Default.CheckCircle, contentDescription = "Saved", tint = SpotifyGreen, modifier = Modifier.size(26.dp))
+            Icon(MenuGlyphs.Checked, contentDescription = "Saved", tint = SpotifyGreen, modifier = Modifier.size(24.dp))
         } else {
-            Icon(Icons.Default.Add, contentDescription = "Add", tint = ZiroTextSecondary, modifier = Modifier.size(26.dp))
+            Icon(MenuGlyphs.PlusCircle, contentDescription = "Add", tint = ZiroTextSecondary, modifier = Modifier.size(24.dp))
         }
     }
 }

@@ -295,6 +295,41 @@ public final class FeedSnapshotCache {
         return all == null ? null : decode(all.opt(playlistId), FeedSnapshotJson.ALBUM);
     }
 
+    /**
+     * A part another screen keeps for the account, such as the rows of a Home filter chip, saved
+     * as JSON under [name] (see {@link #saveExtra}). Null when none was saved for this account,
+     * the name is not valid, or the part cannot be read now. It lives in the account's folder, so
+     * it is removed with the folder when that login signs out.
+     */
+    public synchronized JSONObject extra(String accountKey, String name) {
+        if (!validExtraName(name)) return null;
+        return readPart(accountKey, EXTRA_PREFIX + name, RAW_OBJECT);
+    }
+
+    /** Saves [value] as the part [name] of the account [key]; see {@link #extra}. Returns whether it was written. */
+    public synchronized boolean saveExtra(String key, String name, JSONObject value) {
+        if (!validExtraName(name) || value == null) return false;
+        return savePart(key, EXTRA_PREFIX + name, value, RAW_OBJECT);
+    }
+
+    /** Prefix of the parts saved by {@link #saveExtra}, so they never share a name with a category. */
+    private static final String EXTRA_PREFIX = "x-";
+
+    /** Names of extra parts: lower-case letters, digits and hyphens, so each is a plain file name. */
+    private static boolean validExtraName(String name) {
+        return name != null && name.matches("[a-z0-9-]{1,48}");
+    }
+
+    /** A song as JSON, in the form the catalog stores it, for parts saved by {@link #saveExtra}. */
+    public static JSONObject songJson(SongsModel song) throws JSONException {
+        return (JSONObject) FeedSnapshotJson.SONG.encode(song);
+    }
+
+    /** A song read back from {@link #songJson}. */
+    public static SongsModel songFromJson(JSONObject json) throws JSONException {
+        return FeedSnapshotJson.SONG.decode(json);
+    }
+
     // ------------------------------------------------------------------------------------
     // Saves
     // ------------------------------------------------------------------------------------
@@ -379,6 +414,18 @@ public final class FeedSnapshotCache {
         }
     }
 
+    /**
+     * A value that changes whenever the stored Liked Songs list of {@code accountKey} is rewritten:
+     * the account with the size and modification time of its file, or an empty string when no list
+     * is stored. The file is not opened.
+     */
+    public synchronized String likedSongsStamp(String accountKey) {
+        if (!matches(accountKey)) return "";
+        File file = songFile(LIKED);
+        long length = file.length();
+        return length == 0L ? "" : accountKey + "|" + length + "|" + file.lastModified();
+    }
+
     public synchronized long likedSongsUpdatedAtMs(String accountKey) {
         if (!matches(accountKey)) return 0L;
         return index.optLong("likedSongsUpdatedAtMs", 0L);
@@ -427,6 +474,22 @@ public final class FeedSnapshotCache {
     }
 
     /**
+     * Rewrites the stored list of [playlistId] for [key] with [edit] applied to it as it is stored
+     * now (a change made in the app, such as a new order), keeping it complete or partial as it
+     * was. Returns true when the list was rewritten, did not change or is not stored; false when
+     * it could not be rewritten, in which case it is marked stale.
+     */
+    public synchronized boolean editPlaylistTracks(String key, String playlistId, java.util.function.UnaryOperator<List<SongsModel>> edit) {
+        Objects.requireNonNull(playlistId);
+        String partKey = playlistKey(playlistId);
+        List<SongsModel> stored = readSongs(key, partKey);
+        if (stored == null) return true;
+        List<SongsModel> edited = edit.apply(stored);
+        if (edited == null || edited.equals(stored)) return true;
+        return writeEdited(key, partKey, edited);
+    }
+
+    /**
      * Filters the stored list under [partKey] and writes it back with the complete or partial mark
      * it had, so a removal never turns a partial list into a complete one. A failed write marks the
      * list stale, so it is read again from the library.
@@ -439,6 +502,11 @@ public final class FeedSnapshotCache {
             if (!removed.test(song)) remaining.add(song);
         }
         if (remaining.size() == stored.size()) return true;
+        return writeEdited(key, partKey, remaining);
+    }
+
+    /** Writes [remaining] under [partKey] with the complete or partial mark the stored list had. */
+    private boolean writeEdited(String key, String partKey, List<SongsModel> remaining) {
         if (!ensureAccount(key)) return false;
         File file = songFile(partKey);
         boolean partial = file.exists() && storedPartialRows(file) != Integer.MAX_VALUE;

@@ -179,4 +179,11 @@ class ImageDiskCacheTest {
         }
         assertNull(ImageDiskCache.create(withoutCache))
     }
+
+    @Test
+    fun sizeCapLimitsLargeBudgetsWhileKeepingSmallerLimits() {
+        assertEquals(ImageDiskCache.MAX_DISK_CACHE_BYTES, ImageDiskCache.capSize(250_000_000L))
+        assertEquals(32_000_000L, ImageDiskCache.capSize(32_000_000L))
+        assertEquals(80_000_000L, ImageDiskCache.MAX_DISK_CACHE_BYTES)
+    }
 }

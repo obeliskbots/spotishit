@@ -43,7 +43,6 @@ internal data class WidgetSection(val key: String, val title: String, val items:
 internal object WidgetFeed {
     private const val TAG = "SpotishitWidgets"
 
-    const val KEY_JUMP = "jump"
     const val KEY_PICKS = "picks"
     const val KEY_MIX = "mix"
     const val KEY_LIBRARY = "library"
@@ -249,6 +248,6 @@ internal object WidgetFeed {
 
     /** Drops repeated items: the same kind and id, or the same kind and name when there is no id. */
     private fun distinct(items: List<WidgetShortcut>): List<WidgetShortcut> =
-        items.filter { it.id != WidgetRules.DOWNLOADED_ID }
+        items.filter { it.id != WidgetRules.DOWNLOADED_ID && it.id != WidgetRules.CACHED_ID }
             .distinctBy { it.kind + "|" + it.id.ifBlank { it.name.lowercase() } }
 }

@@ -167,6 +167,8 @@ class VibeStudioActivity : ComponentActivity() {
                 "seek-bar" -> Part.SEEK
                 "decorations" -> Part.DECOR
                 "buttons" -> Part.BUTTONS
+                "home-layout" -> Part.LAYOUT
+                "chips" -> Part.CHIPS
                 else -> null
             } ?: return
             ui.tab = if (chosen in HOME_PARTS) 0 else 1
@@ -175,7 +177,7 @@ class VibeStudioActivity : ComponentActivity() {
 
         /**
          * Opens the Customize editor. [part] opens one part's panel straight away: "colours",
-         * "style", "glow", "seek-bar", "decorations" or "buttons".
+         * "style", "glow", "seek-bar", "decorations", "buttons", "home-layout" or "chips".
          */
         @JvmStatic
         @JvmOverloads
@@ -231,6 +233,9 @@ internal class EditorUi(
 
     var playing by mutableStateOf(true)
     var song by mutableIntStateOf(0)
+
+    /** The filter chip chosen on the Home preview, so a chip style's motion can be tried there. */
+    var chipPick by mutableIntStateOf(0)
     var liked by mutableStateOf(false)
 
     /** A short message shown over the preview. */
@@ -392,7 +397,12 @@ private fun Stage(editor: Editor, palette: IntArray, look: Looks.Look, glow: Int
         Box(Modifier.align(Alignment.Center).size(phoneWidth, phoneHeight)) {
             Crossfade(ui.tab, animationSpec = tween(220), label = "Preview") { tab ->
                 if (tab == 0) {
-                    HomeMock(ui.revision, palette, look, glow, home, ui.homeRegions, Modifier.fillMaxSize())
+                    HomeMock(
+                        ui.revision, palette, look, glow, home, ui.homeRegions, Modifier.fillMaxSize(),
+                        chips = Vibes.saved.chips,
+                        chipPick = ui.chipPick,
+                        onChipPick = { ui.chipPick = it },
+                    )
                 } else {
                     PlayerMock(ui, ui.revision, palette, ui.playerRegions, Modifier.fillMaxSize())
                 }

@@ -68,7 +68,7 @@ object ConnectSettingsUi {
             context,
             card,
             Lang.t("Leave out advertisements"),
-            Lang.t("The Web Player used for counting declines requests to advertising and tracking hosts, and an advertisement it gets anyway is ended quickly, muted, so it moves on to your song."),
+            Lang.t("The Web Player used for counting skips advertisements between songs and declines advertising and tracking hosts. An advertisement it still gets is ended quickly, muted, so it moves on to your song."),
             PlayCountSettings.leaveOutAds(context),
         ) { _, checked ->
             PlayCountSettings.setLeaveOutAds(context, checked)

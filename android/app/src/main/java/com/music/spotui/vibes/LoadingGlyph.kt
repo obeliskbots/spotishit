@@ -38,8 +38,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.music.spotui.lyrics.SpicyPerformance
+import com.music.spotui.ui.components.awaitVisible
+import com.music.spotui.ui.components.rememberAnimationsActive
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -98,18 +102,27 @@ fun LoadingGlyph(
     waiting: Boolean = false,
     done: Boolean = false,
 ) {
-    var elapsed by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        val start = withFrameMillis { it }
-        while (true) withFrameMillis { elapsed = it - start }
-    }
+    val elapsed = remember { mutableLongStateOf(0L) }
     val finish = remember { Animatable(0f) }
+    val active = rememberAnimationsActive(respectReducedMotion = false)
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        val start = withFrameMillis { it } - elapsed.longValue
+        while (true) {
+            if (!SpicyPerformance.analyze()) {
+                awaitVisible()
+                continue
+            }
+            if (finish.value >= 1f) break
+            withFrameMillis { elapsed.longValue = it - start }
+        }
+    }
     LaunchedEffect(done) {
         if (done) finish.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
     }
     Box(modifier.size(size)) {
-        Canvas(Modifier.size(size)) {
-            drawLoading(elapsed, tint, stroke.toPx(), waiting, finish.value)
+        Canvas(Modifier.size(size).graphicsLayer()) {
+            drawLoading(elapsed.longValue, tint, stroke.toPx(), waiting, finish.value)
         }
     }
 }
@@ -161,16 +174,20 @@ private fun DrawScope.drawLoading(elapsedMs: Long, tint: Color, strokePx: Float,
     val gap = minSide * 0.1f
     val fullHeight = minSide * 0.34f
     val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
-    listOf(left, right).forEachIndexed { index, level ->
-        val height = fullHeight * (level + (1f - level) * finish)
-        val x = center.x + if (index == 0) -gap / 2f - barWidth else gap / 2f
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(x, center.y - height / 2f),
-            size = Size(barWidth, height),
-            cornerRadius = corner,
-        )
-    }
+    val leftHeight = fullHeight * (left + (1f - left) * finish)
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(center.x - gap / 2f - barWidth, center.y - leftHeight / 2f),
+        size = Size(barWidth, leftHeight),
+        cornerRadius = corner,
+    )
+    val rightHeight = fullHeight * (right + (1f - right) * finish)
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(center.x + gap / 2f, center.y - rightHeight / 2f),
+        size = Size(barWidth, rightHeight),
+        cornerRadius = corner,
+    )
 }
 
 /**
@@ -179,22 +196,24 @@ private fun DrawScope.drawLoading(elapsedMs: Long, tint: Color, strokePx: Float,
  */
 @Composable
 fun PulsingStatusDot(color: Color, pulsing: Boolean, modifier: Modifier = Modifier, size: Dp = 6.dp) {
-    if (!pulsing) {
+    val active = pulsing && rememberAnimationsActive()
+    if (!active) {
         Box(modifier.size(size).drawBehind { drawCircle(color) })
         return
     }
     val transition = rememberInfiniteTransition(label = "Status dot")
-    val wave by transition.animateFloat(
+    val wave = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1_000, easing = LinearEasing), RepeatMode.Restart),
         label = "Status dot ring",
     )
     Box(
-        modifier.size(size).drawBehind {
+        modifier.size(size).graphicsLayer().drawBehind {
+            val w = wave.value
             val r = this.size.minDimension / 2f
-            drawCircle(color.copy(alpha = color.alpha * 0.45f * (1f - wave)), radius = r * (1f + 1.4f * wave))
-            drawCircle(color, radius = r * (0.85f + 0.15f * sin(wave * PI.toFloat())))
+            drawCircle(color.copy(alpha = color.alpha * 0.45f * (1f - w)), radius = r * (1f + 1.4f * w))
+            drawCircle(color, radius = r * (0.85f + 0.15f * sin(w * PI.toFloat())))
         },
     )
 }

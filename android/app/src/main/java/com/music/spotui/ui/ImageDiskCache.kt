@@ -34,16 +34,17 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
  * Disk cache of the image loader whose index can be closed while Spotishit is hidden.
  *
  * Entries are stored exactly as by the image loader's default disk cache: the same directory,
- * size limit, journal format and keys, so the covers already on disk stay cached. The index of
- * that cache lists every stored image and is kept in memory while the cache is open; with about
- * 5,500 stored images it takes about 3 MB of the Java heap. [park] closes the index when no
- * image is being read or written, and the next read or write opens it again from its journal
- * on the image loader's own thread. While the app stays hidden, an index opened again by a late
+ * journal format and keys, so the covers already on disk stay cached. The size limit is the image
+ * share of the storage limit chosen in Settings (see StorageBudget) and follows it when it
+ * changes. The index of that cache lists every stored image and is kept in memory while the cache
+ * is open; with about 5,500 stored images it takes about 3 MB of the Java heap. [park] closes the
+ * index when no image is being read or written, and the next read or write opens it again from
+ * its journal on the image loader's own thread. While the app stays hidden, an index opened again by a late
  * cover load is closed again after [REPARK_MS], until [unpark] ends the hidden period.
  */
 class ImageDiskCache internal constructor(
     private val directory: File,
-    private val maxSize: Long,
+    @Volatile private var maxSize: Long,
 ) : DiskCache {
 
     private val keys = SafeKeyGenerator()
@@ -75,6 +76,23 @@ class ImageDiskCache internal constructor(
             openGeneration += 1
             if (parkWanted && this === installed) reopenedWhileParked()
             return opened
+        }
+    }
+
+    /**
+     * Changes the size limit. An open index trims its oldest images to the new limit on the
+     * image loader's own thread; a closed one applies it when it is opened again.
+     */
+    internal fun setMaxSize(bytes: Long) {
+        if (bytes == maxSize) return
+        maxSize = bytes
+        access.readLock().lock()
+        try {
+            index?.takeIf { !it.isClosed }?.setMaxSize(bytes)
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Image cache resize failed", error)
+        } finally {
+            access.readLock().unlock()
         }
     }
 
@@ -201,6 +219,15 @@ class ImageDiskCache internal constructor(
         private const val VALUE_COUNT = 1
         private const val WRITE_LOCK_STRIPES = 16
 
+        /**
+         * Upper cap on the image disk cache size. Limiting the cache to 80 MB keeps roughly a
+         * thousand covers cached on disk while cutting the resident DiskLruCache journal index
+         * (File objects, arrays and key strings) by about two thirds compared with 250 MB.
+         */
+        internal const val MAX_DISK_CACHE_BYTES: Long = 80L * 1_000_000L
+
+        internal fun capSize(bytes: Long): Long = bytes.coerceAtMost(MAX_DISK_CACHE_BYTES)
+
         @Volatile
         private var installed: ImageDiskCache? = null
 
@@ -252,16 +279,35 @@ class ImageDiskCache internal constructor(
         private val repark = Runnable { if (parkWanted) queuePark("after a late cover load", 1) }
 
         /**
-         * Creates the cache in the default cache's directory with its default size limit, or
+         * Creates the cache in the default cache's directory, limited to the image share of the
+         * storage limit (see StorageBudget), or
          * returns null when the app has no cache directory; the image loader then keeps no disk
          * cache, as with its own default factory.
          */
         fun create(context: Context): ImageDiskCache? {
             val cacheDir: File = context.cacheDir ?: return null
             val directory = File(cacheDir, DiskCache.Factory.DEFAULT_DISK_CACHE_DIR)
-            return ImageDiskCache(directory, DiskCache.Factory.DEFAULT_DISK_CACHE_SIZE.toLong())
+            val requested = pendingMaxSize.takeIf { it > 0L } ?: com.music.spotui.cache.StorageBudget.imageShareBytes(
+                com.music.spotui.cache.CacheSettings.limitBytes(context),
+            )
+            return ImageDiskCache(directory, capSize(requested))
                 .also { installed = it }
         }
+
+        /**
+         * Sets the size limit of the installed cache, and of one created later, to [bytes]
+         * clamped to [MAX_DISK_CACHE_BYTES].
+         */
+        @JvmStatic
+        fun resize(bytes: Long) {
+            val capped = capSize(bytes)
+            installed?.setMaxSize(capped)
+            pendingMaxSize = capped
+        }
+
+        /** The size limit [resize] set, used when the cache is created after it. */
+        @Volatile
+        private var pendingMaxSize = 0L
 
         /**
          * Closes the index of the installed cache while the app is hidden. Returns at once; the
@@ -339,14 +385,25 @@ class ImageDiskCache internal constructor(
 class ImageLoaderModule : com.bumptech.glide.module.GlideModule {
     override fun applyOptions(context: Context, builder: GlideBuilder) {
         val app = context.applicationContext
+        val lowEnd = com.music.spotui.cache.BackgroundBudget.lowEndDevice(app)
         builder.setDiskCache { ImageDiskCache.create(app) }
+        // Size the image loader's in-memory caches for hardware-decoded artwork: Compose surfaces
+        // decode straight into GPU-resident bitmaps via LeanArtwork, so the software bitmap pool
+        // needs far less than Glide's default four screens.
+        builder.setMemorySizeCalculator(
+            com.bumptech.glide.load.engine.cache.MemorySizeCalculator.Builder(app)
+                .setMemoryCacheScreens(memoryCacheScreens(lowEnd))
+                .setBitmapPoolScreens(bitmapPoolScreens(lowEnd))
+                .setArrayPoolSize(arrayPoolBytes(lowEnd))
+                .build(),
+        )
         // Covers that are already on disk are read and decoded on the disk-cache threads. The
         // default is one thread, so while a list scrolls quickly each newly shown cover waits for
         // every cover queued before it. Several threads decode them side by side; the disk cache
         // above allows parallel reads.
         builder.setDiskCacheExecutor(
             com.bumptech.glide.load.engine.executor.GlideExecutor.newDiskCacheBuilder()
-                .setThreadCount(diskThreads(com.music.spotui.cache.BackgroundBudget.lowEndDevice(app)))
+                .setThreadCount(diskThreads(lowEnd))
                 .build(),
         )
     }
@@ -354,6 +411,15 @@ class ImageLoaderModule : com.bumptech.glide.module.GlideModule {
     internal companion object {
         /** Disk-cache threads: two on low-end phones, three elsewhere. */
         fun diskThreads(lowEnd: Boolean): Int = if (lowEnd) 2 else 3
+
+        /** Memory-cache screen budget before SpicyPerformance's MemoryCategory.LOW factor. */
+        fun memoryCacheScreens(lowEnd: Boolean): Float = if (lowEnd) 1.2f else 2.0f
+
+        /** Software bitmap-pool screen budget (reduced because Compose covers use hardware bitmaps). */
+        fun bitmapPoolScreens(lowEnd: Boolean): Float = if (lowEnd) 0.25f else 0.5f
+
+        /** Decode byte-array pool budget in bytes (down from Glide's 4 MB default). */
+        fun arrayPoolBytes(lowEnd: Boolean): Int = if (lowEnd) 512 * 1024 else 1 shl 20
     }
 
     override fun registerComponents(context: Context, glide: Glide, registry: Registry) = Unit

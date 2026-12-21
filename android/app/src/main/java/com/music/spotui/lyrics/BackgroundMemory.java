@@ -430,7 +430,7 @@ public final class BackgroundMemory {
                                 if (ticket == generation && !SpicyPerformance.analyze()) {
                                     SpicyArt.trim();
                                     SpicyData.trim();
-                                    ResourceThumb.trim();
+                                    com.music.spotui.stream.LookUi.trimMemory();
                                     if (application != null && SpicyPerformance.releaseArtworkMemory()) {
                                         try { com.bumptech.glide.Glide.get(application).clearMemory(); }
                                         catch (Throwable ignored) {}
@@ -680,8 +680,11 @@ public final class BackgroundMemory {
     }
 
     public static void schedule() {
+        if (SpicyPerformance.analyze()) return;
         // Extensions that are not serving playback get the shorter background idle window.
         com.music.spotui.plugins.SpotishitPlugins.visibilityChanged();
+        // A paused song keeps the hidden "Count plays on Spotify" page only briefly.
+        com.music.spotui.playcount.PlayCountMirror.appHidden();
         stopWork();
         // The reclaim below covers the song that plays now; later track changes get their own
         // code release.

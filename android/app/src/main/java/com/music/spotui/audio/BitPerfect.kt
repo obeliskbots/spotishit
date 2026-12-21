@@ -40,10 +40,12 @@ import kotlinx.coroutines.flow.StateFlow
  * the player opens its audio output. The platform then passes the samples to the DAC unchanged
  * and mutes other sounds while the song plays; the DAC's own volume control is used.
  *
- * The player writes 16-bit PCM, so 16-bit music reaches the DAC bit for bit; music with more bits
- * per sample is sent as 16-bit at its own sample rate. Spotishit's sound effects (equalizer,
- * volume levelling, speed and others) still change the samples while they are on; the setting
- * page names the ones that are.
+ * The player writes 16-bit PCM. When the DAC offers a 16-bit bit-perfect mode at the song's rate it
+ * is used; otherwise a 24-bit, 32-bit or floating-point mode is used and [BitPerfectWidener] widens
+ * each sample to it without changing its value. 16-bit music therefore reaches the DAC bit for
+ * bit; music with more bits per sample is sent as 16-bit at its own sample rate. Spotishit's sound
+ * effects (equalizer, volume levelling, speed and others) still change the samples while they are
+ * on; the setting page names the ones that are.
  */
 object BitPerfect {
     private const val TAG = "SpotishitBitPerfect"
@@ -59,6 +61,10 @@ object BitPerfect {
         val channels: Int = 0,
         val active: Boolean = false,
         val note: String = "",
+        /** The bit-perfect formats Android reports for the DAC, for example "16/24-bit · 44.1–192 kHz". */
+        val offered: String = "",
+        /** The sample format the DAC receives while [active], for example "24-bit". */
+        val bits: String = "",
     )
 
     private val _status = MutableStateFlow(Status(enabled = false, available = Build.VERSION.SDK_INT >= 34))
@@ -73,7 +79,9 @@ object BitPerfect {
         refreshStatus(context)
         val now = _status.value
         return when {
-            now.active && now.sampleRate > 0 -> "${now.deviceName} · ${now.sampleRate / 1000.0} kHz · 16-bit"
+            now.active && now.sampleRate > 0 ->
+                "${now.deviceName} · ${now.sampleRate / 1000.0} kHz · " + (if (now.bits.isEmpty() || now.bits == "16-bit") "16-bit" else "16-bit in ${now.bits}")
+            now.note.isNotEmpty() && now.offered.isNotEmpty() -> "${now.note} · offers ${now.offered}"
             now.note.isNotEmpty() -> now.note
             now.deviceName.isNotEmpty() -> now.deviceName
             else -> "Off"
@@ -83,6 +91,21 @@ object BitPerfect {
     /** The device and format last asked for, so the same request is not repeated for every song. */
     @Volatile
     private var applied: Pair<Int, String>? = null
+
+    /**
+     * The sample format the player's output must use for the song being configured on this
+     * playback thread: 16-bit, or the 24-bit, 32-bit or floating-point format of the bit-perfect
+     * mixer that was set for it. Each player configures its output on its own thread, right after
+     * [Sink.configure] asked for the mixer, so the value is kept per thread.
+     */
+    private val outputEncoding = ThreadLocal.withInitial { C.ENCODING_PCM_16BIT }
+
+    /** Read by [BitPerfectWidener] while the output of the current thread's player is configured. */
+    @JvmStatic
+    fun outputEncodingForThisThread(): Int = outputEncoding.get() ?: C.ENCODING_PCM_16BIT
+
+    /** Sets the value [outputEncodingForThisThread] returns, for tests of [BitPerfectWidener]. */
+    internal fun setOutputEncodingForThisThread(encoding: Int) = outputEncoding.set(encoding)
 
     private var watching = false
 
@@ -146,6 +169,7 @@ object BitPerfect {
 
     /** Asks for a mixer that matches [format] when bit-perfect output is on and a USB DAC offers it. */
     private fun prepare(format: Format) {
+        outputEncoding.set(C.ENCODING_PCM_16BIT)
         val context = appContext ?: return
         if (Build.VERSION.SDK_INT < 34 || !isEnabled(context)) return
         if (format.sampleMimeType != androidx.media3.common.MimeTypes.AUDIO_RAW) return
@@ -193,13 +217,13 @@ object BitPerfect {
             val offered = bitPerfect(manager, device)
             if (offered.isEmpty()) return
             // The player's output is 16-bit PCM whatever the source has (Media3 converts other
-            // integer formats before the effects), so the mixer is asked for 16-bit.
-            val wanted = AudioFormat.ENCODING_PCM_16BIT
+            // integer formats before the effects). A 16-bit mode is preferred; a DAC that offers
+            // only wider modes gets the same samples widened without change (BitPerfectWidener).
             if (encoding != C.ENCODING_PCM_16BIT) Log.i(TAG, "source encoding $encoding is sent as 16-bit")
             val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-            val choice = offered.firstOrNull {
-                it.format.sampleRate == sampleRate && it.format.encoding == wanted && it.format.channelMask == mask
-            }
+            val choice = pickMixer(offered.map { MixerFormat(it.format.sampleRate, it.format.encoding, it.format.channelMask) }, sampleRate, mask)
+                ?.let { picked -> offered.first { it.format.sampleRate == picked.sampleRate && it.format.encoding == picked.encoding && it.format.channelMask == picked.channelMask } }
+            val wanted = choice?.format?.encoding ?: AudioFormat.ENCODING_PCM_16BIT
             val key = sampleRate to "${device.id}/$wanted/$mask"
             if (choice == null) {
                 // The DAC offers no bit-perfect mixer for this format; the normal mixer plays it.
@@ -207,14 +231,24 @@ object BitPerfect {
                     runCatching { manager.clearPreferredMixerAttributes(mediaAttributes(), device) }
                     applied = null
                 }
-                publish(context, device, sampleRate, channels, active = false, note = "Your DAC has no bit-perfect mode for $sampleRate Hz")
+                publish(context, device, sampleRate, channels, active = false, note = "Your DAC has no bit-perfect mode for ${khz(sampleRate)}", offered = describeOffered(offered))
                 return
             }
-            if (applied == key) return
-            val ok = runCatching { manager.setPreferredMixerAttributes(mediaAttributes(), device, choice) }.getOrDefault(false)
+            if (applied == key) {
+                outputEncoding.set(wanted)
+                return
+            }
+            val ok = runCatching { manager.setPreferredMixerAttributes(mediaAttributes(), device, choice) }
+                .onFailure { Log.w(TAG, "bit-perfect mixer request failed: ${it.javaClass.simpleName} ${it.message}") }
+                .getOrDefault(false)
             applied = if (ok) key else null
-            Log.i(TAG, "bit-perfect mixer ${if (ok) "set" else "refused"}: $sampleRate Hz, $channels ch, encoding $wanted, ${device.productName}")
-            publish(context, device, sampleRate, channels, active = ok, note = if (ok) "" else "Android refused the bit-perfect mixer")
+            if (ok) outputEncoding.set(wanted)
+            Log.i(TAG, "bit-perfect mixer ${if (ok) "set" else "refused"}: $sampleRate Hz, $channels ch, encoding $wanted, ${device.productName}; offered ${describeOffered(offered)}")
+            publish(
+                context, device, sampleRate, channels, active = ok,
+                note = if (ok) "" else "Android refused the bit-perfect mixer",
+                offered = describeOffered(offered), bits = bitsName(wanted),
+            )
         }
 
         fun release(context: Context) {
@@ -228,18 +262,34 @@ object BitPerfect {
                 ?: return Status(enabled, available = false, note = "No audio service")
             val device = usbOutput(manager)
                 ?: return Status(enabled, available = true, note = "Connect a USB DAC to use it")
-            if (bitPerfect(manager, device).isEmpty()) {
-                return Status(enabled, available = true, deviceName = device.productName.toString(), note = "This DAC or phone offers no bit-perfect mode")
+            val modes = bitPerfect(manager, device)
+            if (modes.isEmpty()) {
+                // Whether a DAC gets a bit-perfect mode is decided by the phone's audio software;
+                // Android reports none for this pair.
+                return Status(enabled, available = true, deviceName = device.productName.toString(), note = "Android reports no bit-perfect mode for this DAC on this phone")
             }
             val name = device.productName.toString()
+            val offered = describeOffered(modes)
             return if (previous.deviceName == name && previous.sampleRate > 0) {
-                previous.copy(enabled = enabled, available = true, active = enabled && previous.active)
+                previous.copy(enabled = enabled, available = true, active = enabled && previous.active, offered = offered)
             } else {
-                Status(enabled, available = true, deviceName = name, note = if (enabled) "Applies from the next song" else "")
+                Status(enabled, available = true, deviceName = name, note = if (enabled) "Applies from the next song" else "", offered = offered)
             }
         }
 
-        private fun publish(context: Context, device: AudioDeviceInfo, sampleRate: Int, channels: Int, active: Boolean, note: String) {
+        private fun describeOffered(modes: List<AudioMixerAttributes>): String =
+            describeModes(modes.map { MixerFormat(it.format.sampleRate, it.format.encoding, it.format.channelMask) })
+
+        private fun publish(
+            context: Context,
+            device: AudioDeviceInfo,
+            sampleRate: Int,
+            channels: Int,
+            active: Boolean,
+            note: String,
+            offered: String = "",
+            bits: String = "",
+        ) {
             _status.value = Status(
                 enabled = isEnabled(context),
                 available = true,
@@ -248,7 +298,67 @@ object BitPerfect {
                 channels = channels,
                 active = active,
                 note = note,
+                offered = offered,
+                bits = bits,
             )
         }
     }
+
+    /** One bit-perfect mode a DAC offers: sample rate, sample format and speaker layout. */
+    data class MixerFormat(val sampleRate: Int, val encoding: Int, val channelMask: Int)
+
+    /** Sample formats in the order they are preferred: 16-bit needs no widening. */
+    private val PREFERRED_ENCODINGS = listOf(
+        AudioFormat.ENCODING_PCM_16BIT,
+        AudioFormat.ENCODING_PCM_24BIT_PACKED,
+        AudioFormat.ENCODING_PCM_32BIT,
+        AudioFormat.ENCODING_PCM_FLOAT,
+    )
+
+    /**
+     * The mode to use for a song at [sampleRate] with speaker layout [channelMask]: the same rate
+     * and layout, in the first format of [PREFERRED_ENCODINGS] the DAC offers. Null when none fits.
+     */
+    @JvmStatic
+    fun pickMixer(offered: List<MixerFormat>, sampleRate: Int, channelMask: Int): MixerFormat? {
+        val fitting = offered.filter { it.sampleRate == sampleRate && it.channelMask == channelMask }
+        for (encoding in PREFERRED_ENCODINGS) fitting.firstOrNull { it.encoding == encoding }?.let { return it }
+        return null
+    }
+
+    /** A short description of [modes], such as "16/24-bit · 44.1–192 kHz". */
+    @JvmStatic
+    fun describeModes(modes: List<MixerFormat>): String {
+        if (modes.isEmpty()) return ""
+        val bits = modes.map { bitsName(it.encoding) }.distinct()
+            .sortedBy { PREFERRED_ENCODINGS.indexOf(encodingOfName(it)).let { i -> if (i < 0) 99 else i } }
+        val rates = modes.map { it.sampleRate }.filter { it > 0 }.distinct().sorted()
+        val bitText = bits.joinToString("/") { it.removeSuffix("-bit") }.let { if (bits.all { b -> b.endsWith("-bit") }) "$it-bit" else it }
+        val rateText = when {
+            rates.isEmpty() -> ""
+            rates.size == 1 -> khz(rates[0])
+            else -> khz(rates.first()).removeSuffix(" kHz") + "\u2013" + khz(rates.last())
+        }
+        return listOf(bitText, rateText).filter { it.isNotEmpty() }.joinToString(" \u00b7 ")
+    }
+
+    internal fun bitsName(encoding: Int): String = when (encoding) {
+        AudioFormat.ENCODING_PCM_16BIT -> "16-bit"
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24-bit"
+        AudioFormat.ENCODING_PCM_32BIT -> "32-bit"
+        AudioFormat.ENCODING_PCM_FLOAT -> "float"
+        AudioFormat.ENCODING_PCM_8BIT -> "8-bit"
+        else -> "format $encoding"
+    }
+
+    private fun encodingOfName(name: String): Int = when (name) {
+        "16-bit" -> AudioFormat.ENCODING_PCM_16BIT
+        "24-bit" -> AudioFormat.ENCODING_PCM_24BIT_PACKED
+        "32-bit" -> AudioFormat.ENCODING_PCM_32BIT
+        "float" -> AudioFormat.ENCODING_PCM_FLOAT
+        else -> -1
+    }
+
+    internal fun khz(rate: Int): String =
+        String.format(java.util.Locale.ROOT, "%.1f", rate / 1000.0).removeSuffix(".0") + " kHz"
 }

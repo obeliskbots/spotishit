@@ -304,6 +304,8 @@ object SponsorSkip {
 
     private fun dataSaver(context: Context): Boolean = runCatching {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
-        cm.isActiveNetworkMetered && cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        com.music.spotui.net.DataMode.offlineNow() || (cm.isActiveNetworkMetered &&
+            (cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED ||
+                com.music.spotui.net.DataMode.mode() == com.music.spotui.net.DataMode.SAVER))
     }.getOrDefault(false)
 }

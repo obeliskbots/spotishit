@@ -81,4 +81,18 @@ class LibraryRefreshTest {
         assertFalse(Api.canProbePlaylist(fullRefresh + thirtyMinutes, fullRefresh))
         assertFalse(Api.canProbePlaylist(fullRefresh, 0L))
     }
+    @Test
+    fun aFewSongsWithoutADurationDoNotForceAFullRead() {
+        fun song(n: Int, durationMs: Int, trackId: String = "t$n") =
+            com.music.spotui.data.entity.SongsModel(n, "s$n", "", "", "", "", spotifyTrackId = trackId, durationMs = durationMs)
+        val listed = (1..100).map { song(it, 180_000) }
+        assertFalse(Api.durationsMissing(listed))
+        // The catalog sends no duration for a few tracks; reading the list again would not fill them.
+        assertFalse(Api.durationsMissing(listed.take(97) + (98..100).map { song(it, 0) }))
+        // A list held from before rows carried durations has none on most rows.
+        assertTrue(Api.durationsMissing((1..100).map { song(it, if (it <= 10) 180_000 else 0) }))
+        // Rows without a track id (local files) are not counted.
+        assertFalse(Api.durationsMissing(listOf(song(1, 180_000), song(2, 0, trackId = ""))))
+        assertFalse(Api.durationsMissing(emptyList()))
+    }
 }

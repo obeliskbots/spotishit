@@ -15,7 +15,6 @@ import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -39,12 +38,46 @@ internal const val OFFLINE_UNAVAILABLE_ALPHA = 0.35f
 internal fun Modifier.offlineUnavailableContent(unavailable: Boolean): Modifier =
     if (unavailable) graphicsLayer { alpha = OFFLINE_UNAVAILABLE_ALPHA } else this
 
+/**
+ * The last answers of [rememberDownloadedTrackIds] and [rememberOfflineUnavailableTrackIdsState]
+ * for the most recent lists. A list shown again, for example when Now Playing closes over it,
+ * starts from its last answer instead of an empty one: its rows keep their look instead of
+ * brightening and fading again, and the saved files are not read again while nothing changed.
+ * A key holds the list's song ids and the download and cache revisions, so a new download, a
+ * removed one or a new cache entry is read afresh.
+ */
+internal object TrackStateMemo {
+    private const val SIZE = 12
+
+    /** What a remembered answer is for. */
+    internal data class Key(val kind: String, val ids: List<Int>, val downloads: Int, val cache: Int)
+
+    private val answers = object : LinkedHashMap<Key, Set<Int>>(SIZE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Set<Int>>?): Boolean = size > SIZE
+    }
+
+    @Synchronized
+    fun get(key: Key): Set<Int>? = answers[key]
+
+    @Synchronized
+    fun put(key: Key, value: Set<Int>) {
+        answers[key] = value
+    }
+
+    @Synchronized
+    fun clear() = answers.clear()
+}
+
 @Composable
 internal fun rememberDownloadedTrackIds(songs: List<SongsModel>): Set<Int>? {
     val context = LocalContext.current.applicationContext
     val revision by recognitionRevision().collectAsState()
-    val saved by produceState<Set<Int>?>(null, songs, context, revision) {
-        value = withContext(Dispatchers.IO) { downloadedTrackIds(context, songs) }
+    val key = remember(songs, revision) { TrackStateMemo.Key("saved", songs.map { it.id }, revision, 0) }
+    val saved by produceState(TrackStateMemo.get(key), key, context) {
+        TrackStateMemo.get(key)?.let { value = it; return@produceState }
+        val read = withContext(Dispatchers.IO) { downloadedTrackIds(context, songs) }
+        TrackStateMemo.put(key, read)
+        value = read
     }
     return saved
 }
@@ -64,16 +97,20 @@ internal fun rememberOfflineUnavailableTrackIdsState(
     val downloadRevision by recognitionRevision().collectAsState()
     val cacheRevision by PlaybackCache.cacheRevision.collectAsState()
     val offline = network.offline
+    val key = remember(songs, downloadRevision, cacheRevision) {
+        TrackStateMemo.Key("offline", songs.map { it.id }, downloadRevision, cacheRevision)
+    }
     return produceState(
-        initialValue = emptySet<Int>(),
-        songs,
-        downloadedIds,
+        initialValue = if (offline) TrackStateMemo.get(key) ?: emptySet() else emptySet(),
+        key,
         offline,
-        downloadRevision,
-        cacheRevision,
     ) {
         if (!offline || songs.isEmpty()) {
             value = emptySet()
+            return@produceState
+        }
+        TrackStateMemo.get(key)?.let {
+            value = it
             return@produceState
         }
         val computed = withContext(Dispatchers.IO) {
@@ -108,6 +145,7 @@ internal fun rememberOfflineUnavailableTrackIdsState(
             )
             unavailable
         }
+        TrackStateMemo.put(key, computed)
         value = computed
     }
 }

@@ -22,6 +22,7 @@ public final class CoveredTrim {
 
     /** Runs one trim pass on the calling (main) thread and returns a short description of the result. */
     public static String release() {
+        try { com.music.spotui.stream.LookUi.trimMemory(); } catch (Throwable ignored) { }
         return RendererTrim.release();
     }
 }

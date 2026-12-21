@@ -114,8 +114,12 @@ object ListeningStats {
     @Volatile
     private var version = 0L
 
-    /** The last summary handed out, and what it was computed from. */
-    private var cached: Cached? = null
+    /**
+     * The last summary handed out, and what it was computed from. It is held softly: a summary of
+     * a year holds thousands of entries, and when memory runs short the runtime may drop it, after
+     * which the next request merges the months again.
+     */
+    private var cached: java.lang.ref.SoftReference<Cached>? = null
 
     private class Cached(
         val period: ReplayPeriod,
@@ -267,7 +271,7 @@ object ListeningStats {
         // month" and "this year" are relative — what day it is. Opening the
         // Library tab asks for this, so it is asked often and usually for an
         // answer that has not changed.
-        cached?.takeIf {
+        cached?.get()?.takeIf {
             it.period == period && it.version == version && it.facts == facts && it.day == today
         }?.let { return@withContext it.summary }
 
@@ -291,7 +295,7 @@ object ListeningStats {
             }
         }
         merged.toSummary(period, today).also {
-            cached = Cached(period, version, facts, today, it)
+            cached = java.lang.ref.SoftReference(Cached(period, version, facts, today, it))
         }
     }
 
@@ -388,12 +392,6 @@ object ListeningStats {
      */
     fun allMonths(): List<YearMonth> =
         (months() + importedMonths() + PeerListening.months()).distinct().sorted()
-
-    /**
-     * Another device's months have been downloaded or dropped: the summary
-     * held is no longer the answer. See [PeerListening].
-     */
-    fun peersChanged() = sourcesChanged()
 
     /**
      * Months were added, replaced or removed outside the recorder (another device's months or
@@ -518,13 +516,6 @@ object ListeningStats {
     }
 
     // ── Backup ──────────────────────────────────────────────────────────────
-
-    /** Every bucket, for [Backup]. */
-    suspend fun exportAll(): List<StoredBucket> {
-        if (!ready) return emptyList()
-        flushAndAwait()
-        return months().mapNotNull { read(it.toString()) }
-    }
 
     /**
      * Removes every recorded and imported month from this phone (Settings > Replay > Clear

@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity() {
         extensionsRoute.value = launchIntent?.getStringExtra(EXTRA_EXTENSIONS_ROUTE)
         externalExtensionIntent.value = launchIntent?.takeIf { isExternalExtensionIntent(it) }
         tvPairUri.value = extractTvPairUri(launchIntent)
+        openCatchupIfAsked(launchIntent)
         setContent {
             if (tvModeActive) {
                 com.music.spotui.ui.tv.TvApp()
@@ -221,6 +222,15 @@ class MainActivity : ComponentActivity() {
             externalExtensionIntent.value = intent
         }
         extractTvPairUri(intent)?.let { tvPairUri.value = it }
+        openCatchupIfAsked(intent)
+    }
+
+    /** The Spotify Catchup notification opens the app at the Catchup page. */
+    private fun openCatchupIfAsked(intent: Intent?) {
+        if (intent?.getBooleanExtra(com.music.spotui.playcount.CatchupService.EXTRA_OPEN_CATCHUP, false) != true) return
+        intent.removeExtra(com.music.spotui.playcount.CatchupService.EXTRA_OPEN_CATCHUP)
+        // The navigation shell may still be starting; the page opens once it can.
+        window.decorView.postDelayed({ com.music.spotui.playcount.SpotifyCatchup.open() }, 600L)
     }
 
     /**
@@ -238,6 +248,8 @@ class MainActivity : ComponentActivity() {
         // A vibe chosen with its colours changes the colour theme, which the screens read
         // once; the activity is recreated so every screen picks the new colours up.
         if (com.music.spotui.vibes.Vibes.takePaletteChange()) window.decorView.post { recreate() }
+        // The battery saving modes hold the display at 60 Hz while Spotishit is in front.
+        com.music.spotui.power.PowerMode.applyWindow(this)
         ForegroundTrim.started(this)
         SpotifyWebPlayer.onHostStarted(this)
         if (!tvModeActive) {
@@ -256,6 +268,10 @@ class MainActivity : ComponentActivity() {
             AppWindow.stopped(this)
             UpdateNotice.stopped()
             NetworkNotice.stopped()
+        } else {
+            // On TV the window helper is not used, so the app is reported as hidden here; otherwise
+            // the foreground state set in onStart would stay on after the activity stops.
+            SpicyPerformance.foreground(false)
         }
         SpotifyWebPlayer.onHostStopped(this)
         super.onStop()

@@ -19,6 +19,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,9 +46,14 @@ public final class PlayHistory {
     private static final int KEEP = 3000;
     private static final long HALF_LIFE_MS = 30L * 24 * 3600 * 1000;
     private static final Object LOCK = new Object();
-    private static final List<Entry> ENTRIES = new ArrayList<Entry>();
-    private static boolean loaded;
     private static File file;
+    /** Lines in the history file, or -1 until they are counted. Guarded by LOCK. */
+    private static int fileLines = -1;
+    /**
+     * The entries read for the last smart-shuffle query. Held weakly, so the history is not
+     * resident between queries; a query that follows soon after reuses it. Guarded by LOCK.
+     */
+    private static WeakReference<List<Entry>> readCache = new WeakReference<List<Entry>>(null);
     private static Entry current;
     private static long currentStartedAt;
     private static boolean sampler;
@@ -107,6 +113,9 @@ public final class PlayHistory {
         synchronized (LOCK) {
             sampler = false;
             current = null;
+            file = null;
+            fileLines = -1;
+            readCache = new WeakReference<List<Entry>>(null);
         }
     }
 
@@ -133,49 +142,87 @@ public final class PlayHistory {
     private PlayHistory() {
     }
 
-    private static void load() {
-        if (loaded) {
-            return;
+    /** The history file, or null when no application context exists yet. Holds LOCK. */
+    private static File file() {
+        if (file != null) {
+            return file;
         }
-        loaded = true;
         Context context = Refl.app();
         if (context == null) {
-            return;
+            return null;
         }
         File dir = new File(context.getFilesDir(), "nbplay");
         dir.mkdirs();
         file = new File(dir, "history.tsv");
-        if (!file.isFile()) {
-            return;
+        return file;
+    }
+
+    /** Parses one history line, or returns null for a line that is incomplete or damaged. */
+    private static Entry parse(String line) {
+        String[] p = line.split("\t", -1);
+        if (p.length < 8) {
+            return null;
         }
         try {
-            BufferedReader reader = new BufferedReader(new FileReader(file));
+            Entry e = new Entry();
+            e.ts = Long.parseLong(p[0]);
+            e.sid = p[1];
+            e.id = Integer.parseInt(p[2]);
+            e.durMs = Long.parseLong(p[3]);
+            e.playedMs = Long.parseLong(p[4]);
+            e.title = p[5];
+            e.artist = p[6];
+            e.album = p[7];
+            return e;
+        } catch (NumberFormatException damaged) {
+            return null;
+        }
+    }
+
+    /**
+     * Reads the newest [KEEP] entries of the history file and records its line count. A damaged
+     * line is skipped, so the entries after it are still read. Holds LOCK.
+     */
+    private static List<Entry> read() {
+        List<Entry> out = new ArrayList<Entry>();
+        File f = file();
+        if (f == null || !f.isFile()) {
+            fileLines = 0;
+            return out;
+        }
+        int lines = 0;
+        try {
+            BufferedReader reader = new BufferedReader(new FileReader(f));
             try {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    String[] p = line.split("\t", -1);
-                    if (p.length < 8) {
-                        continue;
+                    lines++;
+                    Entry e = parse(line);
+                    if (e != null) {
+                        out.add(e);
                     }
-                    Entry e = new Entry();
-                    e.ts = Long.parseLong(p[0]);
-                    e.sid = p[1];
-                    e.id = Integer.parseInt(p[2]);
-                    e.durMs = Long.parseLong(p[3]);
-                    e.playedMs = Long.parseLong(p[4]);
-                    e.title = p[5];
-                    e.artist = p[6];
-                    e.album = p[7];
-                    ENTRIES.add(e);
                 }
             } finally {
                 reader.close();
             }
+            fileLines = lines;
         } catch (Throwable error) {
+            fileLines = -1;
         }
-        while (ENTRIES.size() > KEEP) {
-            ENTRIES.remove(0);
+        if (out.size() > KEEP) {
+            out.subList(0, out.size() - KEEP).clear();
         }
+        return out;
+    }
+
+    /** The entries for a smart-shuffle query, read from the file unless a recent read is held. */
+    private static List<Entry> entries() {
+        List<Entry> list = readCache.get();
+        if (list == null) {
+            list = read();
+            readCache = new WeakReference<List<Entry>>(list);
+        }
+        return list;
     }
 
     private static String clean(String value) {
@@ -186,42 +233,83 @@ public final class PlayHistory {
         return e.ts + "\t" + e.sid + "\t" + e.id + "\t" + e.durMs + "\t" + e.playedMs + "\t" + clean(e.title) + "\t" + clean(e.artist) + "\t" + clean(e.album) + "\n";
     }
 
-    private static void append(Entry e) {
-        if (file == null) {
-            return;
-        }
-        try {
-            FileWriter writer = new FileWriter(file, true);
+    /**
+     * Adds a finished play to the end of the history file without reading the file. Once the file
+     * holds more than [KEEP] + 500 lines it is rewritten with the newest [KEEP] entries.
+     */
+    static void record(Entry e) {
+        synchronized (LOCK) {
+            File f = file();
+            if (f == null) {
+                return;
+            }
+            List<Entry> held = readCache.get();
+            if (held != null) {
+                held.add(e);
+            }
+            if (fileLines < 0) {
+                fileLines = countLines(f);
+            }
             try {
-                writer.write(line(e));
-            } finally {
-                writer.close();
+                FileWriter writer = new FileWriter(f, true);
+                try {
+                    writer.write(line(e));
+                } finally {
+                    writer.close();
+                }
+                if (fileLines >= 0) {
+                    fileLines++;
+                }
+            } catch (Throwable error) {
+                fileLines = -1;
             }
-        } catch (Throwable error) {
-        }
-        if (ENTRIES.size() > KEEP + 500) {
-            while (ENTRIES.size() > KEEP) {
-                ENTRIES.remove(0);
+            if (fileLines > KEEP + 500) {
+                rewrite(read());
             }
-            rewrite();
         }
     }
 
-    private static void rewrite() {
-        if (file == null) {
+    /** Counts the lines of [f], or returns -1 when it cannot be read. */
+    private static int countLines(File f) {
+        if (!f.isFile()) {
+            return 0;
+        }
+        try {
+            BufferedReader reader = new BufferedReader(new FileReader(f));
+            try {
+                int lines = 0;
+                while (reader.readLine() != null) {
+                    lines++;
+                }
+                return lines;
+            } finally {
+                reader.close();
+            }
+        } catch (Throwable error) {
+            return -1;
+        }
+    }
+
+    /** Replaces the history file with [entries] and keeps them as the held read. Holds LOCK. */
+    private static void rewrite(List<Entry> entries) {
+        File f = file();
+        if (f == null) {
             return;
         }
         try {
-            FileWriter writer = new FileWriter(file, false);
+            FileWriter writer = new FileWriter(f, false);
             try {
-                for (Entry e : ENTRIES) {
+                for (Entry e : entries) {
                     writer.write(line(e));
                 }
             } finally {
                 writer.close();
             }
+            fileLines = entries.size();
         } catch (Throwable error) {
+            fileLines = -1;
         }
+        readCache = new WeakReference<List<Entry>>(entries);
     }
 
     private static void finish() {
@@ -237,13 +325,11 @@ public final class PlayHistory {
         if (e.playedMs < 3000) {
             return;
         }
-        ENTRIES.add(e);
-        append(e);
+        record(e);
     }
 
     static void started(Song song) {
         synchronized (LOCK) {
-            load();
             finish();
             if (song == null || !song.spotify()) {
                 return;
@@ -321,8 +407,7 @@ public final class PlayHistory {
         Map<String, Double> map = new HashMap<String, Double>();
         long now = System.currentTimeMillis();
         synchronized (LOCK) {
-            load();
-            for (Entry e : ENTRIES) {
+            for (Entry e : entries()) {
                 double decay = Math.pow(0.5, (double) (now - e.ts) / HALF_LIFE_MS);
                 double w = weight(e) * decay;
                 if (likedIds.contains(e.id)) {
@@ -338,10 +423,32 @@ public final class PlayHistory {
 
     static List<Entry> recent(int max) {
         synchronized (LOCK) {
-            load();
-            int from = Math.max(0, ENTRIES.size() - max);
-            return new ArrayList<Entry>(ENTRIES.subList(from, ENTRIES.size()));
+            List<Entry> list = entries();
+            int from = Math.max(0, list.size() - max);
+            return new ArrayList<Entry>(list.subList(from, list.size()));
         }
+    }
+
+    /**
+     * The catalog ids of the songs played most recently, newest first and each once, starting
+     * with the song playing now. At most {@code max} ids are returned. Used by the Recently played
+     * list of the Add to this playlist page.
+     */
+    public static List<String> recentTrackIds(int max) {
+        List<String> out = new ArrayList<String>();
+        Set<String> seen = new HashSet<String>();
+        Entry now = current;
+        if (now != null && now.sid != null && now.sid.length() == 22 && seen.add(now.sid)) {
+            out.add(now.sid);
+        }
+        List<Entry> list = recent(Math.max(max * 4, 200));
+        for (int i = list.size() - 1; i >= 0 && out.size() < max; i--) {
+            String sid = list.get(i).sid;
+            if (sid != null && sid.length() == 22 && seen.add(sid)) {
+                out.add(sid);
+            }
+        }
+        return out;
     }
 
     static Set<String> recentSids(int max) {

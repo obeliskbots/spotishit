@@ -18,10 +18,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,6 +36,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -40,7 +45,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.music.spotui.lossless.LosslessVerdict
+import com.music.spotui.quality.QualityMark
+import com.music.spotui.quality.QualityMarkIcon
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.SettingsKit
 import com.music.spotui.ui.theme.AppSans
@@ -53,7 +62,6 @@ import com.music.spotui.ui.theme.AppSans
 
 /** The fixed colours of the download screens. */
 internal object DownloadColors {
-    val Background = Color(SettingsKit.BACKGROUND)
     val Group = Color(SettingsKit.GROUP)
     val Raised = Color(SettingsKit.PRESSED)
     val Line = Color(SettingsKit.LINE)
@@ -150,6 +158,7 @@ internal fun DownloadText(
         fontFamily = AppSans,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
+        inlineContent = SourceLineMarks,
         lineHeight = size * 1.3f,
     )
 }
@@ -167,27 +176,59 @@ internal fun ThinBar(fraction: Float, modifier: Modifier = Modifier, height: Dp 
 
 /**
  * The source line of a saved song: the extension that saved it, the format and the lossless
- * check, for example "● SpotiFLAC · FLAC 16-bit · Verified". The green dot marks lossless files
- * the check did not contradict; a warning from the check is orange.
+ * check, for example "● SpotiFLAC · FLAC 16-bit" and the check's seal. The green dot marks
+ * lossless files the check did not contradict. A verified file ends with the seal, a file made
+ * from a lossy source with the warning and "Lossy" ([QualityMarkIcon]), and the check's other
+ * findings with their word in orange. Show the line with [SourceLineMarks] as inline content.
+ * [nameColor] draws the extension's name.
  */
-internal fun sourceLine(source: DownloadSources.Source): AnnotatedString = buildAnnotatedString {
+internal fun sourceLine(source: DownloadSources.Source, nameColor: Color = DownloadColors.Text): AnnotatedString = buildAnnotatedString {
     if (source.trueLossless) {
         pushStyle(SpanStyle(color = DownloadColors.Accent))
         append("● ")
         pop()
     }
-    pushStyle(SpanStyle(color = DownloadColors.Text, fontWeight = FontWeight.SemiBold))
+    pushStyle(SpanStyle(color = nameColor, fontWeight = FontWeight.SemiBold))
     append(source.name)
     pop()
     append(" · ")
-    append(source.format)
-    source.checkLabel?.let { check ->
-        append(" · ")
-        pushStyle(SpanStyle(color = if (source.checkWarning) DownloadColors.Warning else DownloadColors.Accent))
-        append(Lang.t(check))
-        pop()
+    append(source.formatName)
+    val lossy = source.verdict == LosslessVerdict.Kind.LOSSY_SOURCE.name || source.fromLossyStream
+    val verified = source.verdict == LosslessVerdict.Kind.VERIFIED.name || source.verdict == LosslessVerdict.Kind.HIRES_VERIFIED.name
+    when {
+        // A verified file shows the seal alone; a lossy source the warning and one word.
+        verified -> {
+            append(" ")
+            appendInlineContent(VERIFIED_MARK, "✓")
+        }
+        lossy -> {
+            append(" · ")
+            appendInlineContent(LOSSY_MARK, "!")
+            pushStyle(SpanStyle(color = DownloadColors.Warning))
+            append(" " + Lang.t("Lossy"))
+            pop()
+        }
+        else -> source.checkLabel?.let { check ->
+            append(" · ")
+            pushStyle(SpanStyle(color = if (source.checkWarning) DownloadColors.Warning else DownloadColors.Accent))
+            append(Lang.t(check))
+            pop()
+        }
     }
 }
+
+private const val VERIFIED_MARK = "quality-verified"
+private const val LOSSY_MARK = "quality-lossy"
+
+/** Inline content for the marks [sourceLine] places: the verified seal and the lossy-source warning. */
+internal val SourceLineMarks: Map<String, InlineTextContent> = mapOf(
+    VERIFIED_MARK to InlineTextContent(Placeholder(1.1.em, 1.1.em, PlaceholderVerticalAlign.TextCenter)) {
+        QualityMarkIcon(QualityMark.VERIFIED, DownloadColors.Accent, Modifier.fillMaxSize())
+    },
+    LOSSY_MARK to InlineTextContent(Placeholder(1.1.em, 1.1.em, PlaceholderVerticalAlign.TextCenter)) {
+        QualityMarkIcon(QualityMark.LOSSY, DownloadColors.Warning, Modifier.fillMaxSize())
+    },
+)
 
 /** Per-source counts of a set of saved songs, most first, with the lossless and lossy totals. */
 internal data class SourceTally(val bySource: List<Pair<String, Int>>, val lossless: Int, val lossy: Int, val unknown: Int) {
@@ -212,17 +253,6 @@ internal data class SourceTally(val bySource: List<Pair<String, Int>>, val lossl
             return SourceTally(byName.entries.sortedByDescending { it.value }.map { it.key to it.value }, lossless, lossy, unknown)
         }
     }
-}
-
-/** "4 lossless · 3 lossy", with the lossless part in green. */
-internal fun losslessLine(tally: SourceTally): AnnotatedString = buildAnnotatedString {
-    if (tally.lossless > 0) {
-        pushStyle(SpanStyle(color = DownloadColors.Accent, fontWeight = FontWeight.SemiBold))
-        append("${tally.lossless} ${Lang.t("lossless")}")
-        pop()
-        if (tally.lossy > 0) append(" · ")
-    }
-    if (tally.lossy > 0) append("${tally.lossy} ${Lang.t("lossy")}")
 }
 
 /** A hairline between rows of a group, inset to line up with the row text. */

@@ -80,6 +80,9 @@ class LibraryViewModel @Inject constructor(private val repository: AppRepository
     private val removedArtists: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val renamedEntries = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    /** Pictures of playlists changed in this session, by playlist id, shown over the loaded rows. */
+    private val recoveredEntries = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     companion object {
         @Deprecated("Unused; kept for the shipped binary's public surface")
         const val REFRESH_INTERVAL_MS: Long = 30_000L
@@ -100,6 +103,13 @@ class LibraryViewModel @Inject constructor(private val repository: AppRepository
         // Playlists renamed from the playlist page show their new name here at once.
         viewModelScope.launch {
             com.music.spotui.playlistedit.PlaylistEdit.renames.collect { (id, name) -> renameEntryLocally(id, name) }
+        }
+        viewModelScope.launch {
+            // A playlist picture uploaded or changed with its songs shows on its Library row at once.
+            com.music.spotui.playlistedit.PlaylistEdit.coverChanges.collect { (id, cover) ->
+                recoveredEntries[id] = cover
+                _entries.value = overlay(_entries.value)
+            }
         }
     }
 
@@ -129,6 +139,7 @@ class LibraryViewModel @Inject constructor(private val repository: AppRepository
         removedEntries.clear()
         removedArtists.clear()
         renamedEntries.clear()
+        recoveredEntries.clear()
         _entries.value = Response.Success(Api.HomeCache.defaultLibraryEntries())
         _followedArtists.value = emptyList()
         _account.value = Response.Loading()
@@ -189,12 +200,33 @@ class LibraryViewModel @Inject constructor(private val repository: AppRepository
 
     private fun overlay(response: Response<List<LibraryEntry>>): Response<List<LibraryEntry>> {
         if (response !is Response.Success) return response
-        if (removedEntries.isEmpty() && renamedEntries.isEmpty()) return response
+        if (removedEntries.isEmpty() && renamedEntries.isEmpty() && recoveredEntries.isEmpty()) return response
         return Response.Success(
             response.data.orEmpty()
                 .filterNot { it.spotifyId in removedEntries }
-                .map { entry -> renamedEntries[entry.spotifyId]?.let { entry.copy(name = it) } ?: entry },
+                .map { entry -> renamedEntries[entry.spotifyId]?.let { entry.copy(name = it) } ?: entry }
+                .map { entry ->
+                    val cover = recoveredEntries[entry.spotifyId]
+                    if (cover != null && entry.isPlaylist) entry.copy(coverUri = cover) else entry
+                },
         )
+    }
+
+    /** The songs of playlist [id] held in memory or in the offline catalog; empty when none are. */
+    suspend fun heldPlaylistSongs(id: String): List<com.music.spotui.data.entity.SongsModel> =
+        withContext(Dispatchers.IO) { repository.memoryPlaylistSongs(id) ?: repository.getCachedPlaylistSongs(id) }
+
+    /**
+     * The songs of playlist [id] for an action started from the Library (download, add to the
+     * queue or to another playlist): the playlist is read as its page reads it, which answers from
+     * the held list while that is recent, and the last list it gives is returned.
+     */
+    suspend fun playlistSongs(id: String): List<com.music.spotui.data.entity.SongsModel> = withContext(Dispatchers.IO) {
+        var last: List<com.music.spotui.data.entity.SongsModel>? = null
+        repository.providePlaylistSongs(id).collect { response ->
+            if (response is Response.Success) last = response.data
+        }
+        last ?: heldPlaylistSongs(id)
     }
 
     /** Hides a removed playlist or album at once, before the library answers again. */

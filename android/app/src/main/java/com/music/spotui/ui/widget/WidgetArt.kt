@@ -64,9 +64,50 @@ internal object WidgetArt {
     /** Socket timeout for a cover download, long enough for slow mobile networks. */
     private const val SOCKET_TIMEOUT_MS = 15_000
 
-    /** Processed bitmaps, keyed by source and shape. About 8 MB. */
+    /**
+     * Processed bitmaps, keyed by source and shape, at most about 8 MB. After each complete drawing
+     * of every widget only the bitmaps that drawing used are kept (see [endDrawing]), so the
+     * covers of earlier tracks do not stay in memory while the app is used for a long time.
+     */
     private val memory = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    /** Keys read or stored since [beginDrawing], or null while no complete drawing runs. */
+    private var drawingKeys: MutableSet<String>? = null
+
+    /** Guards [drawingKeys]. */
+    private val drawingLock = Any()
+
+    /** The processed bitmap for [key], noted as used by the current drawing. */
+    private fun recall(key: String): Bitmap? = memory.get(key)?.also { noteUsed(key) }
+
+    /** Stores [bitmap] under [key] and notes it as used by the current drawing. */
+    private fun keep(key: String, bitmap: Bitmap) {
+        memory.put(key, bitmap)
+        noteUsed(key)
+    }
+
+    private fun noteUsed(key: String) {
+        synchronized(drawingLock) { drawingKeys?.add(key) }
+    }
+
+    /** Starts noting the bitmaps used by a drawing of every placed widget. Widget worker thread. */
+    fun beginDrawing() {
+        synchronized(drawingLock) { drawingKeys = HashSet() }
+    }
+
+    /**
+     * Ends the drawing started by [beginDrawing]. When [complete], every processed bitmap that
+     * drawing did not use is dropped; the next drawing that needs one makes it again from the
+     * stored cover file. A drawing that stopped early keeps everything.
+     */
+    fun endDrawing(complete: Boolean) {
+        val used = synchronized(drawingLock) { drawingKeys.also { drawingKeys = null } } ?: return
+        if (!complete) return
+        for (key in memory.snapshot().keys) {
+            if (key !in used) memory.remove(key)
+        }
     }
 
     /** Folder for the widget images, inside the app cache. */
@@ -149,7 +190,7 @@ internal object WidgetArt {
         if (file == null) return null
         val size = px.coerceIn(16, TRACK_PX)
         val key = "r|${file.path}|$size|${radiusPx.roundToInt()}|$leftOnly"
-        memory.get(key)?.let { return it }
+        recall(key)?.let { return it }
         val source = decode(file, size) ?: return null
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
@@ -159,7 +200,7 @@ internal object WidgetArt {
         }
         val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
         Canvas(out).drawPath(roundPath(rect, radiusPx.coerceIn(0f, size / 2f), leftOnly), paint)
-        memory.put(key, out)
+        keep(key, out)
         return out
     }
 
@@ -170,7 +211,7 @@ internal object WidgetArt {
     fun poster(file: File?, widthPx: Int, heightPx: Int, radiusPx: Float, darken: Boolean): Bitmap? {
         if (file == null || widthPx <= 0 || heightPx <= 0) return null
         val key = "p|${file.path}|$widthPx|$heightPx|${radiusPx.roundToInt()}|$darken"
-        memory.get(key)?.let { return it }
+        recall(key)?.let { return it }
         val source = decode(file, max(widthPx, heightPx)) ?: return null
         val out = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -197,7 +238,7 @@ internal object WidgetArt {
             )
             canvas.drawPath(shape, shade)
         }
-        memory.put(key, out)
+        keep(key, out)
         return out
     }
 
@@ -208,7 +249,7 @@ internal object WidgetArt {
     fun blurred(file: File?, widthPx: Int, heightPx: Int, radiusPx: Float): Bitmap? {
         if (file == null || widthPx <= 0 || heightPx <= 0) return null
         val key = "b|${file.path}|$widthPx|$heightPx|${radiusPx.roundToInt()}"
-        memory.get(key)?.let { return it }
+        recall(key)?.let { return it }
         val source = decode(file, 96) ?: return null
         // Blur a small copy, then scale it up to the output with filtering.
         val smallW = max(8, widthPx / 6)
@@ -228,7 +269,7 @@ internal object WidgetArt {
         }
         val rect = RectF(0f, 0f, widthPx.toFloat(), heightPx.toFloat())
         Canvas(out).drawPath(roundPath(rect, radiusPx.coerceIn(0f, min(widthPx, heightPx) / 2f), false), paint)
-        memory.put(key, out)
+        keep(key, out)
         return out
     }
 
@@ -239,7 +280,7 @@ internal object WidgetArt {
     fun likedTile(context: Context, px: Int, radiusPx: Float, leftOnly: Boolean = false): Bitmap {
         val size = px.coerceIn(16, TRACK_PX)
         val key = "liked|$size|${radiusPx.roundToInt()}|$leftOnly"
-        memory.get(key)?.let { return it }
+        recall(key)?.let { return it }
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
@@ -252,7 +293,7 @@ internal object WidgetArt {
             heart.setBounds(inset, inset, size - inset, size - inset)
             heart.draw(canvas)
         }
-        memory.put(key, out)
+        keep(key, out)
         return out
     }
 
@@ -263,7 +304,7 @@ internal object WidgetArt {
     fun placeholder(context: Context, px: Int, radiusPx: Float, background: Int, icon: Int, leftOnly: Boolean = false): Bitmap {
         val size = px.coerceIn(16, TRACK_PX)
         val key = "ph|$size|${radiusPx.roundToInt()}|$background|$icon|$leftOnly"
-        memory.get(key)?.let { return it }
+        recall(key)?.let { return it }
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
@@ -274,7 +315,7 @@ internal object WidgetArt {
             note.setTint(icon)
             note.draw(canvas)
         }
-        memory.put(key, out)
+        keep(key, out)
         return out
     }
 
@@ -286,7 +327,7 @@ internal object WidgetArt {
         if (file == null) return null
         val size = px.coerceIn(24, TRACK_PX)
         val key = "v|${file.path}|$size"
-        memory.get(key)?.let { return it }
+        recall(key)?.let { return it }
         val source = decode(file, size) ?: return null
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -331,7 +372,7 @@ internal object WidgetArt {
         paint.shader = null
         paint.color = 0xff0b0b0d.toInt()
         canvas.drawCircle(c, c, max(1.5f, size * 0.022f), paint)
-        memory.put(key, out)
+        keep(key, out)
         return out
     }
 
@@ -341,7 +382,7 @@ internal object WidgetArt {
      */
     fun glow(art: Bitmap, color: Int, round: Boolean, key: String): Bitmap {
         val cacheKey = "g|$key|${art.width}|$color|$round"
-        memory.get(cacheKey)?.let { return it }
+        recall(cacheKey)?.let { return it }
         val size = (art.width * GLOW_SCALE).roundToInt()
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -361,7 +402,7 @@ internal object WidgetArt {
         canvas.drawCircle(c, c, c, paint)
         paint.shader = null
         canvas.drawBitmap(art, c - half, c - half, Paint(Paint.FILTER_BITMAP_FLAG))
-        memory.put(cacheKey, out)
+        keep(cacheKey, out)
         return out
     }
 
@@ -397,9 +438,6 @@ internal object WidgetArt {
 
     /** Raised by [forgetCovers]; a download that started under an older value is not stored. */
     @Volatile private var coverGeneration = 0L
-
-    /** The value of [coverGeneration] now, for tests. */
-    internal fun coverGenerationForTest(): Long = coverGeneration
 
     /** Forgets the processed bitmaps, for example after the style changed. */
     fun clearMemory() = memory.evictAll()

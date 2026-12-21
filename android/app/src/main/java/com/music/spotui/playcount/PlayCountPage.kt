@@ -40,8 +40,10 @@ import java.io.ByteArrayInputStream
  * script in `assets/playcount/page.js`. All calls are made on the main thread.
  *
  * While "Leave out advertisements" is on ([leaveOutAds]), the page declines requests to the
- * tracker and advertising hosts that [PageAdFilter] names, and the page script ends an
- * advertisement item that is scheduled anyway quickly, muted, so the page reaches the real track.
+ * tracker and advertising hosts that [PageAdFilter] names, the page script changes each
+ * track-playback reply so a song leads to the next song rather than to an advertisement item, and
+ * an advertisement item the player starts anyway is ended quickly, muted, so the page reaches the
+ * real track.
  */
 class PlayCountPage(
     private val context: Context,
@@ -70,9 +72,9 @@ class PlayCountPage(
         /** Whether the page is Spotify Connect's active device; null when not known yet. */
         val active: Boolean?,
     ) {
-        /** Where the page stands at wall-clock time [nowMs]. */
-        fun positionAt(nowMs: Long): Long =
-            if (paused || buffering) positionMs else positionMs + (nowMs - timestampMs).coerceAtLeast(0L)
+        /** Where the page stands at wall-clock time [nowMs] while it plays at [rate]. */
+        fun positionAt(nowMs: Long, rate: Float = 1f): Long =
+            if (paused || buffering) positionMs else positionMs + ((nowMs - timestampMs).coerceAtLeast(0L) * rate).toLong()
     }
 
     private var view: WebView? = null
@@ -112,6 +114,9 @@ class PlayCountPage(
         cookies.flush()
 
         val web = HiddenWebView(context.applicationContext)
+        // Registered so that releasing an idle lyrics WebView never ends the renderer this page
+        // shares with it, and so that the renderer is ended once this page closes as well.
+        com.music.spotui.lyrics.ResourceWeb.foreign(web)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.settings.apply {
             javaScriptEnabled = true
@@ -226,6 +231,7 @@ class PlayCountPage(
         runCatching {
             web.stopLoading()
             web.loadUrl("about:blank")
+            com.music.spotui.lyrics.ResourceWeb.released(web)
             web.destroy()
         }
     }

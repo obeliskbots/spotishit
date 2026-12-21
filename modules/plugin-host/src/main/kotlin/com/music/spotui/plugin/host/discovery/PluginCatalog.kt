@@ -10,7 +10,6 @@
  */
 package com.music.spotui.plugin.host.discovery
 
-import com.music.spotui.plugin.host.registry.ProviderDefaults
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,7 +45,4 @@ class PluginCatalog(
     fun findById(pluginId: String): DiscoveredPlugin? =
         _plugins.value.firstOrNull { it.pluginId == pluginId }
 
-    /** Looks up all currently discovered plugin services belonging to [packageName]. */
-    fun findByPackage(packageName: String): List<DiscoveredPlugin> =
-        _plugins.value.filter { it.packageName == packageName }
 }

@@ -12,6 +12,7 @@
 package com.music.spotui.update
 
 import android.content.Context
+import com.music.spotui.cache.CachedSongIndex
 import com.music.spotui.cache.PlaybackCache
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.entity.SongsModel
@@ -22,6 +23,7 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -71,6 +73,39 @@ object NetworkSavedSongs {
         }
         result.values.toList()
     }
+
+    /**
+     * Returns the songs that play from the playback cache without a connection and are not
+     * downloads, newest first where the order is known: Spotify playback copies, then songs with a
+     * complete extension cache copy whose details are known from [CachedSongIndex], Liked Songs or
+     * a saved playlist. The Cached list in the Library shows them.
+     */
+    suspend fun findCachedSongs(context: Context): List<CachedSong> = withContext(Dispatchers.IO) {
+        if (!isSpotifyPlaybackCacheEnabled(context)) return@withContext emptyList()
+        val downloaded = getDownloadedEntries(context).mapTo(HashSet()) { it.first.id }
+        val ids = completeTrackIds(context)
+        val api = Api(context)
+        val account = api.accountCacheKey()
+        val cachedPlaylists = api.feedCache.library(account).orEmpty().asSequence()
+            .filter { it.isPlaylist }
+            .flatMap { api.feedCache.playlistSongs(account, it.spotifyId).orEmpty().asSequence() }
+        val candidates = getSpotifyCachedEntries(context).asSequence().map { it.song } +
+            (CachedSongIndex.all(context).asSequence() +
+                api.feedCache.likedSongs(account).orEmpty().asSequence() +
+                Api.playlistSongs.values.asSequence().flatten() + cachedPlaylists)
+                .filter { it.spotifyTrackId in ids }
+        val result = LinkedHashMap<String, CachedSong>()
+        for (song in candidates) {
+            ensureActive()
+            val key = song.spotifyTrackId.ifBlank { "id:" + song.id }
+            if (key in result || song.id in downloaded) continue
+            SongPlayer.completeOfflineSource(context, song)?.let { result[key] = CachedSong(song, it.name, it.tier) }
+        }
+        result.values.toList()
+    }
+
+    /** A song the playback cache holds in full, with the source of the copy and its quality tier when known. */
+    data class CachedSong(val song: SongsModel, val source: String, val tier: String?)
 
     /** Starts the saved tracks queue or explains that no playable copy is available. */
     suspend fun playSavedSongs(context: Context, playerViewModel: PlayerViewModel) {

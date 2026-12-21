@@ -41,12 +41,12 @@ object OrpheonTracks {
      * Maps a queued [song] to the track object of `track`, `playback` and `queue` events, with its
      * cover address.
      */
-    fun forSong(context: android.content.Context, song: com.music.spotui.data.entity.SongsModel): Map<String, Any?> {
-        val descriptor = com.music.spotui.stream.PluginRoutes.descriptor(
-            song,
-            com.music.spotui.stream.PluginRoutes.playbackTier(context),
-            pinned = false,
-        )
+    fun forSong(
+        context: android.content.Context,
+        song: com.music.spotui.data.entity.SongsModel,
+        tier: String = com.music.spotui.stream.PluginRoutes.playbackTier(context),
+    ): Map<String, Any?> {
+        val descriptor = com.music.spotui.stream.PluginRoutes.descriptor(song, tier, pinned = false)
         val cover = song.coverUri.takeIf { it.startsWith("https://") }
         return map(descriptor, quality(descriptor.preferredQuality)) + mapOf("cover" to cover)
     }

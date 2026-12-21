@@ -78,8 +78,8 @@ public class SettingsIndexTest {
         assertFirst("speed", "Speed and pitch");
         assertFirst("backup", "Backup and restore");
         assertFirst("cache", "Cache songs on this phone");
-        assertNear("cache", "Cache limit", 3);
-        assertNear("cache", "Playback cache", 5);
+        assertNear("cache", "Storage", 3);
+        assertNear("storage", "Storage limit", 3);
         assertNear("bass", "Bass boost", 4);
         assertNear("deutsch", "Language", 1);
     }

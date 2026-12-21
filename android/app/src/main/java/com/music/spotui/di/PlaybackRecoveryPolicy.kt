@@ -13,6 +13,7 @@ package com.music.spotui.di
 
 import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.HttpDataSource
+import com.music.spotui.cache.DeferredStreamDataSource
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.host.PluginHostError
 import java.io.IOException
@@ -42,6 +43,19 @@ internal object PlaybackRecoveryPolicy {
         PlaybackException.ERROR_CODE_TIMEOUT -> true
         else -> false
     }
+
+    /**
+     * Returns true when an extension stream failed because of the source rather than the
+     * connection: the provider gave no stream for the rest of a song that started from the cache,
+     * or the stream cannot be read from the requested byte (a pipe that has moved past it, or a
+     * server that refuses the range). Another source can continue the song.
+     */
+    fun isSourceStreamFailure(error: PlaybackException): Boolean = isSourceStreamFailure(error.errorCode, error)
+
+    /** [isSourceStreamFailure] for a Media3 error code and the error's cause chain. */
+    fun isSourceStreamFailure(errorCode: Int, error: Throwable?): Boolean =
+        errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+            DeferredStreamDataSource.isSourceUnavailable(error)
 
     /** Returns true when [error] or any cause in its chain is a network/timeout failure. */
     fun isNetworkPlaybackException(error: PlaybackException): Boolean {

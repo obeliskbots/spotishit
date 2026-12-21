@@ -30,14 +30,30 @@ public final class ResourceWeb {
     public static boolean unused(){synchronized(LOCK){return OWNED.isEmpty()&&FOREIGN.isEmpty();}}
     public static void created(WebView view){synchronized(LOCK){OWNED.put(view,Boolean.TRUE);}MAIN.removeCallbacks(RELEASE);}
     public static void foreign(WebView view){synchronized(LOCK){FOREIGN.put(view,Boolean.TRUE);}MAIN.removeCallbacks(RELEASE);}
-    public static void ready(WebView view){try{WebViewRenderProcess process=view.getWebViewRenderProcess();if(process!=null)RENDERERS.add(process);}catch(Throwable ignored){}}
+    public static void ready(WebView view){
+        try{
+            WebViewRenderProcess process=view.getWebViewRenderProcess();
+            if(process!=null){synchronized(LOCK){RENDERERS.add(process);}}
+        }catch(Throwable ignored){}
+    }
     public static void released(WebView view){ready(view);synchronized(LOCK){OWNED.remove(view);FOREIGN.remove(view);}schedule();}
-    public static void visibility(boolean visible){schedule();}
-    private static void schedule(){synchronized(LOCK){if(!OWNED.isEmpty()||!FOREIGN.isEmpty())return;}MAIN.removeCallbacks(RELEASE);MAIN.postDelayed(RELEASE,8000);}
+    public static void visibility(boolean visible){if(!visible)schedule();}
+    private static void schedule(){
+        synchronized(LOCK){
+            if(!OWNED.isEmpty()||!FOREIGN.isEmpty()||RENDERERS.isEmpty())return;
+        }
+        MAIN.removeCallbacks(RELEASE);
+        MAIN.postDelayed(RELEASE,8000);
+    }
     private static final Runnable RELEASE=new Runnable(){public void run(){
-        synchronized(LOCK){if(!OWNED.isEmpty()||!FOREIGN.isEmpty())return;}
-        Set<WebViewRenderProcess> processes=new HashSet<WebViewRenderProcess>(RENDERERS);RENDERERS.clear();
+        Set<WebViewRenderProcess> processes;
+        synchronized(LOCK){
+            if(!OWNED.isEmpty()||!FOREIGN.isEmpty()||RENDERERS.isEmpty())return;
+            processes=new HashSet<WebViewRenderProcess>(RENDERERS);
+            RENDERERS.clear();
+        }
         for(WebViewRenderProcess process:processes)try{if(process.terminate())Log.i("SpicyMemory","Unused Chromium renderer released; no live WebView remains");}catch(Throwable error){Log.w("SpicyMemory","Unused renderer release unavailable: "+error.getClass().getSimpleName());}
-        if(!processes.isEmpty())BackgroundMemory.schedule();
+        // Only schedule background memory reclaim while the app is actually hidden or the screen is off.
+        if(!processes.isEmpty()&&!SpicyPerformance.analyze())BackgroundMemory.schedule();
     }};
 }

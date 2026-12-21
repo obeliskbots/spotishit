@@ -680,24 +680,4 @@ final class DjBeat {
         }
         return n;
     }
-
-    synchronized long lastBeatBefore(long at) {
-        long best = -1;
-        long first = Math.max(0, evCount - EVENTS);
-        for (long i = first; i < evCount; i++) {
-            int slot = (int) (i % EVENTS);
-            if ((evType[slot] == BEAT || evType[slot] == DOWNBEAT) && evTime[slot] <= at && evTime[slot] > best) {
-                best = evTime[slot];
-            }
-        }
-        return best;
-    }
-
-    long periodNanos() {
-        return bpm <= 0 ? 0 : (long) (60e9 / bpm);
-    }
-
-    boolean silentNow() {
-        return silent;
-    }
 }

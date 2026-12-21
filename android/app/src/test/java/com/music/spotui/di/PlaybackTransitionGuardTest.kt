@@ -428,6 +428,44 @@ class PlaybackTransitionGuardTest {
     @After
     fun clearSavedCopies() {
         PlaybackTransitionGuard.installSavedCopyCheck { false }
+        PlaybackTransitionGuard.installOfflineChecks(offline = { false }, completeCopy = { false })
+    }
+
+    @Test
+    fun offlineModePassesOverSongsWithNoCopyWhateverTheSwitch() {
+        savedCopiesFor(3)
+        PlaybackTransitionGuard.installOfflineChecks(offline = { true }, completeCopy = { it.id == 5 })
+        val queue = listOf(row(1), row(2), row(3), row(4), row(5))
+        assertTrue(PlaybackTransitionGuard.offlineMissing(queue[1]))
+        assertFalse(PlaybackTransitionGuard.offlineMissing(queue[2]))
+        assertFalse(PlaybackTransitionGuard.offlineMissing(queue[4]))
+        for (skip in listOf(true, false)) {
+            assertEquals(
+                PlaybackTransitionGuard.Selection(2, queue[2]),
+                PlaybackTransitionGuard.adjacent(queue, 1, 0, forward = true, skip = skip, excluded = emptySet()),
+            )
+            assertEquals(
+                PlaybackTransitionGuard.Selection(4, queue[4]),
+                PlaybackTransitionGuard.adjacent(queue, 3, 2, forward = true, skip = skip, excluded = emptySet(), wrap = false),
+            )
+            // Nothing with a copy follows the last saved song, so the list ends.
+            assertNull(PlaybackTransitionGuard.adjacent(queue, 5, 4, forward = true, skip = skip, excluded = emptySet(), wrap = false))
+        }
+    }
+
+    @Test
+    fun onlineEverySongStaysPlayable() {
+        PlaybackTransitionGuard.installOfflineChecks(offline = { false }, completeCopy = { false })
+        val song = row(2)
+        assertFalse(PlaybackTransitionGuard.offlineMissing(song))
+        assertTrue(PlaybackTransitionGuard.playable(song, skip = true))
+    }
+
+    @Test
+    fun localFilesPlayInOfflineMode() {
+        PlaybackTransitionGuard.installOfflineChecks(offline = { true }, completeCopy = { false })
+        val local = row(7, url = "content://media/external/audio/media/7")
+        assertFalse(PlaybackTransitionGuard.offlineMissing(local))
     }
 
     /** Makes the rows whose ids are in [ids] have a saved copy. */

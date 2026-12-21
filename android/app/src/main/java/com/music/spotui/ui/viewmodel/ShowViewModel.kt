@@ -101,8 +101,10 @@ class ShowViewModel @Inject constructor(
         pageJob = viewModelScope.launch {
             Podcasts.episodes(context.applicationContext, _show.value, id, offset)
                 .onSuccess { (items, next) ->
+                    // An episode already listed, on an earlier page or earlier on this one, is
+                    // left out: the episode list keys its rows by id.
                     val known = _episodes.value.mapTo(HashSet()) { it.id }
-                    _episodes.value = _episodes.value + items.filter { it.id !in known }
+                    _episodes.value = _episodes.value + items.filter { known.add(it.id) }
                     nextOffset = next
                     _error.value = false
                 }

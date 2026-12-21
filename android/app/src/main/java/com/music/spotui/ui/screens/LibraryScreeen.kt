@@ -18,11 +18,10 @@
 
 package com.music.spotui.ui.screens
 
+import com.music.spotui.ui.components.horizontalFadingEdges
 import com.music.spotui.update.RefreshCatalogOnConnectionChange
 
 import com.music.spotui.ui.navigation.bottomChromeInset
-import android.os.Handler
-import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -71,7 +70,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -85,17 +83,14 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -108,6 +103,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -127,10 +123,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -140,7 +136,6 @@ import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.R
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.Response
-import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.preferences.getLibrarySortOrder
@@ -182,8 +177,6 @@ import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.LibraryViewModel
 import java.util.Locale
-import kotlin.math.cos
-import kotlin.math.sin
 
 private val LibraryCrimson = Color(0xFF20262B)
 private val LibraryDeepCrimson = Color(0xFF111618)
@@ -199,7 +192,7 @@ internal val LibraryListArtworkSize = 56.dp
 @Composable
 fun LibraryScreen(
     navController: NavController,
-    onOpenProfilePanel: (AccountModel, () -> Unit) -> Unit,
+    onOpenProfilePanel: (AccountModel) -> Unit,
 ) {
     val context = LocalContext.current
     val modes by AppModes.state.collectAsState()
@@ -273,6 +266,17 @@ fun LibraryScreen(
         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
         menuItem = it
     }
+    // Add to other playlist from a playlist row's menu, once its songs are read.
+    var choosingFor by remember { mutableStateOf<Pair<List<com.music.spotui.data.entity.SongsModel>, String>?>(null) }
+    choosingFor?.let { (songs, fromId) ->
+        AddToPlaylistSheet(
+            songs = songs,
+            fromId = fromId,
+            fromRows = songs,
+            onDismiss = { choosingFor = null },
+            excludeId = fromId,
+        )
+    }
     menuItem?.let { item ->
         LibraryItemSheet(
             item = item,
@@ -292,6 +296,7 @@ fun LibraryScreen(
                 initialOrder = (order + allItems.map { it.stableKey }).distinct()
                 draftOrder = initialOrder
             },
+            onAddToPlaylist = { songs, fromId -> choosingFor = songs to fromId },
             onDismiss = { menuItem = null },
         )
     }
@@ -356,12 +361,7 @@ fun LibraryScreen(
                     searchActive = false
                     query = ""
                 },
-                onOpenAccount = {
-                    onOpenProfilePanel(account) {
-                        viewModel.refresh()
-                        feedback = "Refreshing your library"
-                    }
-                },
+                onOpenAccount = { onOpenProfilePanel(account) },
                 onCreatePlaylist = {
                     com.music.spotui.ui.create.CreateFlow.openMenu(
                         entries.filter { it.isPlaylist }.map { it.name },
@@ -482,15 +482,18 @@ private fun LibraryAmbientBackdrop() {
 }
 
 @Composable
-private fun LibraryHeader(
-    account: AccountModel,
+private fun LibrarySearchBarRow(
     searchActive: Boolean,
     query: String,
     onQueryChange: (String) -> Unit,
-    onOpenSearch: () -> Unit,
     onCloseSearch: () -> Unit,
-    onOpenAccount: () -> Unit,
-    onCreatePlaylist: () -> Unit,
+    closeLabel: String,
+    placeholderText: String,
+    backIconSize: Dp = 23.dp,
+    fieldHeight: Dp = 54.dp,
+    placeholderSize: TextUnit = 15.sp,
+    leadingIconSize: Dp = 21.dp,
+    clearIconSize: Dp = 22.dp,
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -503,6 +506,58 @@ private fun LibraryHeader(
             keyboard?.hide()
         }
     }
+    Row(
+        Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LibraryIconButton(label = closeLabel, onClick = onCloseSearch) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(backIconSize), tint = ZiroTextPrimary)
+        }
+        TextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.weight(1f).height(fieldHeight).focusRequester(focusRequester),
+            placeholder = { Text(placeholderText, color = ZiroTextSecondary, fontSize = placeholderSize) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(leadingIconSize), tint = ZiroTextPrimary) },
+            trailingIcon = {
+                AnimatedVisibility(visible = query.isNotBlank()) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Clear search",
+                        modifier = Modifier.size(clearIconSize).clickable(role = Role.Button) { onQueryChange("") },
+                        tint = ZiroTextSecondary,
+                    )
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+            shape = LookUi.round(16f),
+            colors = TextFieldDefaults.colors(
+                focusedTextColor = ZiroTextPrimary,
+                unfocusedTextColor = ZiroTextPrimary,
+                focusedContainerColor = ZiroSurfaceSoft.copy(alpha = 0.94f),
+                unfocusedContainerColor = ZiroSurfaceSoft.copy(alpha = 0.94f),
+                cursorColor = ZiroRed,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun LibraryHeader(
+    account: AccountModel,
+    searchActive: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onOpenAccount: () -> Unit,
+    onCreatePlaylist: () -> Unit,
+) {
     AnimatedContent(
         targetState = searchActive,
         modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp),
@@ -510,62 +565,14 @@ private fun LibraryHeader(
         label = "library-search-header",
     ) { expanded ->
         if (expanded) {
-            Row(
-                Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LibraryIconButton(
-                    label = "Close library search",
-                    onClick = onCloseSearch,
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = null,
-                        modifier = Modifier.size(23.dp),
-                        tint = ZiroTextPrimary,
-                    )
-                }
-                TextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.weight(1f).height(54.dp).focusRequester(focusRequester),
-                    placeholder = { Text("Search your library", color = ZiroTextSecondary, fontSize = 15.sp) },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(21.dp),
-                            tint = ZiroTextPrimary,
-                        )
-                    },
-                    trailingIcon = {
-                        AnimatedVisibility(visible = !query.isBlank()) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = "Clear search",
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clickable(role = Role.Button) { onQueryChange("") },
-                                tint = ZiroTextSecondary,
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-                    shape = LookUi.round(16f),
-                    colors = TextFieldDefaults.colors(
-                        focusedTextColor = ZiroTextPrimary,
-                        unfocusedTextColor = ZiroTextPrimary,
-                        focusedContainerColor = ZiroSurfaceSoft.copy(alpha = 0.94f),
-                        unfocusedContainerColor = ZiroSurfaceSoft.copy(alpha = 0.94f),
-                        cursorColor = ZiroRed,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                )
-            }
+            LibrarySearchBarRow(
+                searchActive = searchActive,
+                query = query,
+                onQueryChange = onQueryChange,
+                onCloseSearch = onCloseSearch,
+                closeLabel = "Close library search",
+                placeholderText = "Search your library",
+            )
         } else {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 AnimatedPressable(
@@ -688,6 +695,68 @@ private fun LibraryIconButton(
 }
 
 @Composable
+private fun FilterClearButton(
+    visible: Boolean,
+    label: String,
+    buttonSize: Dp,
+    iconSize: Dp,
+    onClick: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.7f),
+        exit = fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.7f),
+    ) {
+        AnimatedPressable(onClick = onClick, label = label, shape = CircleShape, modifier = Modifier.size(buttonSize)) {
+            Box(
+                LookUi.bg(Modifier.fillMaxSize(), ZiroSurfaceRaised.copy(alpha = 0.96f).value.toLong(), CircleShape)
+                    .border(1.dp, ZiroOutline.copy(alpha = 0.65f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(iconSize), tint = ZiroTextPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryPillChip(
+    text: String,
+    label: String,
+    selected: Boolean,
+    selectedBg: Color = ZiroRed,
+    selectedBorder: Color = Color.White.copy(alpha = 0.16f),
+    fixedHeight: Dp? = null,
+    horizontalPadding: Dp = 14.dp,
+    fontSize: TextUnit = 14.sp,
+    onClick: () -> Unit,
+) {
+    val background by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) selectedBg else ZiroSurfaceRaised.copy(alpha = 0.94f),
+        animationSpec = tween(250),
+        label = "$text-background",
+    )
+    val foreground by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) Color.White else ZiroTextPrimary,
+        animationSpec = tween(220),
+        label = "$text-foreground",
+    )
+    val shape = LookUi.round(24f)
+    AnimatedPressable(onClick = onClick, label = label, shape = shape) {
+        val base = if (fixedHeight != null) Modifier.height(fixedHeight) else Modifier.heightIn(min = 38.dp)
+        Box(
+            base
+                .let { LookUi.bg(it, background.value.toLong(), shape) }
+                .border(1.dp, if (selected) selectedBorder else ZiroOutline.copy(alpha = 0.62f), shape)
+                .padding(horizontal = horizontalPadding, vertical = if (fixedHeight != null) 0.dp else 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text, color = foreground, fontSize = fontSize, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
 private fun LibraryFilterRow(
     filter: LibraryFilter,
     ownerFilter: PlaylistOwnerFilter,
@@ -702,40 +771,20 @@ private fun LibraryFilterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // The row fades out at the end where more filters wait, as the Home filter bar does.
+            .horizontalFadingEdges(scrollState)
             .horizontalScroll(scrollState)
             .padding(horizontal = 14.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AnimatedVisibility(
+        FilterClearButton(
             visible = filter != LibraryFilter.ALL,
-            enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.7f),
-            exit = fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.7f),
-        ) {
-            AnimatedPressable(
-                onClick = onClearFilter,
-                label = "Clear library filter",
-                shape = CircleShape,
-                modifier = Modifier.size(38.dp),
-            ) {
-                Box(
-                    LookUi.bg(
-                        Modifier.fillMaxSize(),
-                        ZiroSurfaceRaised.copy(alpha = 0.96f).value.toLong(),
-                        CircleShape,
-                    )
-                        .border(1.dp, ZiroOutline.copy(alpha = 0.65f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(19.dp),
-                        tint = ZiroTextPrimary,
-                    )
-                }
-            }
-        }
+            label = "Clear library filter",
+            buttonSize = 38.dp,
+            iconSize = 19.dp,
+            onClick = onClearFilter,
+        )
         LibraryFilter.entries
             .filter {
                 it != LibraryFilter.ALL &&
@@ -743,16 +792,21 @@ private fun LibraryFilterRow(
                     (showPodcastChip || it != LibraryFilter.PODCASTS)
             }
             .forEach { entry ->
-            LibraryFilterChip(
-                filter = entry,
+            LibraryPillChip(
+                text = Lang.t(entry.label),
+                label = "Filter by ${entry.label}",
                 selected = entry == filter,
                 onClick = { onFilterSelected(entry) },
             )
             if (entry == LibraryFilter.PLAYLISTS && filter == LibraryFilter.PLAYLISTS) {
                 PlaylistOwnerFilter.entries.filter { it != PlaylistOwnerFilter.ALL }.forEach { owner ->
-                    PlaylistOwnerChip(
-                        owner = owner,
+                    LibraryPillChip(
+                        text = owner.label,
+                        label = "Show playlists ${owner.label.lowercase(Locale.ROOT)}",
                         selected = owner == ownerFilter,
+                        selectedBg = LibraryCrimson,
+                        selectedBorder = ZiroRed.copy(alpha = 0.78f),
+                        horizontalPadding = 13.dp,
                         onClick = { onOwnerSelected(owner) },
                     )
                 }
@@ -779,99 +833,13 @@ private fun ServersChip(onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                androidx.compose.ui.res.painterResource(com.music.spotui.R.drawable.ic_server),
+                painterResource(R.drawable.ic_server),
                 contentDescription = null,
                 tint = ZiroTextPrimary,
                 modifier = Modifier.size(17.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Text(
-                Lang.t("Servers"),
-                color = ZiroTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlaylistOwnerChip(
-    owner: PlaylistOwnerFilter,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val background by androidx.compose.animation.animateColorAsState(
-        targetValue = if (selected) LibraryCrimson else ZiroSurfaceRaised.copy(alpha = 0.94f),
-        animationSpec = tween(240),
-        label = "${owner.name}-background",
-    )
-    AnimatedPressable(
-        onClick = onClick,
-        label = "Show playlists ${owner.label.lowercase(Locale.ROOT)}",
-        shape = LookUi.round(24f),
-    ) {
-        Box(
-            Modifier
-                .heightIn(min = 38.dp)
-                .let { LookUi.bg(it, background.value.toLong(), LookUi.round(24f)) }
-                .border(
-                    1.dp,
-                    if (selected) ZiroRed.copy(alpha = 0.78f) else ZiroOutline.copy(alpha = 0.62f),
-                    LookUi.round(24f),
-                )
-                .padding(horizontal = 13.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                owner.label,
-                color = if (selected) Color.White else ZiroTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-    }
-}
-
-@Composable
-private fun LibraryFilterChip(
-    filter: LibraryFilter,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val background by androidx.compose.animation.animateColorAsState(
-        targetValue = if (selected) ZiroRed else ZiroSurfaceRaised.copy(alpha = 0.94f),
-        animationSpec = tween(260),
-        label = "${filter.name}-background",
-    )
-    val foreground by androidx.compose.animation.animateColorAsState(
-        targetValue = if (selected) Color.White else ZiroTextPrimary,
-        animationSpec = tween(220),
-        label = "${filter.name}-foreground",
-    )
-    AnimatedPressable(
-        onClick = onClick,
-        label = "Filter by ${filter.label}",
-        shape = LookUi.round(24f),
-    ) {
-        Box(
-            Modifier
-                .heightIn(min = 38.dp)
-                .let { LookUi.bg(it, background.value.toLong(), LookUi.round(24f)) }
-                .border(
-                    1.dp,
-                    if (selected) Color.White.copy(alpha = 0.16f) else ZiroOutline.copy(alpha = 0.62f),
-                    LookUi.round(24f),
-                )
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                Lang.t(filter.label),
-                color = foreground,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Text(Lang.t("Servers"), color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1132,7 +1100,8 @@ fun LibraryGridCard(
  */
 internal fun LibraryUiItem.libraryCover(): String? {
     if (this is LibraryUiItem.Entry &&
-        (value.spotifyId == Api.HomeCache.LIKED_SONGS_ID || value.spotifyId == Api.HomeCache.DOWNLOADS_ID)
+        (value.spotifyId == Api.HomeCache.LIKED_SONGS_ID || value.spotifyId == Api.HomeCache.DOWNLOADS_ID ||
+            value.spotifyId == Api.HomeCache.CACHED_ID)
     ) {
         return null
     }
@@ -1152,6 +1121,10 @@ internal fun LibraryArtwork(
 ) {
     if (item is LibraryUiItem.Entry && item.value.spotifyId == Api.HomeCache.DOWNLOADS_ID) {
         DownloadCollectionArtwork(modifier, radius, glyphSize)
+        return
+    }
+    if (item is LibraryUiItem.Entry && item.value.spotifyId == Api.HomeCache.CACHED_ID) {
+        CachedCollectionArtwork(modifier, radius, glyphSize)
         return
     }
     val artist = item is LibraryUiItem.Artist
@@ -1256,11 +1229,46 @@ internal fun DownloadCollectionArtwork(modifier: Modifier, radius: Dp, glyphSize
     }
 }
 
+/** The Cached shortcut's picture: a lightning bolt, since cached songs start at once. */
+@Composable
+internal fun CachedCollectionArtwork(modifier: Modifier, radius: Dp, glyphSize: Dp) {
+    val shape = LookUi.round(radius.value)
+    Box(
+        modifier
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(ZiroSurfaceSoft, ZiroSurface, ZiroSurfaceRaised)))
+            .border(1.dp, ZiroOutline.copy(alpha = 0.55f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size(glyphSize)) {
+            val s = size.minDimension / 24f
+            val bolt = androidx.compose.ui.graphics.Path().apply {
+                moveTo(13.5f * s, 2f * s)
+                lineTo(4.5f * s, 13.5f * s)
+                lineTo(11f * s, 13.5f * s)
+                lineTo(10f * s, 22f * s)
+                lineTo(19.5f * s, 10f * s)
+                lineTo(13f * s, 10f * s)
+                close()
+            }
+            drawPath(
+                bolt, AppPalette,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = 1.9f * s,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                ),
+            )
+        }
+    }
+}
+
 private fun librarySubtitle(item: LibraryUiItem): String = when (item) {
     is LibraryUiItem.Artist -> "Artist"
     is LibraryUiItem.Entry -> when (item.value.spotifyId) {
         Api.HomeCache.LIKED_SONGS_ID -> "Playlist"
         Api.HomeCache.DOWNLOADS_ID -> "Available offline"
+        Api.HomeCache.CACHED_ID -> "Plays offline"
         else -> item.value.subtitle.removePrefix("Pinned • ")
     }
 }
@@ -1277,6 +1285,7 @@ private fun openLibraryEntry(entry: LibraryEntry, navController: NavController) 
     when {
         entry.spotifyId == Api.HomeCache.LIKED_SONGS_ID -> navController.navigate(Routes.Liked.route)
         entry.spotifyId == Api.HomeCache.DOWNLOADS_ID -> navController.navigate(Routes.Downloads.route)
+        entry.spotifyId == Api.HomeCache.CACHED_ID -> navController.navigate(Routes.Cached.route)
         entry.isPlaylist -> navController.navigate(playlistRoute(entry.spotifyId, entry.name))
         else -> navController.navigate(albumRoute(entry.name, entry.artists))
     }
@@ -1330,13 +1339,16 @@ private fun LibraryEmptyState(
     onClearFilters: () -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val transition = rememberInfiniteTransition(label = "empty-pulse")
-    val scaleState = transition.animateFloat(
-        0.94f,
-        1.06f,
-        infiniteRepeatable(tween<Float>(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        "empty-scale",
-    )
+    val context = LocalContext.current
+    val scale = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(Unit) {
+        if (com.music.spotui.vibes.Vibes.reducedMotion(context)) return@LaunchedEffect
+        repeat(2) {
+            scale.animateTo(1.06f, tween(750, easing = FastOutSlowInEasing))
+            scale.animateTo(0.96f, tween(750, easing = FastOutSlowInEasing))
+        }
+        scale.animateTo(1f, tween(450, easing = FastOutSlowInEasing))
+    }
     Column(
         Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1346,8 +1358,8 @@ private fun LibraryEmptyState(
             Modifier
                 .size(108.dp)
                 .graphicsLayer {
-                    scaleX = scaleState.value
-                    scaleY = scaleState.value
+                    scaleX = scale.value
+                    scaleY = scale.value
                 }
                 .background(
                     Brush.radialGradient(
@@ -1440,15 +1452,18 @@ private fun LibraryErrorState(onRetry: () -> Unit) {
 
 @Composable
 private fun LibrarySkeleton(grid: Boolean) {
-    val transition = rememberInfiniteTransition(label = "library-shimmer")
-    val shimmerState = transition.animateFloat(
-        0.28f,
-        0.72f,
-        infiniteRepeatable(tween<Float>(920, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        "shimmer-alpha",
-    )
-    val shimmer = shimmerState.value
-    val bar = ZiroSurfaceRaised.copy(alpha = shimmer)
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    val shimmerState = if (active) {
+        rememberInfiniteTransition(label = "library-shimmer").animateFloat(
+            0.28f,
+            0.72f,
+            infiniteRepeatable(tween<Float>(920, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            "shimmer-alpha",
+        )
+    } else null
+    val baseColor = ZiroSurfaceRaised
+    val primaryFill = Modifier.drawBehind { drawRect(baseColor.copy(alpha = shimmerState?.value ?: 0.5f)) }
+    val secondaryFill = Modifier.drawBehind { drawRect(baseColor.copy(alpha = (shimmerState?.value ?: 0.5f) * 0.78f)) }
 
     if (grid) {
         LazyVerticalGrid(
@@ -1458,38 +1473,13 @@ private fun LibrarySkeleton(grid: Boolean) {
             verticalArrangement = Arrangement.spacedBy(15.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(12) {
-                val faint = bar.copy(alpha = shimmer * 0.78f)
+            items(12, contentType = { "skeleton-grid" }) {
                 Column {
-                    Box(
-                        LookUi.bgd(
-                            Modifier.fillMaxWidth().aspectRatio(1f).clip(LookUi.round(13f)),
-                            bar.value.toLong(),
-                            null,
-                            2,
-                            null,
-                        ),
-                    )
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(LookUi.round(13f)).then(primaryFill))
                     Spacer(Modifier.height(9.dp))
-                    Box(
-                        LookUi.bgd(
-                            Modifier.fillMaxWidth(0.86f).height(16.dp).clip(LookUi.round(5f)),
-                            bar.value.toLong(),
-                            null,
-                            2,
-                            null,
-                        ),
-                    )
+                    Box(Modifier.fillMaxWidth(0.86f).height(16.dp).clip(LookUi.round(5f)).then(primaryFill))
                     Spacer(Modifier.height(6.dp))
-                    Box(
-                        LookUi.bgd(
-                            Modifier.fillMaxWidth(0.62f).height(12.dp).clip(LookUi.round(4f)),
-                            faint.value.toLong(),
-                            null,
-                            2,
-                            null,
-                        ),
-                    )
+                    Box(Modifier.fillMaxWidth(0.62f).height(12.dp).clip(LookUi.round(4f)).then(secondaryFill))
                 }
             }
         }
@@ -1499,38 +1489,13 @@ private fun LibrarySkeleton(grid: Boolean) {
             contentPadding = PaddingValues(start = 20.dp, top = 3.dp, end = 20.dp, bottom = bottomChromeInset()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(8) {
-                val faint = bar.copy(alpha = shimmer * 0.78f)
+            items(8, contentType = { "skeleton-list" }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        LookUi.bgd(
-                            Modifier.size(LibraryListArtworkSize).clip(LookUi.round(8f)),
-                            bar.value.toLong(),
-                            null,
-                            2,
-                            null,
-                        ),
-                    )
+                    Box(Modifier.size(LibraryListArtworkSize).clip(LookUi.round(8f)).then(primaryFill))
                     Column(Modifier.padding(start = 14.dp)) {
-                        Box(
-                            LookUi.bgd(
-                                Modifier.width(176.dp).height(18.dp).clip(LookUi.round(5f)),
-                                bar.value.toLong(),
-                                null,
-                                2,
-                                null,
-                            ),
-                        )
+                        Box(Modifier.width(176.dp).height(18.dp).clip(LookUi.round(5f)).then(primaryFill))
                         Spacer(Modifier.height(9.dp))
-                        Box(
-                            LookUi.bgd(
-                                Modifier.width(112.dp).height(13.dp).clip(LookUi.round(4f)),
-                                faint.value.toLong(),
-                                null,
-                                2,
-                                null,
-                            ),
-                        )
+                        Box(Modifier.width(112.dp).height(13.dp).clip(LookUi.round(4f)).then(secondaryFill))
                     }
                 }
             }
@@ -1546,8 +1511,8 @@ private fun AccountAvatar(url: String, size: Dp) {
         contentDescription = "Account profile picture",
         modifier = Modifier.size(size).clip(CircleShape),
         contentScale = ContentScale.Crop,
-        loading = placeholder(R.drawable.placeholder),
-        failure = placeholder(R.drawable.placeholder),
+        loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
+        failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
     )
 }
 
@@ -1749,80 +1714,32 @@ private fun LocalFilterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .horizontalFadingEdges(scrollState)
             .horizontalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AnimatedVisibility(
+        FilterClearButton(
             visible = activeTab != LocalLibraryTab.ALL,
-            enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.7f),
-            exit = fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.7f),
-        ) {
-            AnimatedPressable(
-                onClick = { onSelectTab(LocalLibraryTab.ALL) },
-                label = Lang.t("Clear filters"),
-                shape = CircleShape,
-                modifier = Modifier.size(46.dp),
-            ) {
-                Box(
-                    LookUi.bg(
-                        Modifier.fillMaxSize(),
-                        ZiroSurfaceRaised.copy(alpha = 0.96f).value.toLong(),
-                        CircleShape,
-                    )
-                        .border(1.dp, ZiroOutline.copy(alpha = 0.65f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(25.dp),
-                        tint = ZiroTextPrimary,
-                    )
-                }
-            }
+            label = Lang.t("Clear filters"),
+            buttonSize = 46.dp,
+            iconSize = 25.dp,
+            onClick = { onSelectTab(LocalLibraryTab.ALL) },
+        )
+        LocalLibraryTab.entries.filter { it != LocalLibraryTab.ALL }.forEach { tab ->
+            val selected = tab == activeTab
+            val title = Lang.t(tab.label)
+            LibraryPillChip(
+                text = title,
+                label = title,
+                selected = selected,
+                fixedHeight = 46.dp,
+                horizontalPadding = 19.dp,
+                fontSize = 16.sp,
+                onClick = { onSelectTab(if (selected) LocalLibraryTab.ALL else tab) },
+            )
         }
-        LocalLibraryTab.entries
-            .filter { it != LocalLibraryTab.ALL }
-            .forEach { tab ->
-                val selected = tab == activeTab
-                val background by androidx.compose.animation.animateColorAsState(
-                    targetValue = if (selected) ZiroRed else ZiroSurfaceRaised.copy(alpha = 0.94f),
-                    animationSpec = tween(260),
-                    label = "${tab.name}-background",
-                )
-                val foreground by androidx.compose.animation.animateColorAsState(
-                    targetValue = if (selected) Color.White else ZiroTextPrimary,
-                    animationSpec = tween(220),
-                    label = "${tab.name}-foreground",
-                )
-                AnimatedPressable(
-                    onClick = { onSelectTab(if (selected) LocalLibraryTab.ALL else tab) },
-                    label = Lang.t(tab.label),
-                    shape = LookUi.round(24f),
-                ) {
-                    Box(
-                        Modifier
-                            .height(46.dp)
-                            .let { LookUi.bg(it, background.value.toLong(), LookUi.round(24f)) }
-                            .border(
-                                1.dp,
-                                if (selected) Color.White.copy(alpha = 0.16f) else ZiroOutline.copy(alpha = 0.62f),
-                                LookUi.round(24f),
-                            )
-                            .padding(horizontal = 19.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = Lang.t(tab.label),
-                            color = foreground,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
     }
 }
 
@@ -1832,18 +1749,6 @@ private fun LocalLibraryScreen(navController: NavController) {
     var query by rememberSaveable { mutableStateOf("") }
     var tabName by rememberSaveable { mutableStateOf(LocalLibraryTab.ALL.name) }
     val activeTab = LocalLibraryTab.entries.firstOrNull { it.name == tabName } ?: LocalLibraryTab.ALL
-    val focusRequester = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-
-    LaunchedEffect(searchActive) {
-        if (searchActive) {
-            kotlinx.coroutines.delay(130)
-            focusRequester.requestFocus()
-            keyboard?.show()
-        } else {
-            keyboard?.hide()
-        }
-    }
 
     Box(
         LookUi.bgd(
@@ -1858,82 +1763,27 @@ private fun LocalLibraryScreen(navController: NavController) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             AnimatedContent(
                 targetState = searchActive,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(82.dp)
-                    .padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().height(82.dp).padding(horizontal = 16.dp),
                 transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(130)) },
                 label = "local-library-header",
             ) { expanded ->
                 if (expanded) {
-                    Row(
-                        Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LibraryIconButton(
-                            label = Lang.t("Close library search"),
-                            onClick = {
-                                searchActive = false
-                                query = ""
-                            },
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = null,
-                                modifier = Modifier.size(30.dp),
-                                tint = ZiroTextPrimary,
-                            )
-                        }
-                        TextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(58.dp)
-                                .focusRequester(focusRequester),
-                            placeholder = {
-                                Text(
-                                    Lang.t("Search your library"),
-                                    color = ZiroTextSecondary,
-                                    fontSize = 17.sp,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Search,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(26.dp),
-                                    tint = ZiroTextPrimary,
-                                )
-                            },
-                            trailingIcon = {
-                                AnimatedVisibility(visible = query.isNotBlank()) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Clear search",
-                                        modifier = Modifier
-                                            .size(27.dp)
-                                            .clickable(role = Role.Button) { query = "" },
-                                        tint = ZiroTextSecondary,
-                                    )
-                                }
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-                            shape = LookUi.round(16f),
-                            colors = TextFieldDefaults.colors(
-                                focusedTextColor = ZiroTextPrimary,
-                                unfocusedTextColor = ZiroTextPrimary,
-                                focusedContainerColor = ZiroSurfaceSoft.copy(alpha = 0.94f),
-                                unfocusedContainerColor = ZiroSurfaceSoft.copy(alpha = 0.94f),
-                                cursorColor = ZiroRed,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                            ),
-                        )
-                    }
+                    LibrarySearchBarRow(
+                        searchActive = searchActive,
+                        query = query,
+                        onQueryChange = { query = it },
+                        onCloseSearch = {
+                            searchActive = false
+                            query = ""
+                        },
+                        closeLabel = Lang.t("Close library search"),
+                        placeholderText = Lang.t("Search your library"),
+                        backIconSize = 30.dp,
+                        fieldHeight = 58.dp,
+                        placeholderSize = 17.sp,
+                        leadingIconSize = 26.dp,
+                        clearIconSize = 27.dp,
+                    )
                 } else {
                     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                         TextFit.library(
@@ -1963,27 +1813,11 @@ private fun LocalLibraryScreen(navController: NavController) {
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            LibraryIconButton(
-                                label = Lang.t("Search"),
-                                onClick = { searchActive = true },
-                            ) {
-                                Icon(
-                                    painterResource(R.drawable.ic_search_big),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(29.dp),
-                                    tint = ZiroTextPrimary,
-                                )
+                            LibraryIconButton(label = Lang.t("Search"), onClick = { searchActive = true }) {
+                                Icon(painterResource(R.drawable.ic_search_big), contentDescription = null, modifier = Modifier.size(29.dp), tint = ZiroTextPrimary)
                             }
-                            LibraryIconButton(
-                                label = Lang.t("Settings"),
-                                onClick = { navController.navigate(Routes.Settings.route) },
-                            ) {
-                                Icon(
-                                    painterResource(R.drawable.ic_settings),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(26.dp),
-                                    tint = ZiroTextPrimary,
-                                )
+                            LibraryIconButton(label = Lang.t("Settings"), onClick = { navController.navigate(Routes.Settings.route) }) {
+                                Icon(painterResource(R.drawable.ic_settings), contentDescription = null, modifier = Modifier.size(26.dp), tint = ZiroTextPrimary)
                             }
                         }
                     }
@@ -1994,18 +1828,37 @@ private fun LocalLibraryScreen(navController: NavController) {
                 enter = fadeIn(tween(220)) + expandVertically(tween(300)),
                 exit = fadeOut(tween(120)) + shrinkVertically(tween(220)),
             ) {
-                LocalFilterRow(
-                    activeTab = activeTab,
-                    onSelectTab = { tabName = it.name },
-                )
+                LocalFilterRow(activeTab = activeTab, onSelectTab = { tabName = it.name })
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.TopStart) {
-                LocalLibrarySection(
-                    query = query,
-                    tab = activeTab,
-                    onSelectTab = { tabName = it.name },
-                )
+                LocalLibrarySection(query = query, tab = activeTab, onSelectTab = { tabName = it.name })
             }
+        }
+    }
+}
+
+internal fun localCountLabel(template: String, count: Int): String = Lang.t(template).replace("{}", count.toString())
+
+@Composable
+internal fun <T> LocalSectionCard(
+    title: String,
+    items: List<T>,
+    countText: String? = null,
+    previewLimit: Int? = null,
+    onShowAll: (() -> Unit)? = null,
+    row: @Composable (Int, T) -> Unit,
+) {
+    val shown = if (previewLimit != null) items.take(previewLimit) else items
+    LocalGroupedCard {
+        LocalGroupSectionHeader(
+            title = title,
+            countText = countText,
+            actionLabel = if (previewLimit != null && items.size > shown.size) Lang.t("Show all") else null,
+            onActionClick = onShowAll,
+        )
+        shown.forEachIndexed { i, item ->
+            if (i > 0) LocalGroupRowDivider()
+            row(i, item)
         }
     }
 }
@@ -2049,37 +1902,26 @@ private fun LocalLibrarySection(
     }
 
     val q = query.trim().lowercase(Locale.ROOT)
-    val songs = if (q.isEmpty()) snapshot.songs else snapshot.songs.filter {
-        it.title.lowercase(Locale.ROOT).contains(q) ||
-            it.artist.lowercase(Locale.ROOT).contains(q) ||
-            it.album.lowercase(Locale.ROOT).contains(q)
-    }
-    val recentSongs = if (q.isEmpty()) snapshot.recentlyAdded else snapshot.recentlyAdded.filter {
-        it.title.lowercase(Locale.ROOT).contains(q) ||
-            it.artist.lowercase(Locale.ROOT).contains(q) ||
-            it.album.lowercase(Locale.ROOT).contains(q)
-    }
+    fun LocalSong.matchesQuery(): Boolean =
+        title.lowercase(Locale.ROOT).contains(q) || artist.lowercase(Locale.ROOT).contains(q) || album.lowercase(Locale.ROOT).contains(q)
+    val songs = if (q.isEmpty()) snapshot.songs else snapshot.songs.filter { it.matchesQuery() }
+    val recentSongs = if (q.isEmpty()) snapshot.recentlyAdded else snapshot.recentlyAdded.filter { it.matchesQuery() }
     val albums = if (q.isEmpty()) snapshot.albums else snapshot.albums.filter {
         it.name.lowercase(Locale.ROOT).contains(q) || it.artist.lowercase(Locale.ROOT).contains(q)
     }
-    val artists = if (q.isEmpty()) snapshot.artists else snapshot.artists.filter {
-        it.name.lowercase(Locale.ROOT).contains(q)
-    }
-    val folders = if (q.isEmpty()) snapshot.folders else snapshot.folders.filter {
-        it.name.lowercase(Locale.ROOT).contains(q)
-    }
+    val artists = if (q.isEmpty()) snapshot.artists else snapshot.artists.filter { it.name.lowercase(Locale.ROOT).contains(q) }
+    val folders = if (q.isEmpty()) snapshot.folders else snapshot.folders.filter { it.name.lowercase(Locale.ROOT).contains(q) }
 
     val summaryText = when (activeTab) {
-        LocalLibraryTab.ALL -> listOf(
-            Lang.t("{} songs").replace("{}", songs.size.toString()),
-            Lang.t("{} albums").replace("{}", albums.size.toString()),
-        ).joinToString(" · ")
-        LocalLibraryTab.RECENTLY_ADDED, LocalLibraryTab.SONGS ->
-            Lang.t("{} songs").replace("{}", songs.size.toString())
-        LocalLibraryTab.ALBUMS -> Lang.t("{} albums").replace("{}", albums.size.toString())
+        LocalLibraryTab.ALL -> "${localCountLabel("{} songs", songs.size)} · ${localCountLabel("{} albums", albums.size)}"
+        LocalLibraryTab.RECENTLY_ADDED, LocalLibraryTab.SONGS -> localCountLabel("{} songs", songs.size)
+        LocalLibraryTab.ALBUMS -> localCountLabel("{} albums", albums.size)
         LocalLibraryTab.ARTISTS -> "${artists.size} ${Lang.t("Artists").lowercase(Locale.ROOT)}"
-        LocalLibraryTab.FOLDERS -> Lang.t("{} folders").replace("{}", folders.size.toString())
+        LocalLibraryTab.FOLDERS -> localCountLabel("{} folders", folders.size)
     }
+
+    val overview = activeTab == LocalLibraryTab.ALL && q.isEmpty()
+    val previewLimit = if (overview) 4 else null
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -2087,58 +1929,30 @@ private fun LocalLibrarySection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (showSubChips && q.isEmpty()) {
-            item(key = "local-sub-chips") {
-                LocalFilterRow(
-                    activeTab = activeTab,
-                    onSelectTab = selectTab,
-                )
-            }
+            item(key = "local-sub-chips") { LocalFilterRow(activeTab = activeTab, onSelectTab = selectTab) }
         }
 
         item(key = "local-section-header") {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = Lang.t("Local"),
-                        color = ZiroTextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = summaryText,
-                        color = ZiroTextSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Text(Lang.t("Local"), color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(summaryText, color = ZiroTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
                 if (songs.isNotEmpty()) {
                     val playList = if (activeTab == LocalLibraryTab.RECENTLY_ADDED) recentSongs else songs
                     Button(
                         onClick = { playLocalSongs(playList, 0, playerViewModel, context) },
                         shape = LookUi.round(20f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AppPalette,
-                            contentColor = Color.Black,
-                        ),
+                        colors = ButtonDefaults.buttonColors(containerColor = AppPalette, contentColor = Color.Black),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier.height(36.dp),
                     ) {
-                        Icon(
-                            Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                        )
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = Lang.t("Play"),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Text(Lang.t("Play"), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -2158,188 +1972,91 @@ private fun LocalLibrarySection(
             return@LazyColumn
         }
 
-        if (activeTab == LocalLibraryTab.ALL && q.isEmpty()) {
-            if (recentSongs.isNotEmpty()) {
-                val previewRecent = recentSongs.take(4)
-                item(key = "local-group-recent") {
-                    LocalGroupedCard {
-                        LocalGroupSectionHeader(
-                            title = Lang.t("Recently added"),
-                            actionLabel = if (recentSongs.size > previewRecent.size) Lang.t("Show all") else null,
-                            onActionClick = { selectTab(LocalLibraryTab.RECENTLY_ADDED) },
-                        )
-                        previewRecent.forEachIndexed { i, song ->
-                            if (i > 0) LocalGroupRowDivider()
-                            LocalSongRow(
-                                song = song,
-                                onClick = { playLocalSongs(recentSongs, i, playerViewModel, context) },
-                            )
-                        }
-                    }
-                }
-            }
-            if (albums.isNotEmpty()) {
-                val previewAlbums = albums.take(4)
-                item(key = "local-group-albums") {
-                    LocalGroupedCard {
-                        LocalGroupSectionHeader(
-                            title = Lang.t("Albums"),
-                            countText = albums.size.toString(),
-                            actionLabel = if (albums.size > previewAlbums.size) Lang.t("Show all") else null,
-                            onActionClick = { selectTab(LocalLibraryTab.ALBUMS) },
-                        )
-                        previewAlbums.forEachIndexed { i, album ->
-                            if (i > 0) LocalGroupRowDivider()
-                            LocalGroupRow(
-                                title = album.name,
-                                subtitle = "${album.artist} · ${Lang.t("{} songs").replace("{}", album.songs.size.toString())}",
-                                artUri = album.artUri,
-                                onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
-                            )
-                        }
-                    }
-                }
-            }
-            if (artists.isNotEmpty()) {
-                val previewArtists = artists.take(4)
-                item(key = "local-group-artists") {
-                    LocalGroupedCard {
-                        LocalGroupSectionHeader(
-                            title = Lang.t("Artists"),
-                            countText = artists.size.toString(),
-                            actionLabel = if (artists.size > previewArtists.size) Lang.t("Show all") else null,
-                            onActionClick = { selectTab(LocalLibraryTab.ARTISTS) },
-                        )
-                        previewArtists.forEachIndexed { i, artist ->
-                            if (i > 0) LocalGroupRowDivider()
-                            LocalGroupRow(
-                                title = artist.name,
-                                subtitle = Lang.t("{} songs").replace("{}", artist.songs.size.toString()),
-                                artUri = artist.artUri,
-                                circleArt = true,
-                                onClick = { sheetState = Triple(artist.name, Lang.t("{} songs").replace("{}", artist.songs.size.toString()), artist.songs) },
-                            )
-                        }
-                    }
-                }
-            }
-            if (folders.isNotEmpty()) {
-                val previewFolders = folders.take(4)
-                item(key = "local-group-folders") {
-                    LocalGroupedCard {
-                        LocalGroupSectionHeader(
-                            title = Lang.t("Folders"),
-                            countText = folders.size.toString(),
-                            actionLabel = if (folders.size > previewFolders.size) Lang.t("Show all") else null,
-                            onActionClick = { selectTab(LocalLibraryTab.FOLDERS) },
-                        )
-                        previewFolders.forEachIndexed { i, folder ->
-                            if (i > 0) LocalGroupRowDivider()
-                            LocalGroupRow(
-                                title = folder.name,
-                                subtitle = Lang.t("{} songs").replace("{}", folder.songs.size.toString()),
-                                artUri = folder.songs.firstNotNullOfOrNull { it.albumArtUri },
-                                onClick = { sheetState = Triple(folder.name, folder.path, folder.songs) },
-                            )
-                        }
-                    }
-                }
-            }
-            if (songs.isNotEmpty()) {
-                item(key = "local-group-all-songs") {
-                    LocalGroupedCard {
-                        LocalGroupSectionHeader(
-                            title = Lang.t("All songs"),
-                            countText = Lang.t("{} songs").replace("{}", songs.size.toString()),
-                            actionLabel = Lang.t("Show all"),
-                            onActionClick = { selectTab(LocalLibraryTab.SONGS) },
-                            modifier = Modifier.clickable { selectTab(LocalLibraryTab.SONGS) },
-                        )
-                    }
-                }
-            }
-            return@LazyColumn
-        }
-
-        val showSongsList = activeTab == LocalLibraryTab.SONGS ||
-            activeTab == LocalLibraryTab.RECENTLY_ADDED ||
-            (activeTab == LocalLibraryTab.ALL && q.isNotEmpty())
-        val displayedSongs = if (activeTab == LocalLibraryTab.RECENTLY_ADDED) recentSongs else songs
-        if (showSongsList && displayedSongs.isNotEmpty()) {
-            item(key = "local-filtered-songs") {
-                LocalGroupedCard {
-                    LocalGroupSectionHeader(
-                        title = if (activeTab == LocalLibraryTab.RECENTLY_ADDED) Lang.t("Recently added") else Lang.t("Songs"),
-                        countText = displayedSongs.size.toString(),
-                    )
-                    displayedSongs.forEachIndexed { i, song ->
-                        if (i > 0) LocalGroupRowDivider()
-                        LocalSongRow(
-                            song = song,
-                            onClick = { playLocalSongs(displayedSongs, i, playerViewModel, context) },
-                        )
-                    }
+        val showSongs = overview || activeTab == LocalLibraryTab.SONGS || activeTab == LocalLibraryTab.RECENTLY_ADDED || (activeTab == LocalLibraryTab.ALL && q.isNotEmpty())
+        val displayedSongs = if (overview || activeTab == LocalLibraryTab.RECENTLY_ADDED) recentSongs else songs
+        if (showSongs && displayedSongs.isNotEmpty()) {
+            item(key = if (overview) "local-group-recent" else "local-filtered-songs") {
+                LocalSectionCard(
+                    title = if (overview || activeTab == LocalLibraryTab.RECENTLY_ADDED) Lang.t("Recently added") else Lang.t("Songs"),
+                    items = displayedSongs,
+                    countText = if (overview) null else displayedSongs.size.toString(),
+                    previewLimit = previewLimit,
+                    onShowAll = { selectTab(LocalLibraryTab.RECENTLY_ADDED) },
+                ) { i, song ->
+                    LocalSongRow(song = song, onClick = { playLocalSongs(displayedSongs, i, playerViewModel, context) })
                 }
             }
         }
 
-        if ((activeTab == LocalLibraryTab.ALBUMS || (activeTab == LocalLibraryTab.ALL && q.isNotEmpty())) && albums.isNotEmpty()) {
-            item(key = "local-filtered-albums") {
-                LocalGroupedCard {
-                    LocalGroupSectionHeader(
-                        title = Lang.t("Albums"),
-                        countText = albums.size.toString(),
+        if ((activeTab == LocalLibraryTab.ALBUMS || activeTab == LocalLibraryTab.ALL) && albums.isNotEmpty()) {
+            item(key = if (overview) "local-group-albums" else "local-filtered-albums") {
+                LocalSectionCard(
+                    title = Lang.t("Albums"),
+                    items = albums,
+                    countText = albums.size.toString(),
+                    previewLimit = previewLimit,
+                    onShowAll = { selectTab(LocalLibraryTab.ALBUMS) },
+                ) { _, album ->
+                    LocalGroupRow(
+                        title = album.name,
+                        subtitle = "${album.artist} · ${localCountLabel("{} songs", album.songs.size)}",
+                        artUri = album.artUri,
+                        onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
                     )
-                    albums.forEachIndexed { i, album ->
-                        if (i > 0) LocalGroupRowDivider()
-                        LocalGroupRow(
-                            title = album.name,
-                            subtitle = "${album.artist} · ${Lang.t("{} songs").replace("{}", album.songs.size.toString())}",
-                            artUri = album.artUri,
-                            onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
-                        )
-                    }
                 }
             }
         }
 
-        if ((activeTab == LocalLibraryTab.ARTISTS || (activeTab == LocalLibraryTab.ALL && q.isNotEmpty())) && artists.isNotEmpty()) {
-            item(key = "local-filtered-artists") {
-                LocalGroupedCard {
-                    LocalGroupSectionHeader(
-                        title = Lang.t("Artists"),
-                        countText = artists.size.toString(),
+        if ((activeTab == LocalLibraryTab.ARTISTS || activeTab == LocalLibraryTab.ALL) && artists.isNotEmpty()) {
+            item(key = if (overview) "local-group-artists" else "local-filtered-artists") {
+                LocalSectionCard(
+                    title = Lang.t("Artists"),
+                    items = artists,
+                    countText = artists.size.toString(),
+                    previewLimit = previewLimit,
+                    onShowAll = { selectTab(LocalLibraryTab.ARTISTS) },
+                ) { _, artist ->
+                    val count = localCountLabel("{} songs", artist.songs.size)
+                    LocalGroupRow(
+                        title = artist.name,
+                        subtitle = count,
+                        artUri = artist.artUri,
+                        circleArt = true,
+                        onClick = { sheetState = Triple(artist.name, count, artist.songs) },
                     )
-                    artists.forEachIndexed { i, artist ->
-                        if (i > 0) LocalGroupRowDivider()
-                        LocalGroupRow(
-                            title = artist.name,
-                            subtitle = Lang.t("{} songs").replace("{}", artist.songs.size.toString()),
-                            artUri = artist.artUri,
-                            circleArt = true,
-                            onClick = { sheetState = Triple(artist.name, Lang.t("{} songs").replace("{}", artist.songs.size.toString()), artist.songs) },
-                        )
-                    }
                 }
             }
         }
 
-        if ((activeTab == LocalLibraryTab.FOLDERS || (activeTab == LocalLibraryTab.ALL && q.isNotEmpty())) && folders.isNotEmpty()) {
-            item(key = "local-filtered-folders") {
+        if ((activeTab == LocalLibraryTab.FOLDERS || activeTab == LocalLibraryTab.ALL) && folders.isNotEmpty()) {
+            item(key = if (overview) "local-group-folders" else "local-filtered-folders") {
+                LocalSectionCard(
+                    title = Lang.t("Folders"),
+                    items = folders,
+                    countText = folders.size.toString(),
+                    previewLimit = previewLimit,
+                    onShowAll = { selectTab(LocalLibraryTab.FOLDERS) },
+                ) { _, folder ->
+                    LocalGroupRow(
+                        title = folder.name,
+                        subtitle = localCountLabel("{} songs", folder.songs.size),
+                        artUri = folder.songs.firstNotNullOfOrNull { it.albumArtUri },
+                        onClick = { sheetState = Triple(folder.name, folder.path, folder.songs) },
+                    )
+                }
+            }
+        }
+
+        if (overview && songs.isNotEmpty()) {
+            item(key = "local-group-all-songs") {
                 LocalGroupedCard {
                     LocalGroupSectionHeader(
-                        title = Lang.t("Folders"),
-                        countText = folders.size.toString(),
+                        title = Lang.t("All songs"),
+                        countText = localCountLabel("{} songs", songs.size),
+                        actionLabel = Lang.t("Show all"),
+                        onActionClick = { selectTab(LocalLibraryTab.SONGS) },
+                        modifier = Modifier.clickable { selectTab(LocalLibraryTab.SONGS) },
                     )
-                    folders.forEachIndexed { i, folder ->
-                        if (i > 0) LocalGroupRowDivider()
-                        LocalGroupRow(
-                            title = folder.name,
-                            subtitle = Lang.t("{} songs").replace("{}", folder.songs.size.toString()),
-                            artUri = folder.songs.firstNotNullOfOrNull { it.albumArtUri },
-                            onClick = { sheetState = Triple(folder.name, folder.path, folder.songs) },
-                        )
-                    }
                 }
             }
         }

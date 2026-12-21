@@ -241,10 +241,6 @@ object SpotifyAccountPool {
         publish()
     }
 
-    /** True when at least one account has been added. */
-    @JvmStatic
-    fun hasAddedAccounts(): Boolean = synchronized(lock) { accounts.isNotEmpty() }
-
     /** Number of added accounts. */
     @JvmStatic
     fun addedCount(): Int = synchronized(lock) { accounts.size }
@@ -276,9 +272,6 @@ object SpotifyAccountPool {
         prefs(context).edit().putBoolean(KEY_SPREAD, value).apply()
         publish()
     }
-
-    /** True once the accounts introduction has been shown. */
-    fun introSeen(context: Context): Boolean = prefs(context).getBoolean(KEY_INTRO_SEEN, false)
 
     fun markIntroSeen(context: Context) {
         prefs(context).edit().putBoolean(KEY_INTRO_SEEN, true).apply()

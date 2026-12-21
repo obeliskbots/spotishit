@@ -197,6 +197,12 @@ public final class DrmareGecko {
         MediaExtractor mediaExtractor = new MediaExtractor();
         RandomAccessFile randomAccessFile = null;
         int i5 = 0;
+        // Some exits below leave without releasing the decoder or closing the output file (for
+        // example an error after the file is opened but before the decoding loop). The outer
+        // finally releases all three on every path; releasing or closing twice is harmless.
+        MediaCodec openedCodec = null;
+        RandomAccessFile openedFile = null;
+        try {
         try {
             mediaExtractor.setDataSource(file.getAbsolutePath());
             int i6 = 0;
@@ -216,6 +222,8 @@ public final class DrmareGecko {
                     th = th2;
                     th = th;
                     mediaCodec = null;
+                    // Moves on to the next track; retrying the same index would never end.
+                    i6++;
                 }
             }
             if (trackFormat != null) {
@@ -224,11 +232,13 @@ public final class DrmareGecko {
                     throw new IOException("Firefox license requires protected decoder output");
                 }
                 MediaCodec mediaCodecCreateDecoderByType = MediaCodec.createDecoderByType(string);
+                openedCodec = mediaCodecCreateDecoderByType;
                 try {
                     mediaCodecCreateDecoderByType.configure(trackFormat, (Surface) null, mediaCrypto, 0);
                     mediaCodecCreateDecoderByType.start();
                     try {
                         RandomAccessFile randomAccessFile2 = new RandomAccessFile(file2, "rw");
+                        openedFile = randomAccessFile2;
                         long j6 = 0;
                         try {
                             randomAccessFile2.setLength(0L);
@@ -593,6 +603,15 @@ public final class DrmareGecko {
             throw (Exception) th;
         }
         throw new IOException(String.valueOf(th));
+        } finally {
+            if (openedFile != null) {
+                try { openedFile.close(); } catch (IOException ignored) { }
+            }
+            if (openedCodec != null) {
+                try { openedCodec.release(); } catch (Throwable ignored) { }
+            }
+            try { mediaExtractor.release(); } catch (Throwable ignored) { }
+        }
     }
 
     private static byte[] pcm16(ByteBuffer byteBuffer, int i) {

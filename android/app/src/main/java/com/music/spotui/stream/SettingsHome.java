@@ -11,6 +11,8 @@
 
 package com.music.spotui.stream;
 
+import android.app.Activity;
+
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
@@ -81,15 +83,6 @@ public final class SettingsHome {
 
     /** Titles of the quality pages, which also hold the source order of the chosen quality. */
     static final String WIFI_QUALITY = "Wi-Fi quality", CELL_QUALITY = "Mobile data quality", DOWNLOAD_QUALITY = "Download quality";
-
-    /**
-     * Opens the quality page that holds the order in use: Download quality for [downloads], else the
-     * page of the network the phone is on (Wi-Fi quality or Mobile data quality). Back closes
-     * Settings again. Returns false when the app's navigation is not available.
-     */
-    public static boolean openOrder(Context context, boolean downloads) {
-        return openAt(downloads ? DOWNLOAD_QUALITY : Tune.wifi(context) ? WIFI_QUALITY : CELL_QUALITY);
-    }
 
     /** The most results shown for one query. */
     private static final int RESULT_LIMIT = 40;
@@ -178,6 +171,8 @@ public final class SettingsHome {
         else if (SoundSettings.SPEED.equals(start)) { entry = start; SoundSettings.speed(context, host); }
         else if (TuneUi.EFFECTS.equals(start)) { entry = start; TuneUi.effects(context, host, SoundSettings.SOUND); }
         else if (PodcastSettings.TITLE.equals(start)) { entry = start; PodcastSettings.page(context, host, "Settings"); }
+        else if (HomeLayout.PAGE.equals(start)) { entry = start; HomeLayout.page(context, host, "Appearance"); }
+        else if (DATA_PAGE.equals(start)) { entry = start; dataMode("Settings"); }
         else if (WIFI_QUALITY.equals(start)) { entry = start; qualityChoices("wifi_quality", WIFI_QUALITY); }
         else if (CELL_QUALITY.equals(start)) { entry = start; qualityChoices("cell_quality", CELL_QUALITY); }
         else if (DOWNLOAD_QUALITY.equals(start)) { entry = start; qualityChoices("download_quality", DOWNLOAD_QUALITY); }
@@ -428,8 +423,12 @@ public final class SettingsHome {
         SoundFx.Profile eq = SoundFx.profile(context);
         SettingsKit.row(content, line("sound"), "Sound", eq.on ? eq.preset : "", () -> SoundSettings.sound(context, host, "Settings"));
         SettingsKit.row(content, line("playback"), "Playback", qualityName("wifi_quality"), this::playback);
+        // Online, Data saver or Offline; the same choices as the profile panel's Data saver row.
+        SettingsKit.row(content, line("cell"), "Data saver", dataSummary(), () -> dataMode("Settings"));
         SettingsKit.row(content, line("controls"), "Controls", "", this::controls);
         SettingsKit.row(content, line("storage"), "Data and storage", "", this::storage);
+        SettingsKit.row(content, line("battery"), "Battery",
+                com.music.spotui.power.PowerMode.NAMES[com.music.spotui.power.PowerMode.mode(context)], this::battery);
         SettingsKit.group(content);
         SettingsKit.row(content, line("language"), "Language", Lang.currentName(context), () -> Lang.settings(context, host, "Settings"));
         SettingsKit.row(content, line("about"), "About", versionName(), this::about);
@@ -508,10 +507,12 @@ public final class SettingsHome {
             int added = com.music.spotui.accounts.SpotifyAccountPool.addedCount();
             SettingsKit.row(content, line("people"), "Spotify accounts", added == 0 ? "" : added == 1 ? Lang.t("1 extra") : added + " " + Lang.t("extra"),
                     () -> com.music.spotui.accounts.SpotifyAccountsActivity.open(context));
+            SettingsKit.row(content, line("spark"), "Spotify Catchup", com.music.spotui.playcount.SpotifyCatchup.summary(), this::openCatchup);
             SettingsKit.row(content, line("sync"), "Spotify Sync", ConnectSettingsUi.summary(context), this::sync);
             SettingsKit.header(content, "Services");
             SoundSettings.navRow(context, content, SoundIcons.WAVE, ScrobbleSettings.TITLE, ScrobbleSettings.summary(context), () -> ScrobbleSettings.page(context, host, "Account"));
             SoundSettings.navRow(context, content, SoundIcons.BELL, NewReleaseSettings.TITLE, NewReleaseSettings.summary(context), () -> NewReleaseSettings.page(context, host, "Account"));
+            SoundSettings.navRow(context, content, SoundIcons.SPARK, TuneUi.REPLAY, "", () -> TuneUi.replay(context, host, "Account", this::openReplay));
             SettingsKit.group(content);
             SettingsKit.action(content, null, "Log out", SettingsKit.DANGER, () -> Lang.positive(Lang.negative(Lang.message(Lang.title(new AlertDialog.Builder(context), "Log out of Spotify?"), "Your saved downloads stay on this device."), "Cancel", null), "Log out", (dialog, which) -> { dialog.dismiss(); dismiss(); logout.run(); }).show());
         });
@@ -528,6 +529,7 @@ public final class SettingsHome {
             SoundSettings.navRow(context, content, SoundIcons.WIFI, "Wi-Fi quality", qualitySummary("wifi_quality"), () -> qualityChoices("wifi_quality", WIFI_QUALITY));
             SoundSettings.navRow(context, content, SoundIcons.CELL, "Mobile data quality", qualitySummary("cell_quality"), () -> qualityChoices("cell_quality", CELL_QUALITY));
             SoundSettings.navRow(context, content, SoundIcons.DOWNLOAD, "Download quality", qualitySummary("download_quality"), () -> qualityChoices("download_quality", DOWNLOAD_QUALITY));
+            SoundSettings.navRow(context, content, SoundIcons.CELL, DATA_PAGE, dataSummary(), () -> dataMode("Playback"));
             // The two Spotify playback switches ("Stream from Spotify", "Spotify before other sources").
             ProtectedSettings.append(context, content);
             SettingsKit.header(content, "Between songs");
@@ -560,6 +562,50 @@ public final class SettingsHome {
                     });
         });
     }
+    /**
+     * Battery: the three battery modes ({@link com.music.spotui.power.PowerMode}). A change applies
+     * at once; a change into or out of Extreme recreates the activity so every screen picks up
+     * the black theme.
+     */
+    void battery() {
+        host.open("Battery", "Settings", () -> {
+            int current = com.music.spotui.power.PowerMode.mode(context);
+            int[] icons = {SoundIcons.SPARK, SoundIcons.SNAIL, SoundIcons.MOON};
+            SoundSettings.group(context, content, "Battery mode");
+            for (int i = 0; i < com.music.spotui.power.PowerMode.NAMES.length; i++) {
+                final int pick = i;
+                SoundSettings.radioRow(context, content, icons[i], com.music.spotui.power.PowerMode.NAMES[i],
+                        com.music.spotui.power.PowerMode.DETAILS[i], current == i, true, () -> {
+                            int before = com.music.spotui.power.PowerMode.mode(context);
+                            if (before == pick && com.music.spotui.power.PowerMode.chosen(context)) return;
+                            com.music.spotui.power.PowerMode.set(context, pick);
+                            if (context instanceof Activity) {
+                                Activity activity = (Activity) context;
+                                com.music.spotui.power.PowerMode.applyWindow(activity);
+                                if ((before == com.music.spotui.power.PowerMode.EXTREME) != (pick == com.music.spotui.power.PowerMode.EXTREME)) {
+                                    content.post(activity::recreate);
+                                    return;
+                                }
+                            }
+                            content.post(this::battery);
+                        });
+            }
+            SoundSettings.group(context, content, "Automatically");
+            SoundSettings.switchRow(context, content, SoundIcons.SNAIL, "Follow Android's battery saver",
+                    "Still visuals when the phone saves battery", com.music.spotui.power.PowerMode.followsSystem(context),
+                    (b, on) -> com.music.spotui.power.PowerMode.setFollowsSystem(context, on));
+            SoundSettings.switchRow(context, content, SoundIcons.MOON, "Let the screen sleep",
+                    "Lyrics release the screen after 30 min idle", com.music.spotui.power.PowerMode.idleScreenSleeps(context),
+                    (b, on) -> com.music.spotui.power.PowerMode.setIdleScreenSleeps(context, on));
+            SoundSettings.hint(context, content, "While charging, lyrics keep the screen on as you chose.");
+            boolean defaultSaver = !com.music.spotui.power.PowerMode.chosen(context)
+                    && com.music.spotui.power.PowerMode.defaultMode(context) == com.music.spotui.power.PowerMode.SAVER;
+            SoundSettings.hint(context, content, !defaultSaver
+                    ? "Sound quality is the same in every mode."
+                    : "Battery saver is on because this phone has little memory. Sound quality is the same in every mode.");
+        });
+    }
+
     private static final String[] QUALITY_VALUES = {"128", "320", "lossless"};
     private static final String[] QUALITY_NAMES = {"Data saver", "High", "Lossless"};
     private static final String[] QUALITY_DETAILS = {"", "320 kbps", "FLAC"};
@@ -616,6 +662,41 @@ public final class SettingsHome {
      * ({@link SourceOrganizer}), then one switch: Follow my order exactly on the Wi-Fi and Mobile
      * data pages, Find the best quality on the Download page at Lossless.
      */
+    static final String DATA_PAGE = "Data use";
+
+    /** The Data use row's value: the mode, and "Starts offline" when that is on. */
+    private String dataSummary() {
+        String mode = Lang.t(com.music.spotui.net.DataMode.name(com.music.spotui.net.DataMode.mode()));
+        return com.music.spotui.net.DataMode.startOffline(context) ? mode + " · " + Lang.t("Starts offline") : mode;
+    }
+
+    /**
+     * Data use: Online, Data saver or Offline, and Start offline. The same choices are on the
+     * Data saver row of the profile panel and the data tag beside the Home profile picture
+     * ({@link com.music.spotui.net.DataModeTag}).
+     */
+    private void dataMode(String parent) {
+        host.open(DATA_PAGE, parent, () -> {
+            int mode = com.music.spotui.net.DataMode.mode();
+            String[] names = {"Online", "Data saver", "Offline"};
+            String[] details = {"Everything as usual", "Light on mobile data", "No internet, downloads play"};
+            int[] values = {com.music.spotui.net.DataMode.NORMAL, com.music.spotui.net.DataMode.SAVER, com.music.spotui.net.DataMode.OFFLINE};
+            for (int i = 0; i < values.length; i++) {
+                final int value = values[i];
+                SettingsKit.choice(content, null, names[i], details[i], value == mode, true, () -> {
+                    com.music.spotui.net.DataMode.set(context, value);
+                    motion = 0;
+                    dataMode(parent);
+                });
+            }
+            SettingsKit.switchRow(SettingsKit.group(content), null, "Start offline",
+                    "Every time the app opens",
+                    com.music.spotui.net.DataMode.startOffline(context),
+                    (button, checked) -> com.music.spotui.net.DataMode.setStartOffline(context, checked));
+            SoundSettings.hint(context, content, "Data saver changes nothing on Wi-Fi.");
+        });
+    }
+
     private void qualityChoices(String key, String heading) {
         host.open(heading, "Playback", () -> {
             boolean downloads = isDownloadKey(key);
@@ -633,7 +714,14 @@ public final class SettingsHome {
                                 () -> PluginsActivity.open(context, PluginsActivity.ROUTE_LOSSLESS));
                         return;
                     }
-                    Runnable apply = () -> { saveQuality(key, value); rebuild.run(); };
+                    boolean turnsOnLossless = !downloads && "lossless".equals(value) && !"lossless".equals(selected);
+                    Runnable apply = () -> {
+                        saveQuality(key, value);
+                        rebuild.run();
+                        // Lossless sources that still need an account or an API key are named
+                        // right away, so the listener knows why they do not play yet.
+                        if (turnsOnLossless) com.music.spotui.ui.extensions.LosslessSetupNotice.afterLosslessOn(context);
+                    };
                     if (!downloads && "lossless".equals(value) && !"lossless".equals(selected)) {
                         // Lossless streams start later than High, so the listener confirms it.
                         com.music.spotui.ui.extensions.BitNotice.losslessStreaming(context,
@@ -683,6 +771,10 @@ public final class SettingsHome {
         }
         if (fallback != null) fallback.run();
     }
+    /** Leaves Settings for the Spotify Catchup page. */
+    private void openCatchup() {
+        navigateOut(com.music.spotui.ui.navigation.Routes.Catchup.INSTANCE.getRoute(), null);
+    }
     /** Leaves Settings for the Replay page. */
     private void openReplay() {
         navigateOut(com.music.spotui.ui.navigation.Routes.Replay.INSTANCE.getRoute(), null);
@@ -698,7 +790,7 @@ public final class SettingsHome {
      * then the settings backup and Replay.
      */
     private void buildStorage() {
-        CacheSettingsUi.append(context, content);
+        CacheSettingsUi.append(context, content, host);
         SettingsKit.header(content, "Downloads");
         SoundSettings.navRow(context, content, SoundIcons.DOWNLOAD, KeptDownloadsSettings.TITLE, KeptDownloadsSettings.summary(context),
                 () -> KeptDownloadsSettings.page(context, host, "Data and storage"));
@@ -711,7 +803,6 @@ public final class SettingsHome {
                 (button, checked) -> com.music.spotui.downloads.DownloadPatience.set(context, checked));
         SettingsKit.header(content, "Your data");
         SoundSettings.navRow(context, content, SoundIcons.BACKUP, TuneUi.BACKUP, "", () -> TuneUi.backup(context, host, "Data and storage"));
-        SoundSettings.navRow(context, content, SoundIcons.SPARK, TuneUi.REPLAY, "", () -> TuneUi.replay(context, host, "Data and storage", this::openReplay));
     }
 
     private void about() {
@@ -720,6 +811,7 @@ public final class SettingsHome {
         if (!version.isEmpty()) SettingsKit.row(content, null, "Version", version, false, () -> { });
         SettingsKit.row(content, null, "Website", "obeliskbots.us", () -> context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://obeliskbots.us/"))));
         SettingsKit.row(content, null, "GitHub", "obeliskbots", () -> context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/obeliskbots"))));
+        SettingsKit.row(content, null, "Discord", "Join the community", () -> context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(GithubNudge.DISCORD_URL))));
         SettingsKit.group(content);
         SettingsKit.row(content, null, "Share log", "", () -> com.music.spotui.diag.DiagnosticLog.share(context));
         SettingsKit.footer(content, "Made by O.B.L.");
@@ -927,6 +1019,7 @@ public final class SettingsHome {
             case SettingsIndex.PLAYBACK: playback(); break;
             case SettingsIndex.CONTROLS: controls(); break;
             case SettingsIndex.STORAGE: storage(); break;
+            case SettingsIndex.BATTERY: battery(); break;
             case SettingsIndex.ACCOUNT: accounts(); break;
             case SettingsIndex.ABOUT: about(); break;
             case SettingsIndex.LANGUAGE: Lang.settings(context, host, "Settings"); break;
@@ -952,6 +1045,7 @@ public final class SettingsHome {
             case SettingsIndex.EFFECTS: TuneUi.effects(context, host, SoundSettings.SOUND); break;
             case SettingsIndex.TRANSITIONS: SoundSettings.transitions(context, host, SoundSettings.SOUND); break;
             case SettingsIndex.QUALITY: playback(); break;
+            case SettingsIndex.DATA_USE: dataMode("Settings"); break;
             case SettingsIndex.SOURCES: case SettingsIndex.ORDER:
                 if (Tune.wifi(context)) qualityChoices("wifi_quality", WIFI_QUALITY); else qualityChoices("cell_quality", CELL_QUALITY);
                 break;
@@ -962,13 +1056,14 @@ public final class SettingsHome {
             case SettingsIndex.GESTURES: TuneUi.gestures(context, host, "Controls"); break;
             case SettingsIndex.NAVIGATION: TuneUi.navigation(context, host, "Controls"); break;
             case SettingsIndex.BACKUP: TuneUi.backup(context, host, "Data and storage"); break;
-            case SettingsIndex.REPLAY: TuneUi.replay(context, host, "Data and storage", this::openReplay); break;
+            case SettingsIndex.REPLAY: TuneUi.replay(context, host, "Account", this::openReplay); break;
             case SettingsIndex.MUSIC_FOLDER: MusicFolder.page(context, host, "Data and storage"); break;
             case SettingsIndex.SCROBBLING: ScrobbleSettings.page(context, host, "Account"); break;
             case SettingsIndex.NEW_RELEASES: NewReleaseSettings.page(context, host, "Account"); break;
             case SettingsIndex.KEPT_DOWNLOADS: KeptDownloadsSettings.page(context, host, "Data and storage"); break;
             case SettingsIndex.ACCOUNTS: com.music.spotui.accounts.SpotifyAccountsActivity.open(context); break;
             case SettingsIndex.SYNC: sync(); break;
+            case SettingsIndex.CATCHUP: openCatchup(); break;
             default: android.util.Log.w("SettingsSearch", "No page for search target " + target); break;
         }
     }

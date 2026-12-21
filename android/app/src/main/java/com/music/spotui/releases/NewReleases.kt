@@ -63,11 +63,14 @@ data class ReleaseCheck(val checked: Int, val followed: Int, val found: List<Rel
 /**
  * Notifies the listener about new releases from the artists they follow.
  *
- * A background job ([NewReleaseJob], run by the system's job scheduler about every twelve hours
- * on a network connection) reads the followed artists and checks a rotating group of them, so
- * every artist is checked at least daily without many requests at once. The first check of an
- * artist only records their current releases; later checks notify about releases that were not
- * there before and came out in the last three weeks. Each release is announced once.
+ * A background job ([NewReleaseJob], run by the system's job scheduler about every six hours on
+ * a network connection) reads the account's What's New feed, which lists the newest releases of
+ * every artist the account follows in one request, and announces the ones released in the last
+ * [FEED_MAX_AGE_DAYS] days that were not announced before. The very first check announces only
+ * releases from today and yesterday and notes the rest, so turning the feature on does not post
+ * a backlog. Artists followed only inside Spotishit are not in that feed; a rotating group of
+ * them is checked through their discography, where the first check of an artist only records
+ * their current releases. Each release is announced once.
  */
 object NewReleases {
 
@@ -80,6 +83,7 @@ object NewReleases {
     private const val KEY_LAST_RUN = "last_run"
     private const val KEY_LAST_FOUND = "last_found"
     private const val KEY_FOLLOWED = "followed_count"
+    private const val KEY_FEED_SEEDED = "feed_seeded"
 
     const val CHANNEL_ID = "spotishit_new_releases"
     private const val JOB_ID = 0x5E1EA5
@@ -90,6 +94,15 @@ object NewReleases {
 
     /** How old a release may be and still be announced. */
     const val MAX_AGE_DAYS = 21L
+
+    /** How old a release from the What's New feed may be and still be announced. */
+    const val FEED_MAX_AGE_DAYS = 7L
+
+    /** Releases of the What's New feed read per check. */
+    private const val FEED_ITEMS = 50
+
+    /** Time between two background checks. */
+    private val PERIOD_MS = TimeUnit.HOURS.toMillis(6)
 
     private const val MAX_IDS_PER_ARTIST = 80
     private const val MAX_NOTIFIED = 400
@@ -133,10 +146,6 @@ object NewReleases {
     @JvmStatic
     fun lastFound(context: Context): Int = prefs(context).getInt(KEY_LAST_FOUND, 0)
 
-    /** How many followed artists the last check saw. */
-    @JvmStatic
-    fun followedCount(context: Context): Int = prefs(context).getInt(KEY_FOLLOWED, 0)
-
     /** Whether the app may post notifications. */
     @JvmStatic
     fun canNotify(context: Context): Boolean {
@@ -157,9 +166,10 @@ object NewReleases {
             scheduler.cancel(JOB_ID)
             return
         }
-        if (scheduler.getPendingJob(JOB_ID) != null) return
+        // A job scheduled by an older version keeps its old period until it is scheduled again.
+        if (scheduler.getPendingJob(JOB_ID)?.intervalMillis == PERIOD_MS) return
         val job = JobInfo.Builder(JOB_ID, ComponentName(app, NewReleaseJob::class.java))
-            .setPeriodic(TimeUnit.HOURS.toMillis(12), TimeUnit.HOURS.toMillis(3))
+            .setPeriodic(PERIOD_MS, TimeUnit.HOURS.toMillis(2))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setRequiresBatteryNotLow(true)
             .setPersisted(true)
@@ -168,8 +178,9 @@ object NewReleases {
     }
 
     /**
-     * Checks up to [budget] followed artists, starting where the last check stopped, and posts a
-     * notification for each new release. Safe to call from any coroutine; one check runs at a time.
+     * Reads the What's New feed and checks up to [budget] artists followed only in Spotishit,
+     * starting where the last check stopped, and posts a notification for each new release. Safe
+     * to call from any coroutine; one check runs at a time.
      */
     suspend fun check(context: Context, budget: Int = ARTISTS_PER_RUN): ReleaseCheck = withContext(Dispatchers.IO) {
         val app = context.applicationContext
@@ -177,22 +188,44 @@ object NewReleases {
             if (!SpotifyTokenProvider.ensureToken(app)) {
                 return@withLock ReleaseCheck(0, 0, emptyList(), Lang.t("Sign in to Spotify to check for new releases."))
             }
-            val followed = followedArtists(app)
-                ?: return@withLock ReleaseCheck(0, 0, emptyList(), Lang.t("Couldn't reach Spotify. Try again later."))
             val store = prefs(app)
-            store.edit().putInt(KEY_FOLLOWED, followed.size).apply()
-            if (followed.isEmpty()) {
-                store.edit().putLong(KEY_LAST_RUN, System.currentTimeMillis()).putInt(KEY_LAST_FOUND, 0).apply()
-                return@withLock ReleaseCheck(0, 0, emptyList())
-            }
-            SpotifyTokenProvider.ensurePublicCatalogToken(app)
-            val baseline = readBaseline(store.getString(KEY_BASELINE, null))
             val notified = readIds(store.getString(KEY_NOTIFIED, null)).toMutableList()
-            val start = store.getInt(KEY_CURSOR, 0).coerceAtLeast(0)
-            val batch = rotation(followed, start, budget)
             val today = LocalDate.now()
             val found = ArrayList<Release>()
+
+            // Every artist the account follows, in one request.
+            val feed = Spotify.newReleases(limit = FEED_ITEMS)
+                .onFailure { Log.w(TAG, "What's New feed failed: ${it.message}") }
+                .getOrNull()?.albums?.items
+                ?.map { album ->
+                    val lead = album.artists.firstOrNull()
+                    Release(
+                        id = album.id,
+                        name = album.name,
+                        type = album.albumType.orEmpty().lowercase(),
+                        date = album.releaseDate.orEmpty(),
+                        imageUrl = album.images.maxByOrNull { it.width ?: 0 }?.url.orEmpty(),
+                        artistId = lead?.id.orEmpty(),
+                        artistName = album.artists.joinToString(", ") { it.name },
+                    )
+                }
+            if (feed != null) {
+                val seeded = store.getBoolean(KEY_FEED_SEEDED, false)
+                val fresh = feedReleases(feed, notified.toSet(), today, firstCheck = !seeded)
+                found += fresh
+                // Every release seen is noted, so one that was too old or came before the first
+                // check is not announced later either.
+                notified += feed.map { it.id }.filter { it.isNotBlank() && it !in notified }
+                store.edit().putBoolean(KEY_FEED_SEEDED, true).apply()
+            }
+
+            // Artists followed in Spotishit and not on the account are not in the feed.
+            val local = localArtists(app, feed.orEmpty())
+            val baseline = readBaseline(store.getString(KEY_BASELINE, null))
+            val start = store.getInt(KEY_CURSOR, 0).coerceAtLeast(0)
+            val batch = rotation(local, start, budget)
             var checked = 0
+            if (batch.isNotEmpty()) SpotifyTokenProvider.ensurePublicCatalogToken(app)
             for (artist in batch) {
                 val releases = Spotify.artistDiscography(artist.id, maxItems = 20, pageSize = 20)
                     .getOrNull()
@@ -215,42 +248,44 @@ object NewReleases {
                 baseline[artist.id] = (releases.map { it.id } + known.orEmpty()).distinct().take(MAX_IDS_PER_ARTIST).toSet()
                 notified += fresh.map { it.id }
             }
+            if (feed == null && batch.isEmpty()) {
+                return@withLock ReleaseCheck(0, 0, emptyList(), Lang.t("Couldn't reach Spotify. Try again later."))
+            }
+            val announced = found.distinctBy { it.id }
             store.edit()
-                .putString(KEY_BASELINE, writeBaseline(baseline.filterKeys { id -> followed.any { it.id == id } }))
-                .putString(KEY_NOTIFIED, JSONArray(notified.takeLast(MAX_NOTIFIED)).toString())
-                .putInt(KEY_CURSOR, (start + batch.size) % followed.size.coerceAtLeast(1))
+                .putString(KEY_BASELINE, writeBaseline(baseline.filterKeys { id -> local.any { it.id == id } }))
+                .putString(KEY_NOTIFIED, JSONArray(notified.distinct().takeLast(MAX_NOTIFIED)).toString())
+                .putInt(KEY_CURSOR, if (local.isEmpty()) 0 else (start + batch.size) % local.size)
                 .putLong(KEY_LAST_RUN, System.currentTimeMillis())
-                .putInt(KEY_LAST_FOUND, found.size)
+                .putInt(KEY_LAST_FOUND, announced.size)
+                .putInt(KEY_FOLLOWED, local.size)
                 .apply()
-            if (found.isNotEmpty() && enabled(app)) notify(app, found)
-            Log.i(TAG, "checked $checked of ${followed.size} artists, ${found.size} new")
-            ReleaseCheck(checked, followed.size, found)
+            if (announced.isNotEmpty() && enabled(app)) notify(app, announced)
+            Log.i(TAG, "feed=${feed?.size ?: "failed"} local=$checked of ${local.size}, ${announced.size} new")
+            ReleaseCheck(checked + (feed?.size ?: 0), local.size, announced)
         }
     }
 
     /**
-     * The followed artists of the account, with artists followed in the app added, or null when
-     * the account's list could not be read.
+     * The releases of the What's New feed to announce: those not in [notified] that came out
+     * within [FEED_MAX_AGE_DAYS] days of [today], or on the [firstCheck] only those from today
+     * and yesterday. Releases dated in the future, or with only a year or month, are left out.
      */
-    private suspend fun followedArtists(context: Context): List<FollowedArtist>? {
-        val out = LinkedHashMap<String, FollowedArtist>()
-        var offset = 0
-        while (offset < 3_000) {
-            val result = Spotify.myArtists(limit = 50, offset = offset)
-            val page = result.getOrNull() ?: if (offset == 0) return null else break
-            for (artist in page.items) {
-                if (artist.id.isNotBlank()) out[artist.id] = FollowedArtist(artist.id, artist.name)
-            }
-            val consumed = page.consumedCount.takeIf { it > 0 } ?: page.items.size
-            if (consumed == 0) break
-            offset = page.offset + consumed
-            if (offset >= page.total) break
+    internal fun feedReleases(feed: List<Release>, notified: Set<String>, today: LocalDate, firstCheck: Boolean): List<Release> {
+        val maxAge = if (firstCheck) 1L else FEED_MAX_AGE_DAYS
+        return feed.filter { release ->
+            if (release.id.isBlank() || release.id in notified) return@filter false
+            val date = parseDate(release.date.take(10)) ?: return@filter false
+            !date.isAfter(today) && !date.isBefore(today.minusDays(maxAge))
         }
-        val local = context.getSharedPreferences("FollowedArtists", Context.MODE_PRIVATE).all
-        for ((id, name) in local) {
-            if (id.isNotBlank() && id !in out) out[id] = FollowedArtist(id, name?.toString().orEmpty())
-        }
-        return out.values.toList()
+    }
+
+    /** Artists followed inside Spotishit whose releases are not already in the [feed]. */
+    private fun localArtists(context: Context, feed: List<Release>): List<FollowedArtist> {
+        val inFeed = feed.map { it.artistId }.toSet()
+        return context.getSharedPreferences("FollowedArtists", Context.MODE_PRIVATE).all
+            .mapNotNull { (id, name) -> if (id.isBlank() || id in inFeed) null else FollowedArtist(id, name?.toString().orEmpty()) }
+            .sortedBy { it.id }
     }
 
     private fun notify(context: Context, found: List<Release>) {

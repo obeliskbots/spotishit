@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -177,9 +178,11 @@ fun BeatReactivePlayingBars(
             if (starting) {
                 val start = System.nanoTime()
                 while (isActive) {
-                    if (com.music.spotui.lyrics.SpicyPerformance.analyze()) {
-                        displayLevels.value = startingBarLevels((System.nanoTime() - start) / 1_000_000)
+                    if (!com.music.spotui.lyrics.SpicyPerformance.analyze()) {
+                        awaitVisible()
+                        continue
                     }
+                    displayLevels.value = startingBarLevels((System.nanoTime() - start) / 1_000_000)
                     kotlinx.coroutines.delay(STARTING_FRAME_INTERVAL_MS)
                 }
             }
@@ -196,9 +199,7 @@ fun BeatReactivePlayingBars(
         while (isActive) {
             if (!com.music.spotui.lyrics.SpicyPerformance.analyze()) {
                 previousFrameNanos = 0L
-                kotlin.coroutines.suspendCoroutine<Any?> { continuation ->
-                    com.music.spotui.lyrics.MiniPlayerDelay.awaitShown(continuation)
-                }
+                awaitVisible()
                 continue
             }
             withFrameNanos { frameNanos ->
@@ -263,9 +264,18 @@ fun BeatReactivePlayingBars(
         }
     }
 
+    val gradientColors = remember(color) {
+        listOf(
+            color.copy(alpha = 0.72f),
+            color,
+            color.copy(alpha = 0.82f),
+        )
+    }
+
     Canvas(
         modifier = modifier
             .size(24.dp, 22.dp)
+            .graphicsLayer()
             .semantics {
                 contentDescription = if (isPlaying) {
                     "Audio reacting to playback"
@@ -274,7 +284,7 @@ fun BeatReactivePlayingBars(
                 }
             },
     ) {
-        drawPlayingBars(displayLevels, displayBeat.floatValue, color)
+        drawPlayingBars(displayLevels, displayBeat.floatValue, color, gradientColors)
     }
 }
 
@@ -283,6 +293,7 @@ private fun DrawScope.drawPlayingBars(
     displayLevels: MutableState<FloatArray>,
     displayBeat: Float,
     color: Color,
+    gradientColors: List<Color>,
 ) {
     val levels = displayLevels.value
     val gap = 2.dp.toPx()
@@ -307,11 +318,7 @@ private fun DrawScope.drawPlayingBars(
         }
         drawRoundRect(
             brush = Brush.verticalGradient(
-                colors = listOf(
-                    color.copy(alpha = 0.72f),
-                    color,
-                    color.copy(alpha = 0.82f),
-                ),
+                colors = gradientColors,
                 startY = top,
                 endY = top + height,
             ),

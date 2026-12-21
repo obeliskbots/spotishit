@@ -948,7 +948,7 @@ final class SpicyNativeLyricsView extends FrameLayout implements Choreographer.F
     }
 
     private boolean isFrameEligible() {
-        return hostActive && viewVisible && isAttachedToWindow();
+        return hostActive && viewVisible && isAttachedToWindow() && SpicyPerformance.analyze();
     }
 
     private void updateLoopState() {
@@ -1263,7 +1263,9 @@ final class SpicyNativeLyricsView extends FrameLayout implements Choreographer.F
             if (action == MotionEvent.ACTION_MOVE) {
                 float dy = ev.getY() - downY;
                 float dx = ev.getX() - downX;
-                if (Math.abs(dy) > touchSlop && Math.abs(dy) >= Math.abs(dx)) {
+                // The small card in Now Playing does not scroll its lines: a vertical drag on it
+                // is left to the Now Playing list, and the lines scroll only in full screen.
+                if (!inline && Math.abs(dy) > touchSlop && Math.abs(dy) >= Math.abs(dx)) {
                     dragging = true;
                     lastY = ev.getY();
                     motion.holdFollowing(SystemClock.uptimeMillis());
@@ -1293,7 +1295,7 @@ final class SpicyNativeLyricsView extends FrameLayout implements Choreographer.F
                 float y = ev.getY();
                 float dy = lastY - y;
                 lastY = y;
-                if (!dragging && Math.abs(y - downY) > touchSlop) {
+                if (!inline && !dragging && Math.abs(y - downY) > touchSlop) {
                     dragging = true;
                 }
                 if (dragging) {

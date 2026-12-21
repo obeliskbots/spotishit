@@ -35,20 +35,21 @@ package com.music.spotui.stream;
  *       on a phone as well as on headphones.</li>
  *   <li>The untouched signal gets a broad lift around 150 Hz, which gives kicks and bass notes
  *       their punch, and a small cut around 330 Hz, where a bass boost sounds muddy.</li>
- *   <li>The sum is lowered by a fixed amount for headroom. When a peak would still pass the
- *       ceiling, only the added bass is turned down for that moment, so the music itself keeps
- *       its level and the output limiter after this stage rarely has to act. The ceiling takes
- *       into account the gain applied after this stage ({@link #outputGain}): when loudness
- *       normalization, a song's own volume or the equalizer's preamp lowers the level
- *       afterwards, more of the added bass fits.</li>
+ *   <li>The sum is lowered by a small fixed amount for headroom. When a peak would still pass
+ *       the ceiling, only the added bass and the lift are turned down for that moment, at once,
+ *       so the music itself keeps its level and the output limiter after this stage, which would
+ *       lower the whole song, has nothing to do. The headroom takes into account the gain
+ *       applied after this stage ({@link #outputGain}): when loudness normalization, a song's own
+ *       volume or the equalizer's preamp already lowers the level afterwards, this stage does
+ *       not lower it again, and more of the added bass fits.</li>
  * </ol>
  *
- * <p>Most released music is mastered close to full scale, so the extra bass can only be made
- * audible by lowering the rest of the mix. On a loud master at 12 dB ({@link #FULL_DB}) the mids
- * are about 6 dB quieter, the bass band about 12 dB louder than the mids and the octaves that
- * small speakers play about 16 dB louder; at 18 dB ({@link #MAX_DB}) the mids are about 9 dB
- * quieter and the two bands about 15 dB and 20 dB louder than the mids. The listener's volume
- * control makes up the difference in level.
+ * <p>Most released music is mastered close to full scale, so some of the extra bass can only be
+ * made audible by lowering the rest of the mix. Listeners hear a lower mix as the song getting
+ * quieter, so the headroom is kept small and the bass-only limiting takes the peaks instead: on
+ * a loud master at 12 dB ({@link #FULL_DB}) the mids are about 2.5 dB quieter, and at 18 dB
+ * ({@link #MAX_DB}, the Bass boosted effect) about 4 dB, while the bass band stands about 10 dB
+ * and the octaves that small speakers play about 15 dB above the mids.
  *
  * <p>A phone's built-in speaker plays almost nothing below about 180 Hz, so on the speaker
  * ({@link #configure(float, int, boolean)}) the boost is made where the speaker plays: the band
@@ -86,13 +87,15 @@ final class BassBoost {
     /** Levels of the added second and third harmonics at {@link #FULL_DB} and above, relative to the boosted band. */
     static final double SECOND_MIX = 0.7, THIRD_MIX = 0.45;
     /** The lift around 150 Hz (growing in proportion above {@link #FULL_DB}) and the cut around 330 Hz at {@link #FULL_DB}, in dB. */
-    static final double PUNCH_DB = 6.0, MUD_DB = -2.0;
+    static final double PUNCH_DB = 6.0, MUD_DB = -1.0;
+    /** Quality factor of the cut, narrow enough to leave the voice range above 450 Hz alone. */
+    static final double MUD_Q = 1.6;
     /**
      * The fixed level change for headroom, in dB per dB of boost: {@link #HEADROOM_PER_DB} up to
      * {@link #FULL_DB} and {@link #HEADROOM_ABOVE_FULL_PER_DB} for each dB above it, where the added
      * bass needs the whole of the extra room.
      */
-    static final double HEADROOM_PER_DB = 0.5, HEADROOM_ABOVE_FULL_PER_DB = 1.0;
+    static final double HEADROOM_PER_DB = 0.2, HEADROOM_ABOVE_FULL_PER_DB = 0.3;
     /** Output peak above which the added bass is turned down. */
     static final double CEILING = 0.94;
     /**
@@ -109,11 +112,13 @@ final class BassBoost {
     /** Filter state: [channel] for the band and the untouched signal; one for the harmonics. */
     private final double[] low1 = new double[2], low2 = new double[2], floor1 = new double[2], floor2 = new double[2];
     private final double[] punch1 = new double[2], punch2 = new double[2], mud1 = new double[2], mud2 = new double[2];
-    private final double[] dry = new double[2];
+    private final double[] base1 = new double[2], base2 = new double[2];
+    /** Per channel: the signal with the cut only, and what the lift adds to it. */
+    private final double[] dry = new double[2], lift = new double[2];
     private double hl1, hl2, hh1, hh2;
-    private double boost, saturation, second, third, fourth, fundamental = 1, headroom, limit, after = 1;
+    private double boost, saturation, second, third, fourth, fundamental = 1, headroom, applied = 1, limit, after = 1;
     private boolean speaker;
-    private double envelope, attack, release, follow, followAttack, followRelease, duck = 1, duckAttack, duckRelease;
+    private double envelope, attack, release, follow, followAttack, followRelease, duck = 1, duckRelease;
     private boolean active;
     private float amount = Float.NaN;
     private int rate;
@@ -142,19 +147,18 @@ final class BassBoost {
         fourth = speaker ? SPEAKER_FOURTH_MIX * t : 0;
         fundamental = speaker ? SPEAKER_FUNDAMENTAL : 1;
         headroom = headroomFor(db);
-        limit = CEILING / (headroom * after);
+        room();
         attack = coefficient(0.005, sampleRate);
         release = coefficient(0.14, sampleRate);
         followAttack = coefficient(0.001, sampleRate);
         followRelease = coefficient(0.06, sampleRate);
-        duckAttack = coefficient(0.0008, sampleRate);
         duckRelease = coefficient(0.08, sampleRate);
         SoundProcessor.pass(speaker ? SPEAKER_SPLIT_HZ : SPLIT_HZ, false, sampleRate, low);
         SoundProcessor.pass(FLOOR_HZ, true, sampleRate, floor);
         SoundProcessor.pass(speaker ? SPEAKER_HARMONIC_LOW_HZ : HARMONIC_LOW_HZ, true, sampleRate, harmonicLow);
         SoundProcessor.pass(speaker ? SPEAKER_HARMONIC_HIGH_HZ : HARMONIC_HIGH_HZ, false, sampleRate, harmonicHigh);
         SoundProcessor.peaking(speaker ? SPEAKER_PUNCH_HZ : PUNCH_HZ, punchFor(db, speaker), 0.8, sampleRate, punch);
-        SoundProcessor.peaking(speaker ? SPEAKER_MUD_HZ : MUD_HZ, mudFor(db), 1.0, sampleRate, mud);
+        SoundProcessor.peaking(speaker ? SPEAKER_MUD_HZ : MUD_HZ, mudFor(db), MUD_Q, sampleRate, mud);
         reset();
     }
 
@@ -176,8 +180,25 @@ final class BassBoost {
         double next = Math.max(0.05, Math.min(1, gain));
         if (Math.abs(next - after) < 1e-4) return;
         after = next;
-        if (active) limit = CEILING / (headroom * after);
+        if (active) room();
     }
+
+    /**
+     * Sets the level change this stage applies and the ceiling of the added bass from the
+     * headroom for the boost and the gain applied afterwards. The headroom is meant for a signal
+     * that reaches the output at full scale; when a later gain already lowers the level by as
+     * much, this stage keeps the music at its own level instead of lowering it a second time.
+     */
+    private void room() {
+        applied = appliedHeadroom(headroom, after);
+        limit = CEILING / (applied * after);
+    }
+
+    /**
+     * The level change applied for [headroom] when the gain after this stage is [after]: the
+     * headroom less what that gain already provides, never a raise.
+     */
+    static double appliedHeadroom(double headroom, double after) { return Math.min(1, headroom / Math.max(1e-3, after)); }
 
     /** Clears the filter, compressor and limiter state, for a seek or a new stream. */
     void reset() {
@@ -185,6 +206,7 @@ final class BassBoost {
         java.util.Arrays.fill(floor1, 0); java.util.Arrays.fill(floor2, 0);
         java.util.Arrays.fill(punch1, 0); java.util.Arrays.fill(punch2, 0);
         java.util.Arrays.fill(mud1, 0); java.util.Arrays.fill(mud2, 0);
+        java.util.Arrays.fill(base1, 0); java.util.Arrays.fill(base2, 0);
         hl1 = 0; hl2 = 0; hh1 = 0; hh2 = 0; envelope = 0; follow = 0; duck = 1;
     }
 
@@ -206,7 +228,14 @@ final class BassBoost {
             double d = mud[0] * p + mud1[c];
             mud1[c] = mud[1] * p - mud[3] * d + mud2[c];
             mud2[c] = mud[2] * p - mud[4] * d;
-            dry[c] = d;
+            // The same cut without the lift. The difference is the lift alone, which is limited
+            // together with the added bass, so a lifted kick turns down only the lift and the
+            // output limiter does not lower the whole song on every beat.
+            double b = mud[0] * x + base1[c];
+            base1[c] = mud[1] * x - mud[3] * b + base2[c];
+            base2[c] = mud[2] * x - mud[4] * b;
+            dry[c] = b;
+            lift[c] = d - b;
         }
         band /= count;
         double level = Math.abs(band);
@@ -233,9 +262,11 @@ final class BassBoost {
 
         // Bass-only limiting: the share of the added bass that keeps every channel under the ceiling.
         double allowed = 1;
-        for (int c = 0; c < count; c++) allowed = Math.min(allowed, allowedShare(dry[c], extra, limit));
-        duck += (allowed - duck) * (allowed < duck ? duckAttack : duckRelease);
-        for (int c = 0; c < count; c++) frame[c] = (float) ((dry[c] + duck * extra) * headroom);
+        for (int c = 0; c < count; c++) allowed = Math.min(allowed, allowedShare(dry[c], lift[c] + extra, limit));
+        // The share drops at once, so no peak passes the ceiling and the output limiter, which
+        // would lower the whole song, has nothing to do; it then recovers over about 80 ms.
+        duck = allowed < duck ? allowed : duck + (allowed - duck) * duckRelease;
+        for (int c = 0; c < count; c++) frame[c] = (float) ((dry[c] + duck * (lift[c] + extra)) * applied);
     }
 
     /**
@@ -297,7 +328,7 @@ final class BassBoost {
         SoundProcessor.pass(onSpeaker ? SPEAKER_SPLIT_HZ : SPLIT_HZ, false, fs, lowK);
         SoundProcessor.pass(FLOOR_HZ, true, fs, floorK);
         SoundProcessor.peaking(onSpeaker ? SPEAKER_PUNCH_HZ : PUNCH_HZ, punchFor(db, onSpeaker), 0.8, fs, punchK);
-        SoundProcessor.peaking(onSpeaker ? SPEAKER_MUD_HZ : MUD_HZ, mudFor(db), 1.0, fs, mudK);
+        SoundProcessor.peaking(onSpeaker ? SPEAKER_MUD_HZ : MUD_HZ, mudFor(db), MUD_Q, fs, mudK);
         double[] band = multiply(complex(lowK, frequency, fs), complex(floorK, frequency, fs));
         double[] direct = multiply(complex(punchK, frequency, fs), complex(mudK, frequency, fs));
         double b = boostFor(db) * (onSpeaker ? SPEAKER_FUNDAMENTAL : 1), re = direct[0] + band[0] * b, im = direct[1] + band[1] * b;

@@ -59,13 +59,10 @@ import com.music.spotui.auto.CarVoice
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.api.SpotifySync
-import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.downloadedPathForQuery
-import com.music.spotui.data.preferences.getDownloadedSongs
 import com.music.spotui.data.preferences.isAutoDownloadAfterPlayEnabled
 import com.music.spotui.data.preferences.isSongLiked
-import com.music.spotui.data.preferences.isWebPlaybackEnabled
 import com.music.spotui.data.preferences.LikeToggle
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.di.PlaybackTransitionGuard
@@ -102,14 +99,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import javax.inject.Inject
@@ -927,6 +922,10 @@ class PlaybackService : MediaLibraryService() {
                 applicationContext,
                 bitmapExecutor,
                 DataSourceBitmapLoader(applicationContext),
+                coverKeyOf = { data ->
+                    embeddedCovers.snapshot().entries
+                        .firstOrNull { it.value.size == data.size && it.value.contentEquals(data) }?.key
+                },
             ),
         )
         val initialButtons = buildSystemMediaButtons()
@@ -2263,7 +2262,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Preload the next Spotify item when the web engine will own the next track. */
     private fun maybePrepareWebTransition() {
-        if (!isWebPlaybackEnabled(applicationContext) || !SongPlayer.webPlaybackActive()) {
+        if (!SongPlayer.webPlaybackActive()) {
             return
         }
         val queue = currentSongState.queue.value
@@ -2871,6 +2870,30 @@ class PlaybackService : MediaLibraryService() {
         SessionStartup.restore(this, currentSongState)
     }
 
+    /** True once the listener swiped the app away and the app is closing (see [onTaskRemoved]). */
+    private var closingCompletely = false
+
+    /**
+     * The listener swiped Spotishit away from the recent apps. Playback stops and the app closes
+     * completely: the position is saved, the service and its session end, and the app's processes
+     * exit, so nothing keeps playing or working in the background. Playback goes on only while a
+     * car shows the session or the sound plays on another device (a TV or a speaker), because the
+     * phone's app list is then not what the listener is closing.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val remote = com.music.spotui.tvsync.TvCast.active || com.music.spotui.cast.SpeakerCast.active
+        if (carActive || remote) {
+            super.onTaskRemoved(rootIntent)
+            return
+        }
+        closingCompletely = true
+        runCatching { SongPlayer.pause() }
+        com.music.spotui.di.ResumePoint.saveNow()
+        pauseAllPlayersAndStopSelf()
+        // A controller that stays bound keeps the service from stopping; the app closes anyway.
+        com.music.spotui.power.AppExit.closeAfterStop(applicationContext, delayMs = 2_500L)
+    }
+
     override fun onDestroy() {
         // The static hooks that lead to this service are cleared only when they still name it.
         LikeBus.detach(this)
@@ -2920,6 +2943,7 @@ class PlaybackService : MediaLibraryService() {
         bitmapLoaderExecutor?.shutdown()
         bitmapLoaderExecutor = null
         super.onDestroy()
+        if (closingCompletely) com.music.spotui.power.AppExit.closeAfterStop(applicationContext)
     }
 
     /**
@@ -2935,19 +2959,63 @@ class PlaybackService : MediaLibraryService() {
         private val context: Context,
         private val executor: com.google.common.util.concurrent.ListeningExecutorService,
         private val delegate: DataSourceBitmapLoader,
+        /** The artwork address whose loaded cover has exactly these bytes, if any. */
+        private val coverKeyOf: (ByteArray) -> String?,
     ) : BitmapLoader {
+        /**
+         * The session asks for the current cover twice: by its address while no cover is attached
+         * to the metadata, and by the attached bytes afterwards. Both describe the same image, so
+         * the last decoded cover is kept with its address and handed out for either request, and
+         * one decoded copy stays in memory instead of two.
+         */
+        private var lastKey: String? = null
+        private var lastCover: ListenableFuture<Bitmap>? = null
+
+        @Synchronized
+        private fun shared(key: String?, load: () -> ListenableFuture<Bitmap>): ListenableFuture<Bitmap> {
+            val last = lastCover
+            if (key != null && key == lastKey && last != null && (!last.isDone || loaded(last))) return last
+            val future = Futures.transform(load(), ::inSharedMemory, MoreExecutors.directExecutor())
+            if (key != null) {
+                lastKey = key
+                lastCover = future
+            }
+            return future
+        }
+
+        /**
+         * The session's own size-limiting loader moves every cover into shared memory before it is
+         * sent to the system, copying any bitmap that is not there yet. Handing it a cover that
+         * already lives in shared memory lets it keep that object, so the copy made here replaces
+         * the decoded bitmap instead of existing next to it.
+         */
+        private fun inSharedMemory(bitmap: Bitmap): Bitmap {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return bitmap
+            val shared = bitmap.asShared()
+            if (shared !== bitmap) bitmap.recycle()
+            return shared
+        }
+
+        private fun loaded(future: ListenableFuture<Bitmap>): Boolean =
+            !future.isCancelled && runCatching { future.get() }.getOrNull()?.isRecycled == false
+
         override fun supportsMimeType(mimeType: String): Boolean = delegate.supportsMimeType(mimeType)
 
-        override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> = delegate.decodeBitmap(data)
+        override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
+            shared(coverKeyOf(data)) { delegate.decodeBitmap(data) }
 
         override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
             val normalized = normalizeSessionArtworkUri(uri.toString()) ?: uri
             val scheme = normalized.scheme?.lowercase()
-            if (scheme != "http" && scheme != "https") return delegate.loadBitmap(normalized)
-            return executor.submit<Bitmap> {
-                val manager = com.bumptech.glide.Glide.with(context)
-                loadSessionCover(context, manager, normalized.toString())
-                    ?: throw java.io.IOException("Artwork unavailable")
+            if (scheme != "http" && scheme != "https") {
+                return Futures.transform(delegate.loadBitmap(normalized), ::inSharedMemory, MoreExecutors.directExecutor())
+            }
+            return shared(normalized.toString()) {
+                executor.submit<Bitmap> {
+                    val manager = com.bumptech.glide.Glide.with(context)
+                    loadSessionCover(context, manager, normalized.toString())
+                        ?: throw java.io.IOException("Artwork unavailable")
+                }
             }
         }
     }

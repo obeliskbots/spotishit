@@ -281,18 +281,6 @@ object WidgetConfig {
     fun isCustom(context: Context, widgetId: Int): Boolean =
         prefs(context).getBoolean("w$widgetId.custom", false)
 
-    /**
-     * Gives widget [widgetId] its own style, starting from the current defaults, or returns it to
-     * the defaults when [custom] is false.
-     */
-    fun setCustom(context: Context, widgetId: Int, custom: Boolean) {
-        if (custom) {
-            if (!isCustom(context, widgetId)) write(context, widgetId, load(context))
-        } else {
-            forget(context, intArrayOf(widgetId))
-        }
-    }
-
     /** Removes the own styles of the given widgets, for example after they were removed from the home screen. */
     fun forget(context: Context, widgetIds: IntArray) {
         val prefs = prefs(context)

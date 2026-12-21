@@ -91,8 +91,6 @@ object CastMessages {
     fun stopApp(sessionId: String): JSONObject = JSONObject().put("type", "STOP").put("sessionId", sessionId)
     fun setVolume(level: Float): JSONObject =
         JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("level", level.coerceIn(0f, 1f).toDouble()))
-    fun setMuted(muted: Boolean): JSONObject =
-        JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("muted", muted))
 
     /** A LOAD message that starts [media] at [positionMs], playing at once when [autoplay]. */
     fun load(sessionId: String, media: CastMediaInfo, positionMs: Long, autoplay: Boolean): JSONObject {

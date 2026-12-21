@@ -55,6 +55,8 @@ public final class SpicyLyrics extends FrameLayout {
     private boolean running;
     private Runnable action;
     private boolean attached,ready,immersive;
+    /** True while full screen keeps the navigation buttons on screen (two- or three-button navigation). */
+    private boolean keepButtons;
     private int generation,savedSystemUi;
     private String title="",artist="",album="",track="",cover="";
     private JSONObject loaded;
@@ -88,10 +90,6 @@ public final class SpicyLyrics extends FrameLayout {
         context.getApplicationContext().getSharedPreferences("settings_prefs",0).registerOnSharedPreferenceChangeListener(settingsListener);
     }
     public static void attachService(Object target){service=new WeakReference<Object>(target);if(target instanceof Context)SpicyPerformance.attach((Context)target);}
-    public static boolean allowGuard(String id){
-        try{java.lang.reflect.Field field=SpicyData.player().getClass().getDeclaredField("currentSource");field.setAccessible(true);if("Downloaded".equals(field.get(null)))return false;}catch(Throwable ignored){}
-        boolean allow=id.equals(SpicyData.currentId());if(!allow)Log.i("SpicyPlayback","Discarded stale web retry for "+id);return allow;
-    }
     public static View build(Context context,boolean inline,Runnable action,String title,String artist,String album){SpicyLyrics view=new SpicyLyrics(context,inline,false);view.bind(title,artist,album,action);return view;}
     /** True when the Compose lyrics studio is the chosen lyrics style (the default). */
     public static boolean studioStyle(Context context){return !"classic".equals(context.getSharedPreferences("settings_prefs",0).getString("spicy_lyrics_style","studio"));}
@@ -131,6 +129,7 @@ public final class SpicyLyrics extends FrameLayout {
             snapshot();
             if(manualScroll&&track.equals(scrollTrack))nativeView.restoreScroll(scrollTop);
             nativeView.setActive(running);
+            if(immersive)updateButtonSpace();
             Log.i("SpicyMemory",(useStudio?"Lyrics studio":"Native low-RAM lyrics view")+" active inline="+inline);
         }catch(Throwable error){
             Log.w("SpicyMemory","Native lyrics unavailable, falling back to web renderer",error);
@@ -142,8 +141,9 @@ public final class SpicyLyrics extends FrameLayout {
         }
     }
     private void createWeb(){
-        if(LyricsRemote.available()&&!backdrop){createRemote();return;}
-        createLocal();
+        if(LyricsRemote.available()&&!backdrop){createRemote();}
+        else createLocal();
+        if(immersive)updateButtonSpace();
     }
     private void createRemote(){
         Context context=getContext();ready=false;cover="";lastSnapshot="";
@@ -426,8 +426,11 @@ public final class SpicyLyrics extends FrameLayout {
             awakeRevision=settingsRevision;
             try{awakeMode=com.music.spotui.lyrics.studio.StudioPrefs.awakeMode(getContext().getSharedPreferences("settings_prefs",0));}catch(Throwable ignored){}
         }
+        // "While playing" also lets the display sleep on battery saver, on a low battery and after a
+        // long time without a touch (power.ScreenAwake); "Always" is the listener's explicit choice.
         boolean on=attached&&(awakeMode==com.music.spotui.lyrics.studio.StudioPrefs.AWAKE_ALWAYS
-                ||awakeMode==com.music.spotui.lyrics.studio.StudioPrefs.AWAKE_PLAYING&&Boolean.TRUE.equals(SpicyData.call(SpicyData.player(),"isPlaying")));
+                ||awakeMode==com.music.spotui.lyrics.studio.StudioPrefs.AWAKE_PLAYING&&Boolean.TRUE.equals(SpicyData.call(SpicyData.player(),"isPlaying"))
+                &&com.music.spotui.power.ScreenAwake.whilePlaying(getContext()));
         if(getKeepScreenOn()!=on)setKeepScreenOn(on);
     }
     private final Runnable ticker=new Runnable(){public void run(){if(!attached)return;applyAwake();if(inline)cover(coveredByFull());boolean active=activeView();if(active&&web==null&&frame==null&&nativeView==null){if(useNative)createNative();else createWeb();}boolean sheet=frame!=null&&com.music.spotui.ui.components.InWindowSheets.isOpen();if(sheet&&!frame.sheetHidden){script("window.active(false)");frame.hideForSheet(true);}if(active!=running){running=active;if(nativeView!=null){nativeView.setActive(active);if(active){ready=true;main.removeCallbacks(release);}else main.postDelayed(release,2000);}else{script("window.active("+(active&&!sheetHidden())+")");if(active){main.removeCallbacks(release);if(web!=null)web.onResume();if(frame!=null)frame.active(true);}else{if(web!=null)web.onPause();if(frame!=null)frame.active(false);main.postDelayed(release,2000);}}}if(frame!=null&&!sheet&&frame.sheetHidden){frame.hideForSheet(false);if(active)script("window.active(true)");}boolean live=active&&!sheetHidden();if(live){if(!backdrop&&deferredLoad&&SpicyData.displayedReady(title,artist))load();else if(backdrop&&deferredLoad)loadCover();deferredLoad=false;snapshot();loadCover();}if(getWindowVisibility()==VISIBLE&&isShown()&&SpicyPerformance.screenInteractive())main.postDelayed(this,live&&Boolean.TRUE.equals(SpicyData.call(SpicyData.player(),"isPlaying"))?200:600);}};
@@ -445,11 +448,55 @@ public final class SpicyLyrics extends FrameLayout {
         }
     }
     private Activity activity(){Context c=getContext();while(c instanceof ContextWrapper){if(c instanceof Activity)return(Activity)c;c=((ContextWrapper)c).getBaseContext();}return c instanceof Activity?(Activity)c:null;}
-    private void fullscreen(boolean value){if(inline||backdrop)return;Activity activity=activity();if(activity==null)return;View decor=activity.getWindow().getDecorView();if(value&&!immersive)savedSystemUi=decor.getSystemUiVisibility();immersive=value;
-        if(Build.VERSION.SDK_INT>=30){WindowInsetsController controller=decor.getWindowInsetsController();if(controller!=null){controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);if(value)controller.hide(WindowInsets.Type.systemBars());else controller.show(WindowInsets.Type.systemBars());}}
-        else decor.setSystemUiVisibility(value?View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE:savedSystemUi);
+    /**
+     * Shows the lyrics full screen or returns to the normal window. With gesture navigation both
+     * system bars are hidden and a swipe brings them back. With two- or three-button navigation
+     * only the status bar is hidden: the buttons stay where the listener expects them, the lyrics
+     * background still reaches the screen edge behind them, and the renderer keeps its controls
+     * above them (see updateButtonSpace).
+     */
+    private void fullscreen(boolean value){if(inline||backdrop)return;Activity activity=activity();if(activity==null)return;View decor=activity.getWindow().getDecorView();if(value&&!immersive){savedSystemUi=decor.getSystemUiVisibility();keepButtons=buttonNavigation(decor);}immersive=value;
+        if(Build.VERSION.SDK_INT>=30){WindowInsetsController controller=decor.getWindowInsetsController();if(controller!=null){controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);if(value){controller.hide(keepButtons?WindowInsets.Type.statusBars():WindowInsets.Type.systemBars());if(keepButtons)controller.show(WindowInsets.Type.navigationBars());}else controller.show(WindowInsets.Type.systemBars());}}
+        else decor.setSystemUiVisibility(value?(keepButtons?View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE:View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE):savedSystemUi);
+        if(!value)keepButtons=false;
+        updateButtonSpace();
         script("window.fullscreenState("+value+")");
     }
+    /**
+     * Whether the phone uses two- or three-button navigation. The tappable-element insets cover
+     * only bars that take taps, so they are zero with gesture navigation. Before Android 10 every
+     * navigation bar has buttons.
+     */
+    private static boolean buttonNavigation(View decor){
+        if(Build.VERSION.SDK_INT<29)return true;
+        WindowInsets insets=decor.getRootWindowInsets();
+        if(insets==null)return false;
+        android.graphics.Insets tappable=Build.VERSION.SDK_INT>=30?insets.getInsets(WindowInsets.Type.tappableElement()):insets.getTappableElementInsets();
+        return tappable.bottom>0||tappable.left>0||tappable.right>0;
+    }
+    /**
+     * Gives the full-screen renderer the space the navigation buttons take, so its controls stay
+     * above or beside them. A renderer that does not place its own controls is padded instead.
+     */
+    private void updateButtonSpace(){
+        if(inline||backdrop)return;
+        int left=0,right=0,bottom=0;
+        WindowInsets insets=keepButtons&&immersive?getRootWindowInsets():null;
+        if(insets!=null){
+            if(Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.tappableElement());left=bars.left;right=bars.right;bottom=bars.bottom;}
+            else if(Build.VERSION.SDK_INT>=29){android.graphics.Insets bars=insets.getTappableElementInsets();left=bars.left;right=bars.right;bottom=bars.bottom;}
+            else{left=insets.getStableInsetLeft();right=insets.getStableInsetRight();bottom=insets.getStableInsetBottom();}
+        }
+        boolean placed=nativeView!=null&&nativeView.setNavigationButtons(left,right,bottom);
+        if(placed)setPadding(0,0,0,0);else setPadding(left,0,right,bottom);
+    }
+    protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);if(!inline&&!backdrop&&immersive)post(this::updateButtonSpace);}
+    /**
+     * The small card in Now Playing leaves vertical drags to the Now Playing list. A web renderer
+     * asks its parents not to take a drag over when it scrolls its page, so on the card that request
+     * is not passed on; the native renderers already leave such drags alone on the card.
+     */
+    public void requestDisallowInterceptTouchEvent(boolean disallow){if(inline&&disallow&&nativeView==null)return;super.requestDisallowInterceptTouchEvent(disallow);}
     private static void refreshInline(){SpicyLyrics view=inlineOwner.get();if(view!=null&&view.attached){view.main.removeCallbacks(view.ticker);view.ticker.run();}}
     protected void onAttachedToWindow(){
         super.onAttachedToWindow();

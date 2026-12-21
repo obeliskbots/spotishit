@@ -42,19 +42,30 @@ final class ConnectIconView extends View {
         }
     }
 
+    /**
+     * Reads the current output. The view is redrawn only when its glyph or colour changed: Connect
+     * state notifications arrive often during playback, and each redraw of this view redraws the
+     * mini-player around it.
+     */
     private void sync() {
         ConnectState.Output output = ConnectState.output();
         // An output chosen in Spotishit (a paired TV or a Connect device) is shown before the
         // account's Connect status, which still names this phone while a Spotishit TV plays.
         Integer remoteGlyph = output.kind == ConnectState.REMOTE ? null : ConnectManager.miniPlayerOutput();
+        int nextGlyph;
+        int nextColor;
         if (remoteGlyph != null) {
-            glyph = remoteGlyph;
-            color = GREEN;
+            nextGlyph = remoteGlyph;
+            nextColor = GREEN;
         } else {
-            glyph = ConnectGlyphs.forOutput(output);
-            color = output.external() ? GREEN : idle;
+            nextGlyph = ConnectGlyphs.forOutput(output);
+            nextColor = output.external() ? GREEN : idle;
         }
+        // View ignores a description equal to the current one.
         setContentDescription(output.external() ? "Connect, playing on " + output.name : "Connect to a device");
+        if (nextGlyph == glyph && nextColor == color) return;
+        glyph = nextGlyph;
+        color = nextColor;
         invalidate();
     }
 

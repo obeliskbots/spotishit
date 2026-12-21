@@ -43,7 +43,6 @@ import java.util.function.BiFunction;
 public final class DirectCdm {
     private static final int CANONICAL_CHANNELS = 2;
     private static final double MIN_COVERAGE = 0.9d;
-    private static final double SILENT_SECONDS_LIMIT = 8.0d;
     public static final UUID WIDEVINE = new UUID(-1301668207276963122L, -6645017420763422227L);
 
     public static short quantize(float f) {
@@ -391,6 +390,7 @@ public final class DirectCdm {
         PcmSink sink = null;
         long secureSamples = 0;
         long clearSamples = 0;
+        int rate = 44100;
         try {
             extractor.setDataSource(assetPath);
             int track = audioTrack(extractor);
@@ -400,7 +400,9 @@ public final class DirectCdm {
             MediaFormat format = extractor.getTrackFormat(track);
             extractor.selectTrack(track);
             String mime = format.getString("mime");
-            int rate = format.containsKey("sample-rate") ? format.getInteger("sample-rate") : 44100;
+            if (format.containsKey("sample-rate")) {
+                rate = format.getInteger("sample-rate");
+            }
             int channels = format.containsKey("channel-count") ? format.getInteger("channel-count") : 0;
             line(log, "input=" + mime + "/" + rate + "/" + channels);
             codec = MediaCodec.createDecoderByType(mime);
@@ -413,48 +415,68 @@ public final class DirectCdm {
             MediaCodec.CryptoInfo cryptoInfo = new MediaCodec.CryptoInfo();
             boolean inputDone = false;
             boolean outputDone = false;
-            while (!outputDone) {
-                if (!inputDone) {
-                    int inputIndex = codec.dequeueInputBuffer(10000L);
-                    if (inputIndex >= 0) {
-                        ByteBuffer input = codec.getInputBuffer(inputIndex);
-                        int size = input == null ? -1 : extractor.readSampleData(input, 0);
-                        if (size < 0) {
-                            codec.queueInputBuffer(inputIndex, 0, 0, 0L,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                            inputDone = true;
-                        } else {
-                            long time = extractor.getSampleTime();
-                            if (extractor.getSampleCryptoInfo(cryptoInfo)) {
-                                codec.queueSecureInputBuffer(inputIndex, 0, cryptoInfo, time, 0);
-                                secureSamples++;
+            try {
+                while (!outputDone) {
+                    if (!inputDone) {
+                        int inputIndex = codec.dequeueInputBuffer(10000L);
+                        if (inputIndex >= 0) {
+                            ByteBuffer input = codec.getInputBuffer(inputIndex);
+                            int size = input == null ? -1 : extractor.readSampleData(input, 0);
+                            if (size < 0) {
+                                codec.queueInputBuffer(inputIndex, 0, 0, 0L,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
                             } else {
-                                codec.queueInputBuffer(inputIndex, 0, size, time, 0);
-                                clearSamples++;
+                                long time = extractor.getSampleTime();
+                                if (extractor.getSampleCryptoInfo(cryptoInfo)) {
+                                    if (secureSamples == 0) {
+                                        line(log, "first_secure_sample bytes=" + size
+                                                + " time_us=" + time
+                                                + " subsamples=" + cryptoInfo.numSubSamples
+                                                + " mode=" + cryptoInfo.mode
+                                                + " clear=" + firstOf(cryptoInfo.numBytesOfClearData)
+                                                + " encrypted=" + firstOf(cryptoInfo.numBytesOfEncryptedData));
+                                    }
+                                    codec.queueSecureInputBuffer(inputIndex, 0, cryptoInfo, time, 0);
+                                    secureSamples++;
+                                } else {
+                                    codec.queueInputBuffer(inputIndex, 0, size, time, 0);
+                                    clearSamples++;
+                                }
+                                extractor.advance();
                             }
-                            extractor.advance();
                         }
                     }
-                }
-                int outputIndex = codec.dequeueOutputBuffer(info, 10000L);
-                if (outputIndex >= 0) {
-                    if (info.size > 0) {
-                        ByteBuffer output = codec.getOutputBuffer(outputIndex);
-                        if (output != null) {
-                            sink.write(output, info.offset, info.size);
+                    int outputIndex = codec.dequeueOutputBuffer(info, 10000L);
+                    if (outputIndex >= 0) {
+                        // Codec configuration buffers carry no audio and are not written.
+                        if (info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            ByteBuffer output = codec.getOutputBuffer(outputIndex);
+                            if (output != null) {
+                                output.limit(Math.min(output.capacity(), info.offset + info.size));
+                                sink.write(output, info.offset, info.size);
+                            }
                         }
+                        outputDone = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                        codec.releaseOutputBuffer(outputIndex, false);
+                    } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat outputFormat = codec.getOutputFormat();
+                        int outRate = outputFormat.containsKey("sample-rate")
+                                ? outputFormat.getInteger("sample-rate") : sink.rate;
+                        int outChannels = outputFormat.containsKey("channel-count")
+                                ? outputFormat.getInteger("channel-count") : sink.channels;
+                        // A decoder may deliver 32-bit float PCM (AudioFormat.ENCODING_PCM_FLOAT,
+                        // value 4); the sink converts it to 16-bit samples.
+                        boolean floats = outputFormat.containsKey("pcm-encoding")
+                                && outputFormat.getInteger("pcm-encoding") == 4;
+                        sink.format(outRate, outChannels, floats);
+                        line(log, "pcm_format=" + outRate + "/" + outChannels + (floats ? " float" : " s16"));
                     }
-                    outputDone = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                    codec.releaseOutputBuffer(outputIndex, false);
-                } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    MediaFormat outputFormat = codec.getOutputFormat();
-                    int outRate = outputFormat.containsKey("sample-rate")
-                            ? outputFormat.getInteger("sample-rate") : sink.rate;
-                    int outChannels = outputFormat.containsKey("channel-count")
-                            ? outputFormat.getInteger("channel-count") : sink.channels;
-                    sink.format(outRate, outChannels, false);
-                    line(log, "pcm_format=" + outRate + "/" + outChannels + " s16");
                 }
+            } catch (Throwable error) {
+                line(log, "decode_error=" + error.getClass().getSimpleName() + ": " + message(error)
+                        + " buffers=" + sink.buffers + " secure=" + secureSamples + " clear=" + clearSamples);
+                throw error;
             }
         } finally {
             if (codec != null) {
@@ -482,7 +504,9 @@ public final class DirectCdm {
             throw new IllegalStateException("the decrypted stream is silent");
         }
         long samples = index[0] > 0 ? index[0] : secureSamples + clearSamples;
-        long expected = ((1024 * samples) * ((long) sink.rate)) / ((long) Math.max(1, index[2]));
+        // Each AAC access unit holds 1024 frames at the input rate; the sink's rate converts the
+        // count to output frames.
+        long expected = ((1024 * samples) * ((long) sink.rate)) / ((long) Math.max(1, rate));
         if (expected > 0 && sink.frames < (expected * MIN_COVERAGE)) {
             throw new IllegalStateException("only " + seconds(sink.frames, sink.rate)
                     + " of " + seconds(expected, sink.rate) + " decoded (samples=" + samples
@@ -494,6 +518,11 @@ public final class DirectCdm {
                     + "% silence (longest run " + seconds(sink.longestSilent, sink.rate) + "s)");
         }
         return (int) sink.frames;
+    }
+
+    /** Returns the first entry of a subsample size array, or 0 when there is none. */
+    private static int firstOf(int[] values) {
+        return values == null || values.length == 0 ? 0 : values[0];
     }
 
     public static String seconds(long j, int i) {
@@ -675,28 +704,6 @@ public final class DirectCdm {
         } catch (Throwable unused) {
             return "?";
         }
-    }
-
-    private static String hex(byte[] bArr) {
-        if (bArr == null) {
-            return "none";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (byte b : bArr) {
-            String hexString = Integer.toHexString(b & 255);
-            if (hexString.length() == 1) {
-                sb.append('0');
-            }
-            sb.append(hexString);
-        }
-        return sb.toString();
-    }
-
-    private static int first(int[] iArr) {
-        if (iArr == null || iArr.length == 0) {
-            return -1;
-        }
-        return iArr[0];
     }
 
     private static long total(int[] iArr) {

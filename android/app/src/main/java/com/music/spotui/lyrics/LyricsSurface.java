@@ -46,4 +46,12 @@ public interface LyricsSurface {
 
     /** Drops caches that can be rebuilt, while the renderer is hidden. */
     void releaseTransientMemory();
+
+    /**
+     * Tells a full-screen renderer how much of the screen the system's navigation buttons take at
+     * the left, right and bottom edges, in pixels (zeros with gesture navigation or outside full
+     * screen). A renderer that keeps its controls clear of them returns true and may still draw
+     * its background behind them; otherwise the host pads the renderer.
+     */
+    default boolean setNavigationButtons(int left, int right, int bottom) { return false; }
 }

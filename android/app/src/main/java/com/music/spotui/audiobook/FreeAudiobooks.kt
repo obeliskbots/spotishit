@@ -345,7 +345,7 @@ object FreeAudiobooks {
                     durationMs = c.optLong("ms"),
                     readers = (0 until readers.length()).map { readers.optString(it) },
                 )
-            },
+            }.let(LibriVox::uniqueNumbers),
         ).takeIf { it.chapters.isNotEmpty() }
     }
 
@@ -424,11 +424,6 @@ object FreeAudiobooks {
             val ref = runCatching { refFrom(o.getJSONObject("ref")) }.getOrNull() ?: return@mapNotNull null
             ShelfEntry(ref, o.optString("recording"), o.optInt("chapter"), o.optLong("at"))
         }
-    }
-
-    /** Removes [refId] from Continue listening. Its saved positions are kept. */
-    fun removeFromShelf(context: Context, refId: String) {
-        writeShelf(prefs(context), shelf(context).filterNot { it.ref.id == refId })
     }
 
     private fun writeShelf(p: SharedPreferences, entries: List<ShelfEntry>) {

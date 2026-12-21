@@ -90,7 +90,7 @@ private data class TvQuickPick(
 
 /** Returns the library entries that are real collections (the pinned shortcuts are drawn separately). */
 internal fun List<LibraryEntry>.tvCollections(): List<LibraryEntry> =
-    filter { it.spotifyId != Api.LIKED_SONGS_ID && it.spotifyId != Api.DOWNLOADS_ID }
+    filter { it.spotifyId != Api.LIKED_SONGS_ID && it.spotifyId != Api.DOWNLOADS_ID && it.spotifyId != Api.CACHED_ID }
 
 internal fun LibraryEntry.tvBackdropKey(): TvBackdropKey? = when {
     isPlaylist && spotifyId.isNotBlank() -> TvBackdropKey.Playlist(spotifyId)
@@ -344,7 +344,8 @@ fun TvHomeScreen(
                 if (showFollowed) {
                     item(key = "tv_followed_artists", contentType = "shelf") {
                         TvShelf(title = "Your artists", rowBringIntoView = rowSpec) {
-                            items(followedArtists, key = { it.id.ifBlank { it.name } }) { artist ->
+                            // One card per key, since lazy lists refuse a repeated key.
+                            items(followedArtists.distinctBy { it.id.ifBlank { it.name } }, key = { it.id.ifBlank { it.name } }) { artist ->
                                 TvHomeCarouselCard(
                                     title = artist.name,
                                     subtitle = "Artist",
@@ -366,14 +367,17 @@ fun TvHomeScreen(
                     }
                 }
 
+                // Lazy lists refuse a repeated key. The feed can hold two shelves with the same title
+                // and a shelf can list an item twice, so shelves are keyed by position as on the
+                // phone, and each shelf shows one card per key.
                 itemsIndexed(
                     items = filteredSections,
-                    key = { _, sec -> "sec:${sec.title}" },
+                    key = { index, sec -> "sec:$index:${sec.title}" },
                     contentType = { _, _ -> "shelf" },
                 ) { sectionIndex, section ->
                     TvShelf(title = section.title, rowBringIntoView = rowSpec) {
                         items(
-                            items = section.items,
+                            items = section.items.distinctBy { "${it.name}:${it.imageUrl}" },
                             key = { item -> "${item.name}:${item.imageUrl}" },
                         ) { item ->
                             TvHomeCarouselCard(

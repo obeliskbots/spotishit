@@ -147,12 +147,6 @@ public final class Tune {
         return track != null && (p.contains("gain:" + track) || p.contains("trim:" + track) || p.contains("pin:" + track));
     }
 
-    static void clearSong(Context c, String track) {
-        if (track == null) return;
-        prefs(c).edit().remove("gain:" + track).remove("trim:" + track).remove("pin:" + track).apply();
-        SoundFx.touch();
-    }
-
     static int count(Context c, String prefix) { int n = 0; for (String k : prefs(c).getAll().keySet()) if (k.startsWith(prefix)) n++; return n; }
 
     static String artistKey(String name) { return name == null ? "" : name.trim().toLowerCase(Locale.ROOT); }
@@ -398,8 +392,6 @@ public final class Tune {
         return prefs(c).getBoolean(sourceKey(wifi, kind), true);
     }
 
-
-    static boolean monochromeEnabled(Context c) { return sourceEnabled(c, wifi(c), MONOCHROME); }
 
     static boolean decide(String pin, String kind, boolean enabled) { return pin == null || pin.isEmpty() ? enabled : pin.equals(kind); }
 

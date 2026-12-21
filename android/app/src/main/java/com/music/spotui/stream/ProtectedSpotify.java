@@ -59,6 +59,14 @@ public final class ProtectedSpotify {
     private static String skipOnce;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ProtectedRequestClock CLOCK = new ProtectedRequestClock();
+    /**
+     * Fields and methods of the playback owner that this class reads by name. Attempts read the
+     * owner's current request on every position and state query, so each lookup is made once and
+     * kept for the life of the process; the classes involved are compiled into the app and do not
+     * change at run time.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Field> FIELDS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Method> METHODS = new java.util.concurrent.ConcurrentHashMap<>();
 
     private ProtectedSpotify() {
     }
@@ -202,6 +210,56 @@ public final class ProtectedSpotify {
         return false;
     }
 
+    /**
+     * Starts the service's own copy of a podcast episode through the Direct route: [cdn] is the
+     * copy's signed address and [fileId] its file id, both from the episode lookup, so the track
+     * preparation steps are not needed. [song] is the episode's queue entry and [durationMs] its
+     * catalog length. Returns false when Direct cannot take the request, for example after it
+     * failed for this request once ({@link #skipOnce}); the caller then plays the publisher's
+     * file. Main thread.
+     */
+    public static boolean beginEpisode(Context context, String query, Object song, long token,
+                                       String episodeId, String cdn, String fileId, long durationMs) {
+        if (Looper.myLooper() != Looper.getMainLooper() || context == null || song == null || query == null) {
+            return false;
+        }
+        if (query.equals(skipOnce)) {
+            skipOnce = null;
+            ProtectedDiagnostics.record(context, "Native episode route skipped after a failure; using the publisher file");
+            return false;
+        }
+        try {
+            if (!preferences(context).getBoolean("enabled", true)
+                    || !MediaDrm.isCryptoSchemeSupported(C.WIDEVINE_UUID)
+                    || DirectDeviceVerdict.unavailable(context)
+                    || cdn == null || !cdn.startsWith("https://")
+                    || fileId == null || !fileId.matches("[0-9a-f]{40}")
+                    || episodeId == null || !episodeId.matches("[a-zA-Z0-9]{22}")
+                    || (NbStream.bearer().isEmpty() && !PlaybackAccounts.configured())) {
+                return false;
+            }
+            final Attempt attempt = new Attempt(context.getApplicationContext(), query, song, episodeId, durationMs, token);
+            attempt.episodeCdn = cdn;
+            attempt.episodeFile = fileId;
+            Foreground.note(context);
+            Foreground.watch(context);
+            active = attempt;
+            ProtectedDiagnostics.begin(context, episodeId, token);
+            attempt.trace("episode attempt started; expectedDurationMs=" + durationMs);
+            attempt.status("resolving encrypted episode");
+            NbStream.setPreparing(true);
+            MAIN.postDelayed(attempt.timeout, 25000L);
+            Thread thread = new Thread(attempt::resolve, "SpotifyProtectedResolve");
+            thread.setDaemon(true);
+            thread.start();
+            return true;
+        } catch (Throwable th) {
+            ProtectedDiagnostics.failure(context, "stage=native-episode-eligibility", th);
+            Log.w(TAG, "episode unavailable=" + th.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     static String streamFileId() {
         String strDirectAsset = CrossfadeStart.directAsset();
         if (strDirectAsset != null) {
@@ -228,34 +286,6 @@ public final class ProtectedSpotify {
 
     public static boolean owns() {
         return active != null && active.current();
-    }
-
-    public static boolean beginPreferred(Context context, String str, Object obj, long j) {
-        String str2;
-        if (context != null && obj != null && str != null && !str.equals(skipOnce)) {
-            try {
-                String strValueOf = String.valueOf(obj.getClass().getMethod("getSpotifyTrackId", null).invoke(obj, null));
-                long jLongValue = ((Number) obj.getClass().getMethod("getDurationMs", null).invoke(obj, null)).longValue();
-                SharedPreferences sharedPreferencesPreferences = preferences(context);
-                boolean zRouteFirst = PlaybackSync.routeFirst(context);
-                if (!sharedPreferencesPreferences.getBoolean("first", false) && !zRouteFirst) {
-                    if (!ProtectedContinuity.remembered(System.currentTimeMillis(), sharedPreferencesPreferences.getLong("fallback_at_" + strValueOf, 0L), sharedPreferencesPreferences.getLong("fallback_duration_" + strValueOf, 0L), jLongValue) && !skipFailedProvider(context, str, obj)) {
-                        ProtectedPreparation.warm(context, strValueOf, jLongValue);
-                        return false;
-                    }
-                }
-                if (zRouteFirst) {
-                    str2 = "Spotify Sync routes Spotify playback first for track=" + strValueOf;
-                } else {
-                    str2 = "Using recently verified native Firefox replacement for track=" + strValueOf;
-                }
-                ProtectedDiagnostics.record(context, str2);
-                return begin(context, str, obj, j);
-            } catch (Throwable th) {
-                ProtectedDiagnostics.failure(context, "stage=remembered-fallback", th);
-            }
-        }
-        return false;
     }
 
     public static boolean preparing() {
@@ -423,6 +453,9 @@ public final class ProtectedSpotify {
         boolean started;
         final long token;
         final String trackId;
+        /** For a podcast episode: the signed address and file id of the service's copy; null for a track. */
+        String episodeCdn;
+        String episodeFile;
         final long begun = SystemClock.elapsedRealtime();
         final Runnable timeout = new Runnable() {
             @Override
@@ -498,6 +531,16 @@ public final class ProtectedSpotify {
                 final String strBearer = NbStream.bearer();
                 if (strBearer.isEmpty()) {
                     throw new IllegalStateException("Playback authentication unavailable");
+                }
+                if (this.episodeCdn != null) {
+                    // An episode's copy is already resolved by the episode lookup.
+                    step("episode-copy");
+                    this.assetId = this.episodeFile;
+                    final String cdn = this.episodeCdn;
+                    ProtectedSpotify.MAIN.post(() -> {
+                        if (current()) prepare(cdn, strBearer);
+                    });
+                    return;
                 }
                 if (this.expected <= 0) {
                     step("duration-lookup");
@@ -918,7 +961,8 @@ public final class ProtectedSpotify {
             try {
                 ProtectedCryptoAudit audit = this.cryptoAudit;
                 byte[] session = audit == null ? null : audit.licensedSession();
-                if (session == null || this.closed || this.failurePending) {
+                // Episodes are not written to the song playback cache.
+                if (session == null || this.closed || this.failurePending || this.episodeCdn != null) {
                     return;
                 }
                 DirectEagerCache.start(this.context, this.song, this.query, this.trackId, this.assetId,
@@ -1543,24 +1587,40 @@ public final class ProtectedSpotify {
     }
 
     public static Object instance(String str) throws Exception {
-        return Class.forName(str).getField("INSTANCE").get(null);
+        return staticField(str, "INSTANCE", false).get(null);
     }
 
     public static Object field(String str, String str2) throws Exception {
-        Field declaredField = Class.forName(str).getDeclaredField(str2);
-        declaredField.setAccessible(true);
-        return declaredField.get(null);
+        return staticField(str, str2, true).get(null);
     }
 
     public static void setField(String str, String str2, Object obj) throws Exception {
-        Field declaredField = Class.forName(str).getDeclaredField(str2);
-        declaredField.setAccessible(true);
-        declaredField.set(null, obj);
+        staticField(str, str2, true).set(null, obj);
     }
 
     public static Object invokeOwner(String str, Class<?>[] clsArr, Object... objArr) throws Exception {
-        Method declaredMethod = Class.forName(OWNER).getDeclaredMethod(str, clsArr);
-        declaredMethod.setAccessible(true);
+        StringBuilder signature = new StringBuilder(str);
+        for (Class<?> type : clsArr) signature.append(',').append(type.getName());
+        String key = signature.toString();
+        Method declaredMethod = METHODS.get(key);
+        if (declaredMethod == null) {
+            declaredMethod = Class.forName(OWNER).getDeclaredMethod(str, clsArr);
+            declaredMethod.setAccessible(true);
+            METHODS.put(key, declaredMethod);
+        }
         return declaredMethod.invoke(instance(OWNER), objArr);
+    }
+
+    /** The static field [name] of [className]: declared on that class, or public when [declared] is false. */
+    private static Field staticField(String className, String name, boolean declared) throws Exception {
+        String key = (declared ? "d:" : "p:") + className + '#' + name;
+        Field field = FIELDS.get(key);
+        if (field == null) {
+            Class<?> type = Class.forName(className);
+            field = declared ? type.getDeclaredField(name) : type.getField(name);
+            field.setAccessible(true);
+            FIELDS.put(key, field);
+        }
+        return field;
     }
 }

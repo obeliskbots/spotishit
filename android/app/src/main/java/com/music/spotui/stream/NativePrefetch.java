@@ -184,24 +184,6 @@ public final class NativePrefetch {
         // Disabled: visible-row prefetch must not trigger Widevine DRM session warmup.
     }
 
-    public static void streamFailed(Object session) {
-        try {
-            if (!Boolean.TRUE.equals(PlaybackReflect.field(session, "keyProblem"))) return;
-            String id = String.valueOf(PlaybackReflect.field(session, "trackId"));
-            Context context = (Context) PlaybackReflect.field(session, "context");
-            if (context == null || !id.matches("[A-Za-z0-9]{22}")) return;
-            android.content.SharedPreferences prefs = context.getSharedPreferences(NO_KEY, 0);
-            long now = System.currentTimeMillis();
-            android.content.SharedPreferences.Editor edit = prefs.edit();
-            Map<String, ?> all = prefs.getAll();
-            for (Map.Entry<String, ?> entry : all.entrySet())
-                if (!(entry.getValue() instanceof Long) || now - (Long) entry.getValue() >= NO_KEY_MS) edit.remove(entry.getKey());
-            edit.putLong(id, now).apply();
-            warmDrm();
-            Log.i("SpotishitIntro", "remembered no stream key for " + id);
-        } catch (Throwable ignored) { }
-    }
-
     private static void prepare(Intro intro) {
         try {
             if (intro.cancelled || !intro.current() || !enabled(intro.context)) return;
@@ -276,12 +258,6 @@ public final class NativePrefetch {
             if (intro != null) intro.finished = true;
         }
         forget(intro);
-    }
-
-    public static boolean autoDownload(Context context, Object session) {
-        try { return Boolean.TRUE.equals(PlaybackReflect.field(session, "play"))
-                && context.getSharedPreferences("settings_prefs", 0).getBoolean("auto_download_after_play_enabled", false); }
-        catch (Exception ignored) { return false; }
     }
 
     public static void upcoming(Object session) {

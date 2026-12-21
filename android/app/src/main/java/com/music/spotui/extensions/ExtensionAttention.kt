@@ -95,9 +95,15 @@ object ExtensionAttention {
     private var playingFrom: String? = null
     private val usedAtMs = ConcurrentHashMap<String, Long>()
 
-    /** Records that the song that is playing comes from [extensionId] (null for none or a built-in source). */
+    /**
+     * Records that the song that is playing comes from [extensionId] (null for none or a built-in
+     * source). Another extension asked for the song before no longer counts as in use: the song
+     * plays, so a later warning about the one that did not supply it is kept in its journal.
+     */
     fun playing(extensionId: String?) {
-        playingFrom = extensionId?.let(::canonical)
+        val id = extensionId?.let(::canonical)
+        playingFrom = id
+        if (id != null) usedAtMs.keys.removeIf { it != id }
     }
 
     /**

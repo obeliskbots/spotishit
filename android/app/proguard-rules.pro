@@ -47,12 +47,21 @@
 # reflection. With only the classes above kept, R8 removed VMBridge_jdk18 and Context.enter() failed
 # with "Failed to create VMBridge instance", so every Orpheon extension had no hooks. The whole
 # interpreted runtime is kept; the bytecode compiler, E4X, CommonJS and the debugger, which the
-# engine never uses (it runs at optimization level -1 without E4X), are left to R8.
--keep class !org.mozilla.javascript.optimizer.**,!org.mozilla.javascript.xml.**,!org.mozilla.javascript.xmlimpl.**,!org.mozilla.javascript.commonjs.**,!org.mozilla.javascript.tools.**,org.mozilla.javascript.** { *; }
+# engine never uses (it runs at optimization level -1 without E4X), are left to R8. So are the
+# parser's syntax tree (ast), number formatting (dtoa, v8dtoa), the JSON parser and serialization:
+# Rhino reaches them only by direct calls, never by class or member name, so R8 keeps what those
+# calls use. Every class Rhino names in a string is in the main package or in regexp, typedarrays
+# or jdk18, which stay whole.
+-keep class !org.mozilla.javascript.optimizer.**,!org.mozilla.javascript.xml.**,!org.mozilla.javascript.xmlimpl.**,!org.mozilla.javascript.commonjs.**,!org.mozilla.javascript.tools.**,!org.mozilla.javascript.ast.**,!org.mozilla.javascript.dtoa.**,!org.mozilla.javascript.v8dtoa.**,!org.mozilla.javascript.json.**,!org.mozilla.javascript.serialize.**,org.mozilla.javascript.** { *; }
 
 # Direct playback boundary: keep every app class, reflective target and library surface that the
 # Direct classes in com.music.spotui.stream look up by name at runtime.
--keep class com.music.spotui.stream.** { *; }
+# The screens, settings pages, tag readers and rule classes listed with "!" below are reached only by
+# direct calls (no class-name string, no Direct boundary entry, no plugin reference), so R8 may
+# shrink their members; every other class in the package is kept whole. Before a lookup by member
+# name on one of these classes is added, remove the class from the list: the reflection audit sees
+# only lookups that name both the class and the member.
+-keep class !com.music.spotui.stream.AudioLyricsTags,!com.music.spotui.stream.AudioLyricsTags$*,!com.music.spotui.stream.AudioTagReader,!com.music.spotui.stream.AudioTagReader$*,!com.music.spotui.stream.LyricsEmbed,!com.music.spotui.stream.LyricsEmbed$*,!com.music.spotui.stream.FrameworkTasks,!com.music.spotui.stream.FrameworkTasks$*,!com.music.spotui.stream.PlaybackArtworkStore,!com.music.spotui.stream.PlaybackArtworkStore$*,!com.music.spotui.stream.PlaybackOfflineSearch,!com.music.spotui.stream.PlaybackOfflineSearch$*,!com.music.spotui.stream.PlaybackOfflineSignal,!com.music.spotui.stream.PlaybackOfflineSignal$*,!com.music.spotui.stream.TvSyncStreamBridge,!com.music.spotui.stream.TvSyncStreamBridge$*,!com.music.spotui.stream.DownloadRows,!com.music.spotui.stream.DownloadRows$*,!com.music.spotui.stream.PlaybackArtistsData,!com.music.spotui.stream.PlaybackArtistsData$*,!com.music.spotui.stream.PlaybackArtists,!com.music.spotui.stream.PlaybackArtists$*,!com.music.spotui.stream.QueueActions,!com.music.spotui.stream.QueueActions$*,!com.music.spotui.stream.PlayerContextLink,!com.music.spotui.stream.PlayerContextLink$*,!com.music.spotui.stream.AppIcons,!com.music.spotui.stream.AppIcons$*,!com.music.spotui.stream.AppLinks,!com.music.spotui.stream.AppLinks$*,!com.music.spotui.stream.ArtistUi,!com.music.spotui.stream.ArtistUi$*,!com.music.spotui.stream.AutoBackup,!com.music.spotui.stream.AutoBackup$*,!com.music.spotui.stream.CacheSettingsUi,!com.music.spotui.stream.CacheSettingsUi$*,!com.music.spotui.stream.FlowRow,!com.music.spotui.stream.FlowRow$*,!com.music.spotui.stream.HomeGlow,!com.music.spotui.stream.HomeGlow$*,!com.music.spotui.stream.HomeLayout,!com.music.spotui.stream.HomeLayout$*,!com.music.spotui.stream.KaraokeRow,!com.music.spotui.stream.KaraokeRow$*,!com.music.spotui.stream.KeptDownloadsSettings,!com.music.spotui.stream.KeptDownloadsSettings$*,!com.music.spotui.stream.LinkPolicy,!com.music.spotui.stream.LinkPolicy$*,!com.music.spotui.stream.LyricsMoreSources,!com.music.spotui.stream.LyricsMoreSources$*,!com.music.spotui.stream.NewReleaseSettings,!com.music.spotui.stream.NewReleaseSettings$*,!com.music.spotui.stream.NowArtwork,!com.music.spotui.stream.NowArtwork$*,!com.music.spotui.stream.NowLayout,!com.music.spotui.stream.NowLayout$*,!com.music.spotui.stream.PlaybackPlaylistBar,!com.music.spotui.stream.PlaybackPlaylistBar$*,!com.music.spotui.stream.PlaybackPlaylistTop,!com.music.spotui.stream.PlaybackPlaylistTop$*,!com.music.spotui.stream.PlaybackPlaylistUi,!com.music.spotui.stream.PlaybackPlaylistUi$*,!com.music.spotui.stream.PlaybackQueueUi,!com.music.spotui.stream.PlaybackQueueUi$*,!com.music.spotui.stream.PlaybackSetupUi,!com.music.spotui.stream.PlaybackSetupUi$*,!com.music.spotui.stream.PlayerMotion,!com.music.spotui.stream.PlayerMotion$*,!com.music.spotui.stream.PodcastSettings,!com.music.spotui.stream.PodcastSettings$*,!com.music.spotui.stream.ScrobbleSettings,!com.music.spotui.stream.ScrobbleSettings$*,!com.music.spotui.stream.SeekSkin,!com.music.spotui.stream.SeekSkin$*,!com.music.spotui.stream.SeekStudio,!com.music.spotui.stream.SeekStudio$*,!com.music.spotui.stream.SettingsGlyphs,!com.music.spotui.stream.SettingsGlyphs$*,!com.music.spotui.stream.SettingsKit,!com.music.spotui.stream.SettingsKit$*,!com.music.spotui.stream.SettingsMark,!com.music.spotui.stream.SettingsMark$*,!com.music.spotui.stream.SleepTimer,!com.music.spotui.stream.SleepTimer$*,!com.music.spotui.stream.SoundIcons,!com.music.spotui.stream.SoundIcons$*,!com.music.spotui.stream.SoundSettings,!com.music.spotui.stream.SoundSettings$*,!com.music.spotui.stream.SourceOrganizer,!com.music.spotui.stream.SourceOrganizer$*,!com.music.spotui.stream.SpeedCard,!com.music.spotui.stream.SpeedCard$*,!com.music.spotui.stream.ThemeStore,!com.music.spotui.stream.ThemeStore$*,!com.music.spotui.stream.TuneUi,!com.music.spotui.stream.TuneUi$*,!com.music.spotui.stream.DownloadRecognitionRules,!com.music.spotui.stream.DownloadRecognitionRules$*,!com.music.spotui.stream.DownloadRules,!com.music.spotui.stream.DownloadRules$*,!com.music.spotui.stream.RepairRules,!com.music.spotui.stream.RepairRules$*,com.music.spotui.stream.** { *; }
 -keep class com.music.spotui.audio.PlayerVolume { *; }
 -keep class com.music.spotui.lyrics.ResourceWeb { *; }
 -keep class com.music.spotui.lyrics.SpicyData { *; }
@@ -86,7 +95,14 @@
 -keep class com.music.spotui.connect.ConnectSheet** { *; }
 -keep class com.music.spotui.connect.ConnectState** { *; }
 -keep class com.music.spotui.connect.auth.SpotifyToken** { *; }
--keep class com.music.spotui.di.** { *; }
+# di/: SongPlayer, SpotifyWebPlayer and CurrentSongState are kept whole above and below. The
+# web engine plugin links against ForeignAutoplayClock and ForeignAutoplayVerdict by symbol;
+# ProtectedSpotify reads NativeHandoffGuard results by getter name; Java code reads
+# SpotifyPlaybackContext from CurrentSongState by name and matches its toString() text. The rest of
+# di/ is reached only by direct calls, so R8 may shrink it.
+-keep class com.music.spotui.di.ForeignAutoplay** { *; }
+-keep class com.music.spotui.di.NativeHandoffGuard** { *; }
+-keep class com.music.spotui.di.SpotifyPlaybackContext** { *; }
 -keep class com.music.spotui.dj.** { *; }
 -keep class com.music.spotui.lyrics.Spicy** { *; }
 -keep class com.music.spotui.play.** { *; }

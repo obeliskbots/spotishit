@@ -37,7 +37,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.bumptech.glide.Glide
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.load.DecodeFormat
@@ -116,6 +115,9 @@ object TvBackdrops {
     private val memory = ConcurrentHashMap<String, String>()
     private val artistHeaders = ConcurrentHashMap<String, String>()
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    // Whether this process has removed expired entries from the stored backdrops yet.
+    @Volatile private var pruned = false
 
     /** Returns a cached backdrop without any network request, or null when none is known. */
     fun cached(context: Context, key: TvBackdropKey): String? {
@@ -199,9 +201,33 @@ object TvBackdrops {
 
     private fun store(context: Context, key: TvBackdropKey, url: String) {
         memory[key.cacheKey] = url
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(key.cacheKey, url + "\t" + System.currentTimeMillis())
-            .apply()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val edit = prefs.edit()
+        if (!pruned) {
+            pruned = true
+            pruneExpired(prefs, edit)
+        }
+        // Written after the pruning, so this entry is kept even if an expired copy was removed.
+        edit.putString(key.cacheKey, url + "\t" + System.currentTimeMillis()).apply()
+    }
+
+    /**
+     * Removes stored backdrops whose time limit has passed. The file is read whole and rewritten
+     * on every change, so without this it would keep one entry for every artist ever shown.
+     */
+    private fun pruneExpired(prefs: android.content.SharedPreferences, edit: android.content.SharedPreferences.Editor) {
+        val now = System.currentTimeMillis()
+        for ((name, value) in prefs.all) {
+            val raw = value as? String
+            if (raw == null) {
+                edit.remove(name)
+                continue
+            }
+            val url = raw.substringBefore('\t')
+            val at = raw.substringAfter('\t', "0").toLongOrNull() ?: 0L
+            val ttl = if (url.isBlank()) MISS_TTL_MS else HIT_TTL_MS
+            if (now - at > ttl) edit.remove(name)
+        }
     }
 
     /** Returns the artist header URL, an empty string when none exists, or null on a failed request. */
@@ -374,6 +400,11 @@ private fun easedStops(color: Color, fromAlpha: Float, toAlpha: Float, start: Fl
     return stops.toTypedArray()
 }
 
+/** Decodes a tiny hardware cover for full-screen ambient TV backdrops without GPU blur surfaces. */
+internal val TV_AMBIENCE_TRANSFORM: (com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>) -> com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> = { request ->
+    com.music.spotui.ui.components.LeanArtwork.apply(request).override(24, 24)
+}
+
 @Composable
 private fun TvBackdropImage(url: String, alpha: Float) {
     if (url.isBlank()) return
@@ -417,14 +448,15 @@ fun TvCoverAmbience(
     val tones = rememberArtworkTones(coverUri)
     Box(modifier = modifier.fillMaxSize().background(base)) {
         if (TvPerf.blurBackdrops && coverUri.isNotBlank()) {
+            // Decode a tiny 24 x 24 hardware copy and rely on GPU bilinear upscaling so the
+            // full-screen ambient backdrop needs no full-screen RenderEffect blur scratch surface.
             GlideImage(
                 model = TvImages.sized(coverUri, 480),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alpha = 0.45f,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(72.dp, BlurredEdgeTreatment.Rectangle),
+                requestBuilderTransform = TV_AMBIENCE_TRANSFORM,
+                modifier = Modifier.fillMaxSize(),
             )
         }
         Box(

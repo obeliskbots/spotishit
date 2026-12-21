@@ -15,15 +15,11 @@ package com.music.spotui.replay.ui.year
 
 import com.music.spotui.replay.compat.*
 
-import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,7 +29,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -42,7 +37,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,17 +49,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import com.music.spotui.replay.compat.trs
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.music.spotui.R
-import com.music.spotui.replay.ui.ShareAction
-import com.music.spotui.replay.ui.cacheForSharing
-import com.music.spotui.replay.ui.saveToGallery
-import com.music.spotui.replay.ui.sendIntent
+import com.music.spotui.replay.ui.ReplayShareButtons
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Sharing a card of the year story: the card itself, as it stood when it had
@@ -78,11 +67,8 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ReplayYearShareSheet(year: ReplayYear, slide: YearSlide, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val layer = rememberGraphicsLayer()
     var picture by remember { mutableStateOf<Bitmap?>(null) }
-    var saved by remember { mutableStateOf(false) }
 
     LaunchedEffect(year, slide) {
         // The covers on the card come from the image cache, but a frame or
@@ -156,35 +142,12 @@ fun ReplayYearShareSheet(year: ReplayYear, slide: YearSlide, onDismiss: () -> Un
 
         Spacer(Modifier.height(22.dp))
 
-        val ready = picture != null
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ShareAction(
-                label = if (saved) trs(R.string.rp_saved) else trs(R.string.rp_save),
-                icon = ReplayIcons.Download,
-                accent = false,
-                enabled = ready && !saved,
-                modifier = Modifier.weight(1f),
-            ) {
-                val image = picture ?: return@ShareAction
-                scope.launch { saved = saveToGallery(context, image, "${year.year}-${slide.name.lowercase()}") }
-            }
-            ShareAction(
-                label = trs(R.string.rp_share),
-                icon = ReplayIcons.Share,
-                accent = true,
-                enabled = ready,
-                modifier = Modifier.weight(1f),
-            ) {
-                val image = picture ?: return@ShareAction
-                scope.launch {
-                    val uri = cacheForSharing(context, image, fileName = "replay-year.png") ?: return@launch
-                    context.startActivity(
-                        Intent.createChooser(sendIntent(uri), context.tString(R.string.rp_share_your_replay)),
-                    )
-                    onDismiss()
-                }
-            }
-        }
+        ReplayShareButtons(
+            poster = picture,
+            saveLabel = "${year.year}-${slide.name.lowercase()}",
+            cacheFileName = "replay-year.png",
+            onDismiss = onDismiss,
+        )
     }
 }
 

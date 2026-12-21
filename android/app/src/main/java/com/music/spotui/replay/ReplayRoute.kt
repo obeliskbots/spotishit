@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -81,28 +80,32 @@ import com.music.spotui.stream.Lang
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 
+/** The Replay page with the year story of [year] opened at once (from Wrapped). */
+fun replayYearRoute(year: Int): String = "replay?year=$year"
+
 /**
  * The Replay destination: the charts page, its story cards, the share sheet and, in
  * December, the year story. The pieces are the ones adapted from BitChord; this route
- * connects them to Spotishit's navigation and player.
+ * connects them to Spotishit's navigation and player. With [openYear] the year story of that
+ * year opens at once, in any month, and closing it returns to the page that asked for it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReplayRoute(navController: NavController, onImmersive: (Boolean) -> Unit = {}) {
+fun ReplayRoute(navController: NavController, onImmersive: (Boolean) -> Unit = {}, openYear: Int? = null) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { ReplayMotion.refresh(context) }
 
     var story by rememberSaveable { mutableStateOf<ReplayStoryPage?>(null) }
     var sharing by rememberSaveable { mutableStateOf(false) }
     var sharePage by rememberSaveable { mutableStateOf<ReplayStoryPage?>(null) }
-    var yearOpen by rememberSaveable { mutableStateOf(false) }
+    var yearOpen by rememberSaveable { mutableStateOf(openYear != null) }
     // The open stories keep their slide, progress and clip player in memory, and the year story
     // pauses the music when it opens, so the hidden main screen is kept while one is open.
     com.music.spotui.ui.HiddenUiRelease.KeepWhile(yearOpen, "Replay year story")
     com.music.spotui.ui.HiddenUiRelease.KeepWhile(story != null, "Replay story")
 
     val (replay, setPeriod) = rememberReplayState(active = true, pageOpen = true)
-    val year = rememberReplayYear(active = true)
+    val year = rememberReplayYear(active = true, forYear = openYear)
     val holder = remember { ProfileCache.name?.takeIf { it.isNotBlank() }.orEmpty() }
 
     // The year story plays its own clips, so the music pauses while it is open.
@@ -177,7 +180,14 @@ fun ReplayRoute(navController: NavController, onImmersive: (Boolean) -> Unit = {
                 }
             }
 
-            ReplayYearHost(year = year, open = yearOpen, onClose = { yearOpen = false })
+            ReplayYearHost(
+                year = year,
+                open = yearOpen,
+                onClose = {
+                    yearOpen = false
+                    if (openYear != null) navController.popBackStack()
+                },
+            )
         }
     }
 }

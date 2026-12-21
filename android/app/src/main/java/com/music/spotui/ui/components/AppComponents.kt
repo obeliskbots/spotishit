@@ -42,7 +42,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -62,7 +61,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,30 +68,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -116,14 +106,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
-import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.R
 import com.music.spotui.data.preferences.isSongLiked
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.dj.DjUi
-import com.music.spotui.lyrics.MiniPlayerDelay
-import com.music.spotui.lyrics.SpicyPerformance
 import com.music.spotui.stream.Controls
 import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.ProviderBridge
@@ -137,9 +124,6 @@ import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.PlayerViewModel
-import kotlin.math.abs
-import kotlin.coroutines.suspendCoroutine
-import kotlin.math.cos
 import kotlin.math.min
 
 /**
@@ -232,10 +216,8 @@ fun MiniPlayer(navController: NavHostController) {
     val songTitle = miniPlayerViewModel.currentSongTitle.value
     val songSinger = miniPlayerViewModel.currentSongSinger.value
     val songCoverUri = miniPlayerViewModel.currentSongCoverUri.value
-    var songPlayingState = miniPlayerViewModel.currentSongPlayingState.value
+    val songPlayingState = miniPlayerViewModel.currentSongPlayingState.value
     val songId = miniPlayerViewModel.currentSongId.value
-    val songIndex = miniPlayerViewModel.currentSongIndex.value
-    val songAlbum = miniPlayerViewModel.currentSongAlbum.value
     // While a paired TV plays, the phone shows the TV as the output and never a loading spinner.
     val tvOutput by com.music.spotui.tvsync.TvCast.activeName.collectAsState()
     val connectionWait by SongPlayer.connectionWait.collectAsState()
@@ -261,55 +243,23 @@ fun MiniPlayer(navController: NavHostController) {
         }
     }
 
-    // The played fraction lives in its own state and is read only by [MiniProgress], so the
-    // updates below redraw the progress bar and not the whole mini player. It is never written
-    // during composition: a write there would schedule another composition on every frame.
-    val songProgressState = remember { mutableFloatStateOf(miniPlayedFraction()) }
-    var songProgress by songProgressState
-
     val currentRoute = navController.currentBackStackEntry?.destination?.route
 
-    LaunchedEffect(songPlayingState, rawSongPreparing, currentRoute, navController, songId) {
-        // A seek or a track change made while paused shows as soon as the mini player returns.
-        songProgress = miniPlayedFraction()
-        while (songPlayingState || rawSongPreparing) {
-            if (SpicyPerformance.analyze()) {
-                songProgress = SongPlayer.getDuration().toFloat().let { dur ->
-                    if (dur > 0f) (SongPlayer.getCurrentPosition().toFloat() / dur).coerceIn(0f, 1f) else 0f
-                }
-                bufferingOrLoading = SongPlayer.isBufferingOrLoading()
-                rebuffering = SongPlayer.isRebuffering()
-            }
-            suspendCoroutine<Any?> { continuation -> MiniPlayerDelay.delay(300L, continuation) }
-        }
-    }
-
-    // Second progress state: drives the drawn edge sweep around the mini player.
-    var edgeProgress by remember { mutableFloatStateOf(0f) }
-    val edgeSweepActive = songPlayingState && LookUi.miniEdgeShown() && !DjUi.isMiniLive()
-    LaunchedEffect(edgeSweepActive, songId) {
-        if (!edgeSweepActive) return@LaunchedEffect
-        val beatsPerSecond = (((abs(songId.toLong()) % 28L) + 84L).toInt()) / 60f
-        var previousFrameNanos = 0L
-        while (true) {
-            if (!SpicyPerformance.analyze()) {
-                previousFrameNanos = 0L
-                suspendCoroutine<Any?> { continuation -> MiniPlayerDelay.awaitShown(continuation) }
-                continue
-            }
-            // The sweep takes several seconds per lap, so about 30 updates per second look the
-            // same as every display frame and let the screen drop to a lower refresh rate. It
-            // follows the shared Vibes clock, so it draws in the same frames as any effects.
-            com.music.spotui.vibes.awaitVibeFrame { frameNanos ->
-                if (previousFrameNanos != 0L) {
-                    val delta = ((frameNanos - previousFrameNanos).toFloat() / 1_000_000_000f)
-                        .coerceIn(0f, 0.1f)
-                    edgeProgress = (edgeProgress + delta * beatsPerSecond / 10f) % 1f
-                }
-                previousFrameNanos = frameNanos
-            }
-        }
-    }
+    // Extrapolate playback progress locally from the last player anchor and invalidate only the
+    // progress strip's DrawModifierNode on each tick (no per-second SongPlayer reads and no
+    // Compose snapshot writes). Drift and buffering are re-checked on state changes or every 8 s.
+    val progressClock = rememberSyncedProgressClock(
+        playing = songPlayingState,
+        songId = songId,
+        preparing = rawSongPreparing,
+        resyncKey = currentRoute,
+        onDriftResync = {
+            val nextBuffering = SongPlayer.isBufferingOrLoading()
+            if (bufferingOrLoading != nextBuffering) bufferingOrLoading = nextBuffering
+            val nextRebuffering = SongPlayer.isRebuffering()
+            if (rebuffering != nextRebuffering) rebuffering = nextRebuffering
+        },
+    )
 
     val context = LocalContext.current
 
@@ -332,7 +282,7 @@ fun MiniPlayer(navController: NavHostController) {
     }
     val miniSpin = if (vibe.art == Art.VINYL) rememberArtMotion(songPlayingState, frameMs = 33L) else null
     LaunchedEffect(songCoverUri) {
-        Palette().extractFirstColorFromImageUrl(context = context, songCoverUri) { color ->
+        Palette().extractTintColor(context = context, songCoverUri) { color ->
             darkVibrantColor = color
         }
     }
@@ -344,7 +294,6 @@ fun MiniPlayer(navController: NavHostController) {
     LaunchedEffect(likeState, songId) {
         isLiked = isSongLiked(context, songId.toString())
     }
-    val currentTrack = miniPlayerViewModel.queue.value.firstOrNull { it.id == songId }
     val miniConnectivityVersion = com.music.spotui.stream.PlaybackOfflineSignal.currentVersion()
     // The cover model checks the artwork store on disk, so it is worked out once per cover and
     // connection change instead of on every composition; an equal model also keeps Glide from
@@ -356,7 +305,8 @@ fun MiniPlayer(navController: NavHostController) {
         if (songCoverUri.isBlank() && songTitle.isNotBlank()) {
             val state = SongPlayer.currentState()
             if (state != null) {
-                val sid = com.music.spotui.di.ArtworkBackfill.extractSpotifyTrackId(currentTrack)
+                val track = miniPlayerViewModel.queue.value.firstOrNull { it.id == songId }
+                val sid = com.music.spotui.di.ArtworkBackfill.extractSpotifyTrackId(track)
                 com.music.spotui.di.ArtworkBackfill.resolveIfMissing(
                     context = context,
                     state = state,
@@ -369,16 +319,19 @@ fun MiniPlayer(navController: NavHostController) {
         }
     }
     var showSavedIn by remember { mutableStateOf(false) }
-    if (showSavedIn && currentTrack != null) {
-        SavedInSheet(
-            song = currentTrack,
-            context = context,
-            onDismiss = { showSavedIn = false },
-            onLikedChanged = {
-                isLiked = it
-                miniPlayerViewModel.updateLikeState(!likeState)
-            },
-        )
+    if (showSavedIn) {
+        val currentTrack = miniPlayerViewModel.queue.value.firstOrNull { it.id == songId }
+        if (currentTrack != null) {
+            SavedInSheet(
+                song = currentTrack,
+                context = context,
+                onDismiss = { showSavedIn = false },
+                onLikedChanged = {
+                    isLiked = it
+                    miniPlayerViewModel.updateLikeState(!likeState)
+                },
+            )
+        }
     }
 
     // While a vibe effect is on, the AI DJ's border, tint and badge take the vibe's colours. They
@@ -387,17 +340,19 @@ fun MiniPlayer(navController: NavHostController) {
     DjUi.setMiniVibe(djVibe)
     val shape = LookUi.miniShape(LookUi.round(10f)) as Shape
     val fill = LookUi.miniFill(GridBackground.value.toLong())
-    val overlay = LookUi.miniOverlay(
-        Brush.horizontalGradient(
-            listOf(
-                ZiroBackground.copy(alpha = 0.88f),
-                Color(LookUi.cover(DjUi.miniTint(darkVibrantColor.value.toLong()))).copy(alpha = 0.62f),
-                ZiroBackground.copy(alpha = 0.82f),
+    val overlayBg = ZiroBackground
+    val overlayTint = Color(LookUi.cover(DjUi.miniTint(darkVibrantColor.value.toLong())))
+    val overlay = remember(overlayBg, overlayTint) {
+        LookUi.miniOverlay(
+            Brush.horizontalGradient(
+                listOf(
+                    overlayBg.copy(alpha = 0.88f),
+                    overlayTint.copy(alpha = 0.62f),
+                    overlayBg.copy(alpha = 0.82f),
+                ),
             ),
-        ),
-    ) as Brush
-    // The sweep hook hides the node it is attached to when the look's edge sweep
-    // is off, so it belongs on the drawn progress canvas, not on the player.
+        ) as Brush
+    }
     val miniModifier = LookUi.mini(
         Controls.mini(
             Modifier
@@ -422,7 +377,7 @@ fun MiniPlayer(navController: NavHostController) {
     val framedModifier = DjUi.miniOuter(cappedModifier) as Modifier
     Box(
         modifier = LookUi.bgd(
-            framedModifier.clipToBounds().clip(shape),
+            framedModifier.clip(shape),
             fill,
             null,
             2,
@@ -444,8 +399,6 @@ fun MiniPlayer(navController: NavHostController) {
                 model = miniArtModel,
                 requestBuilderTransform = MINI_AMBIENCE_TRANSFORM,
                 contentScale = ContentScale.Crop,
-                failure = placeholder(R.drawable.placeholder),
-                loading = placeholder(R.drawable.placeholder),
                 contentDescription = "",
             )
         }
@@ -456,50 +409,6 @@ fun MiniPlayer(navController: NavHostController) {
                 .background(overlay),
         )
 
-        Canvas(
-            modifier = LookUi.miniEdge(DjUi.miniEdge(Modifier.fillMaxSize())) as Modifier,
-        ) {
-            val inset = 1.5.dp.toPx()
-            val inset2 = inset * 2f
-            val width = (size.width - inset2).coerceAtLeast(1f)
-            val height = (size.height - inset2).coerceAtLeast(1f)
-            val radius = 9.dp.toPx().coerceAtMost(min(width, height) / 2f)
-            val total = (((width + height) - 4f * radius) * 2f + (6.2831855f * radius))
-                .coerceAtLeast(1f)
-            val pulse = (((cos(edgeProgress * 3.1415927f * 2f) + 1f) / 2f)).coerceIn(0f, 1f)
-            val glow = if (songPlayingState) {
-                (pulse * pulse * (3f - (pulse * 2f)) * 0.72f) + 0.28f
-            } else {
-                0.12f
-            }
-            val dash = total * 0.042f
-            val gap = total * 0.014f
-            val colors = listOf(
-                Color(0x2B710B17),
-                Color(0x667F0C1A),
-                Color(0xA3B9172C),
-                ZiroRed.copy(alpha = 0.88f),
-                Color(0xFFFFB5BE),
-            )
-            colors.forEachIndexed { index, color ->
-                drawRoundRect(
-                    color = color.copy(
-                        alpha = color.alpha * (if (songPlayingState) (0.26f * glow) + 0.74f else 0.28f),
-                    ),
-                    topLeft = Offset(inset, inset),
-                    size = Size(width, height),
-                    cornerRadius = CornerRadius(radius),
-                    style = Stroke(
-                        width = ((index * 0.12f) + 0.8f + (0.18f * glow)).dp.toPx(),
-                        cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(
-                            floatArrayOf(dash, (total - dash).coerceAtLeast(1f)),
-                            (-edgeProgress * total) + ((colors.lastIndex - index) * gap),
-                        ),
-                    ),
-                )
-            }
-        }
 
         Column(
             modifier = Modifier
@@ -597,7 +506,7 @@ fun MiniPlayer(navController: NavHostController) {
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.basicMarquee(iterations = 3),
+                                modifier = Modifier.basicMarquee(iterations = if (songPlayingState) 3 else 0),
                             )
                         }
                         if (tvOutput != null) {
@@ -665,7 +574,7 @@ fun MiniPlayer(navController: NavHostController) {
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.basicMarquee(iterations = 3),
+                                        modifier = Modifier.basicMarquee(iterations = if (songPlayingState) 3 else 0),
                                     )
                                 }
                             }
@@ -691,6 +600,7 @@ fun MiniPlayer(navController: NavHostController) {
                     // "Saved in" sheet (Liked Songs + playlists) instead of unliking.
                     // A public-domain audiobook chapter and a song from the listener's own server are
                     // not catalog tracks, so they have nothing to save.
+                    val currentTrack = miniPlayerViewModel.queue.value.firstOrNull { it.id == songId }
                     val savable = !com.music.spotui.audiobook.FreeAudiobooks.isChapter(currentTrack?.url) &&
                         !com.music.spotui.library.ServerLibrary.isServer(currentTrack?.url)
                     val miniBurst = rememberLikeBurst(isLiked, songId)
@@ -778,29 +688,36 @@ fun MiniPlayer(navController: NavHostController) {
 
             }
 
-            MiniProgress(songProgressState)
+            MiniProgress(
+                progressProvider = { progressClock.fractionAt() },
+                onProgressChange = { progressClock.setScrubFraction(it) },
+                onSeekFinished = {
+                    val targetMs = progressClock.commitSeek(progressClock.fractionAt())
+                    SongPlayer.seekTo(targetMs)
+                },
+                drawSignal = progressClock.signal,
+                onWidthPx = progressClock::recordWidthPx,
+            )
         }
     }
 }
 
-/** The fraction of the current track that has played, from 0 to 1. */
-private fun miniPlayedFraction(): Float {
-    val duration = SongPlayer.getDuration().toFloat()
-    return if (duration > 0f) (SongPlayer.getCurrentPosition().toFloat() / duration).coerceIn(0f, 1f) else 0f
-}
-
 /**
- * The mini player's progress bar. It reads [progress] itself, so a progress update recomposes
- * only this bar.
+ * The mini player's progress bar. It reads [progressProvider] inside the draw phase so progress
+ * ticks repaint the isolated layer directly without recomposing or re-measuring.
  */
 @Composable
-private fun MiniProgress(progress: MutableFloatState) {
+internal fun MiniProgress(
+    progressProvider: () -> Float,
+    onProgressChange: (Float) -> Unit,
+    onSeekFinished: () -> Unit,
+    drawSignal: DrawInvalidationSignal? = null,
+    onWidthPx: ((Float) -> Unit)? = null,
+) {
     CustomSlider(
-        value = progress.floatValue,
-        onValueChange = { newValue -> progress.floatValue = newValue },
-        onValueChangeFinished = {
-            SongPlayer.seekTo((progress.floatValue * SongPlayer.getDuration()).toLong())
-        },
+        valueProvider = progressProvider,
+        onValueChange = onProgressChange,
+        onValueChangeFinished = onSeekFinished,
         valueRange = 0f..1f,
         steps = 0,
         modifier = Modifier
@@ -808,8 +725,11 @@ private fun MiniProgress(progress: MutableFloatState) {
             .padding(horizontal = 20.dp),
         activeColor = AppPalette,
         inactiveColor = ZiroOutline.copy(alpha = 0.58f),
+        drawSignal = drawSignal,
+        onWidthPx = onWidthPx,
     )
 }
+
 
 
 /**
@@ -828,59 +748,114 @@ fun CustomSlider(
     activeColor: Color = AppPalette,
     inactiveColor: Color = ZiroOutline.copy(alpha = 0.58f),
 ) {
-    var dragging by remember { mutableStateOf(false) }
+    CustomSlider(
+        modifier = modifier,
+        valueProvider = { value },
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        valueRange = valueRange,
+        steps = steps,
+        activeColor = activeColor,
+        inactiveColor = inactiveColor,
+    )
+}
+
+/** Draw-phase variant of [CustomSlider] that reads [valueProvider] inside the draw pass. */
+@Composable
+fun CustomSlider(
+    modifier: Modifier = Modifier,
+    valueProvider: () -> Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit = {},
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    activeColor: Color = AppPalette,
+    inactiveColor: Color = ZiroOutline.copy(alpha = 0.58f),
+) {
+    CustomSlider(
+        modifier = modifier,
+        valueProvider = valueProvider,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        valueRange = valueRange,
+        steps = steps,
+        activeColor = activeColor,
+        inactiveColor = inactiveColor,
+        drawSignal = null,
+        onWidthPx = null,
+    )
+}
+
+@Composable
+private fun CustomSlider(
+    modifier: Modifier = Modifier,
+    valueProvider: () -> Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    activeColor: Color,
+    inactiveColor: Color,
+    drawSignal: DrawInvalidationSignal?,
+    onWidthPx: ((Float) -> Unit)?,
+) {
+    val draggingState = remember { mutableStateOf(false) }
     val span = valueRange.endInclusive - valueRange.start
     val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
 
-    Box(modifier = modifier.height(4.dp)) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(valueRange) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        fun updateFromX(x: Float) {
-                            val fraction = (x / size.width.toFloat()).coerceIn(0f, 1f)
-                            currentOnValueChange(valueRange.start + fraction * span)
-                        }
-                        down.consume()
-                        dragging = true
-                        updateFromX(down.position.x)
-                        drag(down.id) { change ->
-                            change.consume()
-                            updateFromX(change.position.x)
-                        }
-                        dragging = false
-                        onValueChangeFinished()
+    // Single non-zero-height node in its own display-list layer: progress ticks read valueProvider
+    // strictly inside the draw pass, so nothing recomposes or re-measures and dirty bounds stay tight.
+    Spacer(
+        modifier = modifier
+            .height(4.dp)
+            .graphicsLayer()
+            .pointerInput(valueRange) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    fun updateFromX(x: Float) {
+                        val fraction = (x / size.width.toFloat()).coerceIn(0f, 1f)
+                        currentOnValueChange(valueRange.start + fraction * span)
                     }
-                },
-        ) {
-            val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
-            val y = min(0.75.dp.toPx(), size.height)
-            val x = size.width * fraction
-            drawLine(
-                color = inactiveColor,
-                start = Offset(0f, y),
-                end = Offset(size.width, y),
-                strokeWidth = 0.65.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                color = activeColor,
-                start = Offset(0f, y),
-                end = Offset(x, y),
-                strokeWidth = 0.85.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-            if (dragging) {
-                drawCircle(
-                    color = activeColor,
-                    radius = 1.5.dp.toPx(),
-                    center = Offset(x, y),
-                )
+                    down.consume()
+                    draggingState.value = true
+                    updateFromX(down.position.x)
+                    drag(down.id) { change ->
+                        change.consume()
+                        updateFromX(change.position.x)
+                    }
+                    draggingState.value = false
+                    currentOnValueChangeFinished()
+                }
             }
-        }
-    }
+            .drawBehindOptionalSignal(drawSignal) {
+                onWidthPx?.invoke(size.width)
+                val fraction = ((valueProvider() - valueRange.start) / span).coerceIn(0f, 1f)
+                val y = min(0.75.dp.toPx(), size.height)
+                val x = size.width * fraction
+                drawLine(
+                    color = inactiveColor,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 0.65.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = activeColor,
+                    start = Offset(0f, y),
+                    end = Offset(x, y),
+                    strokeWidth = 0.85.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                if (draggingState.value) {
+                    drawCircle(
+                        color = activeColor,
+                        radius = 1.5.dp.toPx(),
+                        center = Offset(x, y),
+                    )
+                }
+            },
+    )
 }
 
 

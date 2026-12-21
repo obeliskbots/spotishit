@@ -214,15 +214,16 @@ class ReplayYear(val data: ReplayYearData) {
  * Read a moment after Home appears rather than with it: Home's first frame is
  * the app opening, and a dozen month files are not worth a dropped frame of it.
  * Re-read whenever [active] comes back, so a year that grew while the app was
- * in the background is the year that opens.
+ * in the background is the year that opens. [forYear] reads that year instead, in any month.
  */
 @Composable
-fun rememberReplayYear(active: Boolean): ReplayYear? {
+fun rememberReplayYear(active: Boolean, forYear: Int? = null): ReplayYear? {
     var year by remember { mutableStateOf<ReplayYear?>(null) }
-    LaunchedEffect(active) {
+    LaunchedEffect(active, forYear) {
         if (!active) return@LaunchedEffect
-        val shown = ReplayYear.yearShown(LocalDate.now()) ?: run { year = null; return@LaunchedEffect }
-        delay(HOME_SETTLE_MS)
+        // A year asked for by name (Wrapped's year picker) opens in any month, without waiting.
+        val shown = forYear ?: ReplayYear.yearShown(LocalDate.now()) ?: run { year = null; return@LaunchedEffect }
+        if (forYear == null) delay(HOME_SETTLE_MS)
         val data = ListeningStats.year(shown)
         year = if (data.summary.isEmpty) null else ReplayYear(data)
     }

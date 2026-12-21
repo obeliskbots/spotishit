@@ -60,5 +60,8 @@ class ArtworkPreloadTest {
         assertTrue(ArtworkPreload.aheadFor(lowEnd = true) < ArtworkPreload.aheadFor(lowEnd = false))
         assertEquals(2, ImageLoaderModule.diskThreads(lowEnd = true))
         assertEquals(3, ImageLoaderModule.diskThreads(lowEnd = false))
+        assertTrue(ImageLoaderModule.memoryCacheScreens(lowEnd = true) < ImageLoaderModule.memoryCacheScreens(lowEnd = false))
+        assertTrue(ImageLoaderModule.bitmapPoolScreens(lowEnd = true) < ImageLoaderModule.bitmapPoolScreens(lowEnd = false))
+        assertTrue(ImageLoaderModule.arrayPoolBytes(lowEnd = true) < ImageLoaderModule.arrayPoolBytes(lowEnd = false))
     }
 }

@@ -16,7 +16,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
 
 /** Line and filled icons drawn for the music video controls. */
@@ -24,7 +23,7 @@ internal object VideoIcons {
     private fun stroked(name: String, path: String): ImageVector =
         ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
             .addPath(
-                pathData = PathParser().parsePathString(path).toNodes(),
+                pathData = com.music.spotui.ui.components.svgPathNodes(path),
                 fill = null,
                 stroke = SolidColor(Color.White),
                 strokeLineWidth = 2f,
@@ -35,7 +34,7 @@ internal object VideoIcons {
 
     private fun filled(name: String, path: String): ImageVector =
         ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
-            .addPath(pathData = PathParser().parsePathString(path).toNodes(), fill = SolidColor(Color.White))
+            .addPath(pathData = com.music.spotui.ui.components.svgPathNodes(path), fill = SolidColor(Color.White))
             .build()
 
     /** Four corners pointing outwards. */

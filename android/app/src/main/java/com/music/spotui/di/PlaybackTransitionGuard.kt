@@ -28,7 +28,8 @@ import java.util.concurrent.ConcurrentHashMap
  * - Playable: every other row.
  *
  * While the "Skip unavailable tracks" switch is on, automatic advance, next and previous pass
- * over unavailable rows. A tap can retry a track with a playback address. A request that fails to start moves on to the next row that is
+ * over unavailable rows. While Offline mode is on they always pass over rows with no copy on the
+ * phone (see [offlineMissing]), since no connection will come to start them. A tap can retry a track with a playback address. A request that fails to start moves on to the next row that is
  * neither blank nor unavailable and has not failed in the current run when the switch is on,
  * so a queue where nothing plays stops after one pass.
  *
@@ -134,8 +135,46 @@ object PlaybackTransitionGuard {
         val appContext = context.applicationContext
         savedCopyCheck = { song -> SavedCopy.exists(appContext, song) }
         searchSourceCheck = { song -> PluginRoutes.hasSearchSource(appContext, song) }
+        // The complete extension cache copies are listed once per refresh, and only when a row
+        // is checked while Offline mode is on.
+        val completeCopies = lazy { com.music.spotui.cache.PlaybackCache.completeSpotifyTrackIds(appContext) }
+        installOfflineChecks(
+            offline = { com.music.spotui.net.DataMode.offlineNow() },
+            completeCopy = { song -> song.spotifyTrackId.isNotBlank() && song.spotifyTrackId in completeCopies.value },
+        )
         return value
     }
+
+    /** Reports whether Offline mode is on. Installed by [refresh]; the default reports it off. */
+    @Volatile
+    private var offlineModeCheck: () -> Boolean = { false }
+
+    /**
+     * Reports whether a row has a complete copy in the extension playback cache. Installed by
+     * [refresh]; the default reports none.
+     */
+    @Volatile
+    private var completeCopyCheck: (SongsModel) -> Boolean = { false }
+
+    /** Replaces the Offline mode checks. Used by [refresh] and by tests. */
+    @JvmStatic
+    fun installOfflineChecks(offline: () -> Boolean, completeCopy: (SongsModel) -> Boolean) {
+        offlineModeCheck = offline
+        completeCopyCheck = completeCopy
+    }
+
+    /**
+     * Returns true while Offline mode is on and [song] has no copy on the phone: it is not a local
+     * file and has no saved download, no playback cache entry and no complete extension cache copy.
+     * No connection will come to start such a row, so navigation passes over it whatever the
+     * "Skip unavailable tracks" switch says, and playback does not wait for one.
+     */
+    @JvmStatic
+    fun offlineMissing(song: SongsModel): Boolean =
+        offlineModeCheck() && !blank(song) && !isLocalFile(song.url) && !hasSavedCopy(song) && !completeCopyCheck(song)
+
+    private fun isLocalFile(url: String): Boolean =
+        url.startsWith("content://") || url.startsWith("file://") || url.startsWith(".file")
 
     /**
      * Reports whether a local copy of a row exists that playback plays before any other route. It is
@@ -211,10 +250,13 @@ object PlaybackTransitionGuard {
     @JvmStatic
     fun playable(song: SongsModel): Boolean = playable(song, switchOn)
 
-    /** Returns true when navigation may start [song] with [skip] as the value of the switch. */
+    /**
+     * Returns true when navigation may start [song] with [skip] as the value of the switch. A row
+     * with no copy on the phone is never playable while Offline mode is on.
+     */
     @JvmStatic
     fun playable(song: SongsModel, skip: Boolean): Boolean =
-        !blank(song) && (!skip || !unavailable(song))
+        !blank(song) && (!skip || !unavailable(song)) && !offlineMissing(song)
 
     /** Returns [songs] without blank rows. The same list is returned when nothing is removed. */
     @JvmStatic
@@ -234,6 +276,17 @@ object PlaybackTransitionGuard {
     @JvmStatic
     fun firstPlayableIndex(songs: List<SongsModel>, skip: Boolean): Int =
         songs.indexOfFirst { playable(it, skip) }
+
+    /**
+     * Returns the row a list's Play button starts from: a random playable row while shuffle is on,
+     * so a shuffled list does not open with its first song every time, otherwise the first
+     * playable row. Returns -1 when no row is playable.
+     */
+    fun startIndex(songs: List<SongsModel>, skip: Boolean, random: kotlin.random.Random = kotlin.random.Random.Default): Int {
+        if (!com.music.spotui.play.LocalShuffle.enabled()) return firstPlayableIndex(songs, skip)
+        val rows = songs.indices.filter { playable(songs[it], skip) }
+        return if (rows.isEmpty()) -1 else rows[random.nextInt(rows.size)]
+    }
 
     /**
      * Returns the index of the row that a tap plays under [skip]. A playable row plays itself. An

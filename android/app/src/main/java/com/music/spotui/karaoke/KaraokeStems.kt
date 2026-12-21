@@ -196,7 +196,14 @@ internal class KaraokeStems(
 
     private fun restartAt(frame: Long) {
         val current = decoder ?: KaraokeDecoder(context, input) { stopped }.also {
-            it.open()
+            // A decoder that fails to open is closed here: it is not stored, so nothing else would
+            // release its extractor and codec.
+            try {
+                it.open()
+            } catch (error: Throwable) {
+                runCatching { it.close() }
+                throw error
+            }
             decoder = it
             if (it.durationUs > 0) songEnd = it.durationUs * MdxStft.SAMPLE_RATE / 1_000_000L
         }

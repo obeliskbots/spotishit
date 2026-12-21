@@ -93,6 +93,54 @@ object PlaylistEditLogic {
         role == PlaylistRole.OWNER && (visibility == PlaylistVisibility.PUBLIC || visibility == PlaylistVisibility.PRIVATE)
 
     /**
+     * True when the songs the Edit page listed ([shown], song ids in order) are the songs read
+     * with their item ids ([read]), so each listed row can take the item id at its place. A song
+     * without an id (a local file or an unavailable item) has an empty id on both sides.
+     */
+    fun sameOrder(shown: List<String>, read: List<String>): Boolean = shown == read
+
+    /**
+     * The rows of [rows] in the order [wanted] gives by song id ([id] reads a row's id). Each id
+     * in [wanted] takes the next unused row with that id, so a song listed twice keeps both of
+     * its rows; rows that [wanted] no longer lists are left out, and ids without a row are
+     * skipped. A list that holds only the first part of a playlist keeps only its own rows.
+     */
+    fun <T> applyOrder(rows: List<T>, wanted: List<String>, id: (T) -> String): List<T> {
+        val byId = HashMap<String, ArrayDeque<T>>()
+        for (row in rows) byId.getOrPut(id(row)) { ArrayDeque() }.addLast(row)
+        val result = ArrayList<T>(rows.size)
+        for (want in wanted) byId[want]?.removeFirstOrNull()?.let(result::add)
+        return result
+    }
+
+    /** [rows] without the last row whose song id ([id]) is [songId]; [rows] itself when there is none. */
+    fun <T> withoutLast(rows: List<T>, songId: String, id: (T) -> String): List<T> {
+        val index = rows.indexOfLast { id(it) == songId }
+        if (index < 0) return rows
+        return ArrayList(rows).apply { removeAt(index) }
+    }
+
+    /**
+     * [rows] with the rows [picked] marks moved together to the top ([toTop]) or the bottom, in
+     * the order they had; the other rows keep their order.
+     */
+    fun <T> moveGroup(rows: List<T>, toTop: Boolean, picked: (T) -> Boolean): List<T> {
+        val (chosen, rest) = rows.partition(picked)
+        return if (toTop) chosen + rest else rest + chosen
+    }
+
+    /**
+     * Undoes a change shown before it was saved: the rows of [before] come back in their former
+     * order, keeping those [current] still holds and those [touched] marks as changed, and rows
+     * that [current] gained meanwhile (from a reload) follow at the end.
+     */
+    fun <T> restore(current: List<T>, before: List<T>, touched: (T) -> Boolean): List<T> {
+        val now = current.toHashSet()
+        val earlier = before.toHashSet()
+        return before.filter { touched(it) || it in now } + current.filter { it !in earlier }
+    }
+
+    /**
      * Whether a change to [wantPublic] took effect, from the base permission read back afterwards
      * ([readBack]). An answer without a permission is taken as applied, since the request itself
      * succeeded.
@@ -193,4 +241,164 @@ object PlaylistEditLogic {
     /** The text sent with an invitation link. */
     fun inviteText(playlistName: String, link: String): String =
         if (playlistName.isBlank()) link else "“${playlistName.trim()}”\n$link"
+
+    /** Prefix of an album picture id in the catalog's image addresses, before the size code. */
+    private const val ALBUM_IMAGE = "ab67616d"
+
+    /** Size code of the 640 pixel album picture, used when a single album picture is the cover. */
+    private const val ALBUM_IMAGE_640 = "0000b273"
+
+    /** Size code of the 300 pixel album picture, which each quarter of a four-picture cover uses. */
+    private const val ALBUM_IMAGE_300 = "00001e02"
+
+    /** Album picture ids in image addresses: the album prefix, an 8-digit size code and 24 hex digits. */
+    private val ALBUM_IMAGE_ID = Regex("ab67616d[0-9a-f]{8}([0-9a-f]{24})")
+
+    /** How many leading songs are searched for the four different pictures of a cover. */
+    private const val COVER_SCAN = 200
+
+    /**
+     * The 24 hex digits that identify the album picture in [coverUri] whatever its size, or null
+     * when the address is not an album picture of the catalog.
+     */
+    fun albumImageKey(coverUri: String): String? = ALBUM_IMAGE_ID.find(coverUri)?.groupValues?.get(1)
+
+    /**
+     * True when [cover], a playlist's picture address, is the picture the service makes from the
+     * playlist's songs rather than one the owner uploaded: the four-picture cover, a single album
+     * picture, or no picture yet.
+     */
+    fun isAutomaticCover(cover: String): Boolean =
+        cover.isBlank() || cover.startsWith(MOSAIC_PREFIX) || "mosaic.scdn.co/" in cover || albumImageKey(cover) != null
+
+    /**
+     * Prefix of a four-picture cover drawn by the app: the four album picture addresses follow,
+     * separated by `|`, in the order they fill the cover (first row left to right, then the second
+     * row). The catalog's image service orders the four pictures by their ids, so the app draws
+     * the cover itself to keep the playlist order, as the official app does
+     * (see `ui.components.MosaicArtwork`).
+     */
+    const val MOSAIC_PREFIX = "spotishit-mosaic:"
+
+    /**
+     * The address the catalog's image service gives for [cover]: for a cover the app draws
+     * ([MOSAIC_PREFIX]) the service's own four-picture address with the same pictures (which the
+     * service orders by id), for use where only plain picture addresses are understood, such as
+     * Library rows and home screen widgets; any other address unchanged.
+     */
+    fun serviceCover(cover: String): String {
+        val parts = mosaicParts(cover) ?: return cover
+        val keys = parts.mapNotNull { albumImageKey(it) }
+        if (keys.size < 4) return parts.firstOrNull().orEmpty()
+        return "https://mosaic.scdn.co/640/" + keys.joinToString("") { ALBUM_IMAGE + ALBUM_IMAGE_640 + it }
+    }
+
+    /** The album picture addresses of a cover made with [MOSAIC_PREFIX], or null for any other address. */
+    fun mosaicParts(cover: String): List<String>? =
+        if (cover.startsWith(MOSAIC_PREFIX)) cover.removePrefix(MOSAIC_PREFIX).split('|').filter { it.isNotBlank() } else null
+
+    /**
+     * The picture a playlist shows for songs whose album pictures are [covers], in playlist order,
+     * when its current picture [cover] is automatic (see [isAutomaticCover]); null when it keeps
+     * [cover] (an uploaded picture, or no song with an album picture). As in the official app, the
+     * first four different album pictures make a two by two cover (first row left to right, then
+     * the second row); with fewer than four the first song's album picture is used alone. The
+     * four-picture cover is returned as a [MOSAIC_PREFIX] address, which the app draws itself.
+     */
+    fun followingCover(cover: String, covers: List<String>): String? {
+        if (!isAutomaticCover(cover)) return null
+        val keys = LinkedHashSet<String>()
+        for (uri in covers.asSequence().take(COVER_SCAN)) {
+            val key = albumImageKey(uri) ?: continue
+            keys += key
+            if (keys.size == 4) break
+        }
+        if (keys.isEmpty()) return null
+        if (keys.size >= 4) {
+            // The drawn cover is used even when the service's cover holds the same pictures, so
+            // the page keeps one picture address while the playlist is read again.
+            val drawn = MOSAIC_PREFIX + keys.joinToString("|") { "https://i.scdn.co/image/$ALBUM_IMAGE$ALBUM_IMAGE_300$it" }
+            return if (drawn == cover) null else drawn
+        }
+        val single = "https://i.scdn.co/image/$ALBUM_IMAGE$ALBUM_IMAGE_640${keys.first()}"
+        return if (sameCover(single, cover)) null else single
+    }
+
+    /**
+     * True when two automatic cover addresses show the same pictures in the same places, whatever
+     * picture size each address asks for.
+     */
+    private fun sameCover(a: String, b: String): Boolean {
+        val left = ALBUM_IMAGE_ID.findAll(a).map { it.groupValues[1] }.toList()
+        val right = ALBUM_IMAGE_ID.findAll(b).map { it.groupValues[1] }.toList()
+        return left.isNotEmpty() && left == right
+    }
+
+    /**
+     * Songs of [pool] whose title or artists contain every word of [query], ignoring case and
+     * accents, in the order of [pool], each once and at most [limit]. Used to list matches from
+     * the lists already on the device while the catalog search is still answering.
+     */
+    fun localMatches(query: String, pool: List<AddCandidate>, limit: Int = 20): List<AddCandidate> {
+        val words = fold(query).split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        val seen = HashSet<String>()
+        val out = ArrayList<AddCandidate>()
+        for (song in pool) {
+            if (song.id.isBlank() || song.id in seen) continue
+            val text = fold(song.title + " " + song.artists)
+            if (words.all { it in text } && seen.add(song.id)) {
+                out += song
+                if (out.size >= limit) break
+            }
+        }
+        return out
+    }
+
+    /** [text] in lower case without accents, for matching typed words. */
+    private fun fold(text: String): String =
+        java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+}
+
+/**
+ * The undo and redo history of the Edit playlist page: each change keeps the list as it was
+ * before it, so undo returns to it and redo goes forward again. A new change after an undo drops
+ * the changes that could have been redone, as in the official app's editor.
+ */
+class EditHistory<T> {
+    private val undoStack = ArrayList<T>()
+    private val redoStack = ArrayList<T>()
+
+    /** True when a change can be undone. */
+    val canUndo: Boolean get() = undoStack.isNotEmpty()
+
+    /** True when an undone change can be made again. */
+    val canRedo: Boolean get() = redoStack.isNotEmpty()
+
+    /** Records that the list was [before] until a change was made. */
+    fun record(before: T) {
+        undoStack += before
+        redoStack.clear()
+    }
+
+    /** The list before the last change, given the list [now]; null when nothing can be undone. */
+    fun undo(now: T): T? {
+        val previous = undoStack.removeLastOrNull() ?: return null
+        redoStack += now
+        return previous
+    }
+
+    /** The list after the last undone change, given the list [now]; null when nothing can be redone. */
+    fun redo(now: T): T? {
+        val next = redoStack.removeLastOrNull() ?: return null
+        undoStack += now
+        return next
+    }
+
+    /** Forgets every change, as when the list is read again from the playlist service. */
+    fun clear() {
+        undoStack.clear()
+        redoStack.clear()
+    }
 }

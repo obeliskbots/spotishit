@@ -125,8 +125,15 @@ object Spotify {
             coerceInputValues = true
         }
 
+    /** Fails a request at once while the host does not allow network use (offline mode). */
+    private val offlineGate = okhttp3.Interceptor { chain ->
+        if (!hooks.networkAllowed()) throw java.io.IOException("Offline mode")
+        chain.proceed(chain.request())
+    }
+
     private val restClient by lazy {
         HttpClient(OkHttp) {
+            engine { addInterceptor(offlineGate) }
             install(ContentNegotiation) {
                 json(json)
             }
@@ -144,6 +151,7 @@ object Spotify {
     private val gqlClient by lazy {
         HttpClient(OkHttp) {
             engine {
+                addInterceptor(offlineGate)
                 config {
                     connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
                     readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -535,6 +543,16 @@ object Spotify {
      * Flattens the nested `images.items[].sources[]` structure used by
      * playlists in the GQL response.
      */
+    /**
+     * The profile picture of a playlist owner from the owner object of a playlist answer: the
+     * smallest source at least 64 pixels wide, else the first one, or null when there is none.
+     */
+    private fun ownerAvatar(ownerData: JsonObject?): String? {
+        val sources = parseGqlImages(ownerData?.obj("avatar")?.arr("sources")).filter { it.url.isNotBlank() }
+        val fitting = sources.filter { (it.width ?: 0) >= 64 }.minByOrNull { it.width ?: Int.MAX_VALUE }
+        return (fitting ?: sources.firstOrNull())?.url
+    }
+
     private fun parseGqlPlaylistImages(imagesObj: JsonObject?): List<SpotifyImage> =
         imagesObj?.arr("items")?.flatMap { imageGroup ->
             parseGqlImages(imageGroup.jsonObject.arr("sources"))
@@ -632,16 +650,25 @@ object Spotify {
 
     // ── Playlists (GQL: libraryV3) ──────────────────────────────────────
 
+    /**
+     * The playlists in the account's library. [textFilter], when not blank, asks the server for
+     * only the playlists whose name contains it; [order] chooses the library order (null for
+     * Recents, or "Recently Added" or "Alphabetical").
+     */
     suspend fun myPlaylists(
         limit: Int = 50,
         offset: Int = 0,
+        textFilter: String = "",
+        order: String? = null,
     ): Result<SpotifyPaging<SpotifyPlaylist>> =
         runCatching {
             val vars =
                 buildJsonObject {
                     putJsonArray("filters") { add("Playlists") }
-                    put("order", null as String?)
-                    put("textFilter", "")
+                    // Null gives the library's "Recents" order; "Recently Added" and
+                    // "Alphabetical" are the other orders the library service accepts.
+                    put("order", order)
+                    put("textFilter", textFilter)
                     putJsonArray("features") {
                         add("LIKED_SONGS")
                         add("YOUR_EPISODES_V2")
@@ -1039,6 +1066,7 @@ object Spotify {
                         id = ownerUri.substringAfterLast(":"),
                         displayName = ownerData?.str("name"),
                         uri = ownerUri.ifEmpty { null },
+                        image = ownerAvatar(ownerData),
                     ),
                 tracks = SpotifyPlaylistTracksRef(total = playlist.obj("content")?.int("totalCount") ?: 0),
                 collaborative = (playlist.obj("members")?.arr("items")?.size ?: 0) > 1,
@@ -2401,7 +2429,14 @@ object Spotify {
             val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
             val pass = root.str("passthrough")?.uppercase().orEmpty().ifBlank { "NONE" }
             val url = root.str("passthroughUrl")?.takeIf { it.startsWith("http") && pass != "NONE" }
-            com.metrolist.spotify.models.SpotifyEpisodeAudio(url, pass, root.str("format").orEmpty())
+            val copies = root.arr("url").orEmpty().mapNotNull { element ->
+                runCatching { element.jsonPrimitive.content }.getOrNull()?.takeIf { it.startsWith("https://") }
+            }
+            com.metrolist.spotify.models.SpotifyEpisodeAudio(
+                url, pass, root.str("format").orEmpty(),
+                copyUrls = copies,
+                fileId = root.str("fileId").orEmpty().takeIf { it.matches(Regex("[0-9a-f]{40}")) }.orEmpty(),
+            )
         }
 
     /**

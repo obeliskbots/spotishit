@@ -15,6 +15,7 @@ import android.os.Looper
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import java.util.concurrent.ConcurrentHashMap
 
@@ -22,7 +23,9 @@ import java.util.concurrent.ConcurrentHashMap
  * The download state of each song and of the running list download, kept as Compose state so
  * track rows and list headers can draw it whether or not the download panel is open.
  *
- * Every song has its own state object, so a progress change redraws only that song's row. The
+ * Every song with a mark to show has its own state object, so a progress change redraws only
+ * that song's row; the entry is removed when its mark clears, so the table holds only the songs
+ * the download flow is handling, not every track row that was drawn. The
  * download flow ([com.music.spotui.di.SongPlayer.downloadSong]) reports running, progress and
  * the outcome; the download panel reports which songs wait in its queue and the list's totals.
  * Updates may come from any thread and are applied on the main thread.
@@ -59,12 +62,29 @@ object DownloadActivity {
 
     private val main = Handler(Looper.getMainLooper())
     private val rows = ConcurrentHashMap<String, MutableState<Row?>>()
+
+    // The state returned for songs without an entry. Nothing writes it.
+    private val idle: State<Row?> = mutableStateOf(null)
+
+    // Counts created entries. [row] reads it, so a reader that received [idle] (or an entry that
+    // was removed since) reads [row] again once the song gets a new entry.
+    private val created = mutableIntStateOf(0)
     private val running = HashSet<String>()
     private val batchState = mutableStateOf<Batch?>(null)
     private var batchCounts: Batch? = null
 
-    /** The state of the song with address [url], read by its row. */
-    fun row(url: String): State<Row?> = rows.getOrPut(url) { mutableStateOf(null) }
+    /**
+     * The state of the song with address [url], read by its row. Read it again on each
+     * composition rather than keeping it with `remember`: a song gets a new state object each time
+     * the download flow picks it up again.
+     */
+    fun row(url: String): State<Row?> {
+        created.intValue
+        return rows[url] ?: idle
+    }
+
+    /** Whether [url] has an entry, for tests. */
+    internal fun isTracked(url: String): Boolean = rows.containsKey(url)
 
     /** The list download the panel is running or last ran, or null. */
     val batch: State<Batch?> get() = batchState
@@ -99,7 +119,7 @@ object DownloadActivity {
     /** Clears the state of [url] after its download was removed, so its row shows no mark. */
     fun forget(url: String) = onMain {
         running -= url
-        rows[url]?.let { state -> if (state.value != null) state.value = null }
+        rows[url]?.let { state -> clear(url, state) }
         updateFraction()
     }
 
@@ -115,7 +135,7 @@ object DownloadActivity {
     fun unqueued(urls: Collection<String>) = onMain {
         for (url in urls) {
             val state = rows[url] ?: continue
-            if (state.value?.phase == Phase.QUEUED) state.value = null
+            if (state.value?.phase == Phase.QUEUED) clear(url, state)
         }
     }
 
@@ -138,14 +158,25 @@ object DownloadActivity {
         if (batchState.value != next) batchState.value = next
     }
 
-    private fun set(url: String, row: Row?) {
-        val state = rows.getOrPut(url) { mutableStateOf(null) }
-        if (state.value != row) state.value = row
+    private fun set(url: String, row: Row) {
+        val state = rows[url]
+        if (state == null) {
+            rows[url] = mutableStateOf(row)
+            created.intValue++
+        } else if (state.value != row) {
+            state.value = row
+        }
     }
 
     private fun clearIf(url: String, row: Row) {
         val state = rows[url] ?: return
-        if (state.value == row) state.value = null
+        if (state.value == row) clear(url, state)
+    }
+
+    // Clears the mark of [url] and removes its entry. A row still holding [state] sees null.
+    private fun clear(url: String, state: MutableState<Row?>) {
+        if (state.value != null) state.value = null
+        rows.remove(url, state)
     }
 
     private inline fun onMain(crossinline block: () -> Unit) {

@@ -147,6 +147,9 @@ public final class HomeLayout {
         host.open(PAGE, parent, () -> {
             LinearLayout content = host.content();
             SharedPreferences p = prefs(c);
+            // Drag blocks into any order, presets and the Minimal Home live in the Customize editor.
+            SettingsKit.action(SettingsKit.group(content), null, "Customize Home", SettingsKit.ACCENT,
+                    () -> com.music.spotui.vibes.VibeStudioActivity.open(c, "home-layout"));
             SoundSettings.switchRow(c, content, SoundIcons.SPARK, "Home greeting", "", p.getBoolean(GREETING, true), (button, on) -> p.edit().putBoolean(GREETING, on).apply());
             boolean gridOn = p.getBoolean("grid", true);
             SoundSettings.switchRow(c, content, SoundIcons.GRID, "Show shortcut tiles", p.getBoolean("grid_seen", true) ? "" : "Appears when Spotify sends a shortcut grid", gridOn, (b, on) -> {

@@ -41,7 +41,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,7 +56,6 @@ import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -65,8 +63,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.bumptech.glide.integration.compose.GlideImage
-import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.R
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.api.SpotifySync
@@ -76,7 +72,6 @@ import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.isSongLiked
 import com.music.spotui.di.PlaybackTransitionGuard
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.di.SpotifyPlaybackContext
 import com.music.spotui.tvsync.PhoneDownloadCatalog
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.AppTitle
@@ -100,23 +95,29 @@ import java.text.NumberFormat
  *   badge, `Phone` badge for tracks downloaded on the paired phone, saved checkmark, and `...` menu.
  */
 
+/** Shared TV top-bar state and navigation callbacks passed into all four collection detail screens. */
+@androidx.compose.runtime.Immutable
+internal class TvDetailChrome(
+    val playerViewModel: PlayerViewModel,
+    val account: AccountModel,
+    val nowPlayingTitle: String,
+    val nowPlayingArtist: String,
+    val nowPlayingCover: String,
+    val isPlaying: Boolean,
+    val phoneOnline: Boolean,
+    val onOpenNowPlaying: () -> Unit,
+    val onSelectHome: () -> Unit,
+    val onSelectSearch: () -> Unit,
+    val onSelectLibrary: () -> Unit,
+    val onOpenSettings: () -> Unit,
+    val onOpenArtist: (name: String, id: String) -> Unit,
+    val onOpenAlbum: (name: String, artist: String) -> Unit,
+)
+
 @Composable
-fun TvLikedSongsScreen(
+internal fun TvLikedSongsScreen(
     likedSongsViewModel: LikedSongsViewModel,
-    playerViewModel: PlayerViewModel,
-    account: AccountModel,
-    nowPlayingTitle: String,
-    nowPlayingArtist: String,
-    nowPlayingCover: String,
-    isPlaying: Boolean,
-    phoneOnline: Boolean,
-    onOpenNowPlaying: () -> Unit,
-    onSelectHome: () -> Unit,
-    onSelectSearch: () -> Unit,
-    onSelectLibrary: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenArtist: (name: String, id: String) -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
+    chrome: TvDetailChrome,
 ) {
     val context = LocalContext.current
     val songsResp by likedSongsViewModel.songs.collectAsState()
@@ -137,8 +138,8 @@ fun TvLikedSongsScreen(
 
     TvCollectionDetailScaffold(
         title = "Liked Songs",
-        ownerName = account.name.ifBlank { "Your Library" },
-        ownerAvatar = account.imageUrl,
+        ownerName = chrome.account.name.ifBlank { "Your Library" },
+        ownerAvatar = chrome.account.imageUrl,
         subtitle = "Playlist • ${songs.size} songs",
         coverUri = "",
         backdropKey = TvBackdropKey.Liked,
@@ -146,62 +147,28 @@ fun TvLikedSongsScreen(
         isCircularArt = false,
         loading = songsResp is Response.Loading && songs.isEmpty(),
         songs = songs,
-        account = account,
-        nowPlayingTitle = nowPlayingTitle,
-        nowPlayingArtist = nowPlayingArtist,
-        nowPlayingCover = nowPlayingCover,
-        isPlaying = isPlaying,
-        currentSongId = playerViewModel.currentSongId.value,
-        phoneOnline = phoneOnline,
-        onOpenNowPlaying = onOpenNowPlaying,
-        onSelectHome = onSelectHome,
-        onSelectSearch = onSelectSearch,
-        onSelectLibrary = onSelectLibrary,
-        onOpenSettings = onOpenSettings,
+        chrome = chrome,
         onPlayAll = {
-            val first = likedSongsViewModel.startOrdered(songs) ?: return@TvCollectionDetailScaffold
-            likedSongsViewModel.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(first.url, context)
+            likedSongsViewModel.startOrdered(songs)?.let { startTvTrack(context, it, 0, likedSongsViewModel::updateSongState) }
         },
         onShuffleAll = {
-            val first = likedSongsViewModel.startShuffled(songs) ?: return@TvCollectionDetailScaffold
-            likedSongsViewModel.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(first.url, context)
+            likedSongsViewModel.startShuffled(songs)?.let { startTvTrack(context, it, 0, likedSongsViewModel::updateSongState) }
         },
         onPlayIndex = { index ->
-            val song = songs.getOrNull(index) ?: return@TvCollectionDetailScaffold
-            likedSongsViewModel.updateQueue(songs)
-            likedSongsViewModel.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(song.url, context)
+            songs.getOrNull(index)?.let {
+                likedSongsViewModel.updateQueue(songs)
+                startTvTrack(context, it, index, likedSongsViewModel::updateSongState)
+            }
         },
-        playerViewModel = playerViewModel,
-        onOpenArtist = onOpenArtist,
-        onOpenAlbum = onOpenAlbum,
     )
 }
 
 @Composable
-fun TvPlaylistScreen(
+internal fun TvPlaylistScreen(
     playlistId: String,
     initialName: String,
     playlistViewModel: PlaylistViewModel,
-    playerViewModel: PlayerViewModel,
-    account: AccountModel,
-    nowPlayingTitle: String,
-    nowPlayingArtist: String,
-    nowPlayingCover: String,
-    isPlaying: Boolean,
-    phoneOnline: Boolean,
-    onOpenNowPlaying: () -> Unit,
-    onSelectHome: () -> Unit,
-    onSelectSearch: () -> Unit,
-    onSelectLibrary: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenArtist: (name: String, id: String) -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
+    chrome: TvDetailChrome,
 ) {
     val context = LocalContext.current
     val playlistResp by playlistViewModel.playlist.collectAsState()
@@ -234,62 +201,28 @@ fun TvPlaylistScreen(
         isCircularArt = false,
         loading = songsResp is Response.Loading && songs.isEmpty(),
         songs = songs,
-        account = account,
-        nowPlayingTitle = nowPlayingTitle,
-        nowPlayingArtist = nowPlayingArtist,
-        nowPlayingCover = nowPlayingCover,
-        isPlaying = isPlaying,
-        currentSongId = playerViewModel.currentSongId.value,
-        phoneOnline = phoneOnline,
-        onOpenNowPlaying = onOpenNowPlaying,
-        onSelectHome = onSelectHome,
-        onSelectSearch = onSelectSearch,
-        onSelectLibrary = onSelectLibrary,
-        onOpenSettings = onOpenSettings,
+        chrome = chrome,
         onPlayAll = {
-            val first = playlistViewModel.startOrdered(songs) ?: return@TvCollectionDetailScaffold
-            playlistViewModel.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(first.url, context)
+            playlistViewModel.startOrdered(songs)?.let { startTvTrack(context, it, 0, playlistViewModel::updateSongState) }
         },
         onShuffleAll = {
-            val first = playlistViewModel.startShuffled(songs) ?: return@TvCollectionDetailScaffold
-            playlistViewModel.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(first.url, context)
+            playlistViewModel.startShuffled(songs)?.let { startTvTrack(context, it, 0, playlistViewModel::updateSongState) }
         },
         onPlayIndex = { index ->
-            val song = songs.getOrNull(index) ?: return@TvCollectionDetailScaffold
-            playlistViewModel.updateQueue(songs)
-            playlistViewModel.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(song.url, context)
+            songs.getOrNull(index)?.let {
+                playlistViewModel.updateQueue(songs)
+                startTvTrack(context, it, index, playlistViewModel::updateSongState)
+            }
         },
-        playerViewModel = playerViewModel,
-        onOpenArtist = onOpenArtist,
-        onOpenAlbum = onOpenAlbum,
     )
 }
 
 @Composable
-fun TvAlbumScreen(
+internal fun TvAlbumScreen(
     albumName: String,
     artistName: String,
     albumViewModel: AlbumViewModel,
-    playerViewModel: PlayerViewModel,
-    account: AccountModel,
-    nowPlayingTitle: String,
-    nowPlayingArtist: String,
-    nowPlayingCover: String,
-    isPlaying: Boolean,
-    phoneOnline: Boolean,
-    onOpenNowPlaying: () -> Unit,
-    onSelectHome: () -> Unit,
-    onSelectSearch: () -> Unit,
-    onSelectLibrary: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenArtist: (name: String, id: String) -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
+    chrome: TvDetailChrome,
 ) {
     val context = LocalContext.current
     val songsResp by albumViewModel.songs.collectAsState()
@@ -325,64 +258,31 @@ fun TvAlbumScreen(
         isCircularArt = false,
         loading = songsResp is Response.Loading && songs.isEmpty(),
         songs = songs,
-        account = account,
-        nowPlayingTitle = nowPlayingTitle,
-        nowPlayingArtist = nowPlayingArtist,
-        nowPlayingCover = nowPlayingCover,
-        isPlaying = isPlaying,
-        currentSongId = playerViewModel.currentSongId.value,
-        phoneOnline = phoneOnline,
-        onOpenNowPlaying = onOpenNowPlaying,
-        onSelectHome = onSelectHome,
-        onSelectSearch = onSelectSearch,
-        onSelectLibrary = onSelectLibrary,
-        onOpenSettings = onOpenSettings,
+        chrome = chrome,
         onPlayAll = {
-            if (songs.isEmpty()) return@TvCollectionDetailScaffold
-            albumViewModel.updateQueue(songs)
-            val first = songs.first()
-            albumViewModel.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(first.url, context)
+            songs.firstOrNull()?.let {
+                albumViewModel.updateQueue(songs)
+                startTvTrack(context, it, 0, albumViewModel::updateSongState)
+            }
         },
         onShuffleAll = {
-            val first = albumViewModel.startShuffled(songs) ?: return@TvCollectionDetailScaffold
-            albumViewModel.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(first.url, context)
+            albumViewModel.startShuffled(songs)?.let { startTvTrack(context, it, 0, albumViewModel::updateSongState) }
         },
         onPlayIndex = { index ->
-            val song = songs.getOrNull(index) ?: return@TvCollectionDetailScaffold
-            albumViewModel.updateQueue(songs)
-            albumViewModel.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(song.url, context)
+            songs.getOrNull(index)?.let {
+                albumViewModel.updateQueue(songs)
+                startTvTrack(context, it, index, albumViewModel::updateSongState)
+            }
         },
-        playerViewModel = playerViewModel,
-        onOpenArtist = onOpenArtist,
-        onOpenAlbum = onOpenAlbum,
     )
 }
 
 @Composable
-fun TvArtistScreen(
+internal fun TvArtistScreen(
     artistName: String,
     artistId: String,
     artistViewModel: ArtistViewModel,
-    playerViewModel: PlayerViewModel,
-    account: AccountModel,
-    nowPlayingTitle: String,
-    nowPlayingArtist: String,
-    nowPlayingCover: String,
-    isPlaying: Boolean,
-    phoneOnline: Boolean,
-    onOpenNowPlaying: () -> Unit,
-    onSelectHome: () -> Unit,
-    onSelectSearch: () -> Unit,
-    onSelectLibrary: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenArtist: (name: String, id: String) -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
+    chrome: TvDetailChrome,
 ) {
     val context = LocalContext.current
     val overviewResp by artistViewModel.overview.collectAsState()
@@ -417,46 +317,37 @@ fun TvArtistScreen(
         loading = overviewResp is Response.Loading && songs.isEmpty(),
         songs = songs,
         extraReleases = releases,
-        account = account,
-        nowPlayingTitle = nowPlayingTitle,
-        nowPlayingArtist = nowPlayingArtist,
-        nowPlayingCover = nowPlayingCover,
-        isPlaying = isPlaying,
-        currentSongId = playerViewModel.currentSongId.value,
-        phoneOnline = phoneOnline,
-        onOpenNowPlaying = onOpenNowPlaying,
-        onSelectHome = onSelectHome,
-        onSelectSearch = onSelectSearch,
-        onSelectLibrary = onSelectLibrary,
-        onOpenSettings = onOpenSettings,
+        chrome = chrome,
         onPlayAll = {
-            if (songs.isEmpty()) return@TvCollectionDetailScaffold
-            artistViewModel.updateQueue(songs)
-            val first = songs.first()
-            artistViewModel.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(first.url, context)
+            songs.firstOrNull()?.let {
+                artistViewModel.updateQueue(songs)
+                startTvTrack(context, it, 0, artistViewModel::updateSongState)
+            }
         },
         onShuffleAll = {
             if (songs.isEmpty()) return@TvCollectionDetailScaffold
             val shuffled = songs.shuffled()
             artistViewModel.updateQueue(shuffled)
-            val first = shuffled.first()
-            artistViewModel.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(first.url, context)
+            startTvTrack(context, shuffled.first(), 0, artistViewModel::updateSongState)
         },
         onPlayIndex = { index ->
-            val song = songs.getOrNull(index) ?: return@TvCollectionDetailScaffold
-            artistViewModel.updateQueue(songs)
-            artistViewModel.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)
-            SongPlayer.markNextPlayOrigin("user")
-            SongPlayer.playSong(song.url, context)
+            songs.getOrNull(index)?.let {
+                artistViewModel.updateQueue(songs)
+                startTvTrack(context, it, index, artistViewModel::updateSongState)
+            }
         },
-        playerViewModel = playerViewModel,
-        onOpenArtist = onOpenArtist,
-        onOpenAlbum = onOpenAlbum,
     )
+}
+
+private fun startTvTrack(
+    context: android.content.Context,
+    song: SongsModel,
+    index: Int,
+    updateSongState: (String, String, String, Boolean, Int, Int, String) -> Unit,
+) {
+    updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)
+    SongPlayer.markNextPlayOrigin("user")
+    SongPlayer.playSong(song.url, context)
 }
 
 @Composable
@@ -473,26 +364,14 @@ private fun TvCollectionDetailScaffold(
     loading: Boolean,
     songs: List<SongsModel>,
     extraReleases: List<AlbumsModel> = emptyList(),
-    account: AccountModel,
-    nowPlayingTitle: String,
-    nowPlayingArtist: String,
-    nowPlayingCover: String,
-    isPlaying: Boolean,
-    currentSongId: Int,
-    phoneOnline: Boolean,
-    onOpenNowPlaying: () -> Unit,
-    onSelectHome: () -> Unit,
-    onSelectSearch: () -> Unit,
-    onSelectLibrary: () -> Unit,
-    onOpenSettings: () -> Unit,
+    chrome: TvDetailChrome,
     onPlayAll: () -> Unit,
     onShuffleAll: () -> Unit,
     onPlayIndex: (Int) -> Unit,
-    playerViewModel: PlayerViewModel,
-    onOpenArtist: (name: String, id: String) -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
 ) {
     val context = LocalContext.current
+    val currentSongId = chrome.playerViewModel.currentSongId.value
+    val isPlaying = chrome.isPlaying
     val listState = rememberLazyListState()
     // The page is tinted with its own artwork's colours (as Now Playing and the lyrics are)
     // rather than showing a photo, so the list stays readable and nothing loads while scrolling.
@@ -536,17 +415,17 @@ private fun TvCollectionDetailScaffold(
         Column(modifier = Modifier.fillMaxSize()) {
             TvTopBar(
                 activeTab = TvTopTab.NONE,
-                nowPlayingTitle = nowPlayingTitle,
-                nowPlayingArtist = nowPlayingArtist,
-                nowPlayingCover = nowPlayingCover,
+                nowPlayingTitle = chrome.nowPlayingTitle,
+                nowPlayingArtist = chrome.nowPlayingArtist,
+                nowPlayingCover = chrome.nowPlayingCover,
                 isPlaying = isPlaying,
-                account = account,
-                phoneOnline = phoneOnline,
-                onOpenNowPlaying = onOpenNowPlaying,
-                onSelectHome = onSelectHome,
-                onSelectSearch = onSelectSearch,
-                onSelectLibrary = onSelectLibrary,
-                onOpenSettings = onOpenSettings,
+                account = chrome.account,
+                phoneOnline = chrome.phoneOnline,
+                onOpenNowPlaying = chrome.onOpenNowPlaying,
+                onSelectHome = chrome.onSelectHome,
+                onSelectSearch = chrome.onSelectSearch,
+                onSelectLibrary = chrome.onSelectLibrary,
+                onOpenSettings = chrome.onOpenSettings,
             )
 
             Row(
@@ -730,14 +609,16 @@ private fun TvCollectionDetailScaffold(
                                             modifier = Modifier.padding(bottom = 12.dp),
                                         )
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                            items(extraReleases, key = { "${it.name}:${it.coverUri}" }) { rel ->
+                                            // One card per key: lazy lists refuse a repeated key, and a
+                                            // release can be listed twice with the same name and cover.
+                                            items(extraReleases.distinctBy { "${it.name}:${it.coverUri}" }, key = { "${it.name}:${it.coverUri}" }) { rel ->
                                                 TvHomeCarouselCard(
                                                     title = rel.name,
                                                     subtitle = rel.artists.ifBlank { "Release" },
                                                     imageUrl = rel.coverUri,
                                                     circular = false,
                                                     onFocused = {},
-                                                    onClick = { onOpenAlbum(rel.name, rel.artists.ifBlank { title }) },
+                                                    onClick = { chrome.onOpenAlbum(rel.name, rel.artists.ifBlank { title }) },
                                                 )
                                             }
                                         }
@@ -759,11 +640,11 @@ private fun TvCollectionDetailScaffold(
             liked = liked,
             onDismiss = { optionsSong = null },
             onPlayNext = {
-                playerViewModel.playNext(song)
+                chrome.playerViewModel.playNext(song)
                 optionsSong = null
             },
             onAddToQueue = {
-                playerViewModel.addToQueue(song)
+                chrome.playerViewModel.addToQueue(song)
                 optionsSong = null
             },
             onToggleLike = {
@@ -774,11 +655,11 @@ private fun TvCollectionDetailScaffold(
             },
             onGoToArtist = {
                 optionsSong = null
-                onOpenArtist(song.singer.substringBefore(',').trim(), "")
+                chrome.onOpenArtist(song.singer.substringBefore(',').trim(), "")
             },
             onGoToAlbum = {
                 optionsSong = null
-                if (song.album.isNotBlank()) onOpenAlbum(song.album, song.singer)
+                if (song.album.isNotBlank()) chrome.onOpenAlbum(song.album, song.singer)
             },
         )
     }

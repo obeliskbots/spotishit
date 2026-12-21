@@ -140,14 +140,16 @@ object NerdStats {
             val bitrate = if (format.averageBitrate > 0) format.averageBitrate else format.bitrate
             if (bitrate > 0) out += Row("Bitrate", bitrate(bitrate.toLong()))
         }
-        if (format?.sampleMimeType == androidx.media3.common.MimeTypes.AUDIO_FLAC) {
+        if (format?.sampleMimeType == androidx.media3.common.MimeTypes.AUDIO_FLAC ||
+            format?.sampleMimeType == androidx.media3.common.MimeTypes.AUDIO_ALAC
+        ) {
             val verdict = com.music.spotui.lossless.LosslessCheck.current.value
             out += Row(
                 "Lossless check",
                 when {
                     verdict != null -> listOf(verdict.label, verdict.detail).filter { it.isNotBlank() }.joinToString(". ")
                     com.music.spotui.lossless.LosslessCheck.checking.value -> "Checking"
-                    else -> "Not checked yet (runs a few seconds into the song, on files in the playback cache or on this phone)"
+                    else -> "Not checked yet (runs a few seconds into the song, on files in the playback cache, kept from the stream or on this phone)"
                 },
             )
             val tally = com.music.spotui.lossless.LosslessCheck.tally(source.substringBefore(" · "))
@@ -201,7 +203,8 @@ object NerdStats {
             saved.lossless -> "lossless format, check found a problem"
             else -> "lossy"
         }
-        return listOfNotNull(saved.format, saved.checkLabel, kind).joinToString(" · ")
+        val converted = saved.convertedFrom.takeIf { it.isNotBlank() }?.let { "converted from ${it.uppercase(java.util.Locale.ROOT)}" }
+        return listOfNotNull(saved.format, converted, saved.checkLabel, kind).joinToString(" · ")
     }
 
     /** Counts of earlier lossless-check results for one source, most serious first. */

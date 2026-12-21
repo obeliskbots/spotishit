@@ -12,6 +12,7 @@
 package com.music.spotui.di
 
 import androidx.media3.common.PlaybackException
+import com.music.spotui.cache.DeferredStreamDataSource
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.PluginError
 import com.music.spotui.plugin.host.PluginHostError
@@ -123,6 +124,18 @@ class PlaybackRecoveryPolicyTest {
         assertTrue(PlaybackRecoveryPolicy.isNetworkThrowable(IOException("Unable to resolve host \"i.scdn.co\"")))
         assertTrue(PlaybackRecoveryPolicy.isNetworkThrowable(UnknownHostException("music.163.com")))
         assertFalse(PlaybackRecoveryPolicy.isNetworkThrowable(IllegalStateException("codec init error")))
+    }
+
+    @Test
+    fun aSourceWithoutAStreamOrAnUnreadableByteIsASourceFailureNotANetworkDrop() {
+        val refused = IOException(DeferredStreamDataSource.SourceUnavailableException("No stream available for Song"))
+        assertTrue(PlaybackRecoveryPolicy.isSourceStreamFailure(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, refused))
+        assertTrue(
+            PlaybackRecoveryPolicy.isSourceStreamFailure(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE, null),
+        )
+        val cut = IOException("unexpected end of stream")
+        assertFalse(PlaybackRecoveryPolicy.isSourceStreamFailure(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, cut))
+        assertTrue(PlaybackRecoveryPolicy.isNetworkThrowable(cut))
     }
 
     @Test

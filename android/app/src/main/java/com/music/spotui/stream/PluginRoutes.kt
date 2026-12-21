@@ -113,6 +113,11 @@ object PluginRoutes {
         return providerIdFor(kind)?.let { Pin.Host(it) } ?: Pin.Unrouted
     }
 
+    /** Removes the source chosen for [song] under This song, so the song uses the automatic order again. */
+    fun clearPin(context: Context, song: SongsModel) {
+        Tune.setPin(context, Tune.key(song), "")
+    }
+
     /**
      * Returns the host provider IDs that the user has switched off for [song] on the current
      * network. A song with a pin ignores these switches, as the shipped routes do.
@@ -297,6 +302,41 @@ object PluginRoutes {
         val isrc = values.getOrNull(0) ?: track.isrc
         val duration = if (track.durationMs > 0L) track.durationMs else values.getOrNull(1)?.toLongOrNull() ?: 0L
         return track.copy(isrc = isrc, durationMs = duration)
+    }
+
+    /**
+     * Songs being downloaded again, by song address: the value is the one source to ask, or an
+     * empty string for the usual Downloads order. Set by [SongSources.redownload].
+     */
+    private val redownloads = ConcurrentHashMap<String, String>()
+
+    /**
+     * Marks the next download of the song with address [url] as a download again: the saved file
+     * stays until a new file is saved and is then replaced by it, whatever their qualities, and
+     * only [providerId] is asked when it is given. [endRedownload] clears the mark.
+     */
+    fun beginRedownload(url: String, providerId: String?) {
+        if (url.isBlank()) return
+        redownloads[url] = providerId.orEmpty()
+    }
+
+    /** Clears the mark set by [beginRedownload]. */
+    fun endRedownload(url: String) {
+        redownloads.remove(url)
+    }
+
+    /** True while the song with address [url] is being downloaded again (see [beginRedownload]). */
+    fun isRedownload(url: String?): Boolean = url != null && redownloads.containsKey(url)
+
+    /** The single download source chosen for the song with address [url], or null for the usual order. */
+    fun downloadOnlyFor(url: String): String? = redownloads[url]?.takeIf { it.isNotEmpty() }
+
+    /** IDs of the download sources the host would ask at [tier], including ones resting after failures. */
+    fun downloadSourceIds(tier: String): List<String> {
+        val host = host() ?: return emptyList()
+        return host.registry.getOrderedProviders(ProviderCapability.DOWNLOAD, qualityTier = tier, includeCoolingDown = true)
+            .map { it.id }
+            .distinct()
     }
 
     /** Registers a download request for the duration of a dispatch. */

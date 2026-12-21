@@ -250,7 +250,8 @@ class PlaybackCacheLogicTest {
     fun formatsSizesForSettings() {
         assertEquals("5.0 GB", CacheSettings.format(5L * CacheSettings.GB))
         assertEquals("20 GB", CacheSettings.format(20L * CacheSettings.GB))
-        assertEquals("512 MB", CacheSettings.format(512L * mb))
+        assertEquals("500 MB", CacheSettings.format(500L * CacheSettings.MB))
+        assertEquals("256 kB", CacheSettings.format(256_000L))
     }
 
     @Test

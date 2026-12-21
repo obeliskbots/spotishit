@@ -28,11 +28,16 @@ data class SpotifyPlaylist(
     @SerialName("snapshot_id") val snapshotId: String? = null,
 )
 
+/**
+ * The owner of a playlist. [image] is the address of the owner's profile picture when the
+ * playlist service sends one, or null.
+ */
 @Serializable
 data class SpotifyPlaylistOwner(
     val id: String = "",
     @SerialName("display_name") val displayName: String? = null,
     val uri: String? = null,
+    val image: String? = null,
 )
 
 /**

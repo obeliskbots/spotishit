@@ -46,10 +46,6 @@ sealed class ProviderCandidate {
         override val displayName: String get() = provider.displayName
         override val defaultPriority: Int get() = provider.defaultPriority
     }
-
-    companion object {
-        const val DEFAULT_PLUGIN_PRIORITY: Int = 100
-    }
 }
 
 /**

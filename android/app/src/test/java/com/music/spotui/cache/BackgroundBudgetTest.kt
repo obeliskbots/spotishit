@@ -30,8 +30,11 @@ class BackgroundBudgetTest {
     )
 
     @Test
-    fun everythingRunsOnWifiWithScreenOn() {
-        Work.values().forEach { assertTrue(it.name, BackgroundBudget.allows(idealWifi, it)) }
+    fun everythingRunsOnWifiWithScreenOnWhileCharging() {
+        Work.values().forEach { assertTrue(it.name, BackgroundBudget.allows(idealWifi.copy(charging = true), it)) }
+        // On the battery, whole favourites wait for a charger; everything else runs.
+        assertFalse(BackgroundBudget.allows(idealWifi, Work.DEEP))
+        Work.values().filter { it != Work.DEEP }.forEach { assertTrue(it.name, BackgroundBudget.allows(idealWifi, it)) }
         assertEquals(PlaybackCache.INTRO_WARM_BYTES, BackgroundBudget.introBytes(idealWifi, PlaybackCache.INTRO_WARM_BYTES))
         assertEquals(10, BackgroundBudget.visibleRows(idealWifi, 10))
     }
@@ -71,6 +74,14 @@ class BackgroundBudgetTest {
         assertEquals(BackgroundBudget.METERED_INTRO_BYTES, BackgroundBudget.introBytes(cellular, PlaybackCache.INTRO_WARM_BYTES))
         assertEquals(BackgroundBudget.METERED_VISIBLE_ROWS, BackgroundBudget.visibleRows(cellular, 24))
         assertEquals(2, BackgroundBudget.visibleRows(cellular, 2))
+    }
+
+    @Test
+    fun lowEndPhonesPredictOnlyOnACharger() {
+        val lowEnd = idealWifi.copy(lowEnd = true)
+        assertFalse(BackgroundBudget.allows(lowEnd, Work.PREDICT))
+        assertTrue(BackgroundBudget.allows(lowEnd.copy(charging = true), Work.PREDICT))
+        assertTrue(BackgroundBudget.allows(lowEnd, Work.VISIBLE))
     }
 
     @Test

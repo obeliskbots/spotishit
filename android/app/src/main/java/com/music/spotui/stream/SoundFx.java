@@ -206,15 +206,18 @@ public final class SoundFx {
     private static Handler main;
     private static final WeakHashMap<Object, SoundProcessor> PLAYERS = new WeakHashMap<>();
     private static final WeakHashMap<ExoPlayer, Tag> PLAYER_TAGS = new WeakHashMap<>();
+    /**
+     * Speed factor of each player for tempo match during a transition (see
+     * com.music.spotui.automix.Transitions). It multiplies the speed chosen in the sound settings
+     * and is 1 for players that are not listed.
+     */
+    private static final WeakHashMap<ExoPlayer, Float> TEMPO = new WeakHashMap<>();
     private static SoundProcessor pending;
     private static PlaybackStart.DirectPcmTap pendingTap;
     private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
     private static final Runnable TICK = SoundFx::tick;
     private static final Runnable REROUTE = SoundFx::reroute;
     private static boolean ticking, callback;
-    /** Tick interval while no player is playing. */
-    private static final long IDLE_TICK_MS = 5000;
-    private static int ticks;
 
     private SoundFx() { }
 
@@ -258,7 +261,11 @@ public final class SoundFx {
                 pendingTap = pcmTap;
             }
             SilenceSkippingAudioProcessor silence = new SilenceSkippingAudioProcessor(1000000L, 0f, 250000L, 0, (short) 48);
-            return new DefaultAudioSink.DefaultAudioProcessorChain(new AudioProcessor[] {pcmTap, sound, filter, visualizer}, silence, new SonicAudioProcessor());
+            // The bit-perfect widening step comes after the speed step, which accepts 16-bit
+            // samples only; it is inactive unless a wider bit-perfect USB mixer is in use.
+            return new com.music.spotui.audio.ChainWithLastStep(
+                    new DefaultAudioSink.DefaultAudioProcessorChain(new AudioProcessor[] {pcmTap, sound, filter, visualizer}, silence, new SonicAudioProcessor()),
+                    new com.music.spotui.audio.BitPerfectWidener());
         } catch (Throwable error) {
             return new DefaultAudioSink.DefaultAudioProcessorChain(filter, visualizer);
         }
@@ -322,6 +329,8 @@ public final class SoundFx {
             // This player's processor uses its own song's effect, so preparing a crossfade
             // standby does not change the effect of the song that is still playing.
             if (processor != null) processor.fx(trackFx);
+            // The same holds for an equalizer saved for one song.
+            if (processor != null) processor.config(songConfig(context, tag == null ? null : tag.track));
         }
         fx = trackFx;
         float[] speed = speedFor(context, tag == null ? null : tag.track, ctxKey);
@@ -355,6 +364,8 @@ public final class SoundFx {
                 tag = PLAYER_TAGS.get(player);
             }
         }
+        // An equalizer saved for this player's song shapes its decoded audio as well.
+        if (tag != null && c != null && songConfig(c, tag.track) != null) return true;
         // The effect is resolved for the song this player plays. The shared value follows the
         // queue's current song, which during and right after a crossfade can still be the
         // outgoing one, so a song with its own saved effect could otherwise be given offload.
@@ -576,7 +587,38 @@ public final class SoundFx {
         }
     }
 
-    private static void apply(ExoPlayer player, float speed, float pitch, boolean skip) {
+    /**
+     * Sets the tempo match factor of [player] (1 restores its own speed) and applies it at once.
+     * Main thread.
+     */
+    public static void tempo(ExoPlayer player, float factor) {
+        if (player == null) return;
+        float value = Math.max(0.5f, Math.min(2f, factor));
+        synchronized (TEMPO) {
+            if (Math.abs(value - 1f) < 0.0005f) TEMPO.remove(player); else TEMPO.put(player, value);
+        }
+        Context c = context();
+        if (c == null) return;
+        ensure();
+        Tag tag;
+        synchronized (PLAYERS) { tag = PLAYER_TAGS.get(player); }
+        Object state = null;
+        try { state = staticField("boundState"); } catch (Throwable ignored) { }
+        float[] speed = speedFor(c, tag == null ? null : tag.track, state == null ? null : contextKey(state));
+        apply(player, speed[0], speed[1], trim);
+    }
+
+    /** The tempo match factor of [player], 1 when none is set. */
+    public static float tempoOf(ExoPlayer player) {
+        synchronized (TEMPO) {
+            Float value = player == null ? null : TEMPO.get(player);
+            return value == null ? 1f : value;
+        }
+    }
+
+    private static void apply(ExoPlayer player, float chosenSpeed, float pitch, boolean skip) {
+        // Tempo match changes the speed only; the pitch stays where the sound settings put it.
+        float speed = chosenSpeed * tempoOf(player);
         Runnable run = () -> {
             try {
                 PlaybackParameters current = player.getPlaybackParameters();
@@ -774,6 +816,19 @@ public final class SoundFx {
                 Math.max(-1f, Math.min(1f, p.getFloat("balance", 0f))), Math.max(0, Math.min(2, p.getInt("level", 0))), TARGETS[loud]);
     }
 
+    /** Plays [profile] on the players of [track] while its equalizer is being changed. */
+    static void previewSong(Context c, String track, Profile profile) {
+        if (c == null || track == null) return;
+        Config song = build(c, profile);
+        synchronized (PLAYERS) {
+            for (Map.Entry<Object, SoundProcessor> e : PLAYERS.entrySet()) {
+                Tag tag = e.getKey() instanceof ExoPlayer exo ? PLAYER_TAGS.get(exo) : null;
+                if (tag != null && track.equals(tag.track)) e.getValue().config(song);
+            }
+        }
+        com.music.spotui.di.SongPlayer.refreshAudioOffload();
+    }
+
     static void preview(Context c, Profile profile) {
         if (c != null) {
             config = build(c, profile);
@@ -788,14 +843,88 @@ public final class SoundFx {
         curveMode = Math.max(0, Math.min(2, p.getInt("xf_curve", 0)));
         trim = p.getBoolean("trim", false);
         com.music.spotui.automix.Automix.refresh(c);
+        com.music.spotui.automix.Transitions.refresh(c);
         float[] values = p.getBoolean("fx_on", false) ? parseFx(p.getString("fx_values", null)) : null;
         globalFx = values == null ? Fx.OFF : new Fx(values);
         migrateScope(c);
         Now now = now();
         fx = fxFor(c, now.track, now.context);
+        refreshSongConfigs(c);
         loaded = true;
         com.music.spotui.di.SongPlayer.refreshAudioOffload();
         poke();
+    }
+
+    /** Preference key of the equalizer saved for one song. */
+    static String songEqKey(String track) { return "eq_t:" + track; }
+
+    /** True when [track] has an equalizer of its own. */
+    static boolean hasSongEq(Context c, String track) {
+        return c != null && track != null && prefs(c).contains(songEqKey(track));
+    }
+
+    /** The equalizer saved for [track], or null when it follows the device or default equalizer. */
+    static Profile songProfile(Context c, String track) {
+        if (c == null || track == null) return null;
+        String text = prefs(c).getString(songEqKey(track), null);
+        return text == null ? null : Profile.parse(text);
+    }
+
+    /**
+     * The processing settings for a player that plays [track]: built from the song's own
+     * equalizer when it has one, or null so the player follows the shared settings.
+     */
+    static Config songConfig(Context c, String track) {
+        Profile own = songProfile(c, track);
+        return own == null ? null : build(c, own);
+    }
+
+    /**
+     * Saves [profile] as the equalizer of [track] (with its title and artist for the list of saved
+     * songs) and applies it to every player that plays that song.
+     */
+    static void saveSongProfile(Context c, String track, String title, String artist, Profile profile) {
+        if (c == null || track == null) return;
+        prefs(c).edit()
+                .putString(songEqKey(track), profile.json().toString())
+                .putString("eqsong:" + track, (title == null ? "" : title) + "\n" + (artist == null ? "" : artist))
+                .apply();
+        reload(c);
+    }
+
+    /** Removes the equalizer saved for [track]; the song follows the shared equalizer again. */
+    static void forgetSongProfile(Context c, String track) {
+        if (c == null || track == null) return;
+        prefs(c).edit().remove(songEqKey(track)).remove("eqsong:" + track).apply();
+        reload(c);
+    }
+
+    /** Songs with an equalizer of their own: track key, title, artist and preset name. */
+    static List<String[]> savedSongEqs(Context c) {
+        List<String[]> out = new ArrayList<>();
+        SharedPreferences p = prefs(c);
+        for (Map.Entry<String, ?> e : p.getAll().entrySet()) {
+            String k = e.getKey();
+            if (!k.startsWith("eq_t:")) continue;
+            String track = k.substring(5);
+            String[] names = p.getString("eqsong:" + track, "").split("\n", 2);
+            Profile profile = Profile.parse(String.valueOf(e.getValue()));
+            out.add(new String[] {track, names.length > 0 && !names[0].isEmpty() ? names[0] : track,
+                    names.length > 1 ? names[1] : "", profile.on ? profile.preset : "Off"});
+        }
+        java.util.Collections.sort(out, (a, b) -> a[1].compareToIgnoreCase(b[1]));
+        return out;
+    }
+
+    /** Gives every attached player the equalizer of the song it plays, or the shared one. */
+    private static void refreshSongConfigs(Context c) {
+        synchronized (PLAYERS) {
+            for (Map.Entry<Object, SoundProcessor> e : PLAYERS.entrySet()) {
+                Object player = e.getKey();
+                Tag tag = player instanceof ExoPlayer exo ? PLAYER_TAGS.get(exo) : null;
+                e.getValue().config(songConfig(c, tag == null ? null : tag.track));
+            }
+        }
     }
 
     static void changed() { Context c = context(); if (c != null) reload(c); }
@@ -804,7 +933,6 @@ public final class SoundFx {
     public static void applyExternal(Context c) { if (c != null) main().post(() -> reload(c.getApplicationContext())); }
 
     static boolean fxOn(Context c) { return prefs(c).getBoolean("fx_on", false); }
-    static String fxScene(Context c) { return prefs(c).getString("fx_scene", SCENES[0]); }
 
     static float[] parseFx(String text) {
         float[] out = new float[FX_SIZE];
@@ -897,12 +1025,11 @@ public final class SoundFx {
     public static float curve(float progress, boolean incoming) { return curve(curveMode, progress, incoming); }
 
     static float curve(int mode, float progress, boolean incoming) {
-        float p = Math.max(0f, Math.min(1f, progress));
-        if (mode == 1) return incoming ? p : 1f - p;
-        if (mode == 2) { float s = p * p * (3 - 2 * p); s = s * s * (3 - 2 * s); return incoming ? s : 1f - s; }
-        double angle = p * Math.PI / 2d;
-        return (float) (incoming ? Math.sin(angle) : Math.cos(angle));
+        return com.music.spotui.automix.Transitions.fadeCurve(mode, progress, incoming);
     }
+
+    /** The fade curve chosen in the sound settings (0 equal power, 1 linear, 2 smooth). */
+    public static int curveMode() { return curveMode; }
 
     static float levelGain(float target, float source) { return Math.max(-15f, Math.min(10f, target - source)); }
 

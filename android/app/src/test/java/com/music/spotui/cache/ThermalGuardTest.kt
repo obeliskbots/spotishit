@@ -76,7 +76,7 @@ class ThermalGuardTest {
 
     @Test
     fun coolPhoneIsUnchanged() {
-        Work.values().forEach { assertTrue(it.name, BackgroundBudget.allows(cool, it)) }
+        Work.values().forEach { assertTrue(it.name, BackgroundBudget.allows(cool.copy(charging = true), it)) }
         assertFalse(cool.saving)
     }
 

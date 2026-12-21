@@ -51,6 +51,8 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   /** The default input buffer size. */
   private static final int DEFAULT_INPUT_BUFFER_SIZE = 960 * 6;
 
+  private final AudioSink audioSink;
+
   private static int bufferCount() {
     try {
       android.content.Context ctx = com.music.spotui.MyApplication.getInstance();
@@ -97,6 +99,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
       @Nullable AudioRendererEventListener eventListener,
       AudioSink audioSink) {
     super(eventHandler, eventListener, audioSink);
+    this.audioSink = audioSink;
   }
 
   @Override
@@ -107,10 +110,11 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   @Override
   protected @C.FormatSupport int supportsFormatInternal(Format format) {
     String mimeType = checkNotNull(format.sampleMimeType);
-    // Spotishit: the platform decoder renderer comes before this one, so a format that a platform
-    // decoder can handle never reaches FFmpeg. Answering before FFmpegLibrary.isAvailable() keeps
-    // the FFmpeg libraries (several megabytes) out of memory until a format needs them.
-    if (MimeTypes.isAudio(mimeType) && platformDecoderSupports(format)) {
+    // Spotishit: this renderer is placed before the platform decoder renderer, and it declines
+    // every format a platform decoder can handle, except the lossless formats described at
+    // decodesInProcess. Answering before FFmpegLibrary.isAvailable() keeps the FFmpeg libraries
+    // (several megabytes) out of memory until a format needs them.
+    if (MimeTypes.isAudio(mimeType) && !decodesInProcess(format) && platformDecoderSupports(format)) {
       return C.FORMAT_UNSUPPORTED_TYPE;
     }
     if (!FfmpegLibrary.isAvailable() || !MimeTypes.isAudio(mimeType)) {
@@ -127,10 +131,56 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   }
 
   /**
-   * Returns true when a platform (MediaCodec) decoder reports that it can decode {@code format}.
-   * Any error while querying the platform counts as false, which keeps FFmpeg as the fallback.
+   * Returns true for FLAC and ALAC audio that this renderer decodes in the app's own process
+   * although a platform decoder exists: no platform decoder for the format is hardware-accelerated,
+   * and the platform cannot play the format through hardware offload.
+   *
+   * <p>The platform's software decoders run in the shared media codec process, so every buffer
+   * travels between processes twice. On a Pixel 7a playing 16-bit 44.1 kHz FLAC, decoding here
+   * took about 21 ms of processor time per second of playback, against about 126 ms through the
+   * media codec process (the app's codec and playback threads plus that process). FFmpeg's FLAC
+   * and ALAC decoders are lossless, so the decoded samples are identical. Formats the platform can offload stay with the
+   * platform renderer, which uses offload whenever the player allows it.
    */
+  private boolean decodesInProcess(Format format) {
+    return decodesInProcess(
+        format.sampleMimeType,
+        format.cryptoType != C.CRYPTO_TYPE_NONE,
+        () -> {
+          try {
+            return audioSink.getFormatOffloadSupport(format).isFormatSupported;
+          } catch (Throwable ignored) {
+            return true;
+          }
+        },
+        () -> platformDecoderSupports(format, /* hardwareOnly= */ true));
+  }
+
+  /**
+   * The decision behind {@link #decodesInProcess(Format)}. The platform is asked about offload
+   * and hardware decoders only for FLAC and ALAC audio that is not encrypted.
+   */
+  /* package */ static boolean decodesInProcess(
+      @Nullable String mimeType,
+      boolean encrypted,
+      java.util.function.BooleanSupplier platformOffloads,
+      java.util.function.BooleanSupplier hardwareDecoderExists) {
+    if (!MimeTypes.AUDIO_FLAC.equals(mimeType) && !MimeTypes.AUDIO_ALAC.equals(mimeType)) {
+      return false;
+    }
+    return !encrypted && !platformOffloads.getAsBoolean() && !hardwareDecoderExists.getAsBoolean();
+  }
+
   private static boolean platformDecoderSupports(Format format) {
+    return platformDecoderSupports(format, /* hardwareOnly= */ false);
+  }
+
+  /**
+   * Returns true when a platform (MediaCodec) decoder reports that it can decode {@code format};
+   * with {@code hardwareOnly}, only hardware-accelerated decoders count. Any error while querying
+   * the platform counts as false, which keeps FFmpeg as the fallback.
+   */
+  private static boolean platformDecoderSupports(Format format, boolean hardwareOnly) {
     try {
       android.content.Context context = com.music.spotui.MyApplication.getInstance();
       if (context == null) {
@@ -141,7 +191,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
               checkNotNull(format.sampleMimeType),
               /* secure= */ false,
               /* tunneling= */ false)) {
-        if (info.isFormatSupported(context, format)) {
+        if ((!hardwareOnly || info.hardwareAccelerated) && info.isFormatSupported(context, format)) {
           return true;
         }
       }

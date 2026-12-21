@@ -17,16 +17,13 @@ import android.content.Context;
 public final class NbStream {
     /**
      * Legacy state the frozen playback classes reach by name through {@code PlaybackReflect}: the
-     * lock they hold while reading the query and path maps, and the failure and replay records the
-     * former native streamer kept. The maps stay empty in this build because the streaming
-     * sessions are tracked by {@link NativePrefetch} instead, but the fields keep the shipped shape
-     * so those lookups resolve.
+     * lock they hold while reading the failure records, and the failure records the former native
+     * streamer kept. The map stays empty in this build because the streaming sessions are tracked
+     * by {@link NativePrefetch} instead, but the fields keep the shipped shape so those lookups
+     * resolve.
      */
     private static final Object LOCK = new Object();
-    private static final java.util.Map<String, Object> BY_QUERY = new java.util.HashMap<>();
-    private static final java.util.Map<String, Object> BY_PATH = new java.util.HashMap<>();
     private static final java.util.Map<String, Object> FAILED_UNTIL = new java.util.HashMap<>();
-    private static final java.util.Map<String, Object> REPLAYS = new java.util.HashMap<>();
 
     private NbStream() { }
 

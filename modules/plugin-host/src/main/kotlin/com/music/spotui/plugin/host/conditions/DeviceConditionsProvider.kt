@@ -61,7 +61,7 @@ class AndroidDeviceConditionsProvider(
 
     private val lock = Any()
     private var started = false
-    @Volatile private var prefetchSettings = Triple(preloadEnabled, allowMeteredPrefetch, allowBatterySaverPrefetch)
+    private val prefetchSettings = Triple(preloadEnabled, allowMeteredPrefetch, allowBatterySaverPrefetch)
     private val _conditions = MutableStateFlow(readSnapshot())
 
     override val conditions: StateFlow<DeviceConditions> = _conditions.asStateFlow()
@@ -124,12 +124,6 @@ class AndroidDeviceConditionsProvider(
             } catch (_: IllegalArgumentException) {
             }
         }
-    }
-
-    /** Updates the user's prefetch controls and publishes the current effective conditions. */
-    fun updatePrefetchSettings(enabled: Boolean, allowMetered: Boolean, allowBatterySaver: Boolean) {
-        prefetchSettings = Triple(enabled, allowMetered, allowBatterySaver)
-        refresh()
     }
 
     private fun refresh() {

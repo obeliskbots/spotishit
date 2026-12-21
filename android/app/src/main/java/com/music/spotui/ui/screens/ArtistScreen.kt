@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -84,7 +83,6 @@ import com.music.spotui.ui.components.BeatReactiveTrackTitle
 import com.music.spotui.ui.components.offlineUnavailableContent
 import com.music.spotui.ui.components.Loader
 import com.music.spotui.ui.extensions.langFormat
-import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistReleasesRoute
 import com.music.spotui.ui.navigation.artistRoute
@@ -189,8 +187,8 @@ private fun ArtistOverviewContent(
                     modifier = Modifier.fillMaxSize(),
                     model = overview.headerImage.ifBlank { overview.avatarImage },
                     contentScale = ContentScale.Crop,
-                    failure = placeholder(R.drawable.placeholder),
-                    loading = placeholder(R.drawable.placeholder),
+                    failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+                    loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                     contentDescription = "",
                 )
                 Box(modifier = Modifier
@@ -418,7 +416,7 @@ private fun ArtistOverviewContent(
                                     .height(200.dp),
                                 model = overview.avatarImage,
                                 contentScale = ContentScale.Crop,
-                                failure = placeholder(R.drawable.placeholder),
+                                failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
                                 contentDescription = "",
                             )
                         }
@@ -522,8 +520,8 @@ private fun PopularTrackRow(
                 .offlineUnavailableContent(offlineUnavailable),
             model = song.coverUri,
             contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
+            failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+            loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
             contentDescription = "",
         )
         Column(
@@ -604,8 +602,8 @@ private fun ReleaseCard(album: AlbumsModel, onClick: () -> Unit) {
                 .clip(LookUi.round(6f)),
             model = album.coverUri,
             contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
+            failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+            loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
             contentDescription = "",
         )
         Spacer(Modifier.height(6.dp))
@@ -639,8 +637,8 @@ private fun ReleaseRow(album: AlbumsModel, onClick: () -> Unit) {
                 .clip(LookUi.round(4f)),
             model = album.coverUri,
             contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
+            failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+            loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
             contentDescription = "",
         )
         Spacer(Modifier.width(14.dp))
@@ -874,8 +872,8 @@ private fun RelatedArtistCard(artist: ArtistsModel, onClick: () -> Unit) {
                 .clip(CircleShape),
             model = artist.coverUri,
             contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            loading = placeholder(R.drawable.placeholder),
+            failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
+            loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
             contentDescription = "",
         )
         Spacer(Modifier.height(6.dp))

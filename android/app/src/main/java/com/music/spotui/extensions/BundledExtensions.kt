@@ -194,25 +194,25 @@ object BundledExtensions {
     )
 
     /**
-     * Ak1ra: plays and saves the matching recording from the Ak1ra lossless archive through
-     * music.ak1ra.de5.net. Like JioSaavn, a build lists it only when the file is placed in
-     * `assets/extensions/`.
+     * Ak1ra: plays and saves lossless ALAC from Apple Music through wrapper-lite, with direct
+     * streaming and no audio cache. Like JioSaavn, a build lists it only when the file is
+     * placed in `assets/extensions/`.
      */
     val AK1RA: Spec = Spec(
         id = ProviderDefaults.AK1RA_ID,
         name = "Ak1ra",
-        version = "1.0.2",
+        version = "2.0.0",
         assetPath = "extensions/com.music.spotui.plugin.ak1ra.sxt",
-        sha256 = "77267b2f3f392bedf16d69164fecfd25aa566bef3e79672003d6f8c5856bbc47",
-        sizeBytes = 130_041L,
+        sha256 = "eb5e3b2bd0f992e844823f649ed82e6ddb2d645c261aedb9e5b7b67adea10628",
+        sizeBytes = 117_845L,
         brandColor = 0xFF19344AL,
-        tagline = "Lossless ALAC playback and downloads from the Ak1ra archive",
-        description = "Matches each song in the Ak1ra lossless archive by ISRC, or by title, artist and length, and " +
-            "plays and saves the matching lossless ALAC stream through music.ak1ra.de5.net. Playback can start " +
-            "while the recording is being prepared, and the lossless check verifies its audio. No account is needed; " +
-            "the archive's quick browser check runs out of sight when possible.",
+        tagline = "Lightweight lossless ALAC playback and downloads from Apple Music",
+        description = "Matches each song in the public iTunes catalogue by title, artist and length, gets the " +
+            "lossless ALAC HLS stream through wrapper-lite at wm.wol.moe with the listener's API key, and " +
+            "pipes the repaired fragments directly to playback or a download without an audio cache. " +
+            "Requires a wrapper-lite API key in the extension settings.",
         features = setOf(ExtensionFeature.Play, ExtensionFeature.Download),
-        sites = listOf("ak1ra.de5.net", "archive-catalogue-host", "archive-audio-cdn"),
+        sites = listOf("wm.wol.moe", "itunes.apple.com", "aod.itunes.apple.com"),
         minHostApi = 7,
     )
 
@@ -308,6 +308,7 @@ object BundledExtensions {
         publisherName = CatalogIndex.OFFICIAL_PUBLISHER_NAME,
         publisherKind = ExtensionPublisherKind.Official,
         lossless = ProviderDefaults.returnsLossless(spec.id),
+        setup = ExtensionSetups.known(spec.id),
     )
 
     /**

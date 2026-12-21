@@ -149,11 +149,6 @@ object SpotifySession {
     /** Returns the stored `sp_key` cookie value, or an empty string when none is set. */
     fun spKey(context: Context): String = readValue(context, KEY_SP_KEY)
 
-    /** Stores the `sp_key` cookie value after trimming whitespace. */
-    fun setSpKey(context: Context, value: String) {
-        synchronized(changeLock) { store(context, null, value) }
-    }
-
     private fun readValue(context: Context, key: String): String {
         val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(key, null)

@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -104,6 +106,26 @@ object PlaylistSortStore {
 }
 
 /**
+ * The sort orders offered for a list. An album leaves out "Recently added" and "Album", which
+ * mean nothing for one album's own songs; its custom order is the album's track order.
+ */
+fun playlistSortFields(album: Boolean): List<PlaylistSortField> =
+    if (album) PlaylistSortField.entries.filter { it != PlaylistSortField.ADDED && it != PlaylistSortField.ALBUM }
+    else PlaylistSortField.entries
+
+/**
+ * The choices of the Sort by sheet. A playlist offers the official app's five; Duration is listed
+ * only while it is the playlist's current order, so the choice stays visible and can be changed.
+ * An album offers its own list ([playlistSortFields]).
+ */
+internal fun sortSheetFields(album: Boolean, current: PlaylistSort): List<PlaylistSortField> =
+    if (album) {
+        playlistSortFields(true)
+    } else {
+        playlistSortFields(false).filter { it != PlaylistSortField.DURATION || current.field == it }
+    }
+
+/**
  * Orders the tracks of a playlist. Text fields compare case-insensitively.
  * Ties keep the playlist's own order, because the sort is stable. Tracks with no
  * known added date (a null [SongsModel.addedAt]) follow the dated tracks in both
@@ -130,55 +152,89 @@ private fun sortByAddedAt(songs: List<SongsModel>, descending: Boolean): List<So
 }
 
 /**
- * Bottom sheet that lists the playlist sort fields. Choosing a field starts it in
- * its default direction (newest first for Recently added). Choosing the field that
- * is already selected toggles its direction. The custom order has no direction.
+ * Bottom sheet that lists the playlist sort fields, in the layout of the official app's "Sort by"
+ * sheet ([SortBySheet]). Choosing a field starts it in its default direction (newest first for
+ * Recently added). Choosing the field that is already selected toggles its direction, which is
+ * shown beside the check. The custom order has no direction.
+ */
+@Composable
+fun PlaylistSortSheet(current: PlaylistSort, onSelect: (PlaylistSort) -> Unit, onDismiss: () -> Unit, album: Boolean = false) {
+    SortBySheet(
+        rows = sortSheetFields(album, current).map { field ->
+            val selected = current.field == field
+            val next = if (selected && field != PlaylistSortField.CUSTOM) {
+                PlaylistSort(field, descending = !current.descending)
+            } else {
+                PlaylistSort(field, descending = field.defaultDescending)
+            }
+            SortSheetRow(
+                label = field.label,
+                selected = selected,
+                direction = if (selected && field != PlaylistSortField.CUSTOM) current.directionText() else null,
+            ) { onSelect(next) }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+/** One choice of a [SortBySheet]: its label, whether it is chosen, the chosen direction's words, and its action. */
+internal class SortSheetRow(val label: String, val selected: Boolean, val direction: String?, val onClick: () -> Unit)
+
+/**
+ * A sheet in the layout of the official app's "Sort by" sheet: a short heading ([title]), then
+ * one plain row per choice; the chosen row is drawn in the accent colour with its direction and
+ * a check. Sizes follow the official app's sheet: the title centred 47 dp below the sheet's top
+ * edge, then 48 dp rows with their text 12 dp from the edge. The rows scroll when the screen is
+ * too short for all of them (car head units).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlaylistSortSheet(current: PlaylistSort, onSelect: (PlaylistSort) -> Unit, onDismiss: () -> Unit) {
+internal fun SortBySheet(rows: List<SortSheetRow>, onDismiss: () -> Unit, title: String = "Sort by") {
     com.music.spotui.ui.components.AppModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = ZiroSurface,
+        shape = PlaylistSheetShape,
+        dragHandle = { PlaylistSheetHandle() },
     ) {
-        // The choices scroll when the screen is too short for all of them (car head units).
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             Text(
-                "Sort this playlist",
-                Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
+                com.music.spotui.stream.Lang.t(title),
+                Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 15.dp),
                 color = ZiroTextPrimary,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Black,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
             )
-            PlaylistSortField.entries.forEach { field ->
-                val selected = current.field == field
-                val next = if (selected && field != PlaylistSortField.CUSTOM) {
-                    PlaylistSort(field, descending = !current.descending)
-                } else {
-                    PlaylistSort(field, descending = field.defaultDescending)
-                }
+            rows.forEach { row ->
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable { onSelect(next) }
-                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                        .height(48.dp)
+                        .clickable(onClick = row.onClick)
+                        .padding(start = 12.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
+                    Text(
+                        com.music.spotui.stream.Lang.t(row.label),
+                        modifier = Modifier.weight(1f),
+                        color = if (row.selected) AppPalette else ZiroTextPrimary,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                    )
+                    if (row.direction != null) {
                         Text(
-                            field.label,
-                            color = if (selected) AppPalette else ZiroTextPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(field.description, color = ZiroTextSecondary, fontSize = 13.sp)
-                    }
-                    if (selected && field != PlaylistSortField.CUSTOM) {
-                        Text(
-                            current.directionText(),
-                            color = AppPalette,
+                            com.music.spotui.stream.Lang.t(row.direction),
+                            modifier = Modifier.padding(end = 12.dp),
+                            color = if (row.selected) AppPalette else ZiroTextSecondary,
                             fontSize = 13.sp,
+                        )
+                    }
+                    if (row.selected) {
+                        androidx.compose.material3.Icon(
+                            PlaylistGlyphs.Check,
+                            contentDescription = com.music.spotui.stream.Lang.t("Selected"),
+                            tint = AppPalette,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }

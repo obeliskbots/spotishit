@@ -78,9 +78,15 @@ final class SoundProcessor extends BaseAudioProcessor {
 
     void fx(SoundFx.Fx value) { own = value; }
 
-    SoundFx.Tag currentTag() { return current; }
+    /**
+     * The processing settings for the song on this processor's player when that song has an
+     * equalizer of its own, or null to follow the shared settings. Each crossfade side keeps its own.
+     */
+    private volatile SoundFx.Config ownConfig;
 
-    float currentGainDb() { return (float) (20 * Math.log10(Math.max(1e-6, gain))); }
+    void config(SoundFx.Config value) { ownConfig = value; }
+
+    SoundFx.Tag currentTag() { return current; }
 
     @Override
     protected AudioProcessor.AudioFormat onConfigure(AudioProcessor.AudioFormat input) {
@@ -156,7 +162,8 @@ final class SoundProcessor extends BaseAudioProcessor {
         ByteBuffer output = replaceOutputBuffer(bytes);
         input.order(ByteOrder.nativeOrder());
         if (channels == 0) { output.put(input); output.flip(); return; }
-        SoundFx.Config config = SoundFx.config;
+        SoundFx.Config songConfig = ownConfig;
+        SoundFx.Config config = songConfig != null ? songConfig : SoundFx.config;
         if (config != applied) configure(config);
         SoundFx.Fx assigned = own;
         SoundFx.Fx effects = assigned != null ? assigned : SoundFx.fx;

@@ -61,6 +61,7 @@ import com.music.spotui.audiobook.BookRef
 import com.music.spotui.audiobook.FreeAudiobooks
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.SpotifyTokenProvider
+import com.music.spotui.data.cache.FeedSnapshotCache
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.podcast.Podcasts
@@ -82,14 +83,20 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
-/** The filter chips above the home feed. */
+/**
+ * The filter chips above the home feed. [WRAPPED] shows only in the year-end weeks or while the
+ * account's home feed has a Wrapped chip (see [com.music.spotui.wrapped.WrappedSeason]).
+ */
 enum class HomeFacet(val label: String) {
     ALL("All"),
     MUSIC("Music"),
     PODCASTS("Podcasts"),
     AUDIOBOOKS("Audiobooks"),
+    WRAPPED("Wrapped"),
 }
 
 /** One titled row of a filtered home feed. */
@@ -134,12 +141,25 @@ sealed class FacetItem {
  * it does not (the chips depend on the account and region), Podcasts is built from the followed
  * shows, their newest episodes and catalog rows per topic, and Audiobooks from catalog rows per
  * genre. Audiobooks always start with the free rows of [FreeAudiobooks] (public-domain books
- * with free recordings), and Continue listening is drawn above them. Results are kept in memory
- * for [FRESH_MS].
+ * with free recordings), and Continue listening is drawn above them.
+ *
+ * The sections of Music, Podcasts and Audiobooks, and the account's chips, are also stored in the
+ * account's offline catalog ([FeedSnapshotCache.extra]) and restored at start with the rest of
+ * the catalog ([readStored], [restoreStored]), so a chip opens on its last rows at once. Rows
+ * older than [FRESH_MS] are shown while they are loaded again, and replaced only when the new
+ * rows differ.
  */
 object HomeFacets {
     private const val TAG = "SpotishitHomeFacets"
-    private const val FRESH_MS = 30 * 60 * 1000L
+    private const val FRESH_MS = 5 * 60 * 1000L
+
+    /** Name of the stored chips in the account's offline catalog. */
+    private const val CHIPS_PART = "home-chips"
+
+    /** The chips whose sections are stored. Wrapped draws its own page (see WrappedFeed). */
+    private val STORED = listOf(HomeFacet.MUSIC, HomeFacet.PODCASTS, HomeFacet.AUDIOBOOKS)
+
+    private fun partName(kind: HomeFacet) = "home-facet-" + kind.name.lowercase()
 
     @Volatile
     private var chips: List<SpotifyHomeChip> = emptyList()
@@ -162,6 +182,13 @@ object HomeFacets {
     internal fun clear() {
         chips = emptyList()
         cache.clear()
+        com.music.spotui.wrapped.WrappedPlaylists.clear()
+    }
+
+    /** Drops cached facet section lists under memory pressure while keeping chip metadata. */
+    @JvmStatic
+    fun trim() {
+        cache.clear()
     }
 
     /** Loads the sections for a chip from the network; tests replace it. */
@@ -178,7 +205,54 @@ object HomeFacets {
     fun fresh(kind: HomeFacet): Boolean =
         cache[kind]?.let { System.currentTimeMillis() - it.first < FRESH_MS && it.second.isNotEmpty() } == true
 
+    /** What [readStored] found in the offline catalog for one account. */
+    internal class Stored(val chips: List<SpotifyHomeChip>, val sections: Map<HomeFacet, Pair<Long, List<FacetSection>>>)
+
+    /** Reads the chips and sections stored for the account [key]. Reads from disk. */
+    internal fun readStored(cache: FeedSnapshotCache, key: String): Stored {
+        if (key.isBlank()) return Stored(emptyList(), emptyMap())
+        val chips = runCatching { cache.extra(key, CHIPS_PART)?.let(FacetJson::decodeChips) }.getOrNull().orEmpty()
+        val sections = STORED.mapNotNull { kind ->
+            runCatching { cache.extra(key, partName(kind))?.let(FacetJson::decode) }.getOrNull()?.let { kind to it }
+        }.toMap()
+        return Stored(chips, sections)
+    }
+
+    /**
+     * Places [stored] in memory where memory holds nothing yet. Called inside
+     * [Api.HomeCache.publish], so values of an account that is no longer signed in are never placed.
+     */
+    internal fun restoreStored(stored: Stored) {
+        if (chips.isEmpty() && stored.chips.isNotEmpty()) chips = stored.chips
+        stored.sections.forEach { (kind, value) -> cache.putIfAbsent(kind, value) }
+    }
+
+    /** Stores the chips of the latest home feed for the account [key]. Writes to disk. */
+    internal fun saveChips(cache: FeedSnapshotCache, key: String, list: List<SpotifyHomeChip>) {
+        if (key.isBlank() || list.isEmpty()) return
+        runCatching { cache.saveExtra(key, CHIPS_PART, FacetJson.encodeChips(list)) }
+            .onFailure { Log.w(TAG, "Home chips were not stored", it) }
+    }
+
+    /**
+     * The sections for [kind] from memory, or from the offline catalog when memory holds none
+     * (after [trim]). Reads from disk off the main thread.
+     */
+    suspend fun restore(context: Context, kind: HomeFacet): List<FacetSection>? = withContext(Dispatchers.IO) {
+        cached(kind)?.let { return@withContext it }
+        if (kind !in STORED) return@withContext null
+        val app = context.applicationContext
+        val scope = Api.HomeCache.scope(app)
+        if (scope.key.isBlank()) return@withContext null
+        val stored = runCatching {
+            Api.HomeCache.persistent(app).extra(scope.key, partName(kind))?.let(FacetJson::decode)
+        }.getOrNull() ?: return@withContext null
+        Api.HomeCache.publish(app, scope.key, scope.generation) { cache.putIfAbsent(kind, stored) }
+        cached(kind)
+    }
+
     private val keywords = mapOf(
+        HomeFacet.WRAPPED to listOf("wrapped"),
         HomeFacet.MUSIC to listOf("music", "música", "musica", "musik", "musique", "muziek", "muzyka", "müzik", "音楽", "音乐", "음악", "музыка", "музика", "เพลง", "musik"),
         HomeFacet.PODCASTS to listOf("podcast", "pódcast", "podcasty", "ポッドキャスト", "播客", "팟캐스트", "подкаст", "พอดแคสต์"),
         HomeFacet.AUDIOBOOKS to listOf("audiobook", "audiolibro", "hörbüch", "hörbuch", "livres audio", "livre audio", "audiolivro", "audiolibri", "luisterboek", "audiobook", "książk", "sesli kitap", "オーディオブック", "有声书", "有聲書", "오디오북", "аудиокниг", "หนังสือเสียง"),
@@ -203,8 +277,14 @@ object HomeFacets {
         // that account is still signed in and its data was not retired meanwhile.
         val scope = Api.HomeCache.scope(app)
         val sections = sectionSource(app, kind) ?: return@withContext null
+        val now = System.currentTimeMillis()
         val current = Api.HomeCache.publish(app, scope.key, scope.generation) {
-            if (sections.isNotEmpty()) cache[kind] = System.currentTimeMillis() to sections
+            if (sections.isNotEmpty()) cache[kind] = now to sections
+        }
+        if (current && sections.isNotEmpty() && kind in STORED && scope.key.isNotBlank()) {
+            // The offline catalog refuses a save for any account but the signed-in one.
+            runCatching { Api.HomeCache.persistent(app).saveExtra(scope.key, partName(kind), FacetJson.encode(sections, now)) }
+                .onFailure { Log.w(TAG, "Sections of ${kind.label} were not stored", it) }
         }
         if (!current) {
             // While nobody is signed in nothing is kept, but the answer is shown as long as
@@ -224,6 +304,9 @@ object HomeFacets {
         val rows = when {
             fromFeed.isNotEmpty() -> fromFeed
             kind == HomeFacet.MUSIC -> return@coroutineScope null
+            // Wrapped has no rows of its own without the account's chip; WrappedFeed builds its
+            // page from Replay and the summary playlists.
+            kind == HomeFacet.WRAPPED -> emptyList()
             kind == HomeFacet.PODCASTS -> podcastFallback(app)
             else -> audiobookFallback(app)
         }
@@ -344,13 +427,26 @@ fun HomeFacetFeed(navController: NavController, kind: HomeFacet, onUnavailable: 
             },
         )
     }
-    var loading by remember(kind) { mutableStateOf(!HomeFacets.fresh(kind)) }
+    // The spinner shows only while there is nothing to show; stored rows stay while new ones load.
+    var loading by remember(kind) { mutableStateOf(sections.isNullOrEmpty()) }
     LaunchedEffect(kind) {
-        if (HomeFacets.fresh(kind)) return@LaunchedEffect
-        loading = true
+        if (sections.isNullOrEmpty()) {
+            HomeFacets.restore(context, kind)?.takeIf { it.isNotEmpty() }?.let { sections = it }
+        }
+        if (HomeFacets.fresh(kind)) {
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = sections.isNullOrEmpty()
         val loaded = HomeFacets.load(context, kind)
         loading = false
-        if (loaded == null) onUnavailable() else sections = loaded
+        when {
+            // Stored rows stay when the chip cannot be loaded now (for example before the feed's chips arrive).
+            loaded == null -> if (sections.isNullOrEmpty()) onUnavailable()
+            // Rows that did not change are left as they are, so nothing on screen moves.
+            loaded == sections -> Unit
+            loaded.isNotEmpty() || sections.isNullOrEmpty() -> sections = loaded
+        }
     }
     val shown = sections
     Column(Modifier.fillMaxWidth()) {
@@ -391,7 +487,21 @@ private fun FacetSectionView(navController: NavController, section: FacetSection
         return
     }
     LazyRow(contentPadding = PaddingValues(10.dp, 0.dp)) {
-        items(section.items.size) { i ->
+        items(
+            count = section.items.size,
+            key = { i ->
+                val item = section.items[i]
+                val itemId = when (item) {
+                    is FacetItem.Show -> item.id
+                    is FacetItem.Playlist -> item.id
+                    is FacetItem.Artist -> item.id
+                    is FacetItem.Album -> item.name
+                    is FacetItem.Episode -> item.name
+                }
+                "${i}_${itemId.ifBlank { item.name }}"
+            },
+            contentType = { i -> if (section.items[i] is FacetItem.Artist) "artist" else "card" },
+        ) { i ->
             val item = section.items[i]
             FacetCard(item) { openFacetItem(navController, item, section.items) }
         }
@@ -430,7 +540,11 @@ private fun ContinueListening(navController: NavController) {
         modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp),
     )
     LazyRow(contentPadding = PaddingValues(10.dp, 0.dp)) {
-        items(shelf.size) { i ->
+        items(
+            count = shelf.size,
+            key = { i -> "continue-${shelf[i].ref.id}" },
+            contentType = { "card" },
+        ) { i ->
             val entry = shelf[i]
             val ref = entry.ref
             FacetCard(
@@ -594,4 +708,78 @@ private fun episodeMeta(episode: FacetItem.Episode): String {
         else -> "${minutes / 60} hr ${minutes % 60} min"
     }
     return listOf(day, length).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/**
+ * The stored form of the sections of a Home chip and of the account's chips, as JSON. Episodes
+ * keep their queue entry in the form the offline catalog uses for songs.
+ */
+internal object FacetJson {
+    private const val VERSION = 1
+
+    fun encode(sections: List<FacetSection>, savedAt: Long): JSONObject {
+        val rows = JSONArray()
+        for (section in sections) {
+            val items = JSONArray()
+            section.items.forEach { items.put(item(it)) }
+            rows.put(JSONObject().put("title", section.title).put("items", items))
+        }
+        return JSONObject().put("version", VERSION).put("savedAt", savedAt).put("sections", rows)
+    }
+
+    /** The time the sections were saved and the sections, or null when [json] holds none this build reads. */
+    fun decode(json: JSONObject): Pair<Long, List<FacetSection>>? {
+        if (json.optInt("version") != VERSION) return null
+        val rows = json.optJSONArray("sections") ?: return null
+        val sections = (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val list = row.optJSONArray("items") ?: return@mapNotNull null
+            val items = (0 until list.length()).mapNotNull { at -> list.optJSONObject(at)?.let { runCatching { item(it) }.getOrNull() } }
+            if (items.isEmpty()) null else FacetSection(row.optString("title"), items)
+        }
+        return if (sections.isEmpty()) null else json.optLong("savedAt") to sections
+    }
+
+    fun encodeChips(chips: List<SpotifyHomeChip>): JSONObject {
+        val list = JSONArray()
+        chips.forEach { list.put(JSONObject().put("id", it.id).put("label", it.label)) }
+        return JSONObject().put("version", VERSION).put("chips", list)
+    }
+
+    fun decodeChips(json: JSONObject): List<SpotifyHomeChip> {
+        if (json.optInt("version") != VERSION) return emptyList()
+        val list = json.optJSONArray("chips") ?: return emptyList()
+        return (0 until list.length()).mapNotNull { index ->
+            val chip = list.optJSONObject(index) ?: return@mapNotNull null
+            val id = chip.optString("id")
+            if (id.isBlank()) null else SpotifyHomeChip(id, chip.optString("label"))
+        }
+    }
+
+    private fun item(item: FacetItem): JSONObject = when (item) {
+        is FacetItem.Show -> JSONObject().put("type", "show").put("id", item.id).put("name", item.name)
+            .put("publisher", item.publisher).put("image", item.image).put("audiobook", item.audiobook)
+        is FacetItem.Episode -> JSONObject().put("type", "episode").put("id", item.id).put("name", item.name)
+            .put("showName", item.showName).put("image", item.image).put("durationMs", item.durationMs)
+            .put("releaseDate", item.releaseDate).put("playable", item.playable)
+            .put("song", FeedSnapshotCache.songJson(item.song))
+        is FacetItem.Playlist -> JSONObject().put("type", "playlist").put("id", item.id).put("name", item.name)
+            .put("subtitle", item.subtitle).put("image", item.image)
+        is FacetItem.Album -> JSONObject().put("type", "album").put("name", item.name)
+            .put("artists", item.artists).put("image", item.image)
+        is FacetItem.Artist -> JSONObject().put("type", "artist").put("id", item.id).put("name", item.name)
+            .put("image", item.image)
+    }
+
+    private fun item(json: JSONObject): FacetItem? = when (json.optString("type")) {
+        "show" -> FacetItem.Show(json.getString("id"), json.optString("name"), json.optString("publisher"),
+            json.optString("image"), json.optBoolean("audiobook"))
+        "episode" -> FacetItem.Episode(json.getString("id"), json.optString("name"), json.optString("showName"),
+            json.optString("image"), json.optLong("durationMs"), json.optString("releaseDate"), json.optBoolean("playable"),
+            FeedSnapshotCache.songFromJson(json.getJSONObject("song")))
+        "playlist" -> FacetItem.Playlist(json.getString("id"), json.optString("name"), json.optString("subtitle"), json.optString("image"))
+        "album" -> FacetItem.Album(json.optString("name"), json.optString("artists"), json.optString("image"))
+        "artist" -> FacetItem.Artist(json.getString("id"), json.optString("name"), json.optString("image"))
+        else -> null
+    }
 }

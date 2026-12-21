@@ -33,6 +33,27 @@ object QueueTools {
     const val MAX_SONGS = 2_000
 
     /**
+     * The song selected in the player, or null when nothing is loaded. It is the choice
+     * [PlaybackQueue.snapshot] makes, read from the player state directly, for callers that run
+     * on a timer while music plays: the queue snapshot reaches the state by reflection and copies
+     * the manual entries on every call.
+     */
+    fun selectedSong(): SongsModel? {
+        val state = SongPlayer.currentState() ?: return null
+        return selectedSong(state.queue.value, state.songIndex.value, state.songId.value)
+    }
+
+    /**
+     * The selected song of [queue]: the entry at [index] when it has [songId], else the entry
+     * with [songId], else the entry at [index].
+     */
+    fun selectedSong(queue: List<SongsModel>, index: Int, songId: Int?): SongsModel? {
+        val atIndex = queue.getOrNull(index)
+        if (atIndex != null && atIndex.id == songId) return atIndex
+        return songId?.let { id -> queue.firstOrNull { it.id == id } } ?: atIndex
+    }
+
+    /**
      * Puts [songs] right after the song that is playing, in their order. When nothing is
      * playing, the list starts playing instead. Returns how many songs were placed.
      */

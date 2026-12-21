@@ -51,8 +51,11 @@ object OrpheonRuntime {
     private var pollHandler: Handler? = null
     private var tracker = OrpheonPlaybackTracker()
 
-    /** Whether an Orpheon extension listens to playback events. Replaced in tests. */
-    internal var enginesPresent: () -> Boolean = { listeningEngines().isNotEmpty() }
+    /**
+     * Whether an Orpheon extension listens to playback events. Asked on every poll (every 2 s
+     * while playing), so it checks without building a list. Replaced in tests.
+     */
+    internal var enginesPresent: () -> Boolean = { engines.values.any(::listensToPlayback) }
 
     /**
      * Whether music plays or a start was asked for. The poll runs only then, because a track
@@ -358,14 +361,17 @@ object OrpheonRuntime {
     /** Whether the player poll is scheduled. Tests only. */
     internal val isPolling: Boolean get() = pollHandler != null
 
-    private fun listeningEngines(): List<OrpheonEngine> =
-        engines.values.filter { it.hasListener("track") || it.hasListener("playback") || it.hasListener("queue") }
+    /** True when [engine] has a listener for any of the playback events the poll produces. */
+    private fun listensToPlayback(engine: OrpheonEngine): Boolean =
+        engine.hasListener("track") || engine.hasListener("playback") || engine.hasListener("queue")
+
+    private fun listeningEngines(): List<OrpheonEngine> = engines.values.filter(::listensToPlayback)
 
     private fun pollPlayback() {
         val listening = listeningEngines()
         if (listening.isEmpty()) return
         val context = appContext ?: return
-        val events = tracker.sample(sample(context))
+        val events = tracker.sample(sample(context, wantsQueue = listening.any { it.hasListener("queue") }))
         if (events.isEmpty()) return
         for (event in events) {
             for (engine in listening) {
@@ -374,24 +380,102 @@ object OrpheonRuntime {
         }
     }
 
-    private fun sample(context: Context): OrpheonPlaybackTracker.Sample {
+    /** The song [currentTrack] was built for, and the tier it was built with. Main thread only. */
+    private var currentSong: SongsModel? = null
+    private var currentTier = ""
+    private var currentTrack: Map<String, Any?> = emptyMap()
+
+    /** The songs and tier [upcomingTracks] was built for. Main thread only. */
+    private var upcomingSongs: List<SongsModel> = emptyList()
+    private var upcomingTier = ""
+    private var upcomingTracks: List<Map<String, Any?>> = emptyList()
+
+    /**
+     * Reads the player for [pollPlayback]. The track objects are built only when the song, the
+     * upcoming songs or the quality tier changed since the last sample, because the tracker reads
+     * the current track only when a song begins and the upcoming list only when it changes; the
+     * upcoming songs are read only when [wantsQueue] (an extension listens to `queue`).
+     */
+    /** Bumped on every change of the manual queue entries, so [pendingEntries] reads them again. */
+    private val manualQueueVersion = java.util.concurrent.atomic.AtomicLong()
+
+    /** Registered once; held here because the playback queue keeps its listeners weakly. */
+    private val manualQueueListener = PlaybackQueue.Listener { manualQueueVersion.incrementAndGet() }
+    private var manualQueueListening = false
+
+    /** The player list, selected song and [manualQueueVersion] that [pendingCache] was read for. */
+    private var pendingForQueue: List<SongsModel>? = null
+    private var pendingForSong: SongsModel? = null
+    private var pendingForVersion = -1L
+    private var pendingCache: List<PlaybackQueue.Entry> = emptyList()
+
+    /**
+     * The manual queue entries ("Add to queue"), read from the playback queue again only after
+     * they, the player's list or the selected song changed. Reading them takes the queue's full
+     * snapshot, which is too much work to repeat every [POLL_MS] while the queue stays the same.
+     * Main thread.
+     */
+    private fun pendingEntries(queue: List<SongsModel>, song: SongsModel): List<PlaybackQueue.Entry> {
+        if (!manualQueueListening) {
+            PlaybackQueue.listen(manualQueueListener, true)
+            manualQueueListening = true
+        }
+        val version = manualQueueVersion.get()
+        if (pendingForQueue === queue && pendingForSong === song && pendingForVersion == version) return pendingCache
+        pendingCache = PlaybackQueue.snapshot(null).pending
+        pendingForQueue = queue
+        pendingForSong = song
+        pendingForVersion = version
+        return pendingCache
+    }
+
+    private fun sample(context: Context, wantsQueue: Boolean): OrpheonPlaybackTracker.Sample {
         val now = System.currentTimeMillis()
         val elapsed = android.os.SystemClock.elapsedRealtime()
-        val song = PlaybackQueue.snapshot(null).current as? SongsModel
         val player = com.music.spotui.di.SongPlayer
-        if (song == null) {
-            return OrpheonPlaybackTracker.Sample(null, null, -1, 0L, 0L, false, OrpheonPlaybackTracker.ORIGIN_SPOTIFY, null, emptyList(), now, elapsed)
-        }
         val state = player.currentState()
         val queue = state?.queue?.value.orEmpty()
         val index = state?.songIndex?.value ?: -1
-        val queued = PlaybackQueue.snapshot(null).pending.mapNotNull { it.song as? SongsModel }
-        val upcoming = (queued + queue.drop(index + 1)).take(OrpheonPlaybackTracker.QUEUE_SIZE)
-            .map { OrpheonTracks.forSong(context, it) }
+        // Read from the player state, not the queue snapshot, because this runs every POLL_MS.
+        val song = com.music.spotui.queue.QueueTools.selectedSong(queue, index, state?.songId?.value)
+        if (song == null) {
+            return OrpheonPlaybackTracker.Sample(null, null, -1, 0L, 0L, false, OrpheonPlaybackTracker.ORIGIN_SPOTIFY, null, emptyList(), now, elapsed)
+        }
+        val tier = PluginRoutes.playbackTier(context)
+        if (song !== currentSong || tier != currentTier) {
+            currentSong = song
+            currentTier = tier
+            currentTrack = OrpheonTracks.forSong(context, song, tier)
+        }
+        val upcoming = if (wantsQueue) {
+            val next = ArrayList<SongsModel>(OrpheonPlaybackTracker.QUEUE_SIZE)
+            for (entry in pendingEntries(queue, song)) {
+                if (next.size == OrpheonPlaybackTracker.QUEUE_SIZE) break
+                (entry.song as? SongsModel)?.let(next::add)
+            }
+            var at = index + 1
+            // The player's index can follow the song change a moment later, so the entry after the
+            // old index may be the song now playing. It is left out, so that one song change sends
+            // one `queue` event instead of two (each makes listening extensions look the songs up).
+            while (next.size < OrpheonPlaybackTracker.QUEUE_SIZE && at in 0 until queue.size) {
+                val entry = queue[at++]
+                if (entry !== song) next += entry
+            }
+            val same = tier == upcomingTier && next.size == upcomingSongs.size &&
+                next.indices.all { next[it] === upcomingSongs[it] }
+            if (!same) {
+                upcomingSongs = next
+                upcomingTier = tier
+                upcomingTracks = next.map { OrpheonTracks.forSong(context, it, tier) }
+            }
+            upcomingTracks
+        } else {
+            emptyList()
+        }
         val (origin, providerId) = origin(song)
         val duration = player.getDuration().takeIf { it > 0 } ?: song.durationMs.toLong()
         return OrpheonPlaybackTracker.Sample(
-            track = OrpheonTracks.forSong(context, song),
+            track = currentTrack,
             key = song.url,
             queueIndex = index,
             positionMs = player.getCurrentPosition(),
@@ -429,7 +513,12 @@ object OrpheonRuntime {
         return OrpheonPlaybackTracker.ORIGIN_SPOTIFY to null
     }
 
-    private const val POLL_MS = 1_000L
+    /**
+     * Time between two player samples. The tracker's rules (a seek is a jump of more than 3 s, a
+     * song that leaves within 5 s of its end ended, `progress` per 10 s played) hold at this
+     * interval, and events reach the scripts at most this much later.
+     */
+    private const val POLL_MS = 2_000L
     private const val LOAD_TIMEOUT_MS = 10_000L
 
     /**

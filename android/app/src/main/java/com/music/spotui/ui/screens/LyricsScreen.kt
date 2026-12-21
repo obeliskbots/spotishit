@@ -16,7 +16,9 @@ import android.view.View
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -25,6 +27,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.viewinterop.AndroidView
 import com.music.spotui.stream.NowLayout
 import com.music.spotui.stream.PlaybackTrackInfo
@@ -46,9 +52,36 @@ fun LyricsScreen(
 ) {
     AndroidView(
         factory = SpicyHook.create(SpicyHook.MODE_CREATE, false, title, artist, album, onClose) as (Context) -> View,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().behindNavigationButtons(),
         update = SpicyHook.create(SpicyHook.MODE_BIND, false, title, artist, album, onClose) as (View) -> Unit,
     )
+}
+
+/**
+ * Lets the full-screen lyrics reach behind the system's navigation buttons. Now Playing keeps its
+ * content clear of two- and three-button navigation, and the lyrics page is shown inside it, so
+ * without this its background would stop above the buttons. The lyrics view keeps its own
+ * controls above the buttons (SpicyLyrics.updateButtonSpace). With gesture navigation the
+ * tappable inset is zero and nothing changes.
+ */
+@Composable
+private fun Modifier.behindNavigationButtons(): Modifier {
+    val buttons = WindowInsets.tappableElement
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    return layout { measurable, constraints ->
+        val left = buttons.getLeft(density, direction)
+        val right = buttons.getRight(density, direction)
+        val bottom = buttons.getBottom(density)
+        if (left == 0 && right == 0 && bottom == 0 || !constraints.hasBoundedWidth || !constraints.hasBoundedHeight) {
+            val placeable = measurable.measure(constraints)
+            return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+        }
+        val width = constraints.maxWidth + left + right
+        val height = constraints.maxHeight + bottom
+        val placeable = measurable.measure(Constraints.fixed(width, height))
+        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-left, 0) }
+    }
 }
 
 /**

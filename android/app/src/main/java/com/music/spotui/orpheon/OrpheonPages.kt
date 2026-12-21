@@ -141,6 +141,7 @@ object OrpheonPages {
 
     internal val pageClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .addInterceptor(com.music.spotui.net.SharedHttp.offlineGate)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(false)

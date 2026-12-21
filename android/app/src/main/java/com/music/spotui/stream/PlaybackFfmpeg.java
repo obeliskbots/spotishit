@@ -30,13 +30,16 @@ public final class PlaybackFfmpeg {
             // FfmpegLibrary.isAvailable() is not called here: it loads the FFmpeg libraries for
             // every player. The renderer answers formats that a platform decoder handles without
             // loading them, and reports every format as unsupported if the libraries are missing.
-            // Place the software FFmpeg renderer after the platform MediaCodec audio renderer so
-            // hardware decoding and audio offload are preferred for standard formats, while FFmpeg
-            // remains available as a fallback for codecs MediaCodec does not support.
+            // It is placed before the platform MediaCodec audio renderer so that it can take the
+            // lossless formats it decodes in this process (see FfmpegAudioRenderer); it declines
+            // every other format a platform decoder handles, so hardware decoding and audio
+            // offload stay with the platform renderer, and FFmpeg remains the fallback for codecs
+            // MediaCodec does not support.
             int insertAt = -1;
             for (int i = 0; i < renderers.size(); i++) {
                 if (renderers.get(i).getTrackType() == C.TRACK_TYPE_AUDIO) {
-                    insertAt = i + 1;
+                    insertAt = i;
+                    break;
                 }
             }
             if (insertAt >= 0) {

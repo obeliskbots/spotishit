@@ -44,6 +44,8 @@ object Automix {
     private var lastOutgoing: TrackShape? = null
     private var lastIncoming: TrackShape? = null
     private var lastPlan: AutomixPlan? = null
+    private var lastTiming: TransitionTiming? = null
+    private var lastStyleKey: String? = null
 
     @JvmStatic
     fun enabled(context: Context): Boolean = context.getSharedPreferences("spotishit_sound", 0).getBoolean(PREF_ENABLED, false)
@@ -105,6 +107,8 @@ object Automix {
         @JvmField val bassSwap: Boolean,
         /** When to check again, in milliseconds. */
         @JvmField val delayMs: Long,
+        /** The transition style and timing of the blend, or null while nothing is known. */
+        @JvmField val timing: TransitionTiming? = null,
     )
 
     /**
@@ -127,29 +131,38 @@ object Automix {
         val outShape = AutomixStore.get(outKey)
         val inShape = AutomixStore.get(inKey)
         val key = "$outKey>$inKey@$durationMs/$maxFadeMs"
+        val styleKey = "${Transitions.style().id}/${Transitions.tempoMatch()}"
         val plan: AutomixPlan?
+        val timing: TransitionTiming?
         synchronized(this) {
-            if (key != lastKey || outShape !== lastOutgoing || inShape !== lastIncoming) {
+            if (key != lastKey || outShape !== lastOutgoing || inShape !== lastIncoming || styleKey != lastStyleKey) {
                 lastKey = key
                 lastOutgoing = outShape
                 lastIncoming = inShape
-                lastPlan = AutomixPlanner.plan(outShape, inShape, durationMs, maxFadeMs)
-                lastPlan?.let { Log.i(TAG, "plan ${it.describe()}") }
+                lastStyleKey = styleKey
+                lastPlan = AutomixPlanner.plan(outShape, inShape, durationMs, maxFadeMs, Transitions.tempoMatch())
+                // The style is chosen once per pair of songs, so every check sees the same blend.
+                lastTiming = lastPlan?.let {
+                    Transitions.timing(it, outShape, inShape, durationMs, it.fadeMs, maxFadeMs, it.incomingStartMs)
+                }
+                lastPlan?.let { Log.i(TAG, "plan ${it.describe()}, style ${lastTiming?.style?.id}") }
+                lastTiming?.let { Transitions.announce(it, durationMs) }
             }
             plan = lastPlan
+            timing = lastTiming
         }
-        if (plan != null) {
-            val until = plan.mixOutAtMs - positionMs
+        if (plan != null && timing != null) {
+            val until = timing.mixOutAtMs - positionMs
             if (until <= 0) {
-                val fade = minOf(plan.fadeMs.toLong(), remaining.coerceAtLeast(500)).toInt()
-                return Decision(true, fade, plan.incomingStartMs, plan.bassSwap && fade >= 4_000, 0)
+                val fade = minOf(timing.fadeMs.toLong(), remaining.coerceAtLeast(500)).toInt()
+                return Decision(true, fade, timing.standbyStartMs, plan.bassSwap && fade >= 4_000, 0, timing.copy(fadeMs = fade))
             }
             val delay = when {
                 !standbyReady -> minOf(500L, until)
                 until > 1_200 -> minOf(until - 1_000, 15_000L)
                 else -> until
             }
-            return Decision(false, plan.fadeMs, plan.incomingStartMs, plan.bassSwap, delay.coerceAtLeast(5))
+            return Decision(false, timing.fadeMs, timing.standbyStartMs, plan.bassSwap, delay.coerceAtLeast(5), timing)
         }
         val meter = (outgoing as? ExoPlayer)?.let { SoundFx.meterOf(it) }
         val recent = meter?.recentDb(1_000) ?: Float.NaN
@@ -159,7 +172,11 @@ object Automix {
         val start = AutomixPlanner.incomingStart(inShape)
         if (fade > 0) {
             Log.i(TAG, "live blend ${fade} ms with ${remaining} ms left (level ${"%.1f".format(recent)} dB, reference ${"%.1f".format(reference)} dB)")
-            return Decision(true, minOf(fade.toLong(), remaining.coerceAtLeast(500)).toInt(), start, false, 0)
+            val length = minOf(fade.toLong(), remaining.coerceAtLeast(500)).toInt()
+            // Without a plan the chosen style starts now; Smart uses a fade.
+            val styled = Transitions.timing(null, outShape, inShape, durationMs, length, maxFadeMs, start)
+            val timing = styled.copy(mixOutAtMs = positionMs, fadeMs = minOf(styled.fadeMs.toLong(), remaining.coerceAtLeast(500)).toInt())
+            return Decision(true, timing.fadeMs, timing.standbyStartMs, false, 0, timing)
         }
         val window = AutomixPlanner.LIVE_WINDOW_MS + 1_000
         val delay = if (remaining > window) minOf(remaining - window + 500, if (standbyReady) 15_000L else 500L) else 250L

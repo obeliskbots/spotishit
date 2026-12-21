@@ -55,9 +55,12 @@ object ServerLibrary {
             (plugin.capabilities and PluginContract.Capability.CAP_LIBRARY) != 0 &&
                 host.trustStore.isPluginEnabled(plugin) &&
                 (host.trustStore.approvedCapabilitiesFor(plugin) and PluginContract.Capability.CAP_LIBRARY) != 0
-        }.map {
-            Source(it.pluginId, it.displayName.ifBlank { it.pluginId }, ListenerSites.hosts(context, it.pluginId))
         }
+            // An extension installed both as a bundle and as an app is discovered twice. The
+            // Servers page keys its rows by plugin id, so each id is listed once, in catalog order
+            // (the bundle first).
+            .distinctBy { it.pluginId }
+            .map { Source(it.pluginId, it.displayName.ifBlank { it.pluginId }, ListenerSites.hosts(context, it.pluginId)) }
     }
 
     /** The queue address of [itemId] from [pluginId]. */

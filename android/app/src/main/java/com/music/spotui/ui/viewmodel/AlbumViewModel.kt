@@ -77,12 +77,24 @@ class AlbumViewModel @Inject constructor(
 
     private var albumKey: String? = null
 
-    /** Loads the tracks for a specific album (resolved via Spotify search). */
+    private var albumArtist: Pair<String, String>? = null
+
+    /**
+     * Loads the tracks for a specific album (resolved via Spotify search). An album opened before
+     * in this session is shown at once from [com.music.spotui.data.api.AlbumPageCache].
+     */
     fun loadAlbumSongs(name: String, artist: String = "") {
         val key = "$name|$artist"
         if (albumKey == key) return
         albumKey = key
+        albumArtist = name to artist
         _details.value = null
+        com.music.spotui.data.api.AlbumPageCache.get(name, artist)?.let { page ->
+            _details.value = page.details
+            _songs.value = Response.Success(page.songs)
+            return
+        }
+        _songs.value = Response.Loading()
         viewModelScope.launch(Dispatchers.IO) {
             repository.provideAlbumPage(name, artist).collect { response ->
                 _songs.value = when (response) {
@@ -95,6 +107,13 @@ class AlbumViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /** Loads the album shown again after a failed attempt. */
+    fun reloadAlbumSongs() {
+        val (name, artist) = albumArtist ?: return
+        albumKey = null
+        loadAlbumSongs(name, artist)
     }
 
     init {

@@ -130,11 +130,6 @@ class BiquadFilter {
         stereoOutRight = outR
     }
 
-    fun processStereo(inputLeft: Double, inputRight: Double): Pair<Double, Double> {
-        processStereoInPlace(inputLeft, inputRight)
-        return stereoOutLeft to stereoOutRight
-    }
-
     fun reset() {
         s1_x1L = 0.0; s1_x2L = 0.0; s1_y1L = 0.0; s1_y2L = 0.0
         s1_x1R = 0.0; s1_x2R = 0.0; s1_y1R = 0.0; s1_y2R = 0.0

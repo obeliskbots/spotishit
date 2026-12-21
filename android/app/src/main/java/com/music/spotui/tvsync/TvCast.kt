@@ -121,9 +121,6 @@ object TvCast {
     /** True while a paired TV is the playback output. */
     val active: Boolean get() = target != null
 
-    /** Name of the TV that is the output, or null. */
-    val targetName: String? get() = target?.label
-
     /**
      * Moves the phone's current queue and position to [tv] and makes it the output. [done] is
      * called on the main thread with whether it worked and a message for the user.

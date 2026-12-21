@@ -60,9 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -111,24 +109,33 @@ internal fun SignatureBackdrop(
     modifier: Modifier = Modifier,
     intensity: Float = 1f,
 ) {
-    val transition = rememberInfiniteTransition(label = "signature-backdrop")
-    val drift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(11_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "drift",
-    )
-    val breathe by transition.animateFloat(
-        initialValue = 0.82f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(3_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "breathe",
-    )
-    val glow by animateFloatAsState(intensity, tween(900, easing = FastOutSlowInEasing), label = "glow")
-    Canvas(modifier = modifier.fillMaxSize()) {
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    val driftState: androidx.compose.runtime.State<Float>?
+    val breatheState: androidx.compose.runtime.State<Float>?
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "signature-backdrop")
+        driftState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(11_000, easing = LinearEasing), RepeatMode.Restart),
+            label = "drift",
+        )
+        breatheState = transition.animateFloat(
+            initialValue = 0.82f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(3_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "breathe",
+        )
+    } else {
+        driftState = null
+        breatheState = null
+    }
+    val glow = animateFloatAsState(intensity, tween(900, easing = FastOutSlowInEasing), label = "glow")
+    Canvas(modifier = modifier.fillMaxSize().graphicsLayer()) {
         drawRect(BrandNight)
-        val phase = drift
-        val pulse = breathe
+        val phase = driftState?.value ?: 0f
+        val pulse = breatheState?.value ?: 0.92f
+        val g = glow.value
         val angle = phase * 2f * PI.toFloat()
         val w = size.width
         val h = size.height
@@ -136,8 +143,8 @@ internal fun SignatureBackdrop(
         // A wide crimson wash from the top, like the Home glow.
         drawRect(
             Brush.verticalGradient(
-                0f to BrandCrimson.copy(alpha = 0.85f * glow),
-                0.34f to Color(0xFF2A0C14).copy(alpha = 0.7f * glow),
+                0f to BrandCrimson.copy(alpha = 0.85f * g),
+                0.34f to Color(0xFF2A0C14).copy(alpha = 0.7f * g),
                 0.7f to BrandNight,
             ),
         )
@@ -151,7 +158,7 @@ internal fun SignatureBackdrop(
             val r = radius * pulse
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(color.copy(alpha = color.alpha * glow), Color.Transparent),
+                    listOf(color.copy(alpha = color.alpha * g), Color.Transparent),
                     center = center,
                     radius = r,
                 ),
@@ -167,7 +174,7 @@ internal fun SignatureBackdrop(
             val y = h * (1.05f - t * 1.1f)
             val twinkle = 0.5f + 0.5f * sin((t * 6f + i) * PI.toFloat())
             drawCircle(
-                color = Color.White.copy(alpha = (0.05f + 0.1f * twinkle) * glow),
+                color = Color.White.copy(alpha = (0.05f + 0.1f * twinkle) * g),
                 radius = (1.1f + (i % 3) * 0.7f).dp.toPx(),
                 center = Offset(x, y),
             )
@@ -188,30 +195,39 @@ internal fun DiscoBall(
     haloStrength: Float = 1f,
     spinning: Boolean = false,
 ) {
-    val transition = rememberInfiniteTransition(label = "disco-ball")
-    val halo by transition.animateFloat(
-        initialValue = 0.86f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(tween(1_800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "halo",
-    )
-    val sway by transition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(3_600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "sway",
-    )
-    val orbit by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(if (spinning) 1_600 else 7_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "orbit",
-    )
-    val haloScale = halo
-    val swayValue = sway
-    val orbitValue = orbit
+    val active = com.music.spotui.ui.components.rememberAnimationsActive()
+    val haloState: androidx.compose.runtime.State<Float>?
+    val swayState: androidx.compose.runtime.State<Float>?
+    val orbitState: androidx.compose.runtime.State<Float>?
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "disco-ball")
+        haloState = transition.animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(tween(1_800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "halo",
+        )
+        swayState = transition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(3_600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "sway",
+        )
+        orbitState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(if (spinning) 1_600 else 7_000, easing = LinearEasing), RepeatMode.Restart),
+            label = "orbit",
+        )
+    } else {
+        haloState = null
+        swayState = null
+        orbitState = null
+    }
     Box(modifier = modifier.size(size * 1.9f), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize().graphicsLayer()) {
+            val haloScale = haloState?.value ?: 0.97f
+            val orbitValue = orbitState?.value ?: 0f
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
             val base = this.size.minDimension / 2f
             val radius = base * haloScale * (0.4f + 0.6f * entrance)
@@ -248,6 +264,7 @@ internal fun DiscoBall(
             modifier = Modifier
                 .size(size * 1.5f)
                 .graphicsLayer {
+                    val swayValue = swayState?.value ?: 0f
                     val s = 0.2f + 0.8f * entrance
                     scaleX = s
                     scaleY = s
@@ -299,31 +316,33 @@ internal fun GlowButton(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val transition = rememberInfiniteTransition(label = "glow-button")
-    val breathe by transition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "button-glow",
-    )
-    val fade by animateFloatAsState(if (enabled) 1f else 0.38f, tween(260), label = "button-enabled")
-    val shape = RoundedCornerShape(30.dp)
+    val active = enabled && com.music.spotui.ui.components.rememberAnimationsActive()
+    val breathe = if (active) {
+        rememberInfiniteTransition(label = "glow-button").animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1_600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "button-glow",
+        )
+    } else null
+    val fade = animateFloatAsState(if (enabled) 1f else 0.38f, tween(260), label = "button-enabled")
+    val shape = remember { RoundedCornerShape(30.dp) }
+    val fillBrush = remember { Brush.horizontalGradient(listOf(BrandRed, BrandRedHot, BrandRed)) }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(58.dp)
             .pressScale(interaction)
-            // A red shadow gives a soft glow that fades out a short way under the button, so it
-            // never reaches the text below it.
-            .shadow(
-                elevation = if (enabled) (10f + 8f * breathe).dp else 0.dp,
-                shape = shape,
-                ambientColor = BrandRedHot,
-                spotColor = BrandRed,
-            )
-            .alpha(fade)
-            .clip(shape)
-            .background(Brush.horizontalGradient(listOf(BrandRed, BrandRedHot, BrandRed)))
+            // Read breathe and fade in graphicsLayer so the glow does not recompose the button.
+            .graphicsLayer {
+                shadowElevation = if (enabled) (10f + 8f * (breathe?.value ?: 0.78f)).dp.toPx() else 0f
+                this.shape = shape
+                ambientShadowColor = BrandRedHot
+                spotShadowColor = BrandRed
+                alpha = fade.value
+                clip = true
+            }
+            .background(fillBrush)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

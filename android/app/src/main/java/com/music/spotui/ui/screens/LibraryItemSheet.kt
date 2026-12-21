@@ -13,81 +13,49 @@ package com.music.spotui.ui.screens
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
-import com.bumptech.glide.integration.compose.GlideImage
 import com.metrolist.spotify.Spotify
 import com.music.spotui.data.api.Api
-import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.data.api.SpotifySync
-import com.music.spotui.stream.Lang
+import com.music.spotui.data.api.SpotifyTokenProvider
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.downloads.KeptDownloads
 import com.music.spotui.playlistedit.PlaylistEdit
 import com.music.spotui.playlistedit.PlaylistEditLogic
 import com.music.spotui.playlistedit.PlaylistVisibility
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.MenuGlyphs
+import com.music.spotui.ui.components.MenuOption
+import com.music.spotui.ui.components.MenuOptionRows
+import com.music.spotui.ui.components.MenuSheetHeader
+import com.music.spotui.ui.components.OptionsMenuSheet
 import com.music.spotui.ui.navigation.artistRoute
-import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroRed
-import com.music.spotui.ui.theme.ZiroSurface
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.LibraryViewModel
-import com.music.spotui.ui.extensions.DragHandle
 import com.music.spotui.update.showPlaylistDeletedNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -113,16 +81,22 @@ private const val DJ_ENTRY_ID = "spotishit-dj"
 private fun ownerOf(item: LibraryUiItem.Entry): String =
     item.value.subtitle.substringAfter('•', "").trim()
 
+/** Which page of the playlist editor a Library action opens. */
+private enum class EditPage { ADD, REORDER, DETAILS, COVER }
+
 /**
- * Long-press menu of a Library row, in the layout of the official app's item menu: the row's
- * artwork and name, then the actions that apply to it. Playlists the listener owns can be renamed,
- * described and deleted; other playlists and albums can be removed from the Library; artists can be
- * unfollowed; these rows can be pinned to the top of the Library.
+ * Long-press menu of a Library row, in the layout of the official app's: the row's artwork, name
+ * and owner, then the actions that apply to it, in the sheet that rises when pulled
+ * ([OptionsMenuSheet]). A playlist offers what its own options menu offers (share, download, add
+ * songs, edit, name and details, cover art, delete or remove, pin, add to another playlist,
+ * invite collaborators, make public or private, and a Spotify Code for a public playlist), in the
+ * official app's order, with the Library's own Reorder after Pin; albums and artists offer what
+ * applies to them.
  *
  * Changes are sent to the account through [scope], which outlives the sheet, and shown in the list
- * at once through [viewModel]. [onMessage] receives a short confirmation for the snackbar.
+ * at once through [viewModel]. [onMessage] receives a short confirmation for the notice pill.
+ * [onAddToPlaylist] opens the Add to playlist sheet for a playlist's songs once they are read.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)
 @Composable
 fun LibraryItemSheet(
     item: LibraryUiItem,
@@ -132,13 +106,17 @@ fun LibraryItemSheet(
     scope: CoroutineScope,
     onMessage: (String) -> Unit,
     onReorder: () -> Unit,
+    onAddToPlaylist: (songs: List<SongsModel>, fromId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val kind = kindOf(item)
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val entry = item as? LibraryUiItem.Entry
     val playlistId = entry?.value?.spotifyId?.takeIf { kind == RowKind.PLAYLIST }
+    val cover = when (item) {
+        is LibraryUiItem.Entry -> item.value.coverUri
+        is LibraryUiItem.Artist -> item.value.coverUri
+    }
 
     // Ownership is first guessed from the subtitle, then confirmed from the playlist itself.
     var owned by remember(item.stableKey) {
@@ -146,6 +124,7 @@ fun LibraryItemSheet(
     }
     var description by remember(item.stableKey) { mutableStateOf<String?>(null) }
     var ownerName by remember(item.stableKey) { mutableStateOf(entry?.let { ownerOf(it) }.orEmpty()) }
+    var collaborative by remember(item.stableKey) { mutableStateOf(false) }
     LaunchedEffect(playlistId) {
         if (playlistId == null) return@LaunchedEffect
         runCatching {
@@ -154,6 +133,7 @@ fun LibraryItemSheet(
             val me = async { Spotify.userId().getOrNull() }
             val details = playlist.await() ?: return@runCatching
             description = details.description.orEmpty()
+            collaborative = details.collaborative == true
             details.owner?.displayName?.takeIf { it.isNotBlank() }?.let { ownerName = it }
             val myId = me.await()
             if (!myId.isNullOrBlank() && !details.owner?.id.isNullOrBlank()) owned = details.owner?.id == myId
@@ -170,37 +150,65 @@ fun LibraryItemSheet(
         if (found.canEdit) owned = true
     }
     // Public or private, read with the listener's account; the row appears once it is known.
-    var visibility by remember(item.stableKey) { mutableStateOf(playlistId?.let { PlaylistEdit.knownVisibility(it) }) }
+    var readVisibility by remember(item.stableKey) { mutableStateOf(playlistId?.let { PlaylistEdit.knownVisibility(it) }) }
     LaunchedEffect(playlistId, "visibility") {
         if (playlistId == null) return@LaunchedEffect
-        PlaylistEdit.visibility(context, playlistId)?.let { visibility = it }
+        PlaylistEdit.visibility(context, playlistId)?.let { readVisibility = it }
     }
+    val visibility = playlistId?.let { PlaylistEdit.shownVisibility(it) } ?: readVisibility
     val canEdit = kind == RowKind.PLAYLIST && (owned || role?.canEdit == true)
     val canAdd = kind == RowKind.PLAYLIST && (canEdit || role?.canAdd == true)
 
-    // Opens Add songs or Edit playlist for this row. The playlist's first songs are read first, so
-    // Add songs can mark the songs already in it and the cover art editor can offer their artwork.
-    fun openEditing(edit: Boolean) {
+    // Opens a page of the playlist editor for this row. The songs the Library holds for the
+    // playlist are used when there are any; otherwise its first songs are read, so Add songs can
+    // mark the songs already in it and the cover art editor can offer their artwork.
+    fun openEditing(page: EditPage) {
         val id = playlistId ?: return
         val current = entry ?: return
-        onDismiss()
         scope.launch {
+            val held = viewModel.heldPlaylistSongs(id)
             val details = if (description == null) Spotify.playlist(id).getOrNull() else null
-            val tracks = Spotify.playlistTracks(id, limit = 50).getOrNull()?.items.orEmpty().mapNotNull { it.track }
-            val target = PlaylistEdit.Target(
-                id = id,
-                name = current.value.name,
-                description = description ?: details?.description.orEmpty(),
-                cover = current.value.coverUri,
-                trackIds = tracks.map { it.id }.filter { it.isNotBlank() },
+            val trackIds: List<String>
+            val artwork: List<String>
+            if (held.isNotEmpty()) {
+                trackIds = held.map { it.spotifyTrackId }.filter { it.isNotBlank() }
+                artwork = held.asSequence().map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(12).toList()
+            } else {
+                val tracks = Spotify.playlistTracks(id, limit = 50).getOrNull()?.items.orEmpty().mapNotNull { it.track }
+                trackIds = tracks.map { it.id }.filter { it.isNotBlank() }
                 artwork = tracks.asSequence()
                     .mapNotNull { track -> track.album?.images?.maxByOrNull { it.width ?: 0 }?.url }
                     .filter { it.isNotBlank() }
                     .distinct()
                     .take(12)
-                    .toList(),
+                    .toList()
+            }
+            val target = PlaylistEdit.Target(
+                id = id,
+                name = current.value.name,
+                description = description ?: details?.description.orEmpty(),
+                cover = current.value.coverUri,
+                trackIds = trackIds,
+                artwork = artwork,
             )
-            if (edit) PlaylistEdit.openEdit(target) else PlaylistEdit.openAdd(target)
+            when (page) {
+                EditPage.ADD -> PlaylistEdit.openAdd(target)
+                EditPage.REORDER -> PlaylistEdit.openReorder(target, held)
+                EditPage.DETAILS -> PlaylistEdit.openEdit(target)
+                EditPage.COVER -> PlaylistEdit.openCoverEditor(target)
+            }
+        }
+    }
+
+    // Reads the playlist's songs, then runs [action] with them; says so when there are none.
+    // With [held], the list the playlist page last kept is used when there is one, so a sheet
+    // that needs the songs opens at once instead of after the playlist is read again.
+    fun withSongs(held: Boolean = false, action: (List<SongsModel>) -> Unit) {
+        val id = playlistId ?: return
+        scope.launch {
+            val kept = if (held) runCatching { viewModel.heldPlaylistSongs(id) }.getOrNull().orEmpty() else emptyList()
+            val songs = kept.ifEmpty { runCatching { viewModel.playlistSongs(id) }.getOrDefault(emptyList()) }
+            if (songs.isEmpty()) onMessage("Couldn't load the songs of ${item.title}. Try again.") else action(songs)
         }
     }
 
@@ -238,126 +246,163 @@ fun LibraryItemSheet(
         return
     }
 
-    com.music.spotui.ui.components.AppModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = ZiroSurface,
-    ) {
-        // The rows scroll when the screen is too short for all of them (car head units).
-        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 10.dp)) {
-            SheetHeader(item, kind, ownerName, canEdit)
-            HorizontalDivider(color = ZiroSurfaceRaised)
-            Spacer(Modifier.height(6.dp))
-
-            val link = shareLink(item, kind)
-            if (link != null) {
-                MenuRow(icon = { Icon(Icons.Outlined.Share, null, tint = ZiroTextPrimary, modifier = Modifier.size(26.dp)) }, label = "Share") {
+    val options = buildList {
+        shareLink(item, kind)?.let { link ->
+            add(
+                MenuOption(MenuGlyphs.Share, Lang.t("Share")) {
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, link)
                     }
                     context.startActivity(Intent.createChooser(send, "Share"))
-                    onDismiss()
-                }
-            }
-            if (canAdd) {
-                MenuRow(icon = { Icon(Icons.Filled.Add, null, tint = ZiroTextPrimary, modifier = Modifier.size(26.dp)) }, label = Lang.t("Add songs")) {
-                    openEditing(edit = false)
-                }
-            }
-            if (canEdit) {
-                MenuRow(icon = { Icon(Icons.Outlined.Edit, null, tint = ZiroTextPrimary, modifier = Modifier.size(26.dp)) }, label = Lang.t("Edit playlist")) {
-                    openEditing(edit = true)
-                }
-            }
-            if (kind == RowKind.PLAYLIST && playlistId != null && PlaylistEditLogic.offersVisibilityChange(role, visibility)) {
-                val makePublic = visibility == PlaylistVisibility.PRIVATE
-                MenuRow(
-                    icon = {
-                        if (makePublic) {
-                            GlobeGlyph(Modifier.size(24.dp), ZiroTextPrimary)
-                        } else {
-                            Icon(Icons.Outlined.Lock, null, tint = ZiroTextPrimary, modifier = Modifier.size(26.dp))
-                        }
-                    },
-                    label = Lang.t(if (makePublic) "Make public" else "Make private"),
-                ) {
-                    onDismiss()
-                    // The sheet's scope outlives the sheet, so the change finishes after it closes.
-                    scope.launch { PlaylistEdit.setPublic(context, playlistId, makePublic) }
-                }
-            }
-            val pinned = isPinnedItem(item)
-            MenuRow(
-                icon = { DragHandle(ZiroTextPrimary, Modifier.size(26.dp)) },
-                label = "Reorder",
-                onClick = onReorder,
+                },
             )
-            if (LibraryPins.canPin(item)) {
-                MenuRow(
-                    icon = { PinGlyph(Modifier.size(26.dp), if (pinned) AppPalette else ZiroTextPrimary, filled = pinned) },
-                    label = (if (pinned) "Unpin " else "Pin ") + when (kind) {
-                        RowKind.ARTIST -> "artist"
-                        RowKind.ALBUM -> "album"
-                        else -> "playlist"
-                    },
+        }
+        if (playlistId != null) {
+            val kept = KeptDownloads.isKept(context, KeptDownloads.PLAYLIST, playlistId)
+            add(
+                MenuOption(
+                    if (kept) MenuGlyphs.Downloaded else MenuGlyphs.Download,
+                    Lang.t(if (kept) "Downloaded" else "Download"),
+                    tint = if (kept) ZiroRed else null,
                 ) {
-                    LibraryPins.togglePin(context, item)?.let(onMessage)
-                    onDismiss()
-                }
-            }
-            if (kind == RowKind.ALBUM && entry != null && entry.value.artists.isNotBlank()) {
-                MenuRow(icon = { Icon(Icons.Outlined.Person, null, tint = ZiroTextPrimary, modifier = Modifier.size(26.dp)) }, label = "Go to artist") {
-                    navController.navigate(artistRoute(entry.value.artists.substringBefore(',').trim(), ""))
-                    onDismiss()
-                }
-            }
-            when (kind) {
-                RowKind.PLAYLIST -> if (canEdit) {
-                    MenuRow(icon = { Icon(Icons.Outlined.Delete, null, tint = ZiroTextPrimary, modifier = Modifier.size(26.dp)) }, label = "Delete playlist") {
-                        confirmRemove = true
+                    withSongs { songs ->
+                        com.music.spotui.stream.DownloadPanel.show(
+                            context, songs, null, KeptDownloads.PLAYLIST, playlistId, item.title, cover,
+                        )
                     }
-                } else {
-                    MenuRow(
-                        icon = { Icon(Icons.Filled.CheckCircle, null, tint = AppPalette, modifier = Modifier.size(26.dp)) },
-                        label = "Remove from Your Library",
-                    ) {
-                        onDismiss()
-                        remove(context, item, kind, viewModel, scope, onMessage, deleting = false)
-                    }
-                }
-                RowKind.ALBUM -> MenuRow(
-                    icon = { Icon(Icons.Filled.CheckCircle, null, tint = AppPalette, modifier = Modifier.size(26.dp)) },
-                    label = "Remove from Your Library",
-                ) {
-                    onDismiss()
-                    remove(context, item, kind, viewModel, scope, onMessage, deleting = false)
-                }
-                RowKind.ARTIST -> MenuRow(
-                    icon = { Icon(Icons.Outlined.Person, null, tint = ZiroTextPrimary, modifier = Modifier.size(26.dp)) },
-                    label = "Unfollow",
-                ) { confirmRemove = true }
-                RowKind.SHORTCUT -> Unit
+                },
+            )
+            if (canAdd) add(MenuOption(MenuGlyphs.PlusCircle, Lang.t("Add to this playlist")) { openEditing(EditPage.ADD) })
+            if (canEdit) {
+                add(MenuOption(MenuGlyphs.Lines, Lang.t("Edit playlist")) { openEditing(EditPage.REORDER) })
+                add(MenuOption(MenuGlyphs.Pencil, Lang.t("Name & details")) { openEditing(EditPage.DETAILS) })
+                add(MenuOption(MenuGlyphs.CoverArt, Lang.t("Create cover art")) { openEditing(EditPage.COVER) })
+                add(MenuOption(MenuGlyphs.Trash, Lang.t("Delete playlist"), close = false) { confirmRemove = true })
             }
-            val extensionKind = when (kind) {
-                RowKind.PLAYLIST -> "playlist"
-                RowKind.ALBUM -> "album"
+        }
+        if (LibraryPins.canPin(item)) {
+            val pinned = isPinnedItem(item)
+            val noun = when (kind) {
                 RowKind.ARTIST -> "artist"
-                RowKind.SHORTCUT -> null
+                RowKind.ALBUM -> "album"
+                else -> "playlist"
             }
-            val extensionId = when (item) {
-                is LibraryUiItem.Entry -> item.value.spotifyId
-                is LibraryUiItem.Artist -> item.value.id
+            add(
+                MenuOption(
+                    MenuGlyphs.Pin,
+                    Lang.t((if (pinned) "Unpin " else "Pin ") + noun),
+                    tint = if (pinned) ZiroRed else null,
+                ) { LibraryPins.togglePin(context, item)?.let(onMessage) },
+            )
+        }
+        add(MenuOption(MenuGlyphs.Sort, Lang.t("Reorder"), close = false, onClick = onReorder))
+        if (playlistId != null) {
+            add(MenuOption(MenuGlyphs.PlusCircle, Lang.t("Add to other playlist")) { withSongs(held = true) { onAddToPlaylist(it, playlistId) } })
+            if (canEdit) {
+                add(MenuOption(MenuGlyphs.PersonPlus, Lang.t("Invite collaborators")) {
+                    scope.launch { PlaylistEdit.invite(context, playlistId, item.title) }
+                })
             }
-            if (extensionKind != null && extensionId.isNotBlank()) {
-                com.music.spotui.ui.extensions.OrpheonMenuEntries(
-                    kind = extensionKind,
-                    uri = "spotify:$extensionKind:$extensionId",
-                    title = item.title,
-                    subtitle = item.subtitle,
-                    onDone = onDismiss,
+            if (PlaylistEditLogic.offersVisibilityChange(role, visibility)) {
+                val makePublic = visibility == PlaylistVisibility.PRIVATE
+                add(
+                    MenuOption(
+                        if (makePublic) MenuGlyphs.Globe else MenuGlyphs.Lock,
+                        Lang.t(if (makePublic) "Make public" else "Make private"),
+                    ) {
+                        // The sheet's scope outlives the sheet, so the change finishes after it closes.
+                        scope.launch { PlaylistEdit.setPublic(context, playlistId, makePublic) }
+                    },
                 )
             }
+        }
+        if (kind == RowKind.ALBUM && entry != null && entry.value.artists.isNotBlank()) {
+            add(MenuOption(MenuGlyphs.Artist, Lang.t("Go to artist")) {
+                navController.navigate(artistRoute(entry.value.artists.substringBefore(',').trim(), ""))
+            })
+        }
+        when (kind) {
+            RowKind.PLAYLIST -> if (!canEdit) {
+                add(MenuOption(MenuGlyphs.Checked, Lang.t("Remove from Your Library"), tint = ZiroRed) {
+                    remove(context, item, kind, viewModel, scope, onMessage, deleting = false)
+                })
+            }
+            RowKind.ALBUM -> add(MenuOption(MenuGlyphs.Checked, Lang.t("Remove from Your Library"), tint = ZiroRed) {
+                remove(context, item, kind, viewModel, scope, onMessage, deleting = false)
+            })
+            RowKind.ARTIST -> add(MenuOption(MenuGlyphs.Checked, Lang.t("Unfollow"), tint = ZiroRed, close = false) { confirmRemove = true })
+            RowKind.SHORTCUT -> Unit
+        }
+        val codeKind = when (kind) {
+            RowKind.PLAYLIST -> "playlist"
+            RowKind.ALBUM -> "album"
+            RowKind.ARTIST -> "artist"
+            RowKind.SHORTCUT -> null
+        }
+        val codeId = when (item) {
+            is LibraryUiItem.Entry -> item.value.spotifyId
+            is LibraryUiItem.Artist -> item.value.id
+        }
+        // As in the official app, a private playlist offers no Spotify Code: others could not open it.
+        val privatePlaylist = kind == RowKind.PLAYLIST && visibility != PlaylistVisibility.PUBLIC
+        if (codeKind != null && codeId.isNotBlank() && !privatePlaylist) {
+            add(MenuOption(MenuGlyphs.Code, Lang.t("Show Spotify Code")) {
+                com.music.spotui.codes.SpotifyCodeState.show("spotify:$codeKind:$codeId", item.title, ownerName, cover)
+            })
+        }
+    }
+
+    val subtitle = when (kind) {
+        RowKind.PLAYLIST -> buildString {
+            if (ownerName.isNotBlank()) append(Lang.t("by {}").replace("{}", ownerName))
+            val type = when {
+                collaborative -> Lang.t("Collaborative playlist")
+                visibility == PlaylistVisibility.PRIVATE -> Lang.t("Private playlist")
+                visibility == PlaylistVisibility.PUBLIC -> Lang.t("Public playlist")
+                else -> ""
+            }
+            if (type.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(type)
+            }
+        }.ifBlank { Lang.t("Playlist") }
+        RowKind.ALBUM -> (item as LibraryUiItem.Entry).value.subtitle
+        RowKind.ARTIST -> Lang.t("Artist")
+        RowKind.SHORTCUT -> item.subtitle
+    }
+
+    OptionsMenuSheet(
+        onDismiss = onDismiss,
+        header = {
+            MenuSheetHeader(
+                cover = cover,
+                title = item.title,
+                subtitle = subtitle,
+                round = kind == RowKind.ARTIST,
+                artwork = { LibraryArtwork(item, Modifier.fillMaxSize(), 3.dp, glyphSize = 22.dp) },
+            )
+        },
+    ) {
+        MenuOptionRows(options, onDismiss)
+        val extensionKind = when (kind) {
+            RowKind.PLAYLIST -> "playlist"
+            RowKind.ALBUM -> "album"
+            RowKind.ARTIST -> "artist"
+            RowKind.SHORTCUT -> null
+        }
+        val extensionId = when (item) {
+            is LibraryUiItem.Entry -> item.value.spotifyId
+            is LibraryUiItem.Artist -> item.value.id
+        }
+        if (extensionKind != null && extensionId.isNotBlank()) {
+            com.music.spotui.ui.extensions.OrpheonMenuEntries(
+                kind = extensionKind,
+                uri = "spotify:$extensionKind:$extensionId",
+                title = item.title,
+                subtitle = item.subtitle,
+                onDone = onDismiss,
+            )
         }
     }
 }
@@ -416,75 +461,6 @@ private fun shareLink(item: LibraryUiItem, kind: RowKind): String? = when {
         if (kind == RowKind.PLAYLIST) "https://open.spotify.com/playlist/$id" else "https://open.spotify.com/album/$id"
     }
     else -> null
-}
-
-@OptIn(ExperimentalGlideComposeApi::class)
-@Composable
-private fun SheetHeader(item: LibraryUiItem, kind: RowKind, ownerName: String, owned: Boolean) {
-    val cover = when (item) {
-        is LibraryUiItem.Entry -> item.value.coverUri
-        is LibraryUiItem.Artist -> item.value.coverUri
-    }
-    val subtitle = when (kind) {
-        RowKind.PLAYLIST -> buildString {
-            if (ownerName.isNotBlank()) append("by ").append(ownerName)
-            if (owned) {
-                if (isNotEmpty()) append(" • ")
-                append("Your playlist")
-            }
-        }.ifBlank { "Playlist" }
-        RowKind.ALBUM -> (item as LibraryUiItem.Entry).value.subtitle
-        RowKind.ARTIST -> "Artist"
-        RowKind.SHORTCUT -> item.subtitle
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val shape = if (kind == RowKind.ARTIST) CircleShape else RoundedCornerShape(6.dp)
-        Box(Modifier.size(58.dp).clip(shape).background(ZiroSurfaceRaised), contentAlignment = Alignment.Center) {
-            if (cover.isNotBlank()) {
-                GlideImage(model = cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            }
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(item.title, color = ZiroTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun MenuRow(icon: @Composable () -> Unit, label: String, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 15.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { icon() }
-        Spacer(Modifier.width(20.dp))
-        Text(label, color = ZiroTextPrimary, fontSize = 17.sp)
-    }
-}
-
-/** A globe outline, for the "Make public" action. */
-@Composable
-private fun GlobeGlyph(modifier: Modifier, color: Color) {
-    Canvas(modifier) {
-        val w = size.width
-        val stroke = Stroke(width = (w * 0.08f).coerceAtLeast(1.2f))
-        val r = w * 0.42f
-        val c = Offset(w / 2f, size.height / 2f)
-        drawCircle(color, r, c, style = stroke)
-        // Two meridians and the equator.
-        drawOval(color, Offset(c.x - r * 0.45f, c.y - r), androidx.compose.ui.geometry.Size(r * 0.9f, r * 2f), style = stroke)
-        drawLine(color, Offset(c.x - r, c.y), Offset(c.x + r, c.y), stroke.width)
-        drawLine(color, Offset(c.x, c.y - r), Offset(c.x, c.y + r), stroke.width)
-    }
 }
 
 /** A push pin, outlined or filled, for the pin and unpin actions and pinned rows. */

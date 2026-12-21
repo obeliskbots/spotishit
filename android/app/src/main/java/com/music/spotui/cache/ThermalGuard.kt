@@ -83,19 +83,23 @@ object ThermalGuard {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, true)
     }.getOrDefault(true)
 
-    /** The current heat level, read at most once every [SNAPSHOT_MS]. */
+    /**
+     * The current heat level, read at most once every [SNAPSHOT_MS]. The battery mode
+     * ([com.music.spotui.power.PowerMode.heatFloor]) sets the lowest level returned.
+     */
     @JvmStatic
     fun level(context: Context?): Int {
-        if (context == null) return NONE
+        val floor = com.music.spotui.power.PowerMode.heatFloor(context)
+        if (context == null) return floor
         val now = SystemClock.elapsedRealtime()
-        if (now - cachedAtMs < SNAPSHOT_MS) return cachedLevel
+        if (now - cachedAtMs < SNAPSHOT_MS) return maxOf(cachedLevel, floor)
         val status = runCatching {
             context.applicationContext.getSystemService(PowerManager::class.java)?.currentThermalStatus
         }.getOrNull() ?: PowerManager.THERMAL_STATUS_NONE
         val value = level(status, enabled(context))
         cachedLevel = value
         cachedAtMs = now
-        return value
+        return maxOf(value, floor)
     }
 
     /** True when moving backgrounds should stay still. */

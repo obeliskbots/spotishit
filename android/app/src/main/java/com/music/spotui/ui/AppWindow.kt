@@ -47,11 +47,10 @@ object AppWindow {
         if (navRef.get() !== controller) navRef = WeakReference(controller)
     }
 
-    /** Records [activity] as the main activity and schedules the one-time battery question. */
+    /** Records [activity] as the main activity. */
     @JvmStatic
     fun attach(activity: Activity) {
         owner = WeakReference(activity)
-        BatteryPrompt.schedule(activity)
     }
 
     /**

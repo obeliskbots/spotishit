@@ -19,7 +19,6 @@ import com.music.spotui.plugin.api.v1.IDownloadCallback
 import com.music.spotui.plugin.api.v1.LyricsQuery
 import com.music.spotui.plugin.api.v1.LyricsResult
 import com.music.spotui.plugin.api.v1.MatchResult
-import com.music.spotui.plugin.api.v1.PlaybackSnapshot
 import com.music.spotui.plugin.api.v1.PluginError
 import com.music.spotui.plugin.api.v1.PluginStatus
 import com.music.spotui.plugin.api.v1.PrefetchHint
@@ -253,6 +252,26 @@ class PluginDispatcher(
     @Volatile
     var prefetchAllowedForPlugin: (DiscoveredPlugin, String) -> Boolean = { _, _ -> true }
 
+    /**
+     * Whether a prefetch offer may start the extensions that follow the first eligible one in the
+     * offer. True, the default, binds every extension of the offer. When false, only the first
+     * eligible extension may be started for an offer; the ones after it receive the hint only while
+     * they are already bound, so speculative work never starts more than one extension process.
+     */
+    @Volatile
+    var prefetchStartsFallbacks: Boolean = true
+
+    /**
+     * Most lookups one tap keeps in progress at once when it asks several extensions in parallel
+     * (consecutive external extensions, or the lossless sources of a lossless tier). 0, the
+     * default, sets no limit. With a limit, the next extension joins at its stagger time only while
+     * fewer lookups than the limit are running. When a running lookup fails, the next extension
+     * joins as soon as its stagger time has passed, and at once when no lookup is left running, as
+     * without a limit. Each extension asked in parallel can mean another extension process.
+     */
+    @Volatile
+    var maxParallelLookups: Int = 0
+
     private val _events = MutableSharedFlow<DispatcherEvent>(
         replay = 0,
         extraBufferCapacity = 16,
@@ -300,17 +319,19 @@ class PluginDispatcher(
             track, interactiveTap, pinnedProviderId, excludedProviderIds, enrichIdentity, isCurrent,
             cachedStream, allowColdExternalStart, upNext, claimBuiltIn,
         )
-        recordPlaybackDecision(track, interactiveTap, pinnedProviderId, result, System.currentTimeMillis() - started)
+        recordPlaybackDecision(track, interactiveTap, upNext, pinnedProviderId, result, System.currentTimeMillis() - started)
         return result
     }
 
-    private val playbackServedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val playbackSourceAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /**
      * Monotonic time in milliseconds (`System.nanoTime` based) at which [providerId] last
-     * supplied a stream for playback or for the playback cache, or null if it has not.
+     * supplied a stream for playback itself (a tap, or the song that plays next), or null if it
+     * has not. Streams for the playback cache and source checks do not count: an extension that
+     * only fills the cache is not the source of what is playing.
      */
-    fun lastPlaybackServedAtMs(providerId: String): Long? = playbackServedAtMs[providerId]
+    fun lastPlaybackSourceAtMs(providerId: String): Long? = playbackSourceAtMs[providerId]
 
     /**
      * Writes one playback event per source involved in a playback decision to the extension
@@ -320,12 +341,15 @@ class PluginDispatcher(
     private fun recordPlaybackDecision(
         track: TrackDescriptor,
         interactiveTap: Boolean,
+        upNext: Boolean,
         pinnedProviderId: String?,
         result: PluginHostResult<ResolvedPlayback>,
         elapsedMs: Long,
     ) {
-        if (result is PluginHostResult.Success && !result.value.claimed && !result.value.fromPlaybackCache) {
-            playbackServedAtMs[result.value.providerId] = System.nanoTime() / 1_000_000L
+        if (result is PluginHostResult.Success && !result.value.claimed && !result.value.fromPlaybackCache &&
+            (interactiveTap || upNext)
+        ) {
+            playbackSourceAtMs[result.value.providerId] = System.nanoTime() / 1_000_000L
         }
         runCatching {
             val label = buildString {
@@ -1018,6 +1042,10 @@ class PluginDispatcher(
             var nextExternalIdx = 0
             val runStartMs = monotonicMs()
             var builtInsTried = false
+            // With [maxParallelLookups] set, the stagger only adds an extension while fewer
+            // lookups than the limit run; a failure still starts the next one at once.
+            val parallelLimit = maxParallelLookups
+            fun roomForHedge(): Boolean = parallelLimit <= 0 || inFlight.size < parallelLimit
 
             fun launchNextExternal(): Boolean {
                 if (nextExternalIdx >= remainingRun.size) return false
@@ -1052,7 +1080,7 @@ class PluginDispatcher(
                         continue
                     }
                     val elapsed = monotonicMs() - runStartMs
-                    val waitForNextHedgeMs = if (nextExternalIdx < remainingRun.size) {
+                    val waitForNextHedgeMs = if (nextExternalIdx < remainingRun.size && roomForHedge()) {
                         (nextExternalIdx * staggerMs - elapsed).coerceAtLeast(0L)
                     } else {
                         Long.MAX_VALUE
@@ -1098,7 +1126,9 @@ class PluginDispatcher(
                         }
                     } else {
                         val afterElapsed = monotonicMs() - runStartMs
-                        if (nextExternalIdx < remainingRun.size && afterElapsed >= nextExternalIdx * staggerMs) {
+                        if (nextExternalIdx < remainingRun.size && afterElapsed >= nextExternalIdx * staggerMs &&
+                            roomForHedge()
+                        ) {
                             launchNextExternal()
                         }
                         if (!builtInsTried && waitingBuiltIns.isNotEmpty() && budgetMs > 0L && afterElapsed >= budgetMs) {
@@ -1281,9 +1311,17 @@ class PluginDispatcher(
                 }
             }
             if (plan != null) {
-                for (external in plan.providers) {
+                for ((position, external) in plan.providers.withIndex()) {
                     if (!urgent && !prefetchScheduler.isCurrent(plan)) {
                         break
+                    }
+                    // A fallback extension that is not running is left alone when the host asks
+                    // for it ([prefetchStartsFallbacks]); a tap that needs it starts it. One that is
+                    // running gets the hint, but the hint does not count as use, so it does not keep
+                    // the extension's process alive past its idle window.
+                    val fallbackOnly = position > 0 && !prefetchStartsFallbacks
+                    if (fallbackOnly && !bindingManager.isBound(external.id)) {
+                        continue
                     }
                     if (!prefetchAllowedForPlugin(external.plugin, sourceContext)) {
                         continue
@@ -1295,6 +1333,8 @@ class PluginDispatcher(
                             plugin = external.plugin,
                             operationName = "prefetchHints",
                             timeoutMs = timeoutConfig.settingsOperationTimeoutMs,
+                            onlyIfBound = fallbackOnly,
+                            extendsIdle = !fallbackOnly,
                         ) { session ->
                             val media = session.mediaSource
                             if (media != null) {
@@ -1737,31 +1777,6 @@ class PluginDispatcher(
     }
 
     /**
-     * Notifies enabled Connect providers of local track playback strictly when
-     * `snapshot.reportableToExternalSync == true`.
-     */
-    suspend fun notifyLocalTrackPlayback(snapshot: PlaybackSnapshot) {
-        if (!snapshot.reportableToExternalSync) return
-        val candidates = registry.getOrderedProviders(capability = ProviderCapability.CONNECT)
-        for (candidate in candidates) {
-            when (candidate) {
-                is ProviderCandidate.BuiltIn -> candidate.provider.notifyLocalTrackPlayback(snapshot)
-                is ProviderCandidate.External -> {
-                    if (!bindingManager.isBound(candidate.id)) continue
-                    bindingManager.execute(
-                        plugin = candidate.plugin,
-                        operationName = "notifyLocalTrackPlayback",
-                        timeoutMs = timeoutConfig.connectOperationTimeoutMs,
-                    ) { session ->
-                        session.connectPlugin?.notifyLocalTrackPlayback(snapshot)
-                        PluginHostResult.Success(Unit)
-                    }
-                }
-            }
-        }
-    }
-
-    /**
      * The radio start page of [pluginId] (API 1.5). [request] carries the hints in
      * PluginContract.Radio. Needs the "radio" capability.
      */
@@ -2011,12 +2026,6 @@ class PluginDispatcher(
             runCatching { late.value.streamResult?.streamFd?.close() }
             runCatching { late.value.streamResult?.introPrefixFd?.close() }
         }
-    }
-
-    /** Closes the descriptors of an answer that is not used. */
-    private fun closeStreams(value: ResolvedPlayback) {
-        runCatching { value.streamResult?.streamFd?.close() }
-        runCatching { value.streamResult?.introPrefixFd?.close() }
     }
 
     /** Result of [raceForInstantStart]: the answer to use and, when the other side failed first, that failure. */

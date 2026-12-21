@@ -22,7 +22,6 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.media3.common.C
 import com.music.spotui.browser.BrowserApiProxy
-import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.preferences.CROSSFADE_MAX_MS
 import com.music.spotui.data.preferences.getCrossfadeMs
 import com.music.spotui.data.preferences.isSpotifyPlaybackCacheEnabled
@@ -36,11 +35,9 @@ import com.music.spotui.stream.PlaybackAccounts
 import com.music.spotui.stream.ProviderBridge
 import com.music.spotui.stream.ProtectedBrowser
 import com.music.spotui.stream.ProtectedSpotify
-import java.util.Locale
 import com.music.spotui.webengine.FirefoxEngineRuntime
 import java.io.File
 import kotlin.math.abs
-import org.json.JSONException
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -75,9 +72,6 @@ object SpotifyWebPlayer {
     /** How long a blank document may persist before recovery reloads the page. */
     private const val BLANK_DOCUMENT_GRACE_MS = 7000L
 
-    /** Minimum interval between two blank-document reloads. */
-    private const val BLANK_DOCUMENT_RELOAD_COOLDOWN_MS = 15000L
-
     private const val BRIDGE_ID = "spotui-spotify-bridge@spotui.local"
     private const val BRIDGE_URI = "resource://android/assets/spotify_bridge/"
     private const val BUNDLED_UBLOCK_VERSION = "1.73.0"
@@ -95,9 +89,7 @@ object SpotifyWebPlayer {
     private const val MISMATCHED_METADATA_GRACE_MS = 1500L
     private const val NATIVE_APP = "spotui.spotify_bridge"
     private const val NATIVE_HANDOFF_URI = "about:blank"
-    private const val PLAYBACK_START_RELOAD_MS = 24000L
     private const val PLAYBACK_START_RETRY_MS = 12000L
-    private const val PLAYBACK_START_TIMEOUT_MS = 45000L
     private const val RESTORED_DOCUMENT_CORRECTION_WINDOW_MS = 5000L
     private const val RUNTIME_CONFIG_FILE = "spotify-geckoview.yaml"
     private const val SEEK_DECODER_TRANSITION_GRACE_MS = 5000L
@@ -653,6 +645,8 @@ object SpotifyWebPlayer {
 
     // ---------------------------------------------------------------------------------------
     // Raw page state shared with the web-engine components
+    // The web engine plugin calls these accessors by symbol from its own dex, so they have no
+    // caller in this repository and must not be removed as unused.
     // ---------------------------------------------------------------------------------------
 
     /**
@@ -901,23 +895,6 @@ object SpotifyWebPlayer {
         if (lastDispatchedSpotifyShuffleMode == mode) return
         lastDispatchedSpotifyShuffleMode = mode
         port.postMessage(JSONObject().put("type", "setShuffleMode").put("mode", mode.wireValue))
-    }
-
-    /** Sends a shuffle-aware transport command, returning true when it was accepted. */
-    private fun dispatchShuffledTransport(type: String): Boolean {
-        val mode = spotifyShuffleModeState.takeIf { it.isEnabled() } ?: return false
-        val track = lastRequestedTrack?.takeIf { spotifyIdPattern.matches(it) } ?: return false
-        val context = requestedPlaybackContext() ?: return false
-        val port = bridgePort ?: return false
-        if (!ownsPlaybackState || browserVisible || browserParkedForNativePlayback || !bridgeConnected ||
-            !pageReadyState || !authenticated || !controlsAvailable
-        ) {
-            return false
-        }
-        if (observedPageKind != context.first || observedPageId != context.second) return false
-        markShuffleTransportTransition(track)
-        port.postMessage(JSONObject().put("type", type).put("mode", mode.wireValue))
-        return true
     }
 
     /** True when a reported metadata update belongs to the item that just finished shuffling. */
@@ -3350,19 +3327,6 @@ object SpotifyWebPlayer {
         return true
     }
 
-    /** Completes the item at the endpoint a seek reached, when the page confirms the position. */
-    private fun completeRequestedPlaybackFromEndpointSeek(targetMs: Long): Boolean {
-        if (!SpotifyPlaybackGuard.hasObservedEndpoint(nativePositionMs, nativeDurationMs)) return false
-        if (targetMs <= 0) return false
-        val kind = lastRequestedKind ?: return false
-        val id = lastRequestedTrack ?: return false
-        if (!SpotifyPlaybackGuard.isExactCurrentItem(kind, id, currentItemKindState, currentItemIdState)) return false
-        if (!SpotifyPlaybackGuard.isPlausibleCompletionDuration(nativeDurationMs, expectedMediaDurationMs)) return false
-        Log.d(TAG, "completing Spotify item from an endpoint seek targetMs=" + targetMs)
-        completeEndpoint(activeGeckoMediaSession, kind, id)
-        return true
-    }
-
     /** Reports the end of [kind]:[id] and pauses the page when the framework must advance itself. */
     private fun completeEndpoint(mediaSession: MediaSession?, kind: String, id: String) {
         if (endedHandledForRequest == "$kind:$id") return
@@ -3581,6 +3545,11 @@ object SpotifyWebPlayer {
         } else {
             "Persistent WebView cache disabled"
         }
+        // The engine's disk cache gets half of the web share of the storage limit (see
+        // StorageBudget); the sweep trims the files beyond the whole share.
+        val diskCacheKb = com.music.spotui.cache.StorageBudget.browserCacheKb(
+            com.music.spotui.cache.CacheSettings.limitBytes(context),
+        )
         val config = """
             prefs:
               browser.cache.disk.enable: $persistentCacheEnabled
@@ -3588,7 +3557,8 @@ object SpotifyWebPlayer {
               browser.cache.memory.capacity: 8192
               image.mem.surfacecache.max_size_kb: 16384
               image.mem.surfacecache.min_expiration_ms: 15000
-              browser.cache.disk.smart_size.enabled: true
+              browser.cache.disk.smart_size.enabled: false
+              browser.cache.disk.capacity: $diskCacheKb
               browser.sessionhistory.max_total_viewers: 0
               network.prefetch-next: false
               network.dns.disablePrefetch: true

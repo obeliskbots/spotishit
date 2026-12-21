@@ -1676,7 +1676,15 @@ final class DjEngine {
         }
     }
 
+    /** The name the DJ uses: the listener's chosen name, else their profile's first name. */
     static String listenerName() {
+        DjEngine engine = instance;
+        String chosen = engine == null ? "" : engine.settings.nickname();
+        return chosen.isEmpty() ? profileFirstName() : chosen;
+    }
+
+    /** The first name of the signed-in Spotify profile, or an empty string. */
+    static String profileFirstName() {
         Object profile = DjReflect.owner("com.music.spotui.data.api.ProfileCache");
         String name = profile == null ? "" : DjReflect.text(profile, "getName").trim();
         if (name.equals("null")) {

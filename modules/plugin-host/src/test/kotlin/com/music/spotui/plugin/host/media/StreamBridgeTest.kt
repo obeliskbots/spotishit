@@ -123,6 +123,72 @@ class StreamBridgeTest {
     }
 
     @Test
+    fun pipeReopensForwardAndFromRecentBytesButNotBeforeThem() {
+        val pipe = ParcelFileDescriptor.createReliablePipe()
+        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { it.write("0123456789".toByteArray()) }
+        val uri = Uri.parse("spotishit-plugin-fd://p/2")
+        val factory = ParcelFileDescriptorDataSourceFactory(pipe[0], seekable = false)
+        val buffer = ByteArray(16)
+
+        val header = factory.createDataSource()
+        header.open(DataSpec.Builder().setUri(uri).setPosition(0L).build())
+        assertEquals(2, header.read(buffer, 0, 2))
+        assertEquals("01", String(buffer, 0, 2))
+        header.close()
+
+        // A resume further on drops the bytes in between and continues from the requested byte.
+        val resume = factory.createDataSource()
+        resume.open(DataSpec.Builder().setUri(uri).setPosition(6L).build())
+        assertEquals("6789", readAll(resume))
+        resume.close()
+
+        // A step back within the kept bytes is served from memory.
+        val back = factory.createDataSource()
+        back.open(DataSpec.Builder().setUri(uri).setPosition(3L).build())
+        assertEquals("3456789", readAll(back))
+        back.close()
+        pipe[0].close()
+    }
+
+    @Test
+    fun pipeRejectsAnOpenBeforeTheKeptBytes() {
+        val pipe = ParcelFileDescriptor.createReliablePipe()
+        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { it.write("0123456789".toByteArray()) }
+        val uri = Uri.parse("spotishit-plugin-fd://p/3")
+        val cursor = PipeCursor(pipe[0], historyBytes = 2)
+        val first = ParcelFileDescriptorDataSource(pipe[0], seekable = false, pipe = cursor)
+        first.open(DataSpec.Builder().setUri(uri).setPosition(0L).build())
+        assertEquals("0123456789", readAll(first))
+        first.close()
+
+        val kept = ParcelFileDescriptorDataSource(pipe[0], seekable = false, pipe = cursor)
+        kept.open(DataSpec.Builder().setUri(uri).setPosition(8L).build())
+        assertEquals("89", readAll(kept))
+        kept.close()
+
+        val early = ParcelFileDescriptorDataSource(pipe[0], seekable = false, pipe = cursor)
+        var caught: DataSourceException? = null
+        try {
+            early.open(DataSpec.Builder().setUri(uri).setPosition(3L).build())
+        } catch (e: DataSourceException) {
+            caught = e
+        }
+        assertEquals(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE, caught?.reason)
+        pipe[0].close()
+    }
+
+    private fun readAll(source: androidx.media3.datasource.DataSource): String {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(3)
+        while (true) {
+            val read = source.read(chunk, 0, chunk.size)
+            if (read == C.RESULT_END_OF_INPUT) break
+            out.write(chunk, 0, read)
+        }
+        return out.toString(Charsets.US_ASCII.name())
+    }
+
+    @Test
     fun seekableFdDataSourceSupportsRandomAccessSeek() {
         val tempFile = File.createTempFile("seekable-audio", ".bin")
         tempFile.deleteOnExit()

@@ -329,7 +329,63 @@ class CurrentSongState @Inject constructor() {
         // An empty list replaces nothing and is not counted (see startOrdered).
         if (songs.isEmpty()) return
         countListChoice()
+        lastUserList = songs
+        lastUserListChoice = userChoices.get()
+        // While shuffle is on, the list that is being shuffled keeps its shuffled order when a
+        // screen sends it again (play or pause on a playing list, a row of it, more rows loaded).
+        if (LocalShuffle.keep(this, songs, context)) return
         updateQueue(songs, context)
+    }
+
+    /** The list last sent by [replaceQueueByUser], for [followLoadedList]. */
+    @Volatile
+    private var lastUserList: List<SongsModel>? = null
+
+    /** The value of [userChoices] right after [lastUserList] was sent. */
+    @Volatile
+    private var lastUserListChoice = -1L
+
+    /**
+     * Extends the queue when the list it was started from has loaded more rows. Long playlists
+     * and Liked Songs load in pages, and a list started before its last page arrived held only
+     * the rows loaded so far. [songs] is the screen's list as it is now; it is taken when it holds
+     * every song of the list last sent by [replaceQueueByUser] and more, the current song is in
+     * it, and no other list was started since. With shuffle on, the new songs are mixed into the
+     * songs still to come; with shuffle off, the queue becomes the longer list in its order, as
+     * long as it was not edited meanwhile. Returns true when the queue was extended.
+     */
+    fun followLoadedList(songs: List<SongsModel>, context: SpotifyPlaybackContext? = null): Boolean {
+        val started = lastUserList ?: return false
+        if (started === songs || songs.size <= started.size) return false
+        if (lastUserListChoice != userChoices.get()) return false
+        if (!holdsEverySong(songs, started)) return false
+        val currentId = _songId.value
+        if (songs.none { it.id == currentId }) return false
+        if (LocalShuffle.enabled()) {
+            if (!LocalShuffle.keep(this, songs, context)) return false
+        } else {
+            // The queue must still be the list as it was sent (no songs added by hand, moved or
+            // removed), so only rows that were never queued are added.
+            val queue = _queue.value
+            if (queue.size != started.size || queue.indices.any { queue[it].id != started[it].id }) return false
+            val at = _songIndex.value
+            val index = if (songs.getOrNull(at)?.id == currentId) at else songs.indexOfFirst { it.id == currentId }
+            applyQueueState(songs, context ?: _spotifyPlaybackContext.value, index, null)
+        }
+        lastUserList = songs
+        return true
+    }
+
+    /** True when [list] holds every song of [part], copy for copy. */
+    private fun holdsEverySong(list: List<SongsModel>, part: List<SongsModel>): Boolean {
+        val counts = HashMap<Int, Int>(list.size * 2)
+        for (song in list) counts[song.id] = (counts[song.id] ?: 0) + 1
+        for (song in part) {
+            val left = counts[song.id] ?: return false
+            if (left == 0) return false
+            counts[song.id] = left - 1
+        }
+        return true
     }
 
     /**
