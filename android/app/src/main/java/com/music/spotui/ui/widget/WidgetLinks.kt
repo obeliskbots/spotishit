@@ -11,6 +11,11 @@
 
 package com.music.spotui.ui.widget
 
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import com.music.spotui.MainActivity
+
 /**
  * Names of the intent extras and destination kinds that connect a widget tap to a screen of
  * the app. A tap starts MainActivity with [EXTRA_KIND] set; the app opens the matching route.
@@ -54,4 +59,31 @@ internal object WidgetLinks {
 
     /** Opens Settings > Appearance > Widgets. */
     const val KIND_WIDGET_SETTINGS = "widget_settings"
+
+    /**
+     * A tap intent that starts MainActivity with the destination in its extras. Each destination gets
+     * its own action, so the launcher keeps one pending intent per tile.
+     */
+    fun open(
+        context: Context,
+        kind: String,
+        id: String = "",
+        name: String = "",
+        artist: String = "",
+    ): PendingIntent {
+        val action = "com.music.spotui.widget.OPEN:$kind:$id:$name"
+        val intent = Intent(context, MainActivity::class.java)
+            .setAction(action)
+            .putExtra(EXTRA_KIND, kind)
+            .putExtra(EXTRA_ID, id)
+            .putExtra(EXTRA_NAME, name)
+            .putExtra(EXTRA_ARTIST, artist)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(
+            context,
+            action.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
 }

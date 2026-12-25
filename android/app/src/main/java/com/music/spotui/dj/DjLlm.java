@@ -51,7 +51,8 @@ final class DjLlm {
     }
 
     boolean ready() {
-        return base.startsWith("https://") || base.startsWith("http://localhost") || base.startsWith("http://127.0.0.1") || base.startsWith("http://10.");
+        return base.startsWith("https://") || base.startsWith("http://localhost")
+                || base.startsWith("http://127.0.0.1") || base.startsWith("http://10.");
     }
 
     boolean usable() {

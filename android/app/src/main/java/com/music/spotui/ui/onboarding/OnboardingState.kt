@@ -13,6 +13,7 @@ package com.music.spotui.ui.onboarding
 
 import android.content.Context
 import com.music.spotui.modes.AppModes
+import com.music.spotui.stream.WhatsNew
 
 /**
  * Progress of the first-start experience (`spotishit_onboarding`).
@@ -57,13 +58,15 @@ object OnboardingState {
     @JvmStatic
     fun needsSetup(context: Context): Boolean = state(context) != DONE
 
-    /** Records that the welcome steps finished and the setup screen is next. */
+    /** Records that the welcome steps finished. The setup screen is next, unless it completed before. */
     fun welcomeFinished(context: Context) {
-        prefs(context).edit().putString(KEY_STATE, SETUP).remove(KEY_STEP).commit()
+        val next = if (isDone(context)) DONE else SETUP
+        prefs(context).edit().putString(KEY_STATE, next).remove(KEY_STEP).commit()
     }
 
-    /** Records that the setup screen finished. */
+    /** Records that the setup screen finished. Nothing in the app is new to somebody who has just installed it. */
     fun finish(context: Context) {
+        WhatsNew.markNotesShown(context)
         prefs(context).edit().putString(KEY_STATE, DONE).remove(KEY_STEP).commit()
     }
 

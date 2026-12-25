@@ -11,6 +11,7 @@
 
 package com.music.spotui.ui.onboarding
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -34,10 +35,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,12 +61,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,20 +84,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.music.spotui.R
+import com.music.spotui.bedtime.Bedtime
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.local.LocalLibraryStore
 import com.music.spotui.modes.AppModes
 import com.music.spotui.playcount.PlayCountSettings
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.choice
+import com.music.spotui.ui.drive.DriveActivity
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.theme.AppTitle
+import com.music.spotui.ui.tv.TvIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -104,11 +118,12 @@ private enum class WelcomeStep { WELCOME, LANGUAGE, MODES }
  * Steps: a branded welcome, the app language, and the listening modes (Spotify, music on this
  * phone, or both, plus "Count plays on Spotify"). Every step shares the animated red backdrop and
  * the mirror ball, which shrinks to the top once the welcome is passed. Finishing opens the
- * sign-in when Spotify was chosen without a session, otherwise the permissions screen
- * ([PermissionsScreen]), which leads to the setup screen ([SetupScreen]).
+ * sign-in when Spotify was chosen without a session, otherwise the offer to connect Google Drive
+ * and the permissions screen ([PermissionsScreen]), which leads to the setup screen ([SetupScreen]).
  *
  * Choosing a language other than English (US) restarts the app so every screen loads its strings;
- * the flow then resumes at the modes step.
+ * the flow then resumes at the modes step. Closing the sign-in returns to that step as well
+ * ([chooseModesAgain]).
  */
 @Composable
 fun OnboardingScreen(navController: NavController) {
@@ -123,13 +138,14 @@ fun OnboardingScreen(navController: NavController) {
             },
         )
     }
-    var spotifySelected by rememberSaveable { mutableStateOf(true) }
-    var localSelected by rememberSaveable { mutableStateOf(false) }
+    var spotifySelected by rememberSaveable { mutableStateOf(AppModes.spotifyEnabled(context)) }
+    var localSelected by rememberSaveable { mutableStateOf(AppModes.localEnabled(context)) }
     var countPlays by rememberSaveable { mutableStateOf(PlayCountSettings.enabled(context)) }
     var leaving by remember { mutableStateOf(false) }
 
     val steps = remember {
-        if (Lang.chosen(context)) listOf(WelcomeStep.WELCOME, WelcomeStep.MODES)
+        // A language chosen in this flow restarted the app; its step stays, so that Back leads to it.
+        if (Lang.chosen(context) && resumed == null) listOf(WelcomeStep.WELCOME, WelcomeStep.MODES)
         else WelcomeStep.entries.toList()
     }
 
@@ -143,13 +159,13 @@ fun OnboardingScreen(navController: NavController) {
         leaving = true
         scope.launch {
             delay(320)
-            val target = if (spotifySelected && SpotifySession.spDc(context).isBlank()) {
-                Routes.Login.route
-            } else {
-                Routes.Permissions.route
+            val target = when {
+                spotifySelected && SpotifySession.spDc(context).isBlank() -> Routes.Login.route
+                OnboardingState.needsSetup(context) -> afterSignIn(context)
+                else -> Routes.Home.route
             }
             navController.navigate(target) {
-                popUpTo(Routes.Onboarding.route) { inclusive = true }
+                popUpTo(navController.graph.id) { inclusive = true }
             }
         }
     }
@@ -180,33 +196,37 @@ fun OnboardingScreen(navController: NavController) {
                     when {
                         side && isWelcome -> (height * 0.42f).coerceIn(84.dp, 150.dp)
                         side -> (height * 0.26f).coerceIn(58.dp, 96.dp)
-                        isWelcome -> 150.dp
-                        else -> 58.dp
+                        isWelcome -> welcomeBall(height).second
+                        else -> ballBeside(58.dp, MODES_HEIGHT, height)
                     },
                     spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
                     label = "ball-size",
                 )
                 val ballTop by animateDpAsState(
-                    if (isWelcome && !side) 72.dp else 0.dp,
+                    if (isWelcome && !side) welcomeBall(height).first else 0.dp,
                     spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow),
                     label = "ball-top",
                 )
                 Box(
-                    // The springs overshoot a little; padding and sizes must stay non-negative.
+                    // The springs overshoot a little; the padding must stay non-negative.
                     modifier = Modifier.fillMaxWidth().padding(top = ballTop.coerceAtLeast(0.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DiscoBall(size = ballSize.coerceAtLeast(1.dp), entrance = entrance.value, haloStrength = if (isWelcome) 1f else 0.7f)
+                    if (ballSize >= 1.dp) DiscoBall(size = ballSize, entrance = entrance.value, haloStrength = if (isWelcome) 1f else 0.7f)
                 }
                 if (!isWelcome) {
                     StepDots(
                         count = steps.size - 1,
                         current = (steps.indexOf(step) - 1).coerceAtLeast(0),
-                        modifier = Modifier.padding(top = if (side) 16.dp else 0.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(
+                            top = if (side) 16.dp else if (ballSize < 1.dp) topWithoutBall() else 0.dp,
+                            bottom = 6.dp,
+                        ),
                     )
                 }
             },
-        ) { side, _ ->
+        ) { side, height ->
+            val headingInList = side || headingScrolls(height)
             AnimatedContent(
                 targetState = step,
                 modifier = Modifier.weight(1f),
@@ -224,13 +244,13 @@ fun OnboardingScreen(navController: NavController) {
                         },
                     )
                     WelcomeStep.LANGUAGE -> LanguageBody(
-                        headingInList = side,
+                        headingInList = headingInList,
                         onChosen = { code ->
-                            if (code == Lang.defaultTag()) {
+                            OnboardingState.saveStep(context, WelcomeStep.MODES.name)
+                            if (code == Lang.tag()) {
                                 Lang.choose(context, code, false)
                                 step = WelcomeStep.MODES
                             } else {
-                                OnboardingState.saveStep(context, WelcomeStep.MODES.name)
                                 leaving = true
                                 scope.launch {
                                     delay(340)
@@ -254,6 +274,47 @@ fun OnboardingScreen(navController: NavController) {
     }
 }
 
+/**
+ * The room above the ball of the welcome page and the size of the ball on a page of [height]. On a
+ * small phone both give way, so that "Get started" under them is on screen without scrolling.
+ */
+internal fun welcomeBall(height: Dp): Pair<Dp, Dp> {
+    val missing = (WELCOME_HEIGHT - height).coerceAtLeast(0.dp)
+    val top = (72.dp - missing).coerceAtLeast(0.dp)
+    // The ball and its glow take 1.9 times its size.
+    return top to (150.dp - (missing - (72.dp - top)) / 1.9f).coerceAtLeast(84.dp)
+}
+
+/** The height of the whole welcome page at the usual text size. */
+private val WELCOME_HEIGHT = 696.dp
+
+/** The height of the whole page of the listening modes at the usual text size, in a language with long words. */
+private val MODES_HEIGHT = 764.dp
+
+/** The page of a new install that follows the sign-in: Google Drive is offered once, where the phone supports it. */
+internal fun afterSignIn(context: Context): String =
+    if (DriveActivity.introDue(context)) Routes.DriveSetup.route else afterDrive(context)
+
+/** The page that follows the offer of Google Drive: a bedtime, when there is something to do at night. */
+internal fun afterDrive(context: Context): String =
+    if (Bedtime.introDue(context)) Routes.BedtimeSetup.route else Routes.Permissions.route
+
+/**
+ * Leads from the sign-in back to the choice of the listening modes, so that somebody who decides
+ * against signing in can use the music on the phone. When the Spotify switch in Settings opened
+ * the sign-in, the switch goes off again and the page it was opened from comes back.
+ */
+internal fun chooseModesAgain(navController: NavController) {
+    if (navController.previousBackStackEntry != null && AppModes.setSpotify(navController.context, false)) {
+        navController.popBackStack()
+        return
+    }
+    OnboardingState.saveStep(navController.context, WelcomeStep.MODES.name)
+    navController.navigate(Routes.Onboarding.route) {
+        popUpTo(Routes.Login.route) { inclusive = true }
+    }
+}
+
 /** Slides the next step in from the side it comes from, with a fade and a slight scale. */
 private fun stepTransition(forward: Boolean): ContentTransform {
     val direction = if (forward) 1 else -1
@@ -270,34 +331,11 @@ private fun stepTransition(forward: Boolean): ContentTransform {
 /**
  * The first step: the wordmark spelled out letter by letter, a tagline and "Get started". With
  * [compact] (beside the ball on short landscape screens) the content is centred and kept close
- * together. The page scrolls when the window is too short for it.
+ * together. When the window is too short for all of it, the words scroll and the button stays.
  */
 @Composable
 private fun WelcomeBody(compact: Boolean, onStart: () -> Unit) {
-    FitOrScroll(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp),
-        centred = compact,
-    ) {
-        Spacer(Modifier.height(if (compact) 8.dp else 28.dp))
-        Text(
-            text = Lang.t("Welcome to"),
-            color = BrandMuted,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.riseIn(500),
-        )
-        Spacer(Modifier.height(4.dp))
-        Wordmark(startDelayMs = 620)
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = Lang.t("Your music, beautifully played. Streaming, lossless and your own files in one player."),
-            color = BrandMuted,
-            fontSize = 15.sp,
-            lineHeight = 22.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.riseIn(1_250),
-        )
-        if (compact) Spacer(Modifier.height(26.dp)) else Spacer(Modifier.weight(1f))
+    val button: @Composable () -> Unit = {
         GlowButton(
             text = Lang.t("Get started"),
             onClick = onStart,
@@ -312,33 +350,75 @@ private fun WelcomeBody(compact: Boolean, onStart: () -> Unit) {
         )
         Spacer(Modifier.height(18.dp))
     }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
+        val below = !compact || maxHeight < COMPACT_WELCOME_HEIGHT * LocalDensity.current.fontScale
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            FitOrScroll(modifier = Modifier.weight(1f).fillMaxWidth(), centred = compact) {
+                WelcomeWords(compact)
+                if (!below) button()
+            }
+            if (below) button()
+        }
+    }
 }
 
-/** "Spotishit" in large type; each letter drops in a little after the one before it. */
+/** The height of the welcome beside the ball at the usual text size. */
+private val COMPACT_WELCOME_HEIGHT = 330.dp
+
 @Composable
-private fun Wordmark(startDelayMs: Int) {
+private fun WelcomeWords(compact: Boolean) {
+    Spacer(Modifier.height(if (compact) 8.dp else 28.dp))
+    Text(
+        text = Lang.t("Welcome to"),
+        color = BrandMuted,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.riseIn(500),
+    )
+    Spacer(Modifier.height(4.dp))
+    Wordmark(startDelayMs = 620)
+    Spacer(Modifier.height(14.dp))
+    Text(
+        text = Lang.t("Your music, beautifully played. Streaming, lossless and your own files in one player."),
+        color = BrandMuted,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.riseIn(1_250),
+    )
+    Spacer(Modifier.height(26.dp))
+}
+
+/**
+ * "Spotishit" in large type; each letter drops in a little after the one before it. The letters stand
+ * from left to right also on a phone whose language is written the other way.
+ */
+@Composable
+internal fun Wordmark(startDelayMs: Int) {
     val letters = "Spotishit"
-    Row {
-        letters.forEachIndexed { index, char ->
-            val progress = remember { Animatable(0f) }
-            LaunchedEffect(Unit) {
-                delay((startDelayMs + index * 55).toLong())
-                progress.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessLow))
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row {
+            letters.forEachIndexed { index, char ->
+                val progress = remember { Animatable(0f) }
+                LaunchedEffect(Unit) {
+                    delay((startDelayMs + index * 55).toLong())
+                    progress.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessLow))
+                }
+                Text(
+                    text = char.toString(),
+                    color = Color.White,
+                    fontFamily = AppTitle,
+                    fontSize = 46.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = progress.value.coerceIn(0f, 1f)
+                        translationY = (1f - progress.value) * -26.dp.toPx()
+                        val s = 0.6f + 0.4f * progress.value
+                        scaleX = s
+                        scaleY = s
+                    },
+                )
             }
-            Text(
-                text = char.toString(),
-                color = Color.White,
-                fontFamily = AppTitle,
-                fontSize = 46.sp,
-                fontWeight = FontWeight.Black,
-                modifier = Modifier.graphicsLayer {
-                    alpha = progress.value.coerceIn(0f, 1f)
-                    translationY = (1f - progress.value) * -26.dp.toPx()
-                    val s = 0.6f + 0.4f * progress.value
-                    scaleX = s
-                    scaleY = s
-                },
-            )
         }
     }
 }
@@ -367,7 +447,7 @@ private fun StepHeading(title: String, subtitle: String) {
 
 /**
  * The language step: the phone's language first, then every language with a string table. With
- * [headingInList] (beside the ball on short landscape screens) the heading scrolls with the list,
+ * [headingInList] (beside the ball on short landscape screens, or with large text) the heading scrolls with the list,
  * so the list keeps room for its rows.
  */
 @Composable
@@ -376,13 +456,13 @@ private fun LanguageBody(headingInList: Boolean, onChosen: (String) -> Unit) {
     val phone = remember { Lang.phoneLanguage(context) }
     val languages = remember {
         val all = Lang.languages(context).toMutableList()
-        if (phone != null && phone != Lang.defaultTag()) {
-            val index = all.indexOfFirst { it[0] == phone }
+        for (tag in listOf(phone, Lang.tag())) {
+            val index = all.indexOfFirst { it[0] == tag }
             if (index > 0) all.add(1, all.removeAt(index))
         }
         all
     }
-    var chosen by rememberSaveable { mutableStateOf(Lang.defaultTag()) }
+    var chosen by rememberSaveable { mutableStateOf(Lang.tag()) }
     val chosenName = languages.firstOrNull { it[0] == chosen }?.get(1) ?: chosen
 
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
@@ -425,7 +505,7 @@ private fun LanguageBody(headingInList: Boolean, onChosen: (String) -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         GlowButton(
-            text = Lang.t("Continue in") + " " + chosenName,
+            text = Lang.format("Continue in {}", chosenName),
             onClick = { onChosen(chosen) },
             modifier = Modifier.riseIn(260, 30.dp),
         )
@@ -453,6 +533,7 @@ private fun LanguageRow(
             .clip(shape)
             .background(androidx.compose.ui.graphics.lerp(BrandSurface.copy(alpha = 0.72f), Color(0xFF3A0E19), light))
             .border(1.dp, androidx.compose.ui.graphics.lerp(BrandOutline, BrandRedHot, light), shape)
+            .choice(selected)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
@@ -554,7 +635,7 @@ private fun ModesBody(
                 selected = local,
                 onClick = onLocal,
                 icon = { tint ->
-                    Icon(Icons.Filled.Phone, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+                    Icon(TvIcons.Phone, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
                 },
                 modifier = Modifier.riseIn(320),
             )
@@ -608,7 +689,7 @@ private fun ModeCard(
                 }
             }
             .border(1.5.dp, androidx.compose.ui.graphics.lerp(BrandOutline, BrandRedHot, light), shape)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .toggleable(selected, interaction, indication = null, role = Role.Checkbox, onValueChange = { onClick() })
             .padding(20.dp),
     ) {
         Box(
@@ -645,7 +726,7 @@ private fun CountPlaysRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) 
             .clip(shape)
             .background(androidx.compose.ui.graphics.lerp(BrandSurface.copy(alpha = 0.6f), Color(0xFF26101A), light))
             .border(1.dp, androidx.compose.ui.graphics.lerp(BrandOutline, Color(0xFF1ED760).copy(alpha = 0.45f), light), shape)
-            .clickable { onCheckedChange(!checked) }
+            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -660,7 +741,7 @@ private fun CountPlaysRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) 
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(text = Lang.t("Count plays on Spotify"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                Text(text = Lang.t("Count plays on Spotify"), color = Color.White, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.ExtraBold)
                 Text(
                     text = Lang.t("Your listens show up in Spotify history and stats."),
                     color = BrandMuted,
@@ -672,6 +753,8 @@ private fun CountPlaysRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) 
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
+                // The whole row is the switch for a screen reader.
+                modifier = Modifier.clearAndSetSemantics {},
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = BrandRed,
@@ -683,7 +766,7 @@ private fun CountPlaysRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) 
             )
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             FactChip(Lang.t("Plays muted in the background"))
             FactChip(Lang.t("A little extra data"))
         }

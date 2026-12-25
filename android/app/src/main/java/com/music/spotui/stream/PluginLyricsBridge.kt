@@ -144,7 +144,7 @@ object PluginLyricsBridge {
             format = payload.result.format,
             syncType = payload.result.syncType,
             providerLabel = label,
-        )
+        )?.put(LyricsSwitches.EXTENSION, payload.providerId)
     }
 
     internal fun convertContentToJson(

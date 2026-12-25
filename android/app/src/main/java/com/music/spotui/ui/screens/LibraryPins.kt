@@ -62,28 +62,27 @@ object LibraryPins {
 
     /** True when [item] has a usable pin key. */
     fun canPin(item: LibraryUiItem): Boolean = when (item) {
-        is LibraryUiItem.Artist -> true
+        is LibraryUiItem.Artist, is LibraryUiItem.Folder -> true
+        is LibraryUiItem.Missing -> false
         is LibraryUiItem.Entry -> item.value.spotifyId.isNotBlank()
     }
 
     /**
-     * Pins or unpins [item] and returns a short message for the snackbar. Rows
-     * that cannot be pinned are left unchanged and return null.
+     * Pins or unpins [item]; its place and its pin show the result. Rows that cannot be pinned are
+     * left unchanged.
      */
-    fun togglePin(context: Context, item: LibraryUiItem): String? {
+    fun togglePin(context: Context, item: LibraryUiItem) {
         ensure(context)
         if (canTogglePin(item)) {
             val id = (item as LibraryUiItem.Entry).value.spotifyId
             unpinned = if (id in unpinned) unpinned - id else unpinned + id
             prefs(context).edit().putStringSet(KEY_UNPINNED, unpinned).apply()
-            return if (id in unpinned) "Unpinned ${item.title}" else "Pinned ${item.title}"
+            return
         }
-        if (!canPin(item)) return null
+        if (!canPin(item)) return
         val key = item.stableKey
-        val nowPinned = key !in pinned
-        pinned = if (nowPinned) listOf(key) + pinned else pinned - key
+        pinned = if (key !in pinned) listOf(key) + pinned else pinned - key
         saveOrder(context)
-        return if (nowPinned) "Pinned ${item.title}" else "Unpinned ${item.title}"
     }
 
     /** Removes a row's pin, for example after the row was removed from the Library. */

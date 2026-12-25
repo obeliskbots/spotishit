@@ -38,8 +38,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +74,7 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import com.music.spotui.tvsync.TvPairingUri
+import com.music.spotui.ui.create.EdgeToEdgeWindow
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroSurface
@@ -98,7 +101,6 @@ fun QrScannerDialog(
     var cameraError by remember { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasPermission = granted
-        if (!granted) cameraError = "Camera permission is required to scan the TV QR code. You can also type the 6-digit code instead."
     }
 
     LaunchedEffect(Unit) {
@@ -109,8 +111,9 @@ fun QrScannerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        EdgeToEdgeWindow(resize = false, bottom = Color.Black)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -131,6 +134,7 @@ fun QrScannerDialog(
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .statusBarsPadding()
                         .padding(top = 56.dp, start = 24.dp, end = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -187,6 +191,7 @@ fun QrScannerDialog(
                 onClick = onDismiss,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
                     .padding(bottom = 36.dp)
                     .fillMaxWidth(0.5f),
             ) {
@@ -233,7 +238,7 @@ private fun CameraQrPreview(
     )
 }
 
-private class CameraScannerHolder(
+internal class CameraScannerHolder(
     private val context: Context,
     private val delivered: AtomicBoolean,
     private val onDecoded: (TvPairingUri) -> Unit,
@@ -332,13 +337,13 @@ private class CameraScannerHolder(
                                     }
 
                                     override fun onConfigureFailed(s: CameraCaptureSession) {
-                                        Handler(context.mainLooper).post { onError("Could not start camera preview.") }
+                                        Handler(context.mainLooper).post { onError("Could not open camera.") }
                                     }
                                 },
                                 bgHandler,
                             )
-                        }.onFailure { err ->
-                            Handler(context.mainLooper).post { onError(err.message ?: "Camera setup failed.") }
+                        }.onFailure {
+                            Handler(context.mainLooper).post { onError("Could not open camera.") }
                         }
                     }
 
@@ -348,13 +353,13 @@ private class CameraScannerHolder(
 
                     override fun onError(device: CameraDevice, error: Int) {
                         device.close()
-                        Handler(context.mainLooper).post { onError("Camera error ($error).") }
+                        Handler(context.mainLooper).post { onError("Could not open camera.") }
                     }
                 },
                 bgHandler,
             )
         } catch (t: Throwable) {
-            onError(t.message ?: "Could not open camera.")
+            onError("Could not open camera.")
         }
     }
 
@@ -363,8 +368,11 @@ private class CameraScannerHolder(
         session = null
         runCatching { camera?.close() }
         camera = null
-        runCatching { imageReader?.close() }
+        // Closing the reader also closes the frame being read, so the worker thread closes it after
+        // that frame.
+        val frames = imageReader
         imageReader = null
+        handler?.post { runCatching { frames?.close() } }
         runCatching { previewSurface?.release() }
         previewSurface = null
         runCatching { thread?.quitSafely() }

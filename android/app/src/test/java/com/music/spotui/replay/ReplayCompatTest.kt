@@ -15,14 +15,17 @@ import com.music.spotui.replay.compat.Song
 import com.music.spotui.replay.compat.artworkAt
 import com.music.spotui.replay.compat.durationMillis
 import com.music.spotui.replay.compat.durationText
+import com.music.spotui.replay.compat.isSong
 import com.music.spotui.replay.compat.toReplaySong
 import com.music.spotui.replay.ui.year.BestPart
 import com.music.spotui.replay.ui.year.BestParts
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Checks the code that connects the Replay pages to Spotishit's player and lyrics. */
@@ -97,6 +100,14 @@ class ReplayCompatTest {
     }
 
     @Test
+    fun aPodcastEpisodeIsNoSong() {
+        val episode = SongsModel(5, "Episode 12", "A show", "Its host", "", "episode:0VjIjW4GlUZAMYd2vXMi3b")
+        assertNull(episode.toReplaySong())
+        assertFalse(episode.isSong())
+        assertTrue(episode.copy(url = "spotify:track:0VjIjW4GlUZAMYd2vXMi3b").isSong())
+    }
+
+    @Test
     fun loadingEntryIsSkipped() {
         assertNull(SongsModel(3, "", "", "", "", "spotify:track:0VjIjW4GlUZAMYd2vXMi3b").toReplaySong())
     }
@@ -109,6 +120,14 @@ class ReplayCompatTest {
         assertEquals(uri, model?.url)
         assertEquals("Song", model?.title)
         assertNull(Song(videoId = "unknown-key", title = "Lost", artist = "A", thumbnailUrl = null).toSongsModel())
+    }
+
+    @Test
+    fun aSongOfAnExtensionCanBeQueuedAgain() {
+        for (address in listOf("server:com.example.engine/album/7", "https://music.youtube.com/watch?v=abc")) {
+            val played = SongsModel(5, "Song", "Album", "Artist", "", address).toReplaySong()
+            assertEquals(address, played?.toSongsModel()?.url)
+        }
     }
 
     @Test

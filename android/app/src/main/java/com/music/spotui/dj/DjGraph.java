@@ -178,12 +178,4 @@ final class DjGraph {
             }
         }
     }
-
-    synchronized void decay(double factor) {
-        for (Map<String, Double> row : edges.values()) {
-            for (Map.Entry<String, Double> e : row.entrySet()) {
-                e.setValue(e.getValue() * factor);
-            }
-        }
-    }
 }

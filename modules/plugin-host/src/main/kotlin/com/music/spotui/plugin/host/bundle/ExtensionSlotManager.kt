@@ -15,14 +15,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.RemoteException
+import android.util.Log
 import com.music.spotui.plugin.api.v1.IExtensionSlot
 import com.music.spotui.plugin.api.v1.ISpotishitPlugin
 import com.music.spotui.plugin.host.binding.ConnectionRelease
 import com.music.spotui.plugin.host.binding.PluginServiceConnector
 import com.music.spotui.plugin.host.binding.ServiceBindingHandle
 import com.music.spotui.plugin.host.debug.ExtensionDebug
+import com.music.spotui.plugin.host.match.VersionWords
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.selects.select
@@ -38,6 +42,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /**
  * Manages the pool of eight isolated process service slots (`ExtensionSlot0`..`ExtensionSlot7`),
@@ -56,7 +61,12 @@ class ExtensionSlotManager(
     private val slotClassNames: List<String> = DEFAULT_SLOT_CLASSES,
     private val onSiteDenied: ((extensionId: String, url: String, reason: String) -> Unit)? = null,
 ) {
+    /** Whether an extension may request a file from the given byte to its end now. */
+    @Volatile
+    var mayFetchRest: (extensionId: String, from: Long) -> Boolean = { _, _ -> true }
+
     private val appContext = context.applicationContext
+    private val appCode = AppCodeCopy(appContext)
     private val lock = Any()
     private val assignedSlots = mutableMapOf<Int, String>()
 
@@ -123,12 +133,19 @@ class ExtensionSlotManager(
         ExtensionDebug.registerExtensionLog(extensionId, storageBroker.hostFile(ExtensionDebug.EXTENSION_LOG_FILE))
         val component = ComponentName(appContext.packageName, slotClass)
 
+        // The songs an extension finds are compared with the wanted ones by word lists, which take
+        // about 50 ms to prepare the first time. That happens here while the process starts, and not
+        // on the thread that waits for the first song.
+        thread(name = "VersionWords", isDaemon = true) { VersionWords.of("") }
+
         val slotConn = try {
             connectSlot(component)
         } catch (err: Throwable) {
             releaseSlot(slotIndex, extensionId, owner)
             throw err
         }
+
+        thread(name = "ExtensionAppCode", isDaemon = true) { giveAppCode(slotConn.rawBinder) }
 
         fun handleFor(rootBinder: ISpotishitPlugin): ServiceBindingHandle = SlotHandle(
             rootBinder, slotConn, slotIndex, extensionId, owner,
@@ -151,10 +168,12 @@ class ExtensionSlotManager(
                 } else {
                     { emptyList() }
                 }
+                val rest = { from: Long -> mayFetchRest(extensionId, from) }
+                val local = { host: String -> LocalNetworkAccess.refuses(appContext, host) }
                 val netBroker = if (onSiteDenied != null) {
-                    ExtensionNetBroker(extensionId, bundle.manifest.sites, listenerSites, onSiteDenied = onSiteDenied)
+                    ExtensionNetBroker(extensionId, bundle.manifest.sites, listenerSites, rest, local, onSiteDenied = onSiteDenied)
                 } else {
-                    ExtensionNetBroker(extensionId, bundle.manifest.sites, listenerSites)
+                    ExtensionNetBroker(extensionId, bundle.manifest.sites, listenerSites, rest, local)
                 }
                 slotConn.slotBinder.loadExtension(
                     extensionId,
@@ -249,6 +268,36 @@ class ExtensionSlotManager(
         }
     }
 
+    /** Hands a slot's process the shared copies of the app's code if it holds copies of its own. The slot works the same without them. */
+    private fun giveAppCode(slot: IBinder) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+        runCatching {
+            if (!holdsAppCode(slot)) return
+            appCode.forEachFile { code ->
+                val data = Parcel.obtain()
+                try {
+                    data.writeInterfaceToken(slot.interfaceDescriptor.orEmpty())
+                    data.writeFileDescriptor(code.fileDescriptor)
+                    slot.transact(ExtensionSlotService.APP_CODE, data, null, IBinder.FLAG_ONEWAY)
+                } finally {
+                    data.recycle()
+                }
+            }
+        }.onFailure { Log.i(TAG, "An extension process keeps its own copy of the app's code", it) }
+    }
+
+    private fun holdsAppCode(slot: IBinder): Boolean {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(slot.interfaceDescriptor.orEmpty())
+            return slot.transact(ExtensionSlotService.HOLDS_APP_CODE, data, reply, 0) && reply.readInt() != 0
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+
     /** The handle for an extension instance loaded into [slotIndex] by the bind [owner]. */
     private inner class SlotHandle(
         override val rootBinder: ISpotishitPlugin,
@@ -272,6 +321,18 @@ class ExtensionSlotManager(
             try {
                 slotConn.rawBinder.unlinkToDeath(recipient, 0)
             } catch (_: RuntimeException) {
+            }
+        }
+
+        override fun rest() {
+            val data = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(slotConn.rawBinder.interfaceDescriptor.orEmpty())
+                slotConn.rawBinder.transact(ExtensionSlotService.REST, data, null, IBinder.FLAG_ONEWAY)
+            } catch (_: RemoteException) {
+                // The process has ended, and its memory with it.
+            } finally {
+                data.recycle()
             }
         }
 
@@ -475,6 +536,8 @@ class ExtensionSlotManager(
     }
 
     companion object {
+        private const val TAG = "ExtensionSlotManager"
+
         /**
          * Longest wait for a slot's unload, both for the unbind that started it and for a bind of
          * the same extension that waits for a retiring slot.

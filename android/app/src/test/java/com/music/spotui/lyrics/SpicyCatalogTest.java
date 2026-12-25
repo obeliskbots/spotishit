@@ -52,6 +52,30 @@ public final class SpicyCatalogTest {
     }
 
     @Test
+    public void latinLettersOfJapaneseKeepTheirWordsApart() throws Exception {
+        JSONObject response = new JSONObject("""
+                {"Status":200,"Body":{
+                  "uri":"spotify:track:0123456789abcdefghijkl","Type":"Syllable","source":"spl",
+                  "Content":[{"Lead":{"Syllables":[
+                    {"Text":"フェ","TransliteratedText":"fue","IsPartOfWord":true,"StartTime":0,"EndTime":1},
+                    {"Text":"ンス","TransliteratedText":"nsu","IsPartOfWord":true,"StartTime":1,"EndTime":2},
+                    {"Text":"越し","TransliteratedText":"goshi","IsPartOfWord":true,"StartTime":2,"EndTime":3},
+                    {"Text":"に","TransliteratedText":"ni","IsPartOfWord":false,"StartTime":3,"EndTime":4}
+                  ]}}]
+                }}
+                """);
+        JSONObject line = SpicyCatalog.parseResponse(response, TRACK).getJSONArray("lines").getJSONObject(0);
+        assertEquals("フェンス越しに", line.getString("text"));
+        assertEquals("fuensu goshini", line.getString("roman"));
+        JSONObject third = line.getJSONArray("words").getJSONObject(2);
+        assertEquals("goshi", line.getString("roman").substring(third.getInt("romanFrom"), third.getInt("romanTo")));
+
+        assertTrue(SpicyCatalog.separateInLatin("月", "亮", false));
+        assertFalse(SpicyCatalog.separateInLatin("空", "気", true));
+        assertFalse(SpicyCatalog.separateInLatin("사", "랑", false));
+    }
+
+    @Test
     public void treatsMissingLyricsAsAMissAndAppliesCooldownToBusyResponses() throws Exception {
         assertNull(SpicyCatalog.parseResponse(new JSONObject().put("Status", 404), TRACK));
 
@@ -75,6 +99,8 @@ public final class SpicyCatalogTest {
         JSONObject lyrics = new JSONObject().put("savedAt", receivedAt).put("catalogRemote", true);
         assertFalse(SpicyCatalog.expired(lyrics, expiresAt - 1));
         assertTrue(SpicyCatalog.expired(lyrics, expiresAt));
+        // A file saved while the clock was ahead does not last until that date.
+        assertTrue(SpicyCatalog.expired(lyrics, lyrics.getLong("savedAt") - 60_000L));
         assertFalse(SpicyCatalog.expired(lyrics.put("catalogRemote", false), expiresAt));
     }
 }

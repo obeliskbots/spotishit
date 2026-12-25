@@ -28,9 +28,12 @@ import java.io.IOException
  */
 object AlacReader {
 
-    /** One decoded ALAC frame. */
+    /**
+     * One decoded ALAC frame: [samples] holds one array per channel, whose first [blockSize] values
+     * belong to the frame. The arrays are used again for the next frame.
+     */
     class Frame(
-        val offset: Int,
+        val offset: Long,
         val length: Int,
         val sampleRate: Int,
         val bitsPerSample: Int,
@@ -82,7 +85,7 @@ object AlacReader {
                 }
                 else -> { length = size32; header = 8 }
             }
-            if (length < header || pos + length > end) break
+            if (length < header || length > (end - pos).toLong()) break
             out += Box(type, pos, pos + header, pos + length.toInt())
             pos += length.toInt()
         }
@@ -179,106 +182,109 @@ object AlacReader {
     }
 
     /**
-     * Decodes every complete ALAC frame in the MP4 held in `data[from, until)` and passes it to
-     * [sink]. Both fragmented MP4 (the decrypted HLS stream, with `moof` boxes) and regular MP4
-     * with sample tables (a tagged download, with `stsz`/`stsc`/`stco`) are supported. Decoding
-     * stops when [sink] returns false, when a truncated final box or sample is reached, or at the
-     * end of the bytes.
+     * Decodes every complete ALAC frame of the MP4 in [file] and passes it to [sink]. Both
+     * fragmented MP4 (the decrypted HLS stream, with `moof` boxes) and regular MP4 with sample
+     * tables (a tagged download, with `stsz`/`stsc`/`stco`) are supported. Decoding stops when
+     * [sink] returns false, when a truncated final box or sample is reached, or at the end of the
+     * bytes.
      */
-    fun decode(
-        data: ByteArray,
-        from: Int,
-        until: Int,
-        config: Config,
-        sink: (Frame) -> Boolean,
-    ) {
+    internal fun decode(file: SlidingBytes, config: Config, sink: (Frame) -> Boolean) {
         val decoder = PacketDecoder(config)
-        val end = minOf(until, data.size)
-        val start = from.coerceAtLeast(0)
-        val top = children(data, start, end)
-        if (top.any { it.type == "moof" }) {
-            for (box in top) {
-                if (box.type == "moof" && !decodeMoof(data, box, end, config, decoder, sink)) return
+        var moov: ByteArray? = null
+        var fragmented = false
+        var position = 0L
+        while (true) {
+            val (type, size) = topBox(file, position) ?: break
+            if (type == "moof") {
+                fragmented = true
+                val moof = file.copy(position, size) ?: return
+                if (!decodeMoof(file, moof, position, config, decoder, sink)) return
+            } else if (type == "moov" && moov == null) {
+                moov = file.copy(position, size)
             }
-            return
+            position += size
         }
-        decodeRegular(data, start, end, config, decoder, sink)
+        if (!fragmented && moov != null) decodeRegular(file, moov, config, decoder, sink)
+    }
+
+    /** The type and size of the box at [position], or null when no complete box begins there. */
+    private fun topBox(file: SlidingBytes, position: Long): Pair<String, Int>? {
+        val left = file.length - position
+        val head = file.at(position, 8)
+        if (head < 0) return null
+        val type = typeAt(file.bytes, head + 4)
+        val size = when (val size32 = beU32(file.bytes, head)) {
+            0L -> left
+            1L -> file.at(position, 16).let { if (it < 0) return null else beU64(file.bytes, it + 8) }
+            else -> size32
+        }
+        return if (size < 8L || size > left || size > Int.MAX_VALUE) null else type to size.toInt()
     }
 
     /**
-     * Decodes the samples of one `moof` box whose data lies in [data]. A sample that is not
-     * completely inside `data[0, until)` ends this fragment: the bytes after it have not arrived
+     * Decodes the samples of the `moof` box [moof], which lies at [position] in [file]. A sample
+     * that is not completely in the file ends this fragment: the bytes after it have not arrived
      * (a stream that is still being cached, or a stretch read from the start of a file), and every
      * later sample of the fragment lies further on. Returns false when [sink] asked to stop.
      */
     private fun decodeMoof(
-        data: ByteArray,
-        moof: Box,
-        until: Int,
+        file: SlidingBytes,
+        moof: ByteArray,
+        position: Long,
         config: Config,
         decoder: PacketDecoder,
         sink: (Frame) -> Boolean,
     ): Boolean {
         var stopped = false
-        val limit = minOf(until, data.size).toLong()
-        fragmentSamples(data, moof.start, moof.end, moof.start.toLong(), config.trackId) { position, size ->
-            if (position < 0L || position + size > limit) return@fragmentSamples false
-            val sampleStart = position.toInt()
-            val sampleLength = size.toInt()
-            val decoded = try {
-                decoder.decode(data, sampleStart, sampleLength)
-            } catch (_: IOException) {
-                0
-            }
-            if (decoded > 0) {
-                val frame = Frame(
-                    offset = sampleStart,
-                    length = sampleLength,
-                    sampleRate = config.sampleRate,
-                    bitsPerSample = config.bits,
-                    blockSize = decoded,
-                    samples = Array(config.channels) { ch -> decoder.channel(ch).copyOf(decoded) },
-                )
-                if (!sink(frame)) {
-                    stopped = true
-                    return@fragmentSamples false
-                }
-            }
-            true
+        fragmentSamples(moof, 0, moof.size, position, config.trackId) { at, size ->
+            val start = file.at(at, size.toInt())
+            if (start < 0) return@fragmentSamples false
+            stopped = !decodePacket(file.bytes, start, at, size.toInt(), config, decoder, sink)
+            !stopped
         }
         return !stopped
     }
 
     private fun decodeRegular(
-        data: ByteArray,
-        start: Int,
-        until: Int,
+        file: SlidingBytes,
+        moov: ByteArray,
         config: Config,
         decoder: PacketDecoder,
         sink: (Frame) -> Boolean,
     ) {
-        val limit = minOf(until, data.size).toLong()
-        tableSamples(data, start, minOf(until, data.size), config.trackId) { offset, size ->
+        tableSamples(moov, 0, moov.size, config.trackId) { at, size ->
+            val start = file.at(at, size.toInt())
             // Samples that are not in the available bytes are passed over, as in a file read in part.
-            if (offset < 0L || offset + size > limit) return@tableSamples true
-            val decoded = try {
-                decoder.decode(data, offset.toInt(), size.toInt())
-            } catch (_: IOException) {
-                0
-            }
-            if (decoded > 0) {
-                val frame = Frame(
-                    offset = offset.toInt(),
-                    length = size.toInt(),
-                    sampleRate = config.sampleRate,
-                    bitsPerSample = config.bits,
-                    blockSize = decoded,
-                    samples = Array(config.channels) { ch -> decoder.channel(ch).copyOf(decoded) },
-                )
-                if (!sink(frame)) return@tableSamples false
-            }
-            true
+            start < 0 || decodePacket(file.bytes, start, at, size.toInt(), config, decoder, sink)
         }
+    }
+
+    /** Passes the packet at `data[start, start + size)` to [sink] and returns its answer; a damaged packet is passed over. */
+    private fun decodePacket(
+        data: ByteArray,
+        start: Int,
+        position: Long,
+        size: Int,
+        config: Config,
+        decoder: PacketDecoder,
+        sink: (Frame) -> Boolean,
+    ): Boolean {
+        val decoded = try {
+            decoder.decode(data, start, size)
+        } catch (_: IOException) {
+            0
+        }
+        if (decoded <= 0) return true
+        return sink(
+            Frame(
+                offset = position,
+                length = size,
+                sampleRate = config.sampleRate,
+                bitsPerSample = config.bits,
+                blockSize = decoded,
+                samples = decoder.channels,
+            ),
+        )
     }
 
     /**
@@ -482,16 +488,15 @@ object AlacReader {
 
     /**
      * Decodes single ALAC packets for one [Config]. [decode] returns the number of samples per
-     * channel, which [channel] then holds; the arrays are reused by the next packet.
+     * channel, which [channels] then holds; the arrays are reused by the next packet.
      */
     internal class PacketDecoder(private val config: Config) {
-        private val buffers = Array(config.channels) { IntArray(config.maxBlock) }
+        /** The samples of the last packet, one array per channel. */
+        val channels = Array(config.channels) { IntArray(config.maxBlock) }
         private val error = Array(2) { IntArray(config.maxBlock) }
         private val extra = Array(2) { IntArray(config.maxBlock) }
         private val output = Array(2) { IntArray(config.maxBlock) }
         private val coefficients = Array(2) { IntArray(32) }
-
-        fun channel(index: Int): IntArray = buffers[index]
 
         /** Decodes the packet in `data[start, start + length)`; throws [IOException] for a damaged packet. */
         fun decode(data: ByteArray, start: Int, length: Int): Int {
@@ -517,7 +522,7 @@ object AlacReader {
                 if (nbSamples == 0) nbSamples = samples
                 else if (samples != nbSamples) throw IOException("ALAC elements disagree on sample count")
                 for (ch in 0 until elementChannels) {
-                    System.arraycopy(output[ch], 0, buffers[channelOffset + ch], 0, samples)
+                    System.arraycopy(output[ch], 0, channels[channelOffset + ch], 0, samples)
                 }
                 channelOffset += elementChannels
             }

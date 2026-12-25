@@ -334,6 +334,14 @@ internal object WidgetLayoutRules {
         return (width.takeIf { it > 0 } ?: fallbackWidth) to (height.takeIf { it > 0 } ?: fallbackHeight)
     }
 
+    /**
+     * The text size of the times beside the progress bar, in sp. Their row has a fixed height, in
+     * which digits of [TIME_MAX_DP] fit; with the phone's large text sizes they stop growing there.
+     */
+    fun timeSp(fontScale: Float): Float = minOf(10f, TIME_MAX_DP / fontScale)
+
+    private const val TIME_MAX_DP = 13.5f
+
     /** "m:ss", or "h:mm:ss" from one hour, for a position in milliseconds. */
     fun time(ms: Long): String {
         val total = (ms.coerceAtLeast(0L) / 1000L)
@@ -364,14 +372,5 @@ internal object WidgetLayoutRules {
         in 12..16 -> "Good afternoon"
         in 17..21 -> "Good evening"
         else -> "Good night"
-    }
-
-    /** The next hour at which [greeting] changes, after [hour]. */
-    fun nextGreetingHour(hour: Int): Int = when (hour) {
-        in 5..11 -> 12
-        in 12..16 -> 17
-        in 17..21 -> 22
-        in 22..23 -> 5 + 24
-        else -> 5
     }
 }

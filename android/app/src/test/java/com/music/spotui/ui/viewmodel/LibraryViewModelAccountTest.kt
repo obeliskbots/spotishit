@@ -13,14 +13,24 @@ package com.music.spotui.ui.viewmodel
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import androidx.lifecycle.ViewModelStore
 import com.metrolist.spotify.Spotify
 import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
+import com.music.spotui.data.api.LibraryShortcuts
 import com.music.spotui.data.api.Response
+import com.music.spotui.data.api.SnapshotEdits
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.api.SpotifyTokenProvider
+import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.ui.repository.AppRepository
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -44,8 +54,9 @@ class LibraryViewModelAccountTest {
 
     @Before
     fun setUp() {
+        HomeCache.forgetCatalogForTest()
         SpotifySession.replaceSession(context, "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
         Spotify.accessToken = null
         // No token can be minted, so nothing is asked of the network.
         SpotifyTokenProvider.tokenSource = { _, _ -> Result.failure(IllegalStateException("offline")) }
@@ -53,10 +64,16 @@ class LibraryViewModelAccountTest {
 
     @After
     fun tearDown() {
+        opened.clear()
         SpotifyTokenProvider.tokenSource = defaultToken
         SpotifySession.replaceSession(context, "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
     }
+
+    /** The view models of the running test; they end with it, as a load of theirs would reach the next one. */
+    private val opened = ViewModelStore()
+
+    private fun library() = LibraryViewModel(AppRepository(Api(context))).also { opened.put("library", it) }
 
     private fun names(vm: LibraryViewModel): Map<String, String> =
         (vm.entries.value as? Response.Success)?.data.orEmpty().associate { it.spotifyId to it.name }
@@ -72,21 +89,62 @@ class LibraryViewModelAccountTest {
     }
 
     @Test
+    fun anAlbumComesBackWhenItsRemovalFailsAndWhenItIsSavedAgain() {
+        SpotifySession.replaceSession(context, "cookie-library-a")
+        val vm = library()
+        awaitMain("the first answer is shown") { HomeCache.DOWNLOADS_ID in names(vm) }
+        Thread.sleep(200)
+        shadowOf(Looper.getMainLooper()).idle()
+        val scope = HomeCache.scope(context)
+        val album = LibraryEntry("album1", "Album", "Album", "", isPlaylist = false)
+        assertTrue(HomeCache.publish(context, scope.key, scope.generation) { HomeCache.library = LibraryShortcuts.entries() })
+
+        // Saved on the album's page: the open Library shows it without asking the account.
+        assertTrue(SnapshotEdits.editLibrary(context, scope, added = "album1") { it + album })
+        awaitMain("the saved album is listed") { "album1" in names(vm) }
+
+        vm.removeEntryLocally("album1")
+        assertFalse("album1" in names(vm))
+        vm.restoreEntryLocally("album1")
+        assertTrue("a removal the account did not take brings the row back", "album1" in names(vm))
+
+        vm.removeEntryLocally("album1")
+        SnapshotEdits.editLibrary(context, scope) { entries -> entries.filterNot { it.spotifyId == "album1" } }
+        SnapshotEdits.editLibrary(context, scope, added = "album1") { it + album }
+        awaitMain("the album saved again is listed") { "album1" in names(vm) }
+        awaitMain("the stored list has it") {
+            HomeCache.persistent(context).library(scope.key).orEmpty().any { it.spotifyId == "album1" }
+        }
+    }
+
+    /** Play and "Add to queue" of an empty playlist said that its songs could not be loaded. */
+    @Test
+    fun aPlaylistWithoutSongsIsToldFromOneThatCannotBeRead() = runBlocking {
+        SpotifySession.replaceSession(context, "cookie-library-a")
+        val vm = library()
+        val scope = HomeCache.scope(context)
+        // The stored list, which also answers without a connection.
+        assertTrue(HomeCache.persistent(context).savePlaylistSongs(scope.key, "empty", emptyList()))
+        assertEquals(emptyList<SongsModel>(), vm.playlistSongs("empty"))
+        assertNull(vm.playlistSongs("unread"))
+    }
+
+    @Test
     fun localChangesOfThePreviousAccountAreDroppedWhenAnotherSignsIn() {
         SpotifySession.replaceSession(context, "cookie-library-a")
-        val vm = LibraryViewModel(AppRepository(Api(context)))
-        vm.renameEntryLocally(Api.HomeCache.LIKED_SONGS_ID, "Renamed by A")
-        vm.removeEntryLocally(Api.HomeCache.DOWNLOADS_ID)
-        awaitMain("account A's rename is shown") { names(vm)[Api.HomeCache.LIKED_SONGS_ID] == "Renamed by A" }
+        val vm = library()
+        vm.renameEntryLocally(HomeCache.LIKED_SONGS_ID, "Renamed by A")
+        vm.removeEntryLocally(HomeCache.DOWNLOADS_ID)
+        awaitMain("account A's rename is shown") { names(vm)[HomeCache.LIKED_SONGS_ID] == "Renamed by A" }
 
         SpotifySession.replaceSession(context, "cookie-library-b")
         awaitMain("account B sees its own rows") {
-            names(vm)[Api.HomeCache.LIKED_SONGS_ID] == "Liked Songs" && Api.HomeCache.DOWNLOADS_ID in names(vm)
+            names(vm)[HomeCache.LIKED_SONGS_ID] == "Liked Songs" && HomeCache.DOWNLOADS_ID in names(vm)
         }
         // Loads that were running for account A do not bring its changes back.
         Thread.sleep(300)
         shadowOf(Looper.getMainLooper()).idle()
-        assertEquals("Liked Songs", names(vm)[Api.HomeCache.LIKED_SONGS_ID])
+        assertEquals("Liked Songs", names(vm)[HomeCache.LIKED_SONGS_ID])
         assertTrue(vm.followedArtists.value.isEmpty())
     }
 }

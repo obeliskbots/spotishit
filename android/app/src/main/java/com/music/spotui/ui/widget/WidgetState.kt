@@ -13,7 +13,7 @@ package com.music.spotui.ui.widget
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.LibraryEntry
 import org.json.JSONArray
@@ -63,6 +63,9 @@ internal object WidgetState {
     /** True when the current track is in Liked Songs. */
     const val KEY_LIKED = "liked"
 
+    /** False when the current track cannot be in Liked Songs. */
+    const val KEY_SAVABLE = "savable"
+
     /** True while shuffle is on. */
     const val KEY_SHUFFLE = "shuffle"
 
@@ -101,6 +104,9 @@ internal object WidgetState {
     private const val KEY_PICKS_TITLE = "picksTitle"
     const val KEY_PICKS_AT = "picksAt"
 
+    /** What the placed widgets show that changes with the time of day (see [WidgetClock]). */
+    const val KEY_CLOCK = "clock"
+
     /** The widget's own preferences file. */
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -115,7 +121,7 @@ internal object WidgetState {
     /** True when the account rows under [accountKey] were saved for the account signed in now. */
     private fun ownedBySignedIn(context: Context, accountKey: String): Boolean {
         val owner = prefs(context).getString(accountKey, null)
-        return !owner.isNullOrBlank() && owner == Api.HomeCache.accountCacheKey(context)
+        return !owner.isNullOrBlank() && owner == HomeCache.accountCacheKey(context)
     }
 
     /** The next tracks in the queue as last reported by playback. */

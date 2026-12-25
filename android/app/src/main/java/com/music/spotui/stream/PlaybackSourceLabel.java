@@ -11,15 +11,18 @@
 
 package com.music.spotui.stream;
 
-import java.lang.reflect.Field;
-import java.util.List;
+import androidx.annotation.OptIn;
+import androidx.media3.common.Format;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.ExoPlayer;
+import com.music.spotui.di.SongPlayer;
 import java.util.Locale;
 
 /**
  * Reads the format the active player decodes, for the quality badge in Now Playing
- * ({@link com.music.spotui.quality.QualityBadges}). The player and its format are read by name,
- * as the keep rules for Media3 in {@code proguard-rules.pro} describe.
+ * ({@link com.music.spotui.quality.QualityBadges}).
  */
+@OptIn(markerClass = UnstableApi.class)
 public final class PlaybackSourceLabel {
     private PlaybackSourceLabel() {
     }
@@ -41,49 +44,31 @@ public final class PlaybackSourceLabel {
 
     /** The active player's format, or null while web playback is active or nothing is decoded. */
     public static Facts facts() {
-        try {
-            Class<?> type = Class.forName("com.music.spotui.di.SongPlayer");
-            Object owner = type.getField("INSTANCE").get(null);
-            if (Boolean.TRUE.equals(type.getMethod("webPlaybackActive").invoke(owner))) {
-                return null;
-            }
-            Field field = type.getDeclaredField("player");
-            field.setAccessible(true);
-            Object player = field.get(null);
-            if (player == null) {
-                return null;
-            }
-            Object format = player.getClass().getMethod("getAudioFormat").invoke(player);
-            if (format == null) {
-                return null;
-            }
-            String sample = string(format, "sampleMimeType");
-            if (sample == null || sample.isEmpty()) {
-                return null;
-            }
-            int rate = number(format, "sampleRate");
-            boolean alac = "audio/alac".equalsIgnoreCase(sample);
-            byte[] info = "audio/flac".equalsIgnoreCase(sample) || alac ? streamInfo(format) : null;
-            int bits;
-            if (alac) {
-                // The decoder input carries no PCM encoding for ALAC; its configuration names the depth.
-                int pcm = number(format, "pcmEncoding");
-                bits = pcm > 0 ? bits(pcm, null) : alacBits(info);
-                if (rate <= 0) {
-                    rate = alacRate(info);
-                }
-            } else {
-                bits = lossless(sample) ? bits(number(format, "pcmEncoding"), info) : 0;
-                if (rate <= 0) {
-                    rate = infoRate(info);
-                }
-            }
-            int average = number(format, "averageBitrate");
-            int kbps = (average > 0 ? average : number(format, "bitrate")) / 1000;
-            return new Facts(sample.toLowerCase(Locale.ROOT), bits, Math.max(rate, 0), Math.max(kbps, 0));
-        } catch (Throwable e) {
+        ExoPlayer player = SongPlayer.INSTANCE.webPlaybackActive() ? null : SongPlayer.INSTANCE.getExoPlayer();
+        Format format = player == null ? null : player.getAudioFormat();
+        String sample = format == null ? null : format.sampleMimeType;
+        if (sample == null || sample.isEmpty()) {
             return null;
         }
+        int rate = format.sampleRate;
+        boolean alac = "audio/alac".equalsIgnoreCase(sample);
+        byte[] info = ("audio/flac".equalsIgnoreCase(sample) || alac) && !format.initializationData.isEmpty()
+                ? format.initializationData.get(0) : null;
+        int bits;
+        if (alac) {
+            // The decoder input carries no PCM encoding for ALAC; its configuration names the depth.
+            bits = format.pcmEncoding > 0 ? bits(format.pcmEncoding, null) : alacBits(info);
+            if (rate <= 0) {
+                rate = alacRate(info);
+            }
+        } else {
+            bits = lossless(sample) ? bits(format.pcmEncoding, info) : 0;
+            if (rate <= 0) {
+                rate = infoRate(info);
+            }
+        }
+        int kbps = (format.averageBitrate > 0 ? format.averageBitrate : format.bitrate) / 1000;
+        return new Facts(sample.toLowerCase(Locale.ROOT), bits, Math.max(rate, 0), Math.max(kbps, 0));
     }
 
     static boolean lossless(String sample) {
@@ -140,33 +125,5 @@ public final class PlaybackSourceLabel {
         }
         int start = info.length >= 42 && info[0] == 'f' && info[1] == 'L' && info[2] == 'a' && info[3] == 'C' ? 8 : 0;
         return info.length >= start + 18 ? start : -1;
-    }
-
-    private static String string(Object format, String name) {
-        try {
-            Object v = format.getClass().getField(name).get(format);
-            return v == null ? null : String.valueOf(v);
-        } catch (Throwable e) {
-            return null;
-        }
-    }
-
-    private static int number(Object format, String name) {
-        try {
-            return format.getClass().getField(name).getInt(format);
-        } catch (Throwable e) {
-            return -1;
-        }
-    }
-
-    private static byte[] streamInfo(Object format) {
-        try {
-            Object data = format.getClass().getField("initializationData").get(format);
-            if (data instanceof List && !((List<?>) data).isEmpty() && ((List<?>) data).get(0) instanceof byte[]) {
-                return (byte[]) ((List<?>) data).get(0);
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
     }
 }

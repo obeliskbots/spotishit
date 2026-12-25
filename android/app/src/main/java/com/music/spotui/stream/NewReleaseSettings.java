@@ -18,7 +18,6 @@ import android.text.format.DateUtils;
 import android.widget.LinearLayout;
 
 import com.music.spotui.releases.NewReleases;
-import com.music.spotui.releases.ReleaseCheck;
 import com.music.spotui.update.AppNotice;
 import com.music.spotui.update.AppNoticeKind;
 
@@ -47,33 +46,30 @@ final class NewReleaseSettings {
         host.open(TITLE, parent, () -> {
             LinearLayout content = host.content();
             Runnable redo = () -> TuneUi.again(host, () -> page(c, host, parent));
-            SoundSettings.hero(c, content, SoundIcons.BELL, "New releases",
-                    "Get a notification when an artist you follow puts out new music.");
-
             boolean on = NewReleases.enabled(c);
-            SoundSettings.switchRow(c, content, SoundIcons.BELL, "Notify me about new releases",
+            SettingsRows.switchRow(c, content, SoundIcons.BELL, "Notify me about new releases",
                     "Albums, singles and EPs from artists you follow", on, (b, value) -> {
                         NewReleases.setEnabled(c, value);
                         b.post(redo);
                     });
             if (on && !NewReleases.canNotify(c)) {
-                SoundSettings.navRow(c, content, SoundIcons.INFO, "Allow notifications",
+                SettingsRows.navRow(c, content, SoundIcons.INFO, "Allow notifications",
                         "Notifications are off for Spotishit. Tap to turn them on.", () -> openNotificationSettings(c));
             }
 
-            SoundSettings.group(c, content, "Checking");
-            SoundSettings.navRow(c, content, SoundIcons.SEARCH, "Check now", checking ? "Checking…" : lastCheck(c), () -> {
+            SettingsRows.group(c, content, "Checking");
+            SettingsRows.navRow(c, content, SoundIcons.SEARCH, "Check now", checking ? "Checking…" : lastCheck(c), () -> {
                 if (checking) return;
                 checking = true;
-                AppNotice.show(c, Lang.t("Checking for new releases…"));
                 redo.run();
                 NewReleases.checkNow(c, MANUAL_BUDGET, result -> {
                     checking = false;
-                    report(c, result);
+                    // What was found stands at the row; only a check that failed needs a message.
+                    if (result.getError() != null) AppNotice.show(c, result.getError(), AppNoticeKind.WARNING);
                     redo.run();
                 });
             });
-            SoundSettings.hint(c, content, "Spotishit reads your What's New feed about every six hours and tells you once about each new release. "
+            SettingsRows.hint(c, content, "Spotishit reads your What's New feed about every six hours and tells you once about each new release. "
                     + "Artists you follow in Spotishit count too.");
         });
     }
@@ -87,23 +83,11 @@ final class NewReleaseSettings {
         StringBuilder text = new StringBuilder(Lang.t("Last checked")).append(' ').append(now - last < DateUtils.MINUTE_IN_MILLIS
                 ? Lang.t("just now")
                 : DateUtils.getRelativeTimeSpanString(last, now, DateUtils.MINUTE_IN_MILLIS));
-        if (found > 0) text.append(" · ").append(Lang.t("{} new").replace("{}", String.valueOf(found)));
+        if (found > 0) text.append(" · ").append(Lang.format("{} new", found));
         return text.toString();
     }
 
-    private static void report(Context c, ReleaseCheck result) {
-        if (result.getError() != null) {
-            AppNotice.show(c, result.getError(), AppNoticeKind.WARNING);
-        } else if (result.getFound().isEmpty()) {
-            AppNotice.show(c, Lang.t("Nothing new since the last check"));
-        } else {
-            int count = result.getFound().size();
-            AppNotice.show(c, count == 1 ? Lang.t("Found 1 new release") : Lang.t("Found {} new releases").replace("{}", String.valueOf(count)),
-                    AppNoticeKind.SUCCESS);
-        }
-    }
-
-    private static void openNotificationSettings(Context c) {
+    static void openNotificationSettings(Context c) {
         Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, c.getPackageName())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

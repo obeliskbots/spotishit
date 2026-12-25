@@ -81,6 +81,12 @@ enum class LaneKind(val code: String, val priorA: Double, val priorB: Double) {
     /** Songs the listening model gathered that are new to the listener. */
     DISCOVER("d", 1.7, 1.6),
 
+    /** Songs like the one that the feed was opened for. */
+    ALIKE("a", 3.0, 1.0),
+
+    /** Recommendations for one of those songs, for when they have been shown. */
+    FURTHER("n", 1.5, 2.0),
+
     /** Songs from a genre's playlists. */
     GENRE("g", 1.0, 2.0);
 
@@ -306,6 +312,13 @@ class ReelEngine(
         }
     }
 
+    /** Empties the feed, for example before it shows another tag's songs. */
+    fun clearFeed() {
+        feed.clear()
+        served.clear()
+        servedTitles.clear()
+    }
+
     /**
      * Takes back every song from [index] on, so it can be chosen again with what was learned
      * since; the songs return to the front of their lanes. Returns how many were taken back.
@@ -353,7 +366,12 @@ class ReelEngine(
      */
     fun next(): ReelItem? {
         val explore = exploring
-        val pool = candidates(explore?.lane).ifEmpty { if (explore != null) candidates(null) else emptyList() }
+        var pool = candidates(explore?.lane)
+        if (pool.isEmpty() && explore != null) {
+            // The explored lane has no songs left, so the exploration ends with this song.
+            explore.left = 0
+            pool = candidates(null)
+        }
         if (pool.isEmpty()) return null
         val recent = feed.takeLast(RECENT)
         val samples = HashMap<String, Double>()
@@ -568,12 +586,6 @@ class ReelEngine(
         boredom.moved()
         finishedExploration = null
         exploring = Exploration(genre, laneKey, count, reason)
-    }
-
-    /** Ends an exploration whose lane could not be filled. */
-    fun stopExploring() {
-        exploring = null
-        finishedExploration = null
     }
 
     private fun today(): Long = Math.floorDiv(clock() + zone.getOffset(clock()), DAY_MS)

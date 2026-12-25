@@ -13,6 +13,7 @@ package com.music.spotui.orpheon
 import android.util.Log
 import com.music.spotui.plugin.api.v1.AudioMetadata
 import com.music.spotui.plugin.api.v1.TrackDescriptor
+import com.music.spotui.plugin.host.match.RecordingIdentity
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -64,7 +65,8 @@ object OrpheonTrackVerifier {
             val prefixBytes: ByteArray,
         ) : Result()
 
-        data class Rejected(val reason: String) : Result()
+        /** [otherRecording] is true when the file's own title or artist says that it is another recording. */
+        data class Rejected(val reason: String, val otherRecording: Boolean = false) : Result()
     }
 
     /** Parsed FLAC `STREAMINFO` and optional `VORBIS_COMMENT` metadata. */
@@ -155,6 +157,12 @@ object OrpheonTrackVerifier {
                     if (reason != null) {
                         Log.w(TAG, "Rejected FLAC for '${track.title}': $reason")
                         return Result.Rejected(reason)
+                    }
+                    if (!track.pinned) {
+                        RecordingIdentity.mismatch(
+                            wanted = RecordingIdentity.Recording(track.title, track.artists, track.isrc),
+                            found = RecordingIdentity.Recording(head.title, listOf(head.artist), head.isrc),
+                        )?.let { return Result.Rejected(it, otherRecording = true) }
                     }
                     val bitrateKbps = if (totalLength > 0L && head.durationMs > 0L) {
                         ((totalLength * 8L) / head.durationMs).toInt().coerceAtLeast(0)

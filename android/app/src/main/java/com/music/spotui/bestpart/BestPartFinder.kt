@@ -27,7 +27,6 @@ import com.music.spotui.youtube.YouTubeTrackMatch
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
-import kotlin.math.abs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -85,7 +84,10 @@ object BestPartFinder {
         }
         val pick = BestPart.pick(heat, lines.orEmpty(), track.durationMs)
         val result = pick.takeIf { it.source != BestPartStart.Source.FALLBACK }
-        Log.i(TAG, "best part for ${track.trackId}: ${result?.let { "${it.startMs} ms from ${it.source}" } ?: "none"} (curve=${heat != null}, lines=${lines?.size ?: 0})")
+        Log.i(
+            TAG,
+            "best part for ${track.trackId}: ${result?.let { "${it.startMs} ms from ${it.source}" } ?: "none"} (curve=${heat != null}, lines=${lines?.size ?: 0})",
+        )
         // A miss is remembered only when both sources answered; otherwise the next opening asks again.
         if (result != null || (lines != null && heat != null)) starts[track.trackId] = Result.success(result)
         return result
@@ -97,9 +99,8 @@ object BestPartFinder {
         YouTubeTrackMatch.song(context, target)?.let { song ->
             YouTubeHeat.curve(context, song.videoId)?.let { return it }
         }
-        // A music video counts only when it runs as long as the track, so its moments line up.
-        val video = YouTubeTrackMatch.video(context, target) ?: return null
-        if (track.durationMs <= 0 || abs(video.durationMs - track.durationMs) > YouTubeTrackMatch.SONG_LENGTH_SLACK_MS) return null
+        // A video counts only when it runs as long as the track, so its moments line up.
+        val video = YouTubeTrackMatch.videoOfSameLength(context, target) ?: return null
         return YouTubeHeat.curve(context, video.videoId)
     }
 

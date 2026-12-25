@@ -26,9 +26,10 @@ import com.music.spotui.replay.stats.ArtistFacts
 import com.music.spotui.replay.stats.ListeningStats
 import com.music.spotui.replay.stats.RankedSong
 import com.music.spotui.replay.stats.ReplayYearData
+import com.music.spotui.replay.stats.TrackFacts
+import com.music.spotui.wrapped.WrappedSeason
 import kotlinx.coroutines.delay
 import java.time.LocalDate
-import java.time.Month
 import java.util.Locale
 
 /**
@@ -161,10 +162,10 @@ class ReplayYear(val data: ReplayYearData) {
     companion object {
         /**
          * Which year's story the button opens on [today], or null when it isn't
-         * up: only December, 1st to 31st, for the year that is ending.
+         * up: in the weeks of Wrapped, for the year that is ending or has just ended.
          */
         fun yearShown(today: LocalDate): Int? =
-            if (today.month == Month.DECEMBER) today.year else null
+            if (WrappedSeason.inSeason(today)) WrappedSeason.year(today) else null
 
         /**
          * The song most played by [artist], other than any in [avoid].
@@ -176,9 +177,11 @@ class ReplayYear(val data: ReplayYearData) {
         fun topSongBy(songs: List<RankedSong>, artist: String, avoid: Set<String>): Song? {
             val want = artist.trim().lowercase(Locale.ROOT)
             return songs.firstOrNull { ranked ->
-                ranked.song.videoId !in avoid &&
-                    (ListeningStats.primaryArtist(ranked.song.artist) ?: ranked.song.artist)
-                        .trim().lowercase(Locale.ROOT) == want
+                val credit = ranked.song.artist.trim().lowercase(Locale.ROOT)
+                ranked.song.videoId !in avoid && (
+                    credit == want || credit.startsWith("$want, ") ||
+                        ListeningStats.primaryArtist(credit, TrackFacts.isTrackId(ranked.song.videoId)) == want
+                    )
             }?.song
         }
 
@@ -214,10 +217,11 @@ class ReplayYear(val data: ReplayYearData) {
  * Read a moment after Home appears rather than with it: Home's first frame is
  * the app opening, and a dozen month files are not worth a dropped frame of it.
  * Re-read whenever [active] comes back, so a year that grew while the app was
- * in the background is the year that opens. [forYear] reads that year instead, in any month.
+ * in the background is the year that opens. [forYear] reads that year instead, in any month;
+ * [onEmpty] is called when nothing was heard in it.
  */
 @Composable
-fun rememberReplayYear(active: Boolean, forYear: Int? = null): ReplayYear? {
+fun rememberReplayYear(active: Boolean, forYear: Int? = null, onEmpty: () -> Unit = {}): ReplayYear? {
     var year by remember { mutableStateOf<ReplayYear?>(null) }
     LaunchedEffect(active, forYear) {
         if (!active) return@LaunchedEffect
@@ -226,6 +230,7 @@ fun rememberReplayYear(active: Boolean, forYear: Int? = null): ReplayYear? {
         if (forYear == null) delay(HOME_SETTLE_MS)
         val data = ListeningStats.year(shown)
         year = if (data.summary.isEmpty) null else ReplayYear(data)
+        if (forYear != null && data.summary.isEmpty) onEmpty()
     }
     return year
 }

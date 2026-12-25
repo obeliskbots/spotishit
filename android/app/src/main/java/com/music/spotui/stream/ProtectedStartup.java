@@ -47,7 +47,6 @@ public final class ProtectedStartup {
     }
 
     static /* synthetic */ void lambda$install$0(Context context, Throwable th) {
-        ProtectedDiagnostics.failure(context, "uncaught app failure; build=1.8.410", th);
-        ProtectedSpotify.preferences(context).edit().putString("last_crash_build", "1.8.410").putString("last_crash", ProtectedLogText.failure(th)).commit();
+        ProtectedDiagnostics.recordCrash(context, "uncaught app failure; build=1.8.410", th);
     }
 }

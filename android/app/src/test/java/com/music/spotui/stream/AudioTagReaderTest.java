@@ -145,6 +145,76 @@ public final class AudioTagReaderTest {
         assertEquals(44100, info.sampleRateHz);
     }
 
+    /** The names of version 2.2 have three letters; iTunes wrote it for years. */
+    @Test
+    public void readsMp3Id3v22() throws Exception {
+        ByteArrayOutputStream frames = new ByteArrayOutputStream();
+        writeId3v22Frame(frames, "TT2", utf16Text("Señorita"));
+        writeId3v22Frame(frames, "TP1", latinText("Someone"));
+        writeId3v22Frame(frames, "TAL", latinText("Album"));
+        writeId3v22Frame(frames, "TRC", latinText("USRE10100234"));
+        writeId3v22Frame(frames, "PIC", new byte[70_000]);
+        writeId3v22Frame(frames, "ULT", latinText("engWords"));
+
+        AudioTagReader.TagInfo info = AudioTagReader.read(mp3("v22.mp3", 2, 0, frames.toByteArray()));
+
+        assertEquals("Señorita", info.title);
+        assertEquals("Someone", info.artist);
+        assertEquals("Album", info.album);
+        assertEquals("USRE10100234", info.isrc);
+        assertTrue(info.hasArtwork);
+        assertTrue(info.hasLyrics);
+        assertEquals(320_000, info.bitrateBps);
+    }
+
+    /** Text in UTF-16 begins with FF FE, which some programs part with a zero ("unsynchronisation"). */
+    @Test
+    public void readsUnsynchronisedTags() throws Exception {
+        ByteArrayOutputStream frames = new ByteArrayOutputStream();
+        writeId3RawFrame(frames, "TIT2", utf16Text("Señorita"));
+        writeId3TextFrame(frames, "TPE1", "Someone");
+        AudioTagReader.TagInfo whole = AudioTagReader.read(mp3("v23.mp3", 3, 0x80, unsynchronise(frames.toByteArray())));
+        assertEquals("Señorita", whole.title);
+        assertEquals("Someone", whole.artist);
+
+        ByteArrayOutputStream single = new ByteArrayOutputStream();
+        writeId3RawFrame(single, "TIT2", unsynchronise(utf16Text("Señorita")));
+        writeId3TextFrame(single, "TPE1", "Someone");
+        AudioTagReader.TagInfo frame = AudioTagReader.read(mp3("v24.mp3", 4, 0x80, single.toByteArray()));
+        assertEquals("Señorita", frame.title);
+        assertEquals("Someone", frame.artist);
+    }
+
+    @Test
+    public void readsTagsAfterAnExtendedHeader() throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(new byte[] { 0, 0, 0, 6, 0, 0, 0, 0, 0, 0 }); // The size does not count its own four bytes.
+        writeId3TextFrame(body, "TIT2", "Dreams");
+        assertEquals("Dreams", AudioTagReader.read(mp3("extended.mp3", 3, 0x40, body.toByteArray())).title);
+    }
+
+    @Test
+    public void aFlacFileBehindAnId3TagIsStillLossless() throws Exception {
+        ByteArrayOutputStream frames = new ByteArrayOutputStream();
+        writeId3TextFrame(frames, "TIT2", "Wrong");
+        File flac = temp.newFile("tagged.flac");
+        try (FileOutputStream out = new FileOutputStream(flac)) {
+            writeId3Tag(out, 3, 0, frames.toByteArray());
+            out.write("fLaC".getBytes(StandardCharsets.US_ASCII));
+            out.write(0x80); // The stream info is the last block.
+            writeBe24(out, 34);
+            byte[] info = new byte[34];
+            long packed = (44_100L << 44) | (1L << 41) | (15L << 36) | 441_000L;
+            for (int i = 0; i < 8; i++) info[10 + i] = (byte) (packed >>> (56 - 8 * i));
+            out.write(info);
+        }
+        AudioTagReader.TagInfo info = AudioTagReader.read(flac);
+        assertTrue(info.lossless);
+        assertEquals(44_100, info.sampleRateHz);
+        assertEquals(16, info.bitDepth);
+        assertEquals(10_000L, info.durationMs);
+    }
+
     @Test
     public void readsMp4IlstAtoms() throws Exception {
         File m4a = temp.newFile("sample.m4a");
@@ -259,6 +329,56 @@ public final class AudioTagReaderTest {
         out.write(v & 0x7F);
     }
 
+    private File mp3(String name, int version, int flags, byte[] body) throws Exception {
+        File file = temp.newFile(name);
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            writeId3Tag(out, version, flags, body);
+            out.write(new byte[] { (byte) 0xFF, (byte) 0xFB, (byte) 0xE0, 0x00 });
+            out.write(new byte[1040]);
+        }
+        return file;
+    }
+
+    private static void writeId3Tag(FileOutputStream out, int version, int flags, byte[] body) throws Exception {
+        out.write("ID3".getBytes(StandardCharsets.US_ASCII));
+        out.write(version);
+        out.write(0x00);
+        out.write(flags);
+        writeSyncSafe(out, body.length);
+        out.write(body);
+    }
+
+    private static void writeId3v22Frame(ByteArrayOutputStream out, String id, byte[] payload) throws Exception {
+        out.write(id.getBytes(StandardCharsets.US_ASCII));
+        out.write((payload.length >> 16) & 0xFF);
+        out.write((payload.length >> 8) & 0xFF);
+        out.write(payload.length & 0xFF);
+        out.write(payload);
+    }
+
+    private static byte[] latinText(String text) {
+        return ("\0" + text).getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    /** [text] in UTF-16 with the mark FF FE in front, as Windows programs write it. */
+    private static byte[] utf16Text(String text) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[] { 1, (byte) 0xFF, (byte) 0xFE });
+        out.write(text.getBytes(StandardCharsets.UTF_16LE));
+        return out.toByteArray();
+    }
+
+    /** Puts a zero behind each FF that is followed by what could be the start of an MP3 frame. */
+    private static byte[] unsynchronise(byte[] data) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (int i = 0; i < data.length; i++) {
+            out.write(data[i]);
+            boolean next = i + 1 < data.length && ((data[i + 1] & 0xE0) == 0xE0 || data[i + 1] == 0);
+            if ((data[i] & 0xFF) == 0xFF && next) out.write(0);
+        }
+        return out.toByteArray();
+    }
+
     private static void writeId3TextFrame(ByteArrayOutputStream out, String id, String text) throws Exception {
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         payload.write(0x03); // UTF-8
@@ -312,6 +432,55 @@ public final class AudioTagReaderTest {
         container.write(atom("name", nameBody.toByteArray()));
         container.write(atom("data", dataBody.toByteArray()));
         return atom("----", container.toByteArray());
+    }
+
+    /** The cover of a saved Opus file is a comment, here one that lies before the names. */
+    @Test
+    public void readsOggTagsBesideALargeCover() throws Exception {
+        String[] comments = {
+                "METADATA_BLOCK_PICTURE=" + "A".repeat(3_000_000),
+                "TITLE=Teardrop",
+                "ARTIST=Massive Attack",
+                "SPOTIFY_TRACK_ID=67Hna13dNDkZvBpTXRIaOJ"
+        };
+        ByteArrayOutputStream tags = new ByteArrayOutputStream();
+        tags.write("OpusTags".getBytes(StandardCharsets.US_ASCII));
+        writeLe32(tags, 0);
+        writeLe32(tags, comments.length);
+        for (String comment : comments) {
+            writeLe32(tags, comment.length());
+            tags.write(comment.getBytes(StandardCharsets.UTF_8));
+        }
+        byte[] head = new byte[19];
+        System.arraycopy("OpusHead".getBytes(StandardCharsets.US_ASCII), 0, head, 0, 8);
+
+        File opus = temp.newFile("cover.opus");
+        try (FileOutputStream out = new FileOutputStream(opus)) {
+            writeOggPage(out, 0x02, 0L, head);
+            byte[] packet = tags.toByteArray();
+            int at = 0;
+            for (; packet.length - at >= 255 * 255; at += 255 * 255) {
+                writeFullOggPage(out, packet, at);
+            }
+            writeOggPage(out, 0x01, 0L, java.util.Arrays.copyOfRange(packet, at, packet.length));
+            writeOggPage(out, 0x04, 48000L * 120L, new byte[] { 0x01, 0x02, 0x03 });
+        }
+
+        AudioTagReader.TagInfo info = AudioTagReader.read(opus);
+        assertEquals("Teardrop", info.title);
+        assertEquals("Massive Attack", info.artist);
+        assertEquals("67Hna13dNDkZvBpTXRIaOJ", info.spotifyTrackId);
+        assertTrue(info.hasArtwork);
+        assertEquals(120_000L, info.durationMs);
+    }
+
+    /** A page of 255 full parts, whose packet goes on in the next page. */
+    private static void writeFullOggPage(FileOutputStream out, byte[] packet, int from) throws Exception {
+        out.write("OggS".getBytes(StandardCharsets.US_ASCII));
+        out.write(new byte[22]);
+        out.write(255);
+        for (int i = 0; i < 255; i++) out.write(255);
+        out.write(packet, from, 255 * 255);
     }
 
     private static void writeOggPage(FileOutputStream out, int headerType, long granule, byte[] payload) throws Exception {

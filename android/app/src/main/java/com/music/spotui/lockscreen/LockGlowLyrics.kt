@@ -11,6 +11,7 @@
 
 package com.music.spotui.lockscreen
 
+import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -19,10 +20,12 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.text.LineBreaker
 import android.os.Build
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -39,7 +42,15 @@ import kotlin.math.sin
  */
 internal class LockGlowLyrics(private val density: Float, private val typeface: Typeface) {
     /** One lyric line: times in ms, and its timed words as `from, to, start, end` or null. */
-    class Line(val start: Long, val end: Long, val text: String, val words: Array<LongArray>?)
+    class Line(val start: Long, val end: Long, val text: String, val words: Array<LongArray>?) {
+        /** The character ranges of the words, split at spaces. */
+        val spans: List<IntRange> by lazy(LazyThreadSafetyMode.NONE) {
+            WORD.findAll(text).map { it.range }.toList()
+        }
+    }
+
+    /** The title and artist laid out for the screen; kept until the song or the style changes. */
+    private class Title(val title: String, val artist: String, val top: StaticLayout, val bottom: StaticLayout)
 
     /** The user's layout choices (see [LockGlow.Setting]). */
     data class Style(
@@ -58,8 +69,15 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
     private var height = 0
 
     private val layouts = HashMap<Int, StaticLayout>()
-    private val litPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = this@LockGlowLyrics.typeface; color = Color.WHITE }
-    private val edgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = this@LockGlowLyrics.typeface; color = Color.WHITE }
+    private var titleShown: Title? = null
+    private val litPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = this@LockGlowLyrics.typeface
+        color = Color.WHITE
+    }
+    private val edgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = this@LockGlowLyrics.typeface
+        color = Color.WHITE
+    }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
 
     /** The item on screen: a line index, [PAUSE_BASE] + index of the line before a pause, or [NONE]. */
@@ -71,6 +89,7 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
     private var leavingTop = 0f
     private var leavingHeight = 0f
     private var snap = true
+    private var breathing = true
 
     private val pad = 36f * density
 
@@ -87,14 +106,19 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
     fun style(value: Style) {
         if (value == style) return
         style = value
-        layouts.clear()
+        forgetLayouts()
     }
 
     fun resize(newWidth: Int, newHeight: Int) {
         if (newWidth == width && newHeight == height) return
         width = newWidth
         height = newHeight
+        forgetLayouts()
+    }
+
+    private fun forgetLayouts() {
         layouts.clear()
+        titleShown = null
     }
 
     /** Shows the current item at once on the next frame, without the change animation. */
@@ -102,12 +126,20 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
         snap = true
     }
 
+    /** There are nodes from Android 10 on only; see `hardware` in [draw]. */
+    @SuppressLint("NewApi")
     fun release() {
         shownNode?.discardDisplayList()
         leavingNode?.discardDisplayList()
-        layouts.clear()
+        forgetLayouts()
     }
 
+    private val alignment: Layout.Alignment
+        get() = when (style.align) {
+            0 -> Layout.Alignment.ALIGN_NORMAL
+            2 -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_CENTER
+        }
     private val textWidth: Int get() = max(1, (width - style.margin * density * 2f).toInt())
     private val left: Float get() = style.margin * density
     private val centerY: Float get() = height * style.position / 100f
@@ -133,11 +165,19 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
             }
         }
         if (found < 0) return if (lines[0].start > PAUSE_MIN_MS) PAUSE_BASE - 1 else NONE
-        val lineEnd = endOf(found)
-        val next = lines.getOrNull(found + 1)
-        if (next == null) return if (ahead > lineEnd + 2_500L) NONE else found
-        if (next.start - lineEnd > PAUSE_MIN_MS + HOLD_MS && ahead > lineEnd + HOLD_MS) return PAUSE_BASE + found
-        return found
+        val leaves = leavesAt(found)
+        if (leaves == null || ahead <= leaves) return found
+        return if (found == lines.lastIndex) NONE else PAUSE_BASE + found
+    }
+
+    /**
+     * When line [index] gives way to the dots of a pause or, as the last line, to nothing; null
+     * when it stays until the next line.
+     */
+    private fun leavesAt(index: Int): Long? {
+        val end = endOf(index)
+        val next = lines.getOrNull(index + 1) ?: return end + LAST_HOLD_MS
+        return if (next.start - end > PAUSE_MIN_MS + HOLD_MS) end + HOLD_MS else null
     }
 
     /** When line [index] is over: its end time, but never sooner than 1.2 s after it starts. */
@@ -148,9 +188,13 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
 
     private fun isPause(item: Int): Boolean = item != NONE && item >= PAUSE_BASE - 1
 
-    /** Draws the current item at [at] ms. Returns true while a change is still animating. */
-    fun draw(canvas: Canvas, alpha: Float, at: Long, uptime: Long, accent: Int): Boolean {
+    /**
+     * Draws the current item at [at] ms. Returns true while a change is still animating; the glow
+     * of a line without word times breathes only while [motion] is allowed and does not count.
+     */
+    fun draw(canvas: Canvas, alpha: Float, at: Long, uptime: Long, accent: Int, motion: Boolean): Boolean {
         if (width <= 0 || height <= 0) return false
+        breathing = motion
         val item = itemAt(at)
         if (item != shown) {
             if (snap) {
@@ -169,17 +213,44 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
         }
         snap = false
         val elapsed = (uptime - changedAt).toFloat()
-        val hardware = canvas.isHardwareAccelerated
+        // The nodes that hold a line exist since Android 10; before, a line is drawn through a layer.
+        val hardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated
         val pauseLeaving = isPause(leaving)
         val outMs = if (pauseLeaving) BURST_MS else OUT_MS
         if (leaving != NONE && elapsed < outMs) {
             val p = elapsed / outMs
             if (pauseLeaving) {
                 // The dots spread apart, grow and fade while the next line arrives.
-                drawItem(canvas, leaving, at, uptime, accent, alpha, 0f, 1f, 6f * density * p, hardware, leavingNode, true, leavingTop, leavingHeight, elapsed, p)
+                drawItem(
+                    canvas, leaving, at, uptime, accent,
+                    alpha = alpha,
+                    shift = 0f,
+                    scale = 1f,
+                    blur = 6f * density * p,
+                    hardware = hardware,
+                    node = leavingNode,
+                    recordAgain = true,
+                    top = leavingTop,
+                    itemHeight = leavingHeight,
+                    since = elapsed,
+                    burst = p,
+                )
             } else {
                 val fade = 1f - p * p
-                drawItem(canvas, leaving, at, uptime, accent, alpha * fade, -14f * density * easeOut(p), 1f - 0.03f * p, 10f * density * p, hardware, leavingNode, false, leavingTop, leavingHeight, elapsed, -1f)
+                drawItem(
+                    canvas, leaving, at, uptime, accent,
+                    alpha = alpha * fade,
+                    shift = -14f * density * easeOut(p),
+                    scale = 1f - 0.03f * p,
+                    blur = 10f * density * p,
+                    hardware = hardware,
+                    node = leavingNode,
+                    recordAgain = false,
+                    top = leavingTop,
+                    itemHeight = leavingHeight,
+                    since = elapsed,
+                    burst = -1f,
+                )
             }
         } else {
             leaving = NONE
@@ -194,20 +265,39 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
             val entering = changedAt != 0L && p < 1f && !cascade
             drawItem(
                 canvas, shown, at, uptime, accent,
-                alpha * eased,
-                if (entering) 18f * density * (1f - eased) else 0f,
-                if (entering) 0.96f + 0.04f * eased else 1f,
-                if (entering) 10f * density * (1f - eased) else 0f,
-                hardware,
-                shownNode ?: if (hardware) RenderNode("LockGlowLine").also { shownNode = it } else null,
-                true,
-                topOf(shown),
-                heightOf(shown),
-                elapsed - delay,
-                -1f,
+                alpha = alpha * eased,
+                shift = if (entering) 18f * density * (1f - eased) else 0f,
+                scale = if (entering) 0.96f + 0.04f * eased else 1f,
+                blur = if (entering) 10f * density * (1f - eased) else 0f,
+                hardware = hardware,
+                node = shownNode ?: if (hardware) RenderNode("LockGlowLine").also { shownNode = it } else null,
+                recordAgain = true,
+                top = topOf(shown),
+                itemHeight = heightOf(shown),
+                since = elapsed - delay,
+                burst = -1f,
             )
         }
         return leaving != NONE || (shown != NONE && elapsed < 1_200f) || isPause(shown)
+    }
+
+    /**
+     * How long the text stays as it is after [at], in ms of the song: until the next word lights up
+     * (0 while one does) or another item is shown, and [RESTS] when nothing follows.
+     */
+    fun restAfter(at: Long): Long {
+        val shown = itemAt(at)
+        var next = RESTS
+        fun consider(time: Long) {
+            if (time > at) next = min(next, time - at)
+        }
+        lines.getOrNull(shown)?.words?.forEach { word ->
+            if (at >= word[2] && at < word[3]) return 0L
+            consider(word[2])
+        }
+        lines.firstOrNull { it.start - ANTICIPATE_MS > at }?.let { consider(it.start - ANTICIPATE_MS) }
+        if (shown in lines.indices) leavesAt(shown)?.let { consider(it - ANTICIPATE_MS) }
+        return next
     }
 
     private fun easeOut(p: Float): Float {
@@ -223,6 +313,8 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
 
     private fun topOf(item: Int): Float = centerY - heightOf(item) / 2f
 
+    /** [hardware] is false below Android 10, which has no nodes. */
+    @SuppressLint("NewApi")
     private fun drawItem(
         canvas: Canvas,
         item: Int,
@@ -291,11 +383,6 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
         if (index !in lines.indices) return null
         layouts[index]?.let { return it }
         val text = lines[index].text
-        val alignment = when (style.align) {
-            0 -> Layout.Alignment.ALIGN_NORMAL
-            2 -> Layout.Alignment.ALIGN_OPPOSITE
-            else -> Layout.Alignment.ALIGN_CENTER
-        }
         var size = style.size.toFloat()
         var built: StaticLayout
         while (true) {
@@ -308,7 +395,7 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
                 .setAlignment(alignment)
                 .setLineSpacing(0f, 1.04f)
                 .setIncludePad(false)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED)
+                .setBreakStrategy(LineBreaker.BREAK_STRATEGY_BALANCED)
                 .build()
             if (built.lineCount <= style.rows || size <= MIN_SP) break
             size -= 1f
@@ -334,7 +421,12 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
         edgePaint.textSize = base.textSize
         val glowRadius = (4f + 14f * style.glow / 100f) * density
         if (style.glow > 0) {
-            litPaint.setShadowLayer(glowRadius, 0f, 0f, Color.argb((style.glow * 2.3f).toInt().coerceIn(0, 230), Color.red(accent), Color.green(accent), Color.blue(accent)))
+            litPaint.setShadowLayer(
+                glowRadius,
+                0f,
+                0f,
+                Color.argb((style.glow * 2.3f).toInt().coerceIn(0, 230), Color.red(accent), Color.green(accent), Color.blue(accent)),
+            )
         } else {
             litPaint.clearShadowLayer()
         }
@@ -373,13 +465,15 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
      * Draws line [index], which has no word times, as a whole: its words rise into place one after
      * another over at most [CASCADE_MS], each from a little below and slightly smaller, and the line
      * then stays fully lit with a slowly breathing glow. Nothing is highlighted word by word,
-     * because there are no word times to follow.
+     * because there are no word times to follow. While visuals hold still the glow keeps its middle
+     * strength.
      */
     private fun paintCascade(target: Canvas, index: Int, uptime: Long, accent: Int, since: Float) {
         val layout = layoutOf(index) ?: return
         val text = lines[index].text
+        val spans = lines[index].spans
         litPaint.textSize = layout.paint.textSize
-        val breathe = 0.8f + 0.2f * sin(uptime / 650f)
+        val breathe = if (breathing) 0.8f + 0.2f * sin(uptime / 650f) else 0.8f
         if (style.glow > 0) {
             litPaint.setShadowLayer(
                 (4f + 14f * style.glow / 100f) * density,
@@ -390,34 +484,26 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
         } else {
             litPaint.clearShadowLayer()
         }
-        val ranges = ArrayList<IntArray>()
-        var start = -1
-        for (i in 0..text.length) {
-            val space = i == text.length || text[i] == ' '
-            if (!space && start < 0) start = i
-            if (space && start >= 0) {
-                ranges += intArrayOf(start, i)
-                start = -1
-            }
-        }
-        val stagger = if (ranges.size <= 1) 0f else min(WORD_STAGGER_MS, (CASCADE_MS - WORD_IN_MS) / (ranges.size - 1))
+        val stagger = if (spans.size <= 1) 0f else min(WORD_STAGGER_MS, (CASCADE_MS - WORD_IN_MS) / (spans.size - 1))
         val rise = 16f * density
-        for ((k, range) in ranges.withIndex()) {
+        for ((k, span) in spans.withIndex()) {
             val t = ((since - k * stagger) / WORD_IN_MS).coerceIn(0f, 1f)
             if (t <= 0f) break
-            val row = layout.getLineForOffset(range[0])
+            val from = span.first
+            val to = span.last + 1
+            val row = layout.getLineForOffset(from)
             val rowStart = layout.getLineStart(row)
             val rowEnd = layout.getLineVisibleEnd(row)
-            val x = layout.getPrimaryHorizontal(range[0])
+            val x = layout.getPrimaryHorizontal(from)
             val baseline = layout.getLineBaseline(row).toFloat()
-            val wordWidth = litPaint.measureText(text, range[0], range[1])
+            val wordWidth = litPaint.measureText(text, from, to)
             val eased = easeOut(t)
             val scale = 0.86f + 0.14f * backOut(t)
             litPaint.alpha = (255 * eased).toInt()
             val saved = target.save()
             target.translate(0f, rise * (1f - eased))
             target.scale(scale, scale, x + wordWidth / 2f, baseline - litPaint.textSize * 0.35f)
-            target.drawTextRun(text, range[0], range[1], rowStart, max(rowEnd, range[1]), x, baseline, false, litPaint)
+            target.drawTextRun(text, from, to, rowStart, max(rowEnd, to), x, baseline, false, litPaint)
             target.restoreToCount(saved)
         }
         litPaint.alpha = 255
@@ -527,55 +613,70 @@ internal class LockGlowLyrics(private val density: Float, private val typeface: 
     /** Draws the title and artist where the lyrics would be, for songs without synced lyrics. */
     fun drawTitle(canvas: Canvas, alpha: Float, title: String, artist: String, accent: Int) {
         if (width <= 0 || height <= 0) return
-        val chosen = style
-        val alignment = when (chosen.align) {
-            0 -> Layout.Alignment.ALIGN_NORMAL
-            2 -> Layout.Alignment.ALIGN_OPPOSITE
-            else -> Layout.Alignment.ALIGN_CENTER
+        val shown = titleShown?.takeIf { it.title == title && it.artist == artist }
+            ?: Title(title, artist, titleLayout(title, 1f, rows = 2), titleLayout(artist, 0.6f, rows = 1)).also { titleShown = it }
+        shown.top.paint.alpha = (alpha * 255).toInt()
+        shown.bottom.paint.alpha = (alpha * 190).toInt()
+        if (style.glow > 0) {
+            shown.top.paint.setShadowLayer(
+                (4f + 12f * style.glow / 100f) * density,
+                0f,
+                0f,
+                Color.argb((style.glow * 2f * alpha).toInt().coerceIn(0, 200), Color.red(accent), Color.green(accent), Color.blue(accent)),
+            )
         }
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = this@LockGlowLyrics.typeface
-            color = Color.WHITE
-            textSize = min(chosen.size, 30) * this@LockGlowLyrics.density
-            this.alpha = (alpha * 255).toInt()
-            if (chosen.glow > 0) setShadowLayer((4f + 12f * chosen.glow / 100f) * this@LockGlowLyrics.density, 0f, 0f, Color.argb((chosen.glow * 2f * alpha).toInt().coerceIn(0, 200), Color.red(accent), Color.green(accent), Color.blue(accent)))
-        }
-        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = this@LockGlowLyrics.typeface
-            color = Color.WHITE
-            textSize = min(chosen.size, 30) * 0.6f * this@LockGlowLyrics.density
-            this.alpha = (alpha * 190).toInt()
-        }
-        val titleLayout = StaticLayout.Builder.obtain(title, 0, title.length, titlePaint, textWidth)
-            .setAlignment(alignment).setIncludePad(false).setMaxLines(2).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
-        val artistLayout = StaticLayout.Builder.obtain(artist, 0, artist.length, artistPaint, textWidth)
-            .setAlignment(alignment).setIncludePad(false).setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
         val gap = 6f * density
-        val total = titleLayout.height + gap + artistLayout.height
-        var y = centerY - total / 2f
-        canvas.save(); canvas.translate(left, y); titleLayout.draw(canvas); canvas.restore()
-        y += titleLayout.height + gap
-        canvas.save(); canvas.translate(left, y); artistLayout.draw(canvas); canvas.restore()
+        val top = centerY - (shown.top.height + gap + shown.bottom.height) / 2f
+        shown.top.drawAt(canvas, top)
+        shown.bottom.drawAt(canvas, top + shown.top.height + gap)
     }
 
-    private companion object {
-        const val NONE = Int.MIN_VALUE
-        const val PAUSE_BASE = 1_000_000
-        const val MIN_SP = 15f
-        const val UNSUNG_ALPHA = 0.38f
+    private fun titleLayout(text: String, scale: Float, rows: Int): StaticLayout {
+        val size = min(style.size, 30) * scale * density
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = this@LockGlowLyrics.typeface
+            color = Color.WHITE
+            textSize = size
+        }
+        return StaticLayout.Builder.obtain(text, 0, text.length, paint, textWidth)
+            .setAlignment(alignment)
+            .setIncludePad(false)
+            .setMaxLines(rows)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+    }
+
+    private fun StaticLayout.drawAt(canvas: Canvas, top: Float) {
+        val saved = canvas.save()
+        canvas.translate(left, top)
+        draw(canvas)
+        canvas.restoreToCount(saved)
+    }
+
+    companion object {
+        /** Result of [restAfter] when the text does not change any more. */
+        const val RESTS = Long.MAX_VALUE
+
+        private val WORD = Regex("[^ ]+")
+        private const val NONE = Int.MIN_VALUE
+        private const val PAUSE_BASE = 1_000_000
+        private const val MIN_SP = 15f
+        private const val UNSUNG_ALPHA = 0.38f
         /** A line stays after its end this long before a pause replaces it. */
-        const val HOLD_MS = 700L
+        private const val HOLD_MS = 700L
+        /** The last line of the song stays this long after its end. */
+        private const val LAST_HOLD_MS = 2_500L
         /** Shorter gaps than this keep the previous line instead of showing the dots. */
-        const val PAUSE_MIN_MS = 2_400L
-        const val OUT_MS = 300f
-        const val IN_MS = 420f
-        const val IN_DELAY_MS = 70f
-        const val DOT_RADIUS_DP = 6f
+        private const val PAUSE_MIN_MS = 2_400L
+        private const val OUT_MS = 300f
+        private const val IN_MS = 420f
+        private const val IN_DELAY_MS = 70f
+        private const val DOT_RADIUS_DP = 6f
         /** How far ahead the next line is chosen, so it arrives as its singing starts. */
-        const val ANTICIPATE_MS = 140L
-        const val BURST_MS = 480f
-        const val WORD_IN_MS = 380f
-        const val WORD_STAGGER_MS = 60f
-        const val CASCADE_MS = 900f
+        private const val ANTICIPATE_MS = 140L
+        private const val BURST_MS = 480f
+        private const val WORD_IN_MS = 380f
+        private const val WORD_STAGGER_MS = 60f
+        private const val CASCADE_MS = 900f
     }
 }

@@ -135,6 +135,7 @@ object PowerMode {
         com.music.spotui.cache.BackgroundBudget.invalidate()
         runCatching { com.music.spotui.stream.ThemeStore.init(app) }
         runCatching { com.music.spotui.playcount.PlayCountMirror.settingChanged(app) }
+        com.music.spotui.lockscreen.LockGlow.batteryModeChanged(app)
     }
 
     /** True in [SAVER] and [EXTREME]. */

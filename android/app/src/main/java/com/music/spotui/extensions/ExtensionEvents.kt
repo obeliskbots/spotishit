@@ -50,6 +50,12 @@ sealed interface ExtensionEvent {
     data object NoSourceOnDevice : ExtensionEvent
 
     /**
+     * Emitted instead of [PlaybackUnavailable] when no account is signed in and no extension can
+     * stream, so an extension is what the listener needs.
+     */
+    data object NoSource : ExtensionEvent
+
+    /**
      * Emitted when Direct playback fails or is deferred because requests are temporarily
      * rate-limited.
      */
@@ -84,9 +90,5 @@ object ExtensionEvents {
             _lastSignInNeeded.value = event
         }
         _events.tryEmit(event)
-    }
-
-    fun clearLastSignInNeeded() {
-        _lastSignInNeeded.value = null
     }
 }

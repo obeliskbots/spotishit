@@ -15,11 +15,11 @@ import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
 import com.music.spotui.lyrics.LyricsTranslator
+import com.music.spotui.threads.Workers
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Callable
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -40,12 +40,8 @@ object NoticeTranslator {
     /** Longest time a notice waits for its translation before the original text is shown. */
     internal const val WAIT_MS = 3_500L
 
-    private val worker = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "NoticeTranslate").apply { isDaemon = true }
-    }
-    private val requests = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "NoticeTranslateRequest").apply { isDaemon = true }
-    }
+    private val worker = Workers.single("NoticeTranslate")
+    private val requests = Workers.single("NoticeTranslateRequest")
     private val memory = object : LinkedHashMap<String, String>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > LIMIT
     }

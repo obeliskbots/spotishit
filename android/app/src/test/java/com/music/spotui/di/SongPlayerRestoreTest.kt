@@ -152,8 +152,25 @@ class SongPlayerRestoreTest {
         assertEquals(90_000L, SongPlayer.relativeSeekBase(0L))
     }
 
+    /** A seek made while an episode is looked up is newer than the place stored for the episode. */
+    @Test
+    fun aSeekWhileAnEpisodeIsLookedUpIsKept() {
+        val id = "4rOoJ6Egrf8K2IrywzwOMk"
+        com.music.spotui.podcast.PodcastProgress.save(context, id, 600_000L, 3_000_000L)
+        SongPlayer.currentRequest = "episode:$id"
+        setAwaiting(true)
+
+        SongPlayer.aimEpisodeCopy(context, "episode:$id", id, 3_000_000L)
+        assertEquals(597_000L, restorePoint().take(prefs, "episode:$id", current = true))
+
+        assertTrue(SongPlayer.seekTo(1_200_000L))
+        SongPlayer.aimEpisodeCopy(context, "episode:$id", id, 3_000_000L)
+        assertEquals(1_200_000L, restorePoint().take(prefs, "episode:$id", current = true))
+    }
+
     private fun reset() {
-        setAwaiting(false)
+        // The player is one object for all tests of the process; an earlier test may have left it starting.
+        for (state in listOf("awaitingStart", "networkRecoveryActive", "holdingFailedTrack")) field(state).setBoolean(null, false)
         SongPlayer.currentRequest = ""
         restorePoint().clearStart()
         identities().clear()

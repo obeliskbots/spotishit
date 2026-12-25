@@ -26,6 +26,7 @@ public final class ConnectGlyphs {
     public static final int DEVICES = 6;
     public static final int TV = 7;
     public static final int USB = 8;
+    public static final int CAST = 9;
 
     private ConnectGlyphs() { }
 
@@ -46,12 +47,15 @@ public final class ConnectGlyphs {
         return DEVICES;
     }
 
-    public static int forSmall(ConnectState.Output output) {
-        if (output == null) return PHONE;
-        if (output.kind == ConnectState.BLUETOOTH) return BLUETOOTH;
-        if (output.kind == ConnectState.WIRED) return HEADPHONES;
-        if (output.kind == ConnectState.USB) return USB;
-        return PHONE;
+    /** The picture of the device itself, where {@link #forOutput} shows the way the music takes to it. */
+    static int forDevice(ConnectState.Output output) {
+        return output.kind == ConnectState.REMOTE ? forType(output.detail) : forLocal(output.kind);
+    }
+
+    /** The picture of this phone or of something connected to it. */
+    static int forLocal(int kind) {
+        if (kind == ConnectState.PHONE) return PHONE;
+        return kind == ConnectState.USB ? USB : HEADPHONES;
     }
 
     public static void draw(Canvas canvas, int glyph, float left, float top, float size, int color, Paint paint) {
@@ -111,6 +115,18 @@ public final class ConnectGlyphs {
                 path.lineTo(left + 17f * u, top + 6.5f * u);
                 canvas.drawPath(path, paint);
                 canvas.drawCircle(left + 12f * u, top + 21f * u, 1.4f * u, paint);
+                break;
+            case CAST:
+                path.moveTo(left + 3f * u, top + 8.5f * u);
+                path.lineTo(left + 3f * u, top + 5f * u);
+                path.lineTo(left + 21f * u, top + 5f * u);
+                path.lineTo(left + 21f * u, top + 19f * u);
+                path.lineTo(left + 14.5f * u, top + 19f * u);
+                box.set(left - 5f * u, top + 11f * u, left + 11f * u, top + 27f * u);
+                path.addArc(box, 270f, 90f);
+                box.set(left - 1f * u, top + 15f * u, left + 7f * u, top + 23f * u);
+                path.addArc(box, 270f, 90f);
+                canvas.drawPath(path, paint);
                 break;
             case DEVICES:
                 box.set(left + 2f * u, top + 3.5f * u, left + 12.5f * u, top + 20.5f * u);

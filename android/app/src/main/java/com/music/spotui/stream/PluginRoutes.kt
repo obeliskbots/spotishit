@@ -11,14 +11,18 @@
 package com.music.spotui.stream
 
 import android.content.Context
+import com.metrolist.spotify.SpotifyLocalFile
+import com.music.spotui.additions.EngineSongs
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.StreamQuality
 import com.music.spotui.data.preferences.currentStreamingQuality
 import com.music.spotui.data.preferences.getDownloadQuality
+import com.music.spotui.local.PlaylistFiles
 import com.music.spotui.orpheon.OrpheonRuntime
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.TrackDescriptor
 import com.music.spotui.plugin.host.PluginHost
+import com.music.spotui.plugin.host.registry.BuiltInProvider
 import com.music.spotui.plugin.host.registry.ProviderCapability
 import com.music.spotui.plugin.host.registry.ProviderDefaults
 import com.music.spotui.plugins.SpotishitPlugins
@@ -27,8 +31,9 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Connects the playback and download start paths to the plugin host.
  *
- * The host is used only when an enabled, approved external plugin declares the stream or download
- * capability. Without one, every caller keeps its shipped route. When the host is used, the
+ * The host is used only when a source other than Direct can stream or download: an enabled,
+ * approved external plugin, an Orpheon extension, or a source the app itself adds while it is
+ * needed ([addedSources]). Without one, every caller keeps its shipped route. When the host is used, the
  * provider order comes from the user's Playback or Download order for the quality tier, and each
  * source switch under This song maps to a stable provider ID.
  */
@@ -63,13 +68,40 @@ object PluginRoutes {
     /** The started host, or null before the plugin host has been initialized in this process. */
     fun host(): PluginHost? = SpotishitPlugins.host
 
-    /** True when an enabled, approved external plugin or an Orpheon extension can stream. */
+    /** True when a source other than Direct can stream. */
     fun streamRouted(): Boolean =
-        hasEnabledCapability(PluginContract.Capability.CAP_MEDIA_STREAM) || OrpheonRuntime.hasStreamProvider()
+        hasEnabledCapability(PluginContract.Capability.CAP_MEDIA_STREAM) || OrpheonRuntime.hasStreamProvider() ||
+            addedSources(ProviderCapability.STREAM).isNotEmpty()
 
-    /** True when an enabled, approved external plugin or an Orpheon extension can download. */
+    /** The same for the song with this queue [address], which its own engine may stream. */
+    fun streamRouted(address: String): Boolean =
+        EngineSongs.sourceOf(address) != null || EngineSongs.isDescribed(address) || streamRouted()
+
+    /** True when a source other than Direct can download. */
     fun downloadRouted(): Boolean =
-        hasEnabledCapability(PluginContract.Capability.CAP_DOWNLOAD) || OrpheonRuntime.hasDownloadProvider()
+        hasEnabledCapability(PluginContract.Capability.CAP_DOWNLOAD) || OrpheonRuntime.hasDownloadProvider() ||
+            addedSources(ProviderCapability.DOWNLOAD).isNotEmpty()
+
+    /** The same for the song with this queue [address], which its own engine may download. */
+    fun downloadRouted(address: String): Boolean = EngineSongs.engineOf(address) != null || downloadRouted()
+
+    /**
+     * The sources with [capability] that the app itself adds to the host while they are needed
+     * ([com.music.spotui.youtube.BuiltInYouTube]). Direct, Orpheon extensions and the plugins that
+     * run in this process are registered with the host in the same way and are not among them.
+     */
+    private fun addedSources(capability: ProviderCapability): List<BuiltInProvider> {
+        val host = host() ?: return emptyList()
+        return host.registry.listBuiltInProviders().filter { source ->
+            capability in source.capabilities && !source.pinnedOnly && source.providerId != ProviderDefaults.DIRECT_ID &&
+                OrpheonRuntime.providerIdOrNull(source.providerId) == null &&
+                host.catalog.findById(source.providerId) == null
+        }
+    }
+
+    /** True when [providerId] is a stream source that the app itself added ([addedSources]). */
+    fun isAddedSource(providerId: String): Boolean =
+        addedSources(ProviderCapability.STREAM).any { it.providerId == providerId }
 
     private fun hasEnabledCapability(flag: Int): Boolean {
         val host = host() ?: return false
@@ -85,6 +117,7 @@ object PluginRoutes {
      */
     fun providerIdFor(kind: String): String? =
         kindToProviderId[kind] ?: installedStreamPlugin(kind) ?: OrpheonRuntime.providerIdOrNull(kind)
+            ?: kind.takeIf { isAddedSource(it) }
 
     /** Returns [pluginId] when it names an enabled, approved stream plugin that is installed, or null. */
     private fun installedStreamPlugin(pluginId: String): String? {
@@ -106,10 +139,18 @@ object PluginRoutes {
     }
 
 
-    /** Returns the pin state of [song]: a pin to a routed provider, a pin to an unrouted source, or none. */
+    /**
+     * Returns the pin state of [song]: a pin to a routed provider, a pin to an unrouted source, or
+     * none. A song that was added from another engine is pinned to that engine.
+     */
     fun pinFor(context: Context, song: SongsModel): Pin {
+        EngineSongs.sourceOf(song.url)?.let { return Pin.Host(it) }
         val kind = Tune.pin(context, Tune.key(song))
-        if (kind.isNullOrEmpty()) return Pin.None
+        if (kind.isNullOrEmpty()) {
+            // Without a source that can search for a described song, the app's own YouTube source does.
+            val alone = EngineSongs.isDescribed(song.url) && sourceRows(context).all { isCatalogSource(it.providerId) }
+            return if (alone) Pin.Host(ProviderDefaults.YOUTUBE_ID) else Pin.None
+        }
         return providerIdFor(kind)?.let { Pin.Host(it) } ?: Pin.Unrouted
     }
 
@@ -119,12 +160,19 @@ object PluginRoutes {
     }
 
     /**
-     * Returns the host provider IDs that the user has switched off for [song] on the current
-     * network. A song with a pin ignores these switches, as the shipped routes do.
+     * Whether Direct is likely to be asked for a song soon: it works on this device, and it is the
+     * first source in the order or started a song lately. Its sign-in is prepared ahead only then,
+     * because the preparation runs a web page in a process of its own.
      */
+    @JvmStatic
+    fun directExpected(context: Context): Boolean =
+        host() != null && !DirectDeviceVerdict.unavailable(context) &&
+            (DirectDeviceVerdict.usedLately(context) || sourceRows(context).firstOrNull()?.providerId == ProviderDefaults.DIRECT_ID)
+
     /**
      * Provider IDs whose source switch rules out [song] on the current network, or whose switch is
-     * off for it. Only sources that [sourceRows] lists can be switched off.
+     * off for it. Only sources that [sourceRows] lists can be switched off. A song with a pin
+     * ignores these switches.
      */
     fun switchedOffFor(context: Context, song: SongsModel): Set<String> {
         val off = sourceRows(context).filter { row -> !Tune.allow(context, song, row.kind) }.map { it.providerId }.toSet()
@@ -150,14 +198,15 @@ object PluginRoutes {
     fun isCatalogSource(providerId: String): Boolean = providerId in catalogSourceIds()
 
     /**
-     * Catalog sources to leave out for [song] because the catalog reported it as not playable, or
-     * an empty set. Unknown playability leaves every source in.
+     * Catalog sources to leave out for [song] because the catalog reported it as not playable or
+     * does not list it, or an empty set. Unknown playability leaves every source in.
      */
     fun unplayableExclusions(song: SongsModel): Set<String> =
-        if (TrackIdentityCheck.catalogUnplayable(song.spotifyPlayable)) catalogSourceIds() else emptySet()
+        if (TrackIdentityCheck.catalogUnplayable(song.spotifyPlayable) || EngineSongs.isDescribed(song.url)) catalogSourceIds() else emptySet()
 
     /** Whether the current playback order has a source that can search for this recording. */
     fun hasSearchSource(context: Context, song: SongsModel): Boolean {
+        if (PlaylistFiles.needsOwnCopy(song.url)) return false
         val pin = pinFor(context, song)
         if (pin is Pin.Unrouted) return false
         val excluded = catalogSourceIds()
@@ -188,7 +237,8 @@ object PluginRoutes {
 
     /**
      * Stream sources in the order the Playback chain tries them for [tier]: Direct, which is built
-     * in, and each installed plugin that is enabled and approved for stream playback. The saved
+     * in, each installed plugin that is enabled and approved for stream playback, Orpheon
+     * extensions, and the sources the app adds itself. The saved
      * order comes first. Sources that are not in it follow built-in first, then by priority and ID,
      * which is the order the Extensions screen shows.
      */
@@ -214,10 +264,24 @@ object PluginRoutes {
             )
         }
         for (row in orpheon) rows[row.providerId] = row
+        for (added in addedSources(ProviderCapability.STREAM)) {
+            rows[added.providerId] = SourceRow(
+                added.providerId, added.providerId, added.displayName, builtIn = false, priority = added.defaultPriority,
+            )
+        }
+        // A source that has no audio of this quality is not asked, so it goes behind the ones that are.
+        val candidates = host.registry.lineupCandidates(ProviderCapability.STREAM, tier)
+        val asked = candidates.mapTo(HashSet()) { it.id }
+        val unasked = installed.map { it.pluginId }.filterNot { it in asked }.toSet()
+        // At Data saver a source without small versions is asked after the ones that have them.
+        val large = if (tier != PluginContract.Quality.DATA_SAVER) emptySet() else
+            candidates.filterNot(host.registry::servesSmallVersions).mapTo(HashSet()) { it.id }
         val rank = host.orderingStore.getPreferredOrder(ProviderCapability.STREAM, tier).orEmpty()
+            .filterNot { it in unasked }
             .withIndex().associate { it.value to it.index }
         return rows.values.sortedWith(
-            compareBy<SourceRow> { rank[it.providerId] ?: Int.MAX_VALUE }
+            compareBy<SourceRow> { if (it.providerId in large) 1 else 0 }
+                .thenBy { rank[it.providerId] ?: Int.MAX_VALUE }
                 // A newly installed Orpheon source is asked before the app's own sources until
                 // the user moves it in Playback and download order.
                 .thenBy { if (it.providerId.startsWith("orpheon.")) 0 else 1 }
@@ -229,8 +293,8 @@ object PluginRoutes {
 
     /** Maps a Settings stream quality to the tier the host dispatches on. */
     fun tierFor(quality: StreamQuality): String = when (quality) {
-        StreamQuality.LOW -> PluginContract.Quality.DATA_SAVER
-        StreamQuality.NORMAL, StreamQuality.HIGH -> PluginContract.Quality.HIGH
+        StreamQuality.LOW, StreamQuality.NORMAL -> PluginContract.Quality.DATA_SAVER
+        StreamQuality.HIGH -> PluginContract.Quality.HIGH
         StreamQuality.LOSSLESS -> PluginContract.Quality.LOSSLESS
     }
 
@@ -252,26 +316,33 @@ object PluginRoutes {
     fun lossySourceIds(): Set<String> {
         val fixed = catalogSourceIds() + setOf(ProviderDefaults.YOUTUBE_ID, ProviderDefaults.JIOSAAVN_ID)
         val host = host() ?: return fixed
-        // Every other download source that does not declare lossless audio is left out as well.
-        val undeclared = host.registry
-            .getOrderedProviders(ProviderCapability.DOWNLOAD, qualityTier = PluginContract.Quality.LOSSLESS)
+        // Every other download source that does not declare lossless audio is left out as well, also
+        // while it rests or when the listener left it out of the Downloads order.
+        val undeclared = host.registry.lineupCandidates(ProviderCapability.DOWNLOAD)
             .filterNot { host.registry.returnsLossless(it) }
             .map { it.id }
         return fixed + undeclared
     }
 
     /**
-     * Name of the first source in the Downloads order that can deliver lossless audio, or null
-     * when the download quality is not lossless or no such source is installed and enabled.
+     * Name of the first source in the Downloads order that can deliver lossless audio and that
+     * [accepts] allows, or null when the download quality is not lossless or no such source is
+     * installed and enabled. One that takes no requests at the moment counts, because downloads
+     * wait for it.
      */
-    fun losslessDownloadSource(context: Context): String? {
-        val host = host() ?: return null
+    fun losslessDownloadSource(context: Context, accepts: (providerId: String) -> Boolean = { true }): String? {
         val tier = downloadTier(context)
         if (!isLosslessTier(tier) || !downloadRouted()) return null
+        return losslessDownloadSources(tier).firstOrNull(accepts)?.let { com.music.spotui.downloads.DownloadSources.nameOf(it) }
+    }
+
+    /** The sources in the Downloads order for [tier] that return lossless audio, also those that take no requests at the moment. */
+    fun losslessDownloadSources(tier: String): List<String> {
+        val host = host() ?: return emptyList()
         val lossy = lossySourceIds()
-        return host.registry.getOrderedProviders(ProviderCapability.DOWNLOAD, qualityTier = tier)
-            .firstOrNull { it.id !in lossy && host.registry.returnsLossless(it) }
-            ?.let { com.music.spotui.downloads.DownloadSources.nameOf(it.id) }
+        return host.registry.getOrderedProviders(ProviderCapability.DOWNLOAD, qualityTier = tier, includeCoolingDown = true)
+            .filter { it.id !in lossy && host.registry.returnsLossless(it) }
+            .map { it.id }
     }
 
     /**
@@ -286,7 +357,7 @@ object PluginRoutes {
         artists = listOf(song.singer).filter { it.isNotBlank() },
         album = song.album.takeIf { it.isNotBlank() },
         durationMs = song.durationMs.coerceAtLeast(0).toLong(),
-        uri = song.url.takeIf { it.startsWith("spotify:") },
+        uri = song.url.takeIf { it.startsWith("spotify:") && !SpotifyLocalFile.isAddress(it) } ?: EngineSongs.sourceAddress(song.url),
         preferredQuality = tier,
         pinned = pinned,
     )
@@ -328,8 +399,9 @@ object PluginRoutes {
     /** True while the song with address [url] is being downloaded again (see [beginRedownload]). */
     fun isRedownload(url: String?): Boolean = url != null && redownloads.containsKey(url)
 
-    /** The single download source chosen for the song with address [url], or null for the usual order. */
-    fun downloadOnlyFor(url: String): String? = redownloads[url]?.takeIf { it.isNotEmpty() }
+    /** The single download source for the song with address [url], chosen or its own, or null for the usual order. */
+    fun downloadOnlyFor(url: String): String? = redownloads[url]?.takeIf { it.isNotEmpty() } ?: EngineSongs.sourceOf(url)
+        ?: ProviderDefaults.YOUTUBE_ID.takeIf { EngineSongs.isDescribed(url) && savingSourceIds().all(::isCatalogSource) }
 
     /** IDs of the download sources the host would ask at [tier], including ones resting after failures. */
     fun downloadSourceIds(tier: String): List<String> {
@@ -338,6 +410,10 @@ object PluginRoutes {
             .map { it.id }
             .distinct()
     }
+
+    /** IDs of every installed source that can save songs, also at another quality or outside the Downloads order. */
+    fun savingSourceIds(): List<String> =
+        host()?.registry?.lineupCandidates(ProviderCapability.DOWNLOAD)?.map { it.id }.orEmpty()
 
     /** Registers a download request for the duration of a dispatch. */
     fun beginDownload(job: DownloadJob) {

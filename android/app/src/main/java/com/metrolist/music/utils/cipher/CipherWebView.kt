@@ -3,14 +3,16 @@ package com.metrolist.music.utils.cipher
 import android.content.Context
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
-import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -25,11 +27,16 @@ class CipherWebView private constructor(
     private val playerJs: String,
     private val sigInfo: FunctionNameExtractor.SigFunctionInfo?,
     private val nFuncInfo: FunctionNameExtractor.NFunctionInfo?,
-    private val initContinuation: Continuation<CipherWebView>,
+    private val initContinuation: CancellableContinuation<CipherWebView>,
 ) {
     private val webView = WebView(context)
-    private var sigContinuation: Continuation<String>? = null
-    private var nContinuation: Continuation<String>? = null
+    private var sigContinuation: CancellableContinuation<String>? = null
+    private var nContinuation: CancellableContinuation<String>? = null
+
+    /** True once the page's renderer process has ended. The page answers nothing after that. */
+    @Volatile
+    var isGone: Boolean = false
+        private set
 
     @Volatile
     var nFunctionAvailable: Boolean = false
@@ -82,6 +89,20 @@ class CipherWebView private constructor(
                     }
                 }
                 return super.onConsoleMessage(m)
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            // The renderer is shared by all pages of the app and ends when memory is low or when
+            // another page releases it. Android ends the app as well unless every page handles that.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                isGone = true
+                view.destroy()
+                val error = CipherException("The page's renderer ended")
+                initContinuation.cancel(error)
+                sigContinuation?.cancel(error)
+                nContinuation?.cancel(error)
+                return true
             }
         }
 
@@ -466,6 +487,7 @@ function discoverAndInit() {
         }
 
         return withContext(Dispatchers.Main) {
+            if (isGone) throw CipherException("The page's renderer ended")
             suspendCancellableCoroutine { cont ->
                 sigContinuation = cont
                 val constArgJs = if (sigInfo.constantArg != null) "${sigInfo.constantArg}" else "null"
@@ -507,6 +529,7 @@ function discoverAndInit() {
         }
 
         return withContext(Dispatchers.Main) {
+            if (isGone) throw CipherException("The page's renderer ended")
             suspendCancellableCoroutine { cont ->
                 nContinuation = cont
                 val jsCall = "transformN('${escapeJsString(nValue)}')"

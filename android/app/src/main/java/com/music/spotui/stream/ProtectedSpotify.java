@@ -59,6 +59,9 @@ public final class ProtectedSpotify {
     private static String skipOnce;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ProtectedRequestClock CLOCK = new ProtectedRequestClock();
+    private static final long TRACK_KEY_TTL_MS = 21600000L;
+    private static final long PRUNE_INTERVAL_MS = 3600000L;
+    private static volatile long lastTrackKeyPruneAt;
     /**
      * Fields and methods of the playback owner that this class reads by name. Attempts read the
      * owner's current request on every position and state query, so each lookup is made once and
@@ -102,9 +105,19 @@ public final class ProtectedSpotify {
                     return false;
                 }
                 SharedPreferences sharedPreferencesPreferences = preferences(context);
-                boolean zCachedFailure = ProtectedSeekState.cachedFailure(System.currentTimeMillis(), sharedPreferencesPreferences.getLong("primary_failed_at_" + strValueOf, 0L), sharedPreferencesPreferences.getLong("primary_failed_until_" + strValueOf, 0L), sharedPreferencesPreferences.getLong("primary_failed_duration_" + strValueOf, 0L), jLongValue);
+                long now = System.currentTimeMillis();
+                long failedAt = sharedPreferencesPreferences.getLong("primary_failed_at_" + strValueOf, 0L);
+                long failedUntil = sharedPreferencesPreferences.getLong("primary_failed_until_" + strValueOf, 0L);
+                long failedDuration = sharedPreferencesPreferences.getLong("primary_failed_duration_" + strValueOf, 0L);
+                boolean zCachedFailure = ProtectedSeekState.cachedFailure(now, failedAt, failedUntil, failedDuration, jLongValue);
                 if (zCachedFailure) {
                     ProtectedDiagnostics.record(context, "Earlier provider cooldown retained for track=" + strValueOf);
+                } else if (failedAt != 0L && (now < failedAt || failedUntil <= now || failedUntil - failedAt > TRACK_KEY_TTL_MS)) {
+                    sharedPreferencesPreferences.edit()
+                        .remove("primary_failed_at_" + strValueOf)
+                        .remove("primary_failed_until_" + strValueOf)
+                        .remove("primary_failed_duration_" + strValueOf)
+                        .apply();
                 }
                 return zCachedFailure;
             } catch (Throwable th) {
@@ -131,12 +144,82 @@ public final class ProtectedSpotify {
             long jMin = Math.min(21600000L, jMax - SystemClock.elapsedRealtime());
             if (jMin > 0) {
                 long jCurrentTimeMillis = System.currentTimeMillis();
-                preferences(context).edit().putLong("primary_failed_at_" + str2, jCurrentTimeMillis).putLong("primary_failed_until_" + str2, jCurrentTimeMillis + jMin).putLong("primary_failed_duration_" + str2, j).apply();
+                SharedPreferences prefs = preferences(context);
+                prefs.edit().putLong("primary_failed_at_" + str2, jCurrentTimeMillis).putLong("primary_failed_until_" + str2, jCurrentTimeMillis + jMin).putLong("primary_failed_duration_" + str2, j).apply();
+                maybePruneExpiredTrackKeys(prefs, jCurrentTimeMillis);
                 ProtectedDiagnostics.record(context, "Earlier provider failure remembered; track=" + str2 + " remainingMs=" + jMin);
             }
         } catch (Throwable th) {
             ProtectedDiagnostics.failure(context, "stage=provider-cooldown-record", th);
         }
+    }
+
+    /**
+     * Removes per-track fallback and primary-failure preference keys that have expired and can no
+     * longer influence routing or warmup. Returns the number of keys removed.
+     */
+    static int pruneExpiredTrackKeys(SharedPreferences prefs, long now) {
+        if (prefs == null) {
+            return 0;
+        }
+        Map<String, ?> all = prefs.getAll();
+        if (all == null || all.isEmpty()) {
+            return 0;
+        }
+        SharedPreferences.Editor editor = null;
+        int removed = 0;
+        java.util.HashSet<String> fallbackIds = new java.util.HashSet<>();
+        java.util.HashSet<String> failedIds = new java.util.HashSet<>();
+        for (String key : all.keySet()) {
+            if (key.startsWith("fallback_at_")) {
+                fallbackIds.add(key.substring(12));
+            } else if (key.startsWith("fallback_duration_")) {
+                fallbackIds.add(key.substring(18));
+            } else if (key.startsWith("primary_failed_at_")) {
+                failedIds.add(key.substring(18));
+            } else if (key.startsWith("primary_failed_until_")) {
+                failedIds.add(key.substring(21));
+            } else if (key.startsWith("primary_failed_duration_")) {
+                failedIds.add(key.substring(24));
+            }
+        }
+        for (String id : fallbackIds) {
+            long at = prefLong(all.get("fallback_at_" + id));
+            long duration = prefLong(all.get("fallback_duration_" + id));
+            if (at <= 0L || now < at || now - at >= TRACK_KEY_TTL_MS || duration <= 0L) {
+                if (editor == null) editor = prefs.edit();
+                if (all.containsKey("fallback_at_" + id)) { editor.remove("fallback_at_" + id); removed++; }
+                if (all.containsKey("fallback_duration_" + id)) { editor.remove("fallback_duration_" + id); removed++; }
+            }
+        }
+        for (String id : failedIds) {
+            long at = prefLong(all.get("primary_failed_at_" + id));
+            long until = prefLong(all.get("primary_failed_until_" + id));
+            long duration = prefLong(all.get("primary_failed_duration_" + id));
+            if (at <= 0L || now < at || until <= now || until - at > TRACK_KEY_TTL_MS || duration <= 0L) {
+                if (editor == null) editor = prefs.edit();
+                if (all.containsKey("primary_failed_at_" + id)) { editor.remove("primary_failed_at_" + id); removed++; }
+                if (all.containsKey("primary_failed_until_" + id)) { editor.remove("primary_failed_until_" + id); removed++; }
+                if (all.containsKey("primary_failed_duration_" + id)) { editor.remove("primary_failed_duration_" + id); removed++; }
+            }
+        }
+        if (editor != null) {
+            editor.apply();
+        }
+        return removed;
+    }
+
+    static void maybePruneExpiredTrackKeys(SharedPreferences prefs, long now) {
+        long mono = SystemClock.elapsedRealtime();
+        if (lastTrackKeyPruneAt != 0L && mono - lastTrackKeyPruneAt < PRUNE_INTERVAL_MS) {
+            return;
+        }
+        lastTrackKeyPruneAt = mono;
+        pruneExpiredTrackKeys(prefs, now);
+    }
+
+    private static long prefLong(Object value) {
+        return value instanceof Number ? ((Number) value).longValue() : 0L;
     }
 
     public static void selection() {
@@ -817,7 +900,7 @@ public final class ProtectedSpotify {
                 return;
             }
             trace(str + " sourceRevision=" + j);
-            ProtectedSpotify.preferences(this.context).edit().putString("last_crypto_validation", this.cryptoAudit.describe()).apply();
+            ProtectedDiagnostics.setCryptoValidation(this.context, this.cryptoAudit.describe());
         }
 
         /* synthetic */ void m40x9e0bbf63(long j, String str) {
@@ -893,7 +976,7 @@ public final class ProtectedSpotify {
             this.resumeAt = jPosition;
             this.seeking = true;
             trace("protected seek requested; ticket=" + jRequest + " targetMs=" + jPosition + " requestedPlay=" + this.wantPlay + " caller=" + ProtectedDiagnostics.caller());
-            ProtectedSpotify.preferences(this.context).edit().putString("last_seek", "track=" + this.trackId + " ticket=" + jRequest + " targetMs=" + this.resumeAt + " requestedPlay=" + this.wantPlay).putString("last_seek_result", "pending").apply();
+            ProtectedDiagnostics.setSeek(this.context, "track=" + this.trackId + " ticket=" + jRequest + " targetMs=" + this.resumeAt + " requestedPlay=" + this.wantPlay, "pending");
             if (this.player == null || this.resolvedCdn == null) {
                 return;
             }
@@ -1167,7 +1250,7 @@ public final class ProtectedSpotify {
             NbStream.setPreparing(false);
             trace("native ready at positionMs=" + this.player.getCurrentPosition() + " sinceFirstTapMs=" + ProtectedSpotify.CLOCK.elapsed(this.query, SystemClock.elapsedRealtime()) + " seekPrepareMs=" + (this.seekRequestedAt == 0 ? -1L : SystemClock.elapsedRealtime() - this.seekRequestedAt));
             if (this.seekRequestedAt != 0) {
-                ProtectedSpotify.preferences(this.context).edit().putString("last_seek_result", "licensed ready; track=" + this.trackId + " ticket=" + this.seek.revision() + " targetMs=" + this.resumeAt + " actualMs=" + this.player.getCurrentPosition() + " requestedPlay=" + this.wantPlay).apply();
+                ProtectedDiagnostics.setSeekResult(this.context, "licensed ready; track=" + this.trackId + " ticket=" + this.seek.revision() + " targetMs=" + this.resumeAt + " actualMs=" + this.player.getCurrentPosition() + " requestedPlay=" + this.wantPlay);
             }
             this.requestedAt = SystemClock.elapsedRealtime();
             this.outputStartPosition = this.player.getCurrentPosition();
@@ -1274,12 +1357,12 @@ public final class ProtectedSpotify {
                     protectedCryptoAudit = this.cryptoAudit;
                     if (protectedCryptoAudit != null) {
                         trace("protected metadata validation: " + protectedCryptoAudit.describe());
-                        ProtectedSpotify.preferences(this.context).edit().putString("last_crypto_validation", this.cryptoAudit.describe()).apply();
+                        ProtectedDiagnostics.setCryptoValidation(this.context, this.cryptoAudit.describe());
                     }
                     protectedNativeComparison = this.nativeComparison;
                     if (protectedNativeComparison != null) {
                         trace("independent source validation: " + protectedNativeComparison.describe());
-                        ProtectedSpotify.preferences(this.context).edit().putString("last_native_comparison", this.nativeComparison.describe()).apply();
+                        ProtectedDiagnostics.setNativeComparison(this.context, this.nativeComparison.describe());
                     }
                     trace2 = this.codecTrace;
                     if (trace2 != null) {
@@ -1309,12 +1392,12 @@ public final class ProtectedSpotify {
                         protectedCryptoAudit = this.cryptoAudit;
                         if (protectedCryptoAudit != null) {
                             trace("protected metadata validation: " + protectedCryptoAudit.describe());
-                            ProtectedSpotify.preferences(this.context).edit().putString("last_crypto_validation", this.cryptoAudit.describe()).apply();
+                            ProtectedDiagnostics.setCryptoValidation(this.context, this.cryptoAudit.describe());
                         }
                         protectedNativeComparison = this.nativeComparison;
                         if (protectedNativeComparison != null) {
                             trace("independent source validation: " + protectedNativeComparison.describe());
-                            ProtectedSpotify.preferences(this.context).edit().putString("last_native_comparison", this.nativeComparison.describe()).apply();
+                            ProtectedDiagnostics.setNativeComparison(this.context, this.nativeComparison.describe());
                         }
                         trace2 = this.codecTrace;
                         if (trace2 != null) {
@@ -1329,7 +1412,7 @@ public final class ProtectedSpotify {
                     trace("protected timestamp jump; actualMs=" + this.player.getCurrentPosition() + " trustedMs=" + this.timeline.trusted());
                     this.resumeAt = this.timeline.trusted();
                     this.started = false;
-                    ProtectedSpotify.preferences(this.context).edit().putString("last_seek_result", "timestamp rejected; resumeMs=" + this.resumeAt).apply();
+                    ProtectedDiagnostics.setSeekResult(this.context, "timestamp rejected; resumeMs=" + this.resumeAt);
                     fail("protected audio timestamp jump");
                     return;
                 }
@@ -1338,13 +1421,16 @@ public final class ProtectedSpotify {
                     this.outputConfirmed = true;
                     status("native renderer output confirmed");
                     if (this.seekRequestedAt != 0) {
-                        ProtectedSpotify.preferences(this.context).edit().putString("last_seek_result", "clock and renderer advancing; track=" + this.trackId + " ticket=" + this.seek.revision() + " targetMs=" + this.resumeAt + " " + ProtectedAudioOutput.describe(this.context, this.player)).apply();
+                        ProtectedDiagnostics.setSeekResult(this.context, "clock and renderer advancing; track=" + this.trackId + " ticket=" + this.seek.revision() + " targetMs=" + this.resumeAt + " " + ProtectedAudioOutput.describe(this.context, this.player));
                     }
                     ProtectedSpotify.CLOCK.output(this.query);
                 }
                 if (this.outputConfirmed && (protectedSamples2 = this.samples) != null && protectedSamples2.encrypted > 0 && this.samples.firstEncryptedUs >= 0 && this.player.getCurrentPosition() > (this.samples.firstEncryptedUs / 1000) + 500 && !this.remembered) {
                     this.remembered = true;
-                    ProtectedSpotify.preferences(this.context).edit().putLong("fallback_at_" + this.trackId, System.currentTimeMillis()).putLong("fallback_duration_" + this.trackId, this.expected).apply();
+                    long now = System.currentTimeMillis();
+                    SharedPreferences prefs = ProtectedSpotify.preferences(this.context);
+                    prefs.edit().putLong("fallback_at_" + this.trackId, now).putLong("fallback_duration_" + this.trackId, this.expected).apply();
+                    ProtectedSpotify.maybePruneExpiredTrackKeys(prefs, now);
                 }
                 int playbackState = this.player.getPlaybackState();
                 if (this.continuity.stalled(SystemClock.elapsedRealtime(), this.player.getPlayWhenReady(), this.player.getPlaybackSuppressionReason(), playbackState == 3 || playbackState == 2 || playbackState == 1, this.player.getCurrentPosition(), iRendered, this.expected, zEquals)) {
@@ -1555,8 +1641,7 @@ public final class ProtectedSpotify {
 
         void status(String str) {
             String str2 = "track=" + this.trackId + " phase=" + str + " stage=" + this.checkpoint + " elapsedMs=" + (SystemClock.elapsedRealtime() - this.begun);
-            ProtectedDiagnostics.record(this.context, str2);
-            ProtectedSpotify.preferences(this.context).edit().putString("status", str2).apply();
+            ProtectedDiagnostics.recordStatus(this.context, str2);
         }
 
         void step(String str) {

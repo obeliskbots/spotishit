@@ -13,6 +13,7 @@ package com.music.spotui.stream;
 
 import android.content.Context;
 import android.util.Log;
+import com.music.spotui.threads.Workers;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -22,18 +23,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Saves a complete Direct playback copy of a song as its download, so the song is not requested
  * again. With download sources installed this runs at Direct's place in the Downloads order.
  */
 public final class DownloadReuse {
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "Spotishit-save-cache");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService WORK = Workers.single("Spotishit-save-cache");
     private static final Map<String, List<Object>> PENDING = new HashMap<>();
 
     private DownloadReuse() { }

@@ -65,12 +65,9 @@ class ExtensionsUiTest {
 
     @Test
     fun `extensionEvents records last SignInNeeded`() {
-        ExtensionEvents.clearLastSignInNeeded()
         val event = ExtensionEvent.SignInNeeded("youtube", "YouTube", "track-1")
         ExtensionEvents.emit(event)
         assertEquals(event, ExtensionEvents.lastSignInNeeded.value)
-        ExtensionEvents.clearLastSignInNeeded()
-        assertTrue(ExtensionEvents.lastSignInNeeded.value == null)
     }
 
     @Test

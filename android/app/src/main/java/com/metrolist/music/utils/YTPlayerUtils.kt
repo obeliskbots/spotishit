@@ -33,9 +33,19 @@ import com.metrolist.music.utils.YTPlayerUtils.STREAM_FALLBACK_CLIENTS
 import com.metrolist.music.utils.YTPlayerUtils.validateStatus
 import com.metrolist.music.utils.potoken.PoTokenGenerator
 import com.metrolist.music.utils.potoken.PoTokenResult
-import com.metrolist.music.utils.sabr.EjsNTransformSolver
+import com.music.spotui.plugin.host.media.StreamHeads
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import com.music.spotui.net.RefusedByMediaServer
+import com.music.spotui.net.YouTubeNetwork
 import timber.log.Timber
 import java.util.concurrent.TimeUnit
 
@@ -49,7 +59,18 @@ object YTPlayerUtils {
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .addInterceptor(com.music.spotui.net.KnownRedirects())
+        .dns(com.music.spotui.net.YouTubeNetwork)
         .build()
+
+    /**
+     * Spotishit: the client that every reader of YouTube's media goes through, so the check of an
+     * address, the measurement of an opening and the players use the same connections.
+     */
+    val mediaCalls: okhttp3.Call.Factory get() = httpClient
+
+    /** Spotishit: runs the checks of addresses that are already in use. */
+    private val checks = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val poTokenGenerator = PoTokenGenerator()
 
@@ -431,19 +452,6 @@ object YTPlayerUtils {
         println("[PLAYBACK_DEBUG] EXCEPTION during playback for videoId=$videoId: ${e::class.simpleName}: ${e.message}")
         e.printStackTrace()
     }
-    /**
-     * Simple player response intended to use for metadata only.
-     * Stream URLs of this response might not work so don't use them.
-     */
-    suspend fun playerResponseForMetadata(
-        videoId: String,
-        playlistId: String? = null,
-    ): Result<PlayerResponse> {
-        Timber.tag(logTag).d("Fetching metadata-only player response for videoId: $videoId using MAIN_CLIENT: ${MAIN_CLIENT.clientName}")
-        return YouTube.player(videoId, playlistId, client = WEB_REMIX) // ANDROID_VR does not work with history
-            .onSuccess { Timber.tag(logTag).d("Successfully fetched metadata") }
-            .onFailure { Timber.tag(logTag).e(it, "Failed to fetch metadata") }
-    }
 
     /**
      * Spotishit: the addresses for playing a YouTube video with its picture. [audioUrl] is the
@@ -466,6 +474,21 @@ object YTPlayerUtils {
         val rangeBytes: Long = STREAM_RANGE_BYTES,
         /** Spotishit: every picture height the same answer offers, tallest first, for the quality menu. */
         val pictureOptions: List<PictureOption> = emptyList(),
+        /** Spotishit: the smallest sound of the video, for comparing its opening with the song's. */
+        val opening: OpeningSound? = null,
+        /** Spotishit: whether the addresses serve the whole file; settled when the check has ended. */
+        val served: Deferred<Boolean> = CompletableDeferred(true),
+    )
+
+    /**
+     * Spotishit: the address of a small sound of an upload, for reading its opening. [lengthMs] is
+     * the upload's length, 0 when YouTube did not give it.
+     */
+    class OpeningSound(
+        val url: String,
+        val headers: Map<String, String>,
+        val format: PlayerResponse.StreamingData.Format,
+        val lengthMs: Long,
     )
 
     /**
@@ -486,7 +509,7 @@ object YTPlayerUtils {
      * the whole file. IOS and IPADOS are not used: their addresses served only the opening of
      * each file (about the first minute) and refused later ranges with HTTP 403.
      */
-    private val VIDEO_CLIENTS: Array<YouTubeClient> = arrayOf(
+    private val VIDEO_CLIENTS: List<YouTubeClient> = listOf(
         VISIONOS,
         TVHTML5_SIMPLY_EMBEDDED_PLAYER,
         ANDROID_VR_1_43_32,
@@ -497,6 +520,22 @@ object YTPlayerUtils {
         TVHTML5,
         WEB,
     )
+
+    /**
+     * Spotishit: clients asked for the sound of a song, in order. Their answers carry direct
+     * addresses and need neither a playback token nor YouTube's web player script, so a lookup in
+     * the background costs little.
+     */
+    private val SONG_CLIENTS: List<YouTubeClient> = listOf(VISIONOS, ANDROID_VR_1_43_32, ANDROID_VR_1_61_48, ANDROID_VR_NO_AUTH)
+
+    /** Spotishit: clients whose addresses carry an `n` value that has to be transformed before use. */
+    private val N_PARAMETER_CLIENTS = setOf("WEB", "WEB_REMIX", "WEB_CREATOR", "TVHTML5")
+
+    /** Spotishit: the lowest bitrate the data saver takes for a song, in bits per second. */
+    private const val LOW_DATA_BITRATE = 45_000
+
+    /** Spotishit: how much higher an AAC bitrate has to be before it is taken over Opus. */
+    private const val OPUS_LEAD = 10_240
 
     /** Spotishit: every client whose media addresses may be played, to read headers from an address. */
     private val STREAM_HEADER_CLIENTS: List<YouTubeClient> by lazy {
@@ -553,25 +592,60 @@ object YTPlayerUtils {
         format?.contentLength?.takeIf { it > 0 }
             ?: url.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()?.takeIf { it > 0 }
 
+    /** Spotishit: one media address and the request headers it expects. */
+    private class MediaAddress(val url: String, val headers: Map<String, String>)
+
+    /** Spotishit: the playable answer of [client] for [videoId]; its formats become addresses on demand. */
+    private class ClientAnswer(
+        val client: YouTubeClient,
+        private val videoId: String,
+        private val response: PlayerResponse,
+        val streaming: PlayerResponse.StreamingData,
+        private val poToken: PoTokenResult?,
+    ) {
+        /** Whether the media server refused an address of this answer. */
+        var refused = false
+
+        /** The length of the video, 0 when YouTube did not give it. */
+        val lengthMs: Long get() = (response.videoDetails?.lengthSeconds?.toLongOrNull() ?: 0L) * 1000L
+
+        /** The sound format for a video on the current network, or null when the answer has none. */
+        fun sound(connectivityManager: ConnectivityManager): PlayerResponse.StreamingData.Format? =
+            findFormat(response, AudioQuality.AUTO, connectivityManager)
+
+        /** The address of [format], or null when the answer gives none that can be read. */
+        suspend fun address(format: PlayerResponse.StreamingData.Format): MediaAddress? {
+            val url = findUrlOrNull(format, videoId, response)?.let { prepared(it) } ?: return null
+            return MediaAddress(url, streamHeadersFor(url, client))
+        }
+
+        private suspend fun prepared(url: String): String {
+            if (!client.useWebPoTokens && client.clientName !in N_PARAMETER_CLIENTS) return url
+            val transformed = runCatching { CipherDeobfuscator.transformNParamInUrl(url) }.getOrDefault(url)
+            val pot = poToken?.streamingDataPoToken?.takeIf { client.useWebPoTokens } ?: return transformed
+            return transformed + (if ("?" in transformed) "&" else "?") + "pot=" + Uri.encode(pot)
+        }
+    }
+
     /**
-     * Spotishit: finds a picture stream of [videoId] no taller than [maxHeight] and the video's
-     * own sound track, from one client so both addresses belong to the same answer. Each address
-     * is checked by asking for its last two bytes with the headers the player will send, because
-     * some clients' addresses serve only the opening of a file. Used by the "Switch to video"
-     * option on Now Playing; the audio-only [playerResponseForPlayback] is not changed by it.
+     * Spotishit: asks [clients] for [videoId] in their order and returns the first result that [use]
+     * makes of an answer. [use] returns null for an answer it cannot play, and the next client is
+     * asked. The playback token and the signature timestamp are prepared only for a client that
+     * needs them.
      */
-    suspend fun videoPlayback(
+    private suspend fun <T : Any> firstUsable(
         videoId: String,
-        maxHeight: Int,
-        connectivityManager: ConnectivityManager,
-    ): Result<VideoPlaybackData> = runCatching {
+        clients: List<YouTubeClient>,
+        use: suspend (ClientAnswer) -> T?,
+    ): T {
         val isLoggedIn = YouTube.cookie != null
         if (!isLoggedIn) com.music.spotui.net.YouTubeSession.awaitVisitorData()
-        val signatureTimestamp = getSignatureTimestampOrNull(videoId).timestamp
+        val signatureTimestamp by lazy { getSignatureTimestampOrNull(videoId).timestamp }
         var poToken: PoTokenResult? = null
         var poTokenTried = false
         var lastReason: String? = null
-        for (client in VIDEO_CLIENTS) {
+        var refused = false
+        for (client in clients) {
             if (client.loginRequired && !isLoggedIn) continue
             if (client.useWebPoTokens && !poTokenTried) {
                 poTokenTried = true
@@ -581,8 +655,15 @@ object YTPlayerUtils {
                 }
             }
             if (client.useWebPoTokens && poToken == null) continue
-            val clientPoToken = if (client.useWebPoTokens) poToken?.playerRequestPoToken else null
-            val response = YouTube.player(videoId, null, client, signatureTimestamp, clientPoToken).getOrNull()
+            val response = com.music.spotui.net.YouTubeSession.withAcceptedVisitor {
+                YouTube.player(
+                    videoId,
+                    null,
+                    client,
+                    if (client.useSignatureTimestamp) signatureTimestamp else null,
+                    if (client.useWebPoTokens) poToken?.playerRequestPoToken else null,
+                )
+            }.getOrNull()
             if (response == null) {
                 Log.i(VIDEO_LOG, "client ${client.clientName}: no answer")
                 continue
@@ -594,8 +675,9 @@ object YTPlayerUtils {
                 continue
             }
             if (response.playabilityStatus.status != "OK") {
-                lastReason = response.playabilityStatus.reason ?: response.playabilityStatus.status
-                Log.i(VIDEO_LOG, "client ${client.clientName}: ${response.playabilityStatus.status}")
+                val status = response.playabilityStatus
+                lastReason = status.reason ?: status.status
+                Log.i(VIDEO_LOG, "client ${client.clientName}: ${status.status}${status.reason?.let { " ($it)" }.orEmpty()}")
                 continue
             }
             // The client's own addresses are kept when it gives them, so the headers match the
@@ -607,72 +689,216 @@ object YTPlayerUtils {
                 Log.i(VIDEO_LOG, "client ${client.clientName}: no streams")
                 continue
             }
-            val audio = findFormat(usable, AudioQuality.AUTO, connectivityManager)
-            val picture = pickVideoFormat(streaming.adaptiveFormats, maxHeight)
-            val muxedFormat = if (audio == null || picture == null) {
-                streaming.formats.orEmpty().filter { !it.isAudio && (it.height ?: 0) <= maxOf(maxHeight, 360) }
-                    .maxByOrNull { it.height ?: 0 }
-            } else null
-            val (audioFormat, videoFormat) = when {
-                audio != null && picture != null -> audio to picture
-                muxedFormat != null -> muxedFormat to muxedFormat
-                else -> {
-                    Log.i(VIDEO_LOG, "client ${client.clientName}: no suitable formats")
-                    continue
-                }
+            val answer = ClientAnswer(client, videoId, usable, streaming, poToken)
+            use(answer)?.let { return it }
+            refused = refused || answer.refused
+        }
+        if (refused) throw RefusedByMediaServer(lastReason)
+        // Without a stated reason no client gave a usable answer, which a connection problem can cause.
+        throw lastReason?.let { Exception(it) } ?: java.io.IOException("No playable stream")
+    }
+
+    /**
+     * Spotishit: finds a picture stream of [videoId] no taller than [maxHeight] and the video's
+     * own sound track, from one client so both addresses belong to the same answer. Each address
+     * is checked by asking for its last two bytes with the headers the player will send, because
+     * some clients' addresses serve only the opening of a file. The addresses of the first client
+     * serve the whole file, so its answer is returned while the check still runs
+     * ([VideoPlaybackData.served]); after a check that failed, its addresses are checked first
+     * too. [startsWith] tells which of the heights the player may begin with, when that is not only
+     * the tallest; their openings are read ahead. Used by the "Switch to video" option on Now Playing; the audio-only
+     * [playerResponseForPlayback] is not changed by it.
+     */
+    suspend fun videoPlayback(
+        videoId: String,
+        maxHeight: Int,
+        connectivityManager: ConnectivityManager,
+        startsWith: (List<PictureOption>) -> List<PictureOption> = { emptyList() },
+    ): Result<VideoPlaybackData> = YouTubeNetwork.reaching {
+        runCatching {
+            firstUsable(videoId, VIDEO_CLIENTS) { answer -> videoFrom(answer, maxHeight, connectivityManager, startsWith) }
+        }
+    }
+
+    /** Spotishit: the picture and sound addresses in [answer], or null when it has none that serve the whole video. */
+    private suspend fun videoFrom(
+        answer: ClientAnswer,
+        maxHeight: Int,
+        connectivityManager: ConnectivityManager,
+        startsWith: (List<PictureOption>) -> List<PictureOption>,
+    ): VideoPlaybackData? {
+        val name = answer.client.clientName
+        val streaming = answer.streaming
+        val audio = answer.sound(connectivityManager)
+        val picture = pickVideoFormat(streaming.adaptiveFormats, maxHeight)
+        val muxedFormat = if (audio == null || picture == null) {
+            streaming.formats.orEmpty().filter { !it.isAudio && (it.height ?: 0) <= maxOf(maxHeight, 360) }
+                .maxByOrNull { it.height ?: 0 }
+        } else null
+        val (audioFormat, videoFormat) = when {
+            audio != null && picture != null -> audio to picture
+            muxedFormat != null -> muxedFormat to muxedFormat
+            else -> {
+                Log.i(VIDEO_LOG, "client $name: no suitable formats")
+                return null
             }
-            val muxed = audioFormat === videoFormat
-            val needsNTransform = client.useWebPoTokens ||
-                client.clientName in listOf("WEB", "WEB_REMIX", "WEB_CREATOR", "TVHTML5")
-            suspend fun prepared(url: String): String {
-                if (!needsNTransform) return url
-                var out = runCatching { CipherDeobfuscator.transformNParamInUrl(url) }.getOrDefault(url)
-                val pot = poToken?.streamingDataPoToken
-                if (client.useWebPoTokens && pot != null) {
-                    out += (if ("?" in out) "&" else "?") + "pot=" + Uri.encode(pot)
-                }
-                return out
+        }
+        val muxed = audioFormat === videoFormat
+        val video = answer.address(videoFormat)
+        val sound = if (muxed) video else answer.address(audioFormat)
+        if (video == null || sound == null) {
+            Log.i(VIDEO_LOG, "client $name: no stream address")
+            return null
+        }
+        // The other heights of the same answer, one stream per height, for the quality menu.
+        val options = if (muxed) emptyList() else pictureLadder(streaming.adaptiveFormats).mapNotNull { format ->
+            val address = if (format === videoFormat) video else answer.address(format)
+            address?.let { PictureOption(format.height ?: 0, it.url, format, it.headers) }
+        }
+        // The opening of each file is read ahead, so a player starts at its position. The checks
+        // follow on the sound's connection, which leaves the picture's to the player.
+        startsWith(options).map { MediaAddress(it.url, it.headers) }.ifEmpty { listOf(video) }.forEach { readHead(it) }
+        val soundHead = if (muxed) null else readHead(sound)
+        val served = checks.async {
+            soundHead?.join()
+            val audioCheck = tailStatus(sound, audioFormat)
+            val videoCheck = if (muxed) audioCheck else tailStatus(video, videoFormat)
+            (videoCheck.served && audioCheck.served).also { whole ->
+                if (!whole) Log.i(VIDEO_LOG, "client $name: end of stream refused (picture ${videoCheck.code}, sound ${audioCheck.code})")
             }
-            val videoUrl = findUrlOrNull(videoFormat, videoId, usable)?.let { prepared(it) }
-            val audioUrl = if (muxed) videoUrl else findUrlOrNull(audioFormat, videoId, usable)?.let { prepared(it) }
-            if (videoUrl == null || audioUrl == null) {
-                Log.i(VIDEO_LOG, "client ${client.clientName}: no stream address")
-                continue
+        }
+        if (answer.client !== VISIONOS || visionRefused) {
+            if (!served.await()) {
+                answer.refused = true
+                return null
             }
-            val videoHeaders = streamHeadersFor(videoUrl, client)
-            val audioHeaders = if (muxed) videoHeaders else streamHeadersFor(audioUrl, client)
-            val videoCheck = tailStatus(videoUrl, videoFormat, videoHeaders)
-            val audioCheck = if (muxed) videoCheck else tailStatus(audioUrl, audioFormat, audioHeaders)
-            if (!videoCheck.served || !audioCheck.served) {
-                Log.i(VIDEO_LOG, "client ${client.clientName}: end of stream refused " +
-                    "(picture ${videoCheck.code}, sound ${audioCheck.code})")
-                continue
+        } else {
+            checks.launch { if (!served.await()) visionRefused = true }
+        }
+        val issuedBy = video.url.toHttpUrlOrNull()?.queryParameter("c") ?: name
+        Log.i(VIDEO_LOG, "client $name: using ${videoFormat.qualityLabel ?: videoFormat.height} " +
+            "${videoFormat.mimeType.substringBefore(';')}, muxed=$muxed, issued by $issuedBy")
+        return VideoPlaybackData(
+            audioUrl = sound.url,
+            audioFormat = audioFormat,
+            videoUrl = video.url,
+            videoFormat = videoFormat,
+            muxed = muxed,
+            durationMs = answer.lengthMs,
+            expiresInSeconds = streaming.expiresInSeconds,
+            clientName = name,
+            audioHeaders = sound.headers,
+            videoHeaders = video.headers,
+            rangeBytes = minOf(streamRangeBytesFor(video.url), streamRangeBytesFor(sound.url)),
+            pictureOptions = options,
+            opening = openingFrom(answer),
+            served = served,
+        )
+    }
+
+    /** Spotishit: whether an address of the first video client was refused since the app started. */
+    @Volatile
+    private var visionRefused = false
+
+    /**
+     * Spotishit: a small sound of [videoId] for reading its opening. Its address is not checked,
+     * since only the start of the file is read.
+     */
+    suspend fun openingSound(videoId: String): Result<OpeningSound> = runCatching {
+        firstUsable(videoId, SONG_CLIENTS) { answer -> openingFrom(answer) }
+    }
+
+    /** Spotishit: the smallest Opus sound of [answer], or its smallest sound of any kind. */
+    private suspend fun openingFrom(answer: ClientAnswer): OpeningSound? {
+        val sounds = answer.streaming.adaptiveFormats.filter { it.isAudio && it.isOriginal }
+        val format = pickSongFormat(sounds.filter { it.mimeType.startsWith("audio/webm") }.ifEmpty { sounds }, lowData = true, aacOnly = false)
+            ?: return null
+        val address = answer.address(format) ?: return null
+        return OpeningSound(address.url, address.headers, format, answer.lengthMs)
+    }
+
+    /** Spotishit: reads the opening of the file at [address] in the background and keeps it for the player. */
+    private fun readHead(address: MediaAddress): Job? {
+        if (!StreamHeads.announce(address.url)) return null
+        return checks.launch {
+            var opening: ByteArray? = null
+            try {
+                val request = okhttp3.Request.Builder().url(address.url).header("Range", "bytes=0-${StreamHeads.BYTES - 1}")
+                    .apply { address.headers.forEach { (name, value) -> header(name, value) } }
+                    .build()
+                httpClient.newCall(request).execute().use { answer -> if (answer.code == 206) opening = answer.body.bytes() }
+            } catch (e: Exception) {
+                Log.d(VIDEO_LOG, "opening not read ahead: ${e.javaClass.simpleName}")
+            } finally {
+                StreamHeads.arrived(address.url, opening)
             }
-            val lengthMs = (usable.videoDetails?.lengthSeconds?.toLongOrNull() ?: 0L) * 1000L
-            // The other heights of the same answer, one stream per height, for the quality menu.
-            val options = if (muxed) emptyList() else pictureLadder(streaming.adaptiveFormats).mapNotNull { format ->
-                val url = if (format === videoFormat) videoUrl else findUrlOrNull(format, videoId, usable)?.let { prepared(it) }
-                url?.let { PictureOption(format.height ?: 0, it, format, streamHeadersFor(it, client)) }
+        }
+    }
+
+    /**
+     * Spotishit: the address for playing the sound of a YouTube upload without its picture.
+     * [headers] are the request headers it expects and [rangeBytes] the largest range to ask for in
+     * one request. [durationMs] is the upload's length, 0 when YouTube did not give it.
+     */
+    class SongPlaybackData(
+        val url: String,
+        val headers: Map<String, String>,
+        val rangeBytes: Long,
+        val format: PlayerResponse.StreamingData.Format,
+        val durationMs: Long,
+        val expiresInSeconds: Int,
+    )
+
+    /**
+     * Spotishit: finds the sound of [videoId], small when [lowData] is set and as AAC when [aacOnly]
+     * is set (for saving, because Android's media library does not list WebM audio files). Only
+     * [SONG_CLIENTS] are asked, so the lookup opens no web page. The address is checked in the same
+     * way as in [videoPlayback].
+     */
+    suspend fun songPlayback(videoId: String, lowData: Boolean, aacOnly: Boolean): Result<SongPlaybackData> =
+        YouTubeNetwork.reaching { runCatching { songFrom(videoId, lowData, aacOnly) } }
+
+    private suspend fun songFrom(videoId: String, lowData: Boolean, aacOnly: Boolean): SongPlaybackData =
+        firstUsable(videoId, SONG_CLIENTS) { answer ->
+            val name = answer.client.clientName
+            val format = pickSongFormat(answer.streaming.adaptiveFormats, lowData, aacOnly)
+            val sound = format?.let { answer.address(it) }
+            if (sound == null) {
+                Log.i(VIDEO_LOG, "client $name: no sound for a song")
+                return@firstUsable null
             }
-            val issuedBy = videoUrl.toHttpUrlOrNull()?.queryParameter("c") ?: client.clientName
-            Log.i(VIDEO_LOG, "client ${client.clientName}: using ${videoFormat.qualityLabel ?: videoFormat.height} " +
-                "${videoFormat.mimeType.substringBefore(';')}, muxed=$muxed, issued by $issuedBy")
-            return@runCatching VideoPlaybackData(
-                audioUrl = audioUrl,
-                audioFormat = audioFormat,
-                videoUrl = videoUrl,
-                videoFormat = videoFormat,
-                muxed = muxed,
-                durationMs = lengthMs,
-                expiresInSeconds = streaming.expiresInSeconds,
-                clientName = client.clientName,
-                audioHeaders = audioHeaders,
-                videoHeaders = videoHeaders,
-                rangeBytes = minOf(streamRangeBytesFor(videoUrl), streamRangeBytesFor(audioUrl)),
-                pictureOptions = options,
+            val check = tailStatus(sound, format)
+            if (!check.served) {
+                Log.i(VIDEO_LOG, "client $name: end of the song refused (${check.code})")
+                answer.refused = true
+                return@firstUsable null
+            }
+            SongPlaybackData(
+                url = sound.url,
+                headers = sound.headers,
+                rangeBytes = streamRangeBytesFor(sound.url),
+                format = format,
+                durationMs = answer.lengthMs,
+                expiresInSeconds = answer.streaming.expiresInSeconds,
             )
         }
-        throw Exception(lastReason ?: "No playable video stream")
+
+    /**
+     * Spotishit: the sound-only format of a song. The highest bitrate is taken, Opus over AAC at a
+     * similar one; with [lowData] the smallest that keeps [LOW_DATA_BITRATE]. [aacOnly] leaves
+     * everything but AAC out.
+     */
+    internal fun pickSongFormat(
+        formats: List<PlayerResponse.StreamingData.Format>,
+        lowData: Boolean,
+        aacOnly: Boolean,
+    ): PlayerResponse.StreamingData.Format? {
+        val sounds = formats.filter { it.isAudio && it.isOriginal && (!aacOnly || it.mimeType.startsWith("audio/mp4")) }
+        return if (lowData) {
+            sounds.filter { it.bitrate >= LOW_DATA_BITRATE }.ifEmpty { sounds }.minByOrNull { it.bitrate }
+        } else {
+            sounds.maxByOrNull { it.bitrate + if (it.mimeType.startsWith("audio/webm")) OPUS_LEAD else 0 }
+        }
     }
 
     /**
@@ -715,20 +941,19 @@ object YTPlayerUtils {
     private class TailCheck(val code: Int, val served: Boolean)
 
     /**
-     * Spotishit: asks [url] for its last two bytes with [headers]. An address that serves only
+     * Spotishit: asks [address] for the last two bytes of [format]. An address that serves only
      * the opening of a file refuses this. When the length is unknown the first two bytes are
      * asked instead. A network error accepts the address, since a slow connection can drop the
      * check while the address works; the player falls back to the song if it does not.
      */
     private fun tailStatus(
-        url: String,
+        address: MediaAddress,
         format: PlayerResponse.StreamingData.Format,
-        headers: Map<String, String>,
     ): TailCheck = try {
-        val length = streamLength(url, format)
+        val length = streamLength(address.url, format)
         val range = if (length != null && length > 2) "bytes=${length - 2}-${length - 1}" else "bytes=0-1"
-        val request = okhttp3.Request.Builder().url(url).header("Range", range)
-            .apply { headers.forEach { (name, value) -> header(name, value) } }
+        val request = okhttp3.Request.Builder().url(address.url).header("Range", range)
+            .apply { address.headers.forEach { (name, value) -> header(name, value) } }
             .build()
         httpClient.newCall(request).execute().use { TailCheck(it.code, it.code == 206 || it.code == 200) }
     } catch (e: java.io.IOException) {
@@ -896,9 +1121,5 @@ object YTPlayerUtils {
 
         Timber.tag(logTag).e("Failed to get stream URL")
         return null
-    }
-
-    fun forceRefreshForVideo(videoId: String) {
-        Timber.tag(logTag).d("Force refreshing for videoId: $videoId")
     }
 }

@@ -13,6 +13,8 @@ package com.music.spotui.lyrics
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.stream.SourceLanguageTables
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -27,7 +29,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
+import java.time.Duration
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -65,18 +69,18 @@ class SpicyDataLookupTest {
     }
 
     /** Sources that answer from the fields below. The extension leaves itself out unless it may start or is running. */
-    private open class Fake : SpicyData.Sources() {
+    private open class Fake : LyricsSources() {
         @Volatile var inFront = false
         @Volatile var extensionRunning = false
         @Volatile var extensionLyrics: JSONObject? = null
         @Volatile var providerLyrics: JSONObject? = null
         val extensionStarts: MutableList<Boolean> = Collections.synchronizedList(mutableListOf())
         val surfaced = AtomicInteger()
-        @Volatile var selected: Any? = null
+        @Volatile var selected: SongsModel? = null
         @Volatile var importedLyrics: JSONObject? = null
         @Volatile var importThread: Thread? = null
         override fun online(context: Context) = true
-        override fun selectedSong(): Any? = selected
+        override fun selectedSong(): SongsModel? = selected
         override fun imported(context: Context, spotifyId: String): JSONObject? { importThread = Thread.currentThread(); return importedLyrics }
         override fun front() = inFront
         override fun clientKey(context: Context) = ""
@@ -94,7 +98,7 @@ class SpicyDataLookupTest {
 
     private val app: Application get() = RuntimeEnvironment.getApplication()
 
-    @After fun realSources() { SpicyData.sources = SpicyData.Sources() }
+    @After fun realSources() { SpicyData.sources = LyricsSources() }
 
     private fun lines(): JSONArray = JSONArray()
         .put(JSONObject().put("text", "First line").put("start", 1_000).put("end", 3_000))
@@ -122,6 +126,16 @@ class SpicyDataLookupTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
+    @Test fun aSongWithoutLyricsIsNamedInTheChosenLanguage() {
+        SpicyData.sources = Fake()
+        val view = Recorder()
+        SourceLanguageTables.inLanguage(app, "de") {
+            request("track-german", view)
+            until { view.answers.isNotEmpty() }
+        }
+        assertEquals("Für diesen Song gibt es noch keine Lyrics", view.answers.last().status)
+    }
+
     /** The lyrics file a lookup wrote for [track]. */
     private fun saved(track: String): JSONObject? {
         val file = File(File(app.filesDir, "spicy-lyrics"), "$track.json")
@@ -137,7 +151,7 @@ class SpicyDataLookupTest {
 
     @Test
     fun callbackThatMissedTheSavedCopyIsAnsweredWhenNothingChanged() {
-        val lookup = SpicyData.Lookup(SpicyData.Request(app, "", "t", "a", "", 0, 0, "", "preview-test"))
+        val lookup = LyricsLookup(LyricsLookup.Request(app, "", "t", "a", "", 0, 0, "", "preview-test"))
         val sawPreview = Recorder()
         val joinedLater = Recorder()
         lookup.waiters += sawPreview
@@ -151,24 +165,24 @@ class SpicyDataLookupTest {
     /** M9 at the join point: after Try again a request waits for a lookup queued after the running one. */
     @Test
     fun requestAfterTryAgainWaitsForTheLookupQueuedAfterTheRunningOne() {
-        val request = SpicyData.Request(app, "1111111111111111111111", "t", "a", "", 0, 0, "", "join-test")
-        val running = SpicyData.join(request, Recorder(), false, false)!!
+        val request = LyricsLookup.Request(app, "1111111111111111111111", "t", "a", "", 0, 0, "", "join-test")
+        val running = LyricsLookup.join(request, Recorder(), false, false)!!
         running.startedAt = SpicyData.stamp()
-        assertNull("a second request joins", SpicyData.join(request, Recorder(), false, false))
+        assertNull("a second request joins", LyricsLookup.join(request, Recorder(), false, false))
 
         SpicyData.retry()
         val afterRetry = Recorder()
-        assertNull("no second lookup is started", SpicyData.join(request, afterRetry, false, false))
+        assertNull("no second lookup is started", LyricsLookup.join(request, afterRetry, false, false))
         val queued = running.next
         assertNotNull(queued)
         assertTrue(afterRetry in queued!!.waiters)
         assertFalse(afterRetry in running.waiters)
 
-        SpicyData.finish(running, true)
+        LyricsLookup.finish(running, true)
         val again = Recorder()
-        assertNull("the queued lookup takes the running one's place", SpicyData.join(request, again, false, false))
+        assertNull("the queued lookup takes the running one's place", LyricsLookup.join(request, again, false, false))
         assertTrue(again in queued.waiters)
-        SpicyData.finish(queued, true)
+        LyricsLookup.finish(queued, true)
     }
 
     @Test
@@ -378,6 +392,37 @@ class SpicyDataLookupTest {
         assertEquals("Syllable", stored(track)?.optString("mode"))
     }
 
+    /**
+     * A source with word timing answers slowly. The line-timed lyrics are shown meanwhile, and the
+     * word timing replaces them in the answer and in the saved file.
+     */
+    @Test
+    fun lineTimedLyricsAreShownWhileASlowSourceIsWaitedFor() {
+        val track = "4545454545454545454545"
+        val release = CountDownLatch(1)
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val fake = object : Fake() {
+            override fun asking(spotifyId: String) = running.get()
+            override fun later(spotifyId: String, waitMs: Long): JSONObject? {
+                if (!release.await(waitMs, TimeUnit.MILLISECONDS)) return null
+                running.set(false)
+                return wordTimed("Catalog")
+            }
+        }
+        fake.providerLyrics = lineTimed()
+        SpicyData.sources = fake
+        val view = Recorder(splitPreviews = true)
+        request(track, view)
+        until { view.previews.isNotEmpty() }
+        assertEquals("Line", view.previews.last().data?.optString("mode"))
+        assertTrue("the lookup's own answer follows", view.previews.last().incomplete)
+        assertTrue(view.answers.isEmpty())
+        release.countDown()
+        until { view.answers.isNotEmpty() }
+        assertEquals("Syllable", view.answers.last().data?.optString("mode"))
+        assertEquals("Syllable", saved(track)?.optString("mode"))
+    }
+
     /** M9: the fresh lookup after Try again is not held back by the miss the older lookup recorded. */
     @Test
     fun freshLookupAfterTryAgainIgnoresTheOlderLookupsMiss() {
@@ -408,6 +453,35 @@ class SpicyDataLookupTest {
     }
 
     /**
+     * The clock of the phone was an hour ahead and is set right while the app runs: a song without
+     * lyrics is still looked up again after a minute.
+     */
+    @Test
+    fun aMissHoldsTheNextLookupBackForAMinuteAlsoAfterTheClockIsSetBack() {
+        val last = SpicyData::class.java.getDeclaredField("lastStamp").apply { isAccessible = true }
+        val before = last.getLong(null)
+        last.setLong(null, System.currentTimeMillis() + 3_600_000)
+        try {
+            val track = "6868686868686868686868"
+            val fake = Fake().apply { extensionRunning = true }
+            SpicyData.sources = fake
+            fun answer(): JSONObject? {
+                val view = Recorder()
+                request(track, view)
+                until { view.answers.isNotEmpty() }
+                return view.answers.last().data
+            }
+            assertNull(answer())
+            fake.providerLyrics = wordTimed("Catalog")
+            assertNull("the miss is a moment old", answer())
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+            assertEquals("Syllable", answer()?.optString("mode"))
+        } finally {
+            last.setLong(null, before)
+        }
+    }
+
+    /**
      * M10: a hidden lookup left the only extension out and waits in a later source when a saved
      * file asks. The saved file's request waits for a lookup queued after it, which may start the
      * extension, so the file gets the extension's lyrics.
@@ -428,7 +502,7 @@ class SpicyDataLookupTest {
         request(track, widget)
         assertTrue(omittedStep.await(5, TimeUnit.SECONDS))
 
-        val saving = Thread { SpicyData.awaitDownload(app, Song(track)) }
+        val saving = Thread { SpicyData.awaitDownload(app, songOf(track)) }
         saving.start()
         Thread.sleep(100)
         release.countDown()
@@ -462,7 +536,7 @@ class SpicyDataLookupTest {
         assertTrue(inStep.await(5, TimeUnit.SECONDS))
 
         val started = System.nanoTime()
-        val saving = Thread { SpicyData.awaitDownload(app, Song(track)) }
+        val saving = Thread { SpicyData.awaitDownload(app, songOf(track)) }
         saving.start()
         Thread.sleep(100)
         release.countDown()
@@ -493,7 +567,7 @@ class SpicyDataLookupTest {
         SpicyData.sources = fake
 
         val started = System.nanoTime()
-        val saving = Thread { SpicyData.awaitDownload(app, Song(track)) }
+        val saving = Thread { SpicyData.awaitDownload(app, songOf(track)) }
         saving.start()
         until { !saving.isAlive }
         val waitedMs = (System.nanoTime() - started) / 1_000_000L
@@ -518,7 +592,7 @@ class SpicyDataLookupTest {
         SpicyData.sources = fake
 
         val started = System.nanoTime()
-        val saving = Thread { SpicyData.awaitDownload(app, Song(track)) }
+        val saving = Thread { SpicyData.awaitDownload(app, songOf(track)) }
         saving.start()
         until { !saving.isAlive }
         val waitedMs = (System.nanoTime() - started) / 1_000_000L
@@ -561,7 +635,7 @@ class SpicyDataLookupTest {
         assertTrue(inStep.await(5, TimeUnit.SECONDS))
 
         val started = System.nanoTime()
-        val saving = Thread { SpicyData.awaitDownload(app, Song(track)) }
+        val saving = Thread { SpicyData.awaitDownload(app, songOf(track)) }
         saving.start()
         fake.inFront = true
         val view = Recorder(splitPreviews = true)
@@ -648,7 +722,7 @@ class SpicyDataLookupTest {
             }
         }
         fake.extensionRunning = true
-        fake.selected = LocalSong("Local song", "Local artist", "Local album", "201000")
+        fake.selected = SongsModel(id = 0, title = "Local song", album = "Local album", singer = "Local artist", coverUri = "", url = "", durationMs = 201_000)
         SpicyData.sources = fake
         val widget = Recorder()
         SpicyData.request(app, "", "Local song", "Local artist", "", 200_400L, widget)
@@ -674,13 +748,31 @@ class SpicyDataLookupTest {
         fake.extensionRunning = true
         SpicyData.sources = fake
 
-        val saving = Thread { SpicyData.awaitDownload(app, Song(track, audio.absolutePath)) }
+        val saving = Thread { SpicyData.awaitDownload(app, songOf(track, audio.absolutePath)) }
         saving.start()
         // The download is answered by the preview of the local lyrics; the lookup then ends.
         until { !saving.isAlive && fake.surfaced.get() > 0 }
 
         assertEquals("Local LRC", stored(track)?.optString("source"))
         assertEquals(1, fake.surfaced.get())
+    }
+
+    /** A lyrics file that the listener corrects replaces the lyrics that were saved from it before. */
+    @Test
+    fun aCorrectedLocalFileReplacesTheSavedLyrics() {
+        val track = "1414141414141414141414"
+        val folder = File(app.cacheDir, "corrected-song").apply { mkdirs() }
+        val song = songOf(track, File(folder, "song.mp3").apply { writeBytes(ByteArray(16)) }.absolutePath)
+        val lyrics = File(folder, "song.lrc").apply { writeText("[00:01.00]Wrong\n[00:03.00]Second line\n") }
+        SpicyData.sources = Fake().apply { extensionRunning = true }
+        fun first() = stored(track)?.optJSONArray("lines")?.optJSONObject(0)?.optString("text")
+
+        Thread { SpicyData.awaitDownload(app, song) }.start()
+        until { first() == "Wrong" }
+        lyrics.writeText("[00:01.00]Right\n[00:03.00]Second line\n")
+        SpicyData.retry()
+        Thread { SpicyData.awaitDownload(app, song) }.start()
+        until { first() == "Right" }
     }
 
     @Test
@@ -691,7 +783,7 @@ class SpicyDataLookupTest {
         val original = JSONObject().put("mode", "Syllable").put("lines", lines)
         val moved = LyricsTiming.transformed(original, 1.09, 8_000.0)
             .put("timingCheck", JSONObject().put("version", 1).put("applied", true).put("slope", 1.09).put("interceptMs", 8_000.0))
-        val undone = SpicyData.undoEarlierCorrection(moved)
+        val undone = LyricsTimingCheck.undoEarlierCorrection(moved)
         assertFalse(undone.has("timingCheck"))
         for (i in 0 until 6) {
             val line = undone.getJSONArray("lines").getJSONObject(i)
@@ -699,29 +791,13 @@ class SpicyDataLookupTest {
             assertEquals(2_000L + i * 4_000, line.getJSONArray("words").getJSONObject(0).getLong("start"))
         }
         // A check made by the current version, or one that moved nothing, is kept as it is.
-        val current = JSONObject(moved.toString()).put("timingCheck", JSONObject().put("version", SpicyData.TIMING_CHECK_VERSION).put("applied", true).put("slope", 1.09).put("interceptMs", 8_000.0))
-        assertTrue(SpicyData.undoEarlierCorrection(current) === current)
+        val current = JSONObject(moved.toString()).put("timingCheck", JSONObject().put("version", LyricsTimingCheck.VERSION).put("applied", true).put("slope", 1.09).put("interceptMs", 8_000.0))
+        assertTrue(LyricsTimingCheck.undoEarlierCorrection(current) === current)
         val unmoved = JSONObject(original.toString()).put("timingCheck", JSONObject().put("version", 1).put("applied", false))
-        assertTrue(SpicyData.undoEarlierCorrection(unmoved) === unmoved)
+        assertTrue(LyricsTimingCheck.undoEarlierCorrection(unmoved) === unmoved)
     }
 
-    /** A selected song without a catalog id, read by its getters. */
-    class LocalSong(private val title: String, private val singer: String, private val album: String, private val duration: String) {
-        fun getSpotifyTrackId() = ""
-        fun getTitle() = title
-        fun getSinger() = singer
-        fun getAlbum() = album
-        fun getUrl() = ""
-        fun getDurationMs() = duration
-    }
-
-    /** The song shape [SpicyData.awaitDownload] reads by its getters. */
-    class Song(private val track: String, private val url: String = "") {
-        fun getSpotifyTrackId() = track
-        fun getTitle() = "Song $track"
-        fun getSinger() = "Artist"
-        fun getAlbum() = "Album"
-        fun getUrl() = url
-        fun getDurationMs() = "200000"
-    }
+    /** A song to save, with the catalog id [track]. */
+    private fun songOf(track: String, url: String = "") =
+        SongsModel(id = 0, title = "Song $track", album = "Album", singer = "Artist", coverUri = "", url = url, spotifyTrackId = track, durationMs = 200_000)
 }

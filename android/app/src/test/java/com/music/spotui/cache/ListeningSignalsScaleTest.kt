@@ -96,7 +96,7 @@ class ListeningSignalsScaleTest {
         ListeningSignals.notePlayStarted(trackId(3), now)
         ListeningSignals.notePlayEnded(trackId(3), 200_000, 210_000, now)
         val before = ListeningSignals.scoresForTest(now)
-        val file = File(dir, "cache-signals.json")
+        val file = File(dir, "cache-signals.bin")
         ListeningSignals.writeForTest(file)
         val songBefore = ListeningSignals.song(trackId(10))
         val predictionsBefore = ListeningSignals.predictions(20, now)

@@ -23,6 +23,7 @@ import com.music.spotui.plugin.host.bundle.BundleRepository
 import com.music.spotui.plugin.host.bundle.CompositePluginDiscoverySource
 import com.music.spotui.plugin.host.bundle.CompositePluginServiceConnector
 import com.music.spotui.plugin.host.bundle.ExtensionSlotManager
+import com.music.spotui.plugin.host.bundle.ListenerSites
 import com.music.spotui.plugin.host.callback.MediaCacheWarmer
 import com.music.spotui.plugin.host.callback.ServiceAccessTokenBroker
 import com.music.spotui.plugin.api.dangerous.SpotishitDangerousHost
@@ -88,6 +89,7 @@ class PluginHost(
     metadataResolver: (suspend (TrackDescriptor) -> TrackDescriptor?)? = null,
     allowBatterySaverPrefetch: Boolean = false,
     preloadEnabled: Boolean = true,
+    appDataSaver: () -> Boolean = { false },
 ) : Closeable {
 
     private val appContext = context.applicationContext
@@ -96,7 +98,7 @@ class PluginHost(
     private var started = false
 
     val compatibilityChecker = ApiCompatibilityChecker()
-    val bundleRepository = BundleRepository(File(appContext.filesDir, "extensions"))
+    val bundleRepository = BundleRepository(File(appContext.filesDir, "extensions"), onNew = { ListenerSites.clear(appContext, it) })
     val slotManager = ExtensionSlotManager(appContext)
     val discoverySource = AndroidPluginDiscoverySource(appContext, compatibilityChecker)
     val bundleDiscoverySource = BundleDiscoverySource(bundleRepository, compatibilityChecker)
@@ -105,7 +107,7 @@ class PluginHost(
     val trustStore = PluginTrustStore(appContext)
     val orderingStore = ProviderOrderingStore(appContext)
     val deviceConditions = AndroidDeviceConditionsProvider(
-        appContext, allowMeteredPrefetch, allowBatterySaverPrefetch, preloadEnabled,
+        appContext, allowMeteredPrefetch, allowBatterySaverPrefetch, preloadEnabled, appDataSaver,
     )
     val observerFanOut = PlaybackObserverFanOut()
 
@@ -166,6 +168,13 @@ class PluginHost(
     /** The last sign-in state each extension reported, kept for the time before its process starts. */
     private val signInMemory = SignInMemory(File(appContext.noBackupFilesDir, "plugin-signed-in.txt"))
 
+    /**
+     * Whether [pluginId] is signed in by its current status or, before it has given one in this app
+     * session, by the last one it gave. Null when it never reported a status.
+     */
+    fun reportsSignedIn(pluginId: String): Boolean? =
+        bindingManager.getLatestStatus(pluginId)?.authenticated ?: signInMemory.lastKnown(pluginId)
+
     val dispatcher = PluginDispatcher(
         registry = registry,
         bindingManager = bindingManager,
@@ -185,9 +194,11 @@ class PluginHost(
                 signInMemory.lastKnown(pluginId) != false
         },
         missCacheFile = File(appContext.cacheDir, "plugin-track-misses.txt"),
-        listenerSites = { pluginId -> com.music.spotui.plugin.host.bundle.ListenerSites.hosts(appContext, pluginId) },
+        listenerSites = { pluginId -> ListenerSites.hosts(appContext, pluginId) },
+        refusesLocal = { host -> com.music.spotui.plugin.host.bundle.LocalNetworkAccess.refuses(appContext, host) },
         sourceTimings = com.music.spotui.plugin.host.dispatch.SourceTimings(File(appContext.noBackupFilesDir, "source-timings.json")),
-    )
+        extensionFiles = { pluginId, bytes -> bundleRepository.storageBrokerFor(pluginId).filesUpTo(bytes) },
+    ).also { slotManager.mayFetchRest = it::mayFetchRest }
 
     /**
      * Bridges extension streams for playback. A pipe or a file the extension is still writing

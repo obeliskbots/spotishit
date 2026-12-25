@@ -35,8 +35,10 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.LayoutDirection
 import com.bumptech.glide.Glide
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.load.DecodeFormat
@@ -126,7 +128,8 @@ object TvBackdrops {
         val url = raw.substringBefore('\t')
         val at = raw.substringAfter('\t', "0").toLongOrNull() ?: 0L
         val ttl = if (url.isBlank()) MISS_TTL_MS else HIT_TTL_MS
-        if (System.currentTimeMillis() - at > ttl) return null
+        // A time ahead of now was stored while the television had a wrong date.
+        if (System.currentTimeMillis() - at !in 0..ttl) return null
         memory[key.cacheKey] = url
         return url.ifBlank { null }
     }
@@ -183,18 +186,22 @@ object TvBackdrops {
     }
 
     /**
-     * Decodes [url] into the image memory cache at the size the backdrop draws it, so the
-     * backdrop can switch to it in the same frame. Waits at most [timeoutMs].
+     * Decodes [url] into the image memory cache at the size and with the crop the backdrop draws it,
+     * so the backdrop can switch to it in the same frame. Waits at most [timeoutMs].
      */
     suspend fun decodeForDisplay(context: Context, url: String, timeoutMs: Long = 2_500L) {
         if (url.isBlank()) return
         withContext(Dispatchers.IO) {
             runCatching {
-                val base = Glide.with(context.applicationContext)
+                val requests = Glide.with(context.applicationContext)
+                val base = requests
                     .load(TvImages.sized(url, TvPerf.backdropWidthPx))
                     .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                    .optionalCenterCrop()
                 val request = if (TvPerf.lowEnd) base.format(DecodeFormat.PREFER_RGB_565) else base
-                request.submit(TvPerf.backdropWidthPx, TvPerf.backdropHeightPx).get(timeoutMs, TimeUnit.MILLISECONDS)
+                val picture = request.submit(TvPerf.backdropWidthPx, TvPerf.backdropHeightPx)
+                picture.get(timeoutMs, TimeUnit.MILLISECONDS)
+                requests.clear(picture)
             }
         }
     }
@@ -368,8 +375,10 @@ fun TvBackdropLayer(
                     val bottom = Brush.verticalGradient(
                         *easedStops(base, fromAlpha = 0f, toAlpha = 1f, start = 1f - bottomFade, end = 1f),
                     )
+                    val mirrored = layoutDirection == LayoutDirection.Rtl
                     onDrawBehind {
-                        drawRect(horizontal)
+                        // The photo is at the end of the line, on the left in a mirrored layout.
+                        scale(if (mirrored) -1f else 1f, 1f) { drawRect(horizontal) }
                         drawRect(top)
                         drawRect(bottom)
                     }

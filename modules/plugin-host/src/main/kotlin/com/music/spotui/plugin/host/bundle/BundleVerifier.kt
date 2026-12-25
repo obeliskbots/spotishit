@@ -32,10 +32,14 @@ sealed class BundleVerificationResult {
         val hasIcon: Boolean,
     ) : BundleVerificationResult()
 
+    /** The bundle is refused for [reasonCode]; [detail] is for the log and for developers. */
     data class Invalid(
         val reasonCode: String,
-        val plainMessage: String,
-    ) : BundleVerificationResult()
+        val detail: String,
+    ) : BundleVerificationResult() {
+        /** What a listener reads. */
+        val plainMessage: String get() = ExternalBundleVerifier.refusalFor(reasonCode)
+    }
 }
 
 /**
@@ -70,10 +74,14 @@ sealed class BundleInspectionResult {
         )
     }
 
+    /** The bundle is refused for [reasonCode]; [detail] is for the log and for developers. */
     data class Invalid(
         val reasonCode: String,
-        val plainMessage: String,
-    ) : BundleInspectionResult()
+        val detail: String,
+    ) : BundleInspectionResult() {
+        /** What a listener reads. */
+        val plainMessage: String get() = ExternalBundleVerifier.refusalFor(reasonCode)
+    }
 }
 
 /**
@@ -252,7 +260,7 @@ class BundleVerifier(
 
         return when (val inspected = inspect(bundleFile, expectedSha256, expectedId, expectedVersion)) {
             is BundleInspectionResult.Invalid ->
-                BundleVerificationResult.Invalid(inspected.reasonCode, inspected.plainMessage)
+                BundleVerificationResult.Invalid(inspected.reasonCode, inspected.detail)
             is BundleInspectionResult.Ready -> {
                 if (!Ed25519Verifier.verify(inspected.canonicalManifest, inspected.signatureBytes, keyBytes)) {
                     BundleVerificationResult.Invalid(

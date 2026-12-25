@@ -16,7 +16,6 @@ import android.text.Spanned
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.constraints.ConstraintManager
-import androidx.car.app.model.Action
 import androidx.car.app.model.CarColor
 import androidx.car.app.model.ForegroundCarColorSpan
 import androidx.car.app.model.GridItem
@@ -31,6 +30,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
 import com.music.spotui.R
+import com.music.spotui.stream.Lang
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,9 +67,6 @@ abstract class CarScreen(carContext: CarContext, protected val link: CarLink) : 
     /** The list row limit. */
     protected fun listLimit(): Int = limit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST, 6)
 
-    /** The grid tile limit. */
-    protected fun gridLimit(): Int = limit(ConstraintManager.CONTENT_LIMIT_TYPE_GRID, 6)
-
     /**
      * Plays [item] and shows the player. The screens above the root are closed first, so the
      * player always sits one step above the tabs and the car's limit on screens is not reached.
@@ -103,7 +100,7 @@ abstract class CarScreen(carContext: CarContext, protected val link: CarLink) : 
             .setOnClickListener { if (onClick != null) onClick() else tap(item) }
         val subtitle = subtitle(item)
         if (highlight) {
-            builder.addText(colored(if (subtitle.isBlank()) "Now playing" else "Now playing · $subtitle", CarStyle.accent(carContext)))
+            builder.addText(colored(if (subtitle.isBlank()) Lang.t("Now playing") else "${Lang.t("Now playing")} · $subtitle", CarStyle.accent(carContext)))
             if (api(8)) builder.setEndImage(CarStyle.tinted(carContext, R.drawable.car_now_playing, CarStyle.accent(carContext)))
         } else if (subtitle.isNotBlank()) {
             builder.addText(subtitle)
@@ -163,7 +160,7 @@ abstract class CarScreen(carContext: CarContext, protected val link: CarLink) : 
         item.mediaMetadata.extras?.getString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE)
 
     protected fun title(item: MediaItem): String =
-        item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: "Untitled"
+        item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: Lang.t("Untitled")
 
     protected fun subtitle(item: MediaItem): String {
         val meta = item.mediaMetadata
@@ -182,11 +179,4 @@ abstract class CarScreen(carContext: CarContext, protected val link: CarLink) : 
     /** [text] drawn in [color]. */
     protected fun colored(text: String, color: CarColor): CharSequence =
         SpannableString(text).apply { setSpan(ForegroundCarColorSpan.create(color), 0, text.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE) }
-
-    /** The header button that opens the player. */
-    protected fun playerAction(): Action =
-        Action.Builder()
-            .setIcon(CarStyle.icon(carContext, R.drawable.car_play))
-            .setOnClickListener { CarPlayerScreen.show(carContext, link) }
-            .build()
 }

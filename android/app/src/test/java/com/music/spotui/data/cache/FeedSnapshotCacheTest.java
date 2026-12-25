@@ -88,8 +88,9 @@ public class FeedSnapshotCacheTest {
         FeedSnapshotCache cache = new FeedSnapshotCache(dir);
         HomeFeedModel home = new HomeFeedModel("Good evening", List.of(new HomeSection("Made for you",
                 List.of(new HomeItem.Playlist("Mix", "https://img/1", "Daily", "pl1"),
-                        new HomeItem.Album("Album", "https://img/2", "Artist", "Artist"),
-                        new HomeItem.Artist("Artist", "https://img/3", "ar1")))));
+                        new HomeItem.Album("Album", "https://img/2", "Artist", "Artist", "al1"),
+                        new HomeItem.Artist("Artist", "https://img/3", "ar1"),
+                        HomeItem.LikedSongs.INSTANCE))));
         List<AlbumsModel> albums = List.of(album(1, "First"), album(2, "Second"));
         List<ArtistsModel> artists = List.of(new ArtistsModel("A", "https://img/a", "id-a"));
         List<LibraryEntry> library = List.of(new LibraryEntry("pl1", "Mix", "Playlist", "https://img/1", true, ""));

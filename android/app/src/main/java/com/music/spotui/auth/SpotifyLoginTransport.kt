@@ -25,11 +25,11 @@ import android.webkit.WebView
 import androidx.annotation.RequiresApi
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.music.spotui.threads.Workers
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -38,7 +38,6 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URI
 import java.nio.ByteBuffer
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -319,9 +318,7 @@ private object PlatformHttpEngine {
     @Volatile
     private var engine: HttpEngine? = null
 
-    private val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "spotishit-login-http").apply { isDaemon = true }
-    }
+    private val executor = Workers.single("spotishit-login-http")
 
     private fun getEngine(context: Context): HttpEngine =
         engine ?: synchronized(this) {

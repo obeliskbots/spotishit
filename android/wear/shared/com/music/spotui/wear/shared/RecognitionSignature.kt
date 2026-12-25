@@ -33,7 +33,7 @@ import kotlin.math.sin
 class RecognitionSignature private constructor(
     val sampleRate: Int,
     val sampleCount: Int,
-    private val peaks: TreeMap<Int, MutableList<Peak>>,
+    private val peaks: TreeMap<Int, List<Peak>>,
 ) {
     /** One peak: the analysis step it was found in, its magnitude and its frequency in 1/64 bins. */
     class Peak(val pass: Int, val magnitude: Int, val bin: Int)
@@ -96,15 +96,8 @@ class RecognitionSignature private constructor(
         const val SAMPLE_RATE = 16_000
 
         /** Makes a signature from the first [count] samples of 16 kHz mono [samples]. */
-        fun of(samples: ShortArray, count: Int = samples.size): RecognitionSignature {
-            val generator = Generator()
-            var at = 0
-            while (at + 128 <= count) {
-                generator.feed(samples, at)
-                at += 128
-            }
-            return RecognitionSignature(SAMPLE_RATE, count, generator.peaks)
-        }
+        fun of(samples: ShortArray, count: Int = samples.size): RecognitionSignature =
+            Listening().apply { add(samples, count) }.signature()
 
         private fun sampleRateId(rate: Int): Int = when (rate) {
             8_000 -> 1
@@ -125,6 +118,36 @@ class RecognitionSignature private constructor(
         }
     }
 
+    /**
+     * Sound that is still coming in. It is analysed as it is added, so a signature of all of it can be
+     * taken at any time without another pass over the beginning.
+     */
+    class Listening {
+        private val generator = Generator()
+        /** The samples of the step that is not complete yet. */
+        private val step = ShortArray(128)
+        private var count = 0
+
+        /** Adds the first [length] samples of 16 kHz mono [samples]. */
+        fun add(samples: ShortArray, length: Int = samples.size) {
+            var at = 0
+            while (at < length) {
+                val filled = count and 127
+                val n = minOf(128 - filled, length - at)
+                System.arraycopy(samples, at, step, filled, n)
+                at += n
+                count += n
+                if (count and 127 == 0) generator.feed(step)
+            }
+        }
+
+        val durationMs: Long get() = count * 1000L / SAMPLE_RATE
+
+        /** The signature of everything added so far. */
+        fun signature(): RecognitionSignature =
+            RecognitionSignature(SAMPLE_RATE, count, generator.peaks.mapValuesTo(TreeMap()) { (_, peaks) -> peaks.toList() })
+    }
+
     /** The analysis: FFT, peak spreading and peak picking over ring buffers of 256 steps. */
     private class Generator {
         private val ring = ShortArray(2048)
@@ -143,8 +166,9 @@ class RecognitionSignature private constructor(
         private val sinTable = DoubleArray(1024) { sin(-2.0 * PI * it / 2048) }
         private val bitrev = IntArray(2048) { Integer.reverse(it) ushr 21 }
 
-        fun feed(samples: ShortArray, offset: Int) {
-            System.arraycopy(samples, offset, ring, ringAt, 128)
+        /** Analyses the next 128 samples. */
+        fun feed(step: ShortArray) {
+            System.arraycopy(step, 0, ring, ringAt, 128)
             ringAt = (ringAt + 128) and 2047
             fft()
             spreadPeaks()
@@ -182,17 +206,16 @@ class RecognitionSignature private constructor(
 
         private fun spreadPeaks() {
             val last = fftOut[(fftAt - 1) and 255]
-            val current = last.copyOf()
+            val current = last.copyInto(spread[spreadAt])
             for (p in 0..1022) current[p] = max(current[p], max(current[p + 1], current[p + 2]))
             for (p in 0..1024) {
                 var value = current[p]
-                for (back in intArrayOf(-1, -3, -6)) {
+                for (back in EARLIER_STEPS) {
                     val former = spread[(spreadAt + back) and 255]
                     former[p] = max(former[p], value)
                     value = former[p]
                 }
             }
-            System.arraycopy(current, 0, spread[spreadAt], 0, 1025)
             spreadAt = (spreadAt + 1) and 255
             spreadWritten++
         }
@@ -232,6 +255,7 @@ class RecognitionSignature private constructor(
         private fun level(value: Float): Double = ln(max(1.0 / 64, value.toDouble())) * 1477.3 + 6144.0
 
         companion object {
+            val EARLIER_STEPS = intArrayOf(-1, -3, -6)
             val NEIGHBOURS = intArrayOf(-10, -7, -4, -3, 1, 2, 5, 8)
             val OTHER_STEPS = intArrayOf(-53, -45, 165, 172, 179, 186, 193, 200, 214, 221, 228, 235, 242, 249)
         }

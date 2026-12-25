@@ -27,10 +27,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,6 +60,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -71,12 +77,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.di.SongPlayer.ConnectionWait
 import com.music.spotui.extensions.ExtensionEvent
 import com.music.spotui.extensions.ExtensionEvents
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.LocalSheetCover
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -186,6 +194,9 @@ data class NetworkBannerState(
     val hasSavedSongs: Boolean = false,
     /** True when [state] is limited only because playback sources are slow; see [NetworkEvaluation.slowSourceOnly]. */
     val slowSourceOnly: Boolean = false,
+    /** Whether the connection was lost, and how often a lost one returned; see [ConnectionLosses]. */
+    val lost: Boolean = offline,
+    val returns: Int = 0,
 )
 
 /** Process-wide observable state updated by [NetworkNotice]. */
@@ -199,11 +210,6 @@ object NetworkNoticeStore {
             _state.value = next
         }
     }
-}
-
-/** Shows the shared "Playlist Deleted" notice. */
-internal fun showPlaylistDeletedNotice() {
-    AppNotice.show("Playlist Deleted", AppNoticeKind.DELETED, 2_500L)
 }
 
 /**
@@ -222,15 +228,19 @@ internal class NoticePillState(
     internal var playbackNotice by mutableStateOf<NetworkNoticeSpec?>(null)
     internal var dismissedTone by mutableStateOf<NetworkNoticeTone?>(null)
 
-    val spec: NetworkNoticeSpec? by derivedStateOf {
-        val brief = briefItem
+    /** The brief message of [AppNotice], which an open sheet shows in place of the page. */
+    val briefSpec: NetworkNoticeSpec? by derivedStateOf { briefItem?.toSpec() }
+
+    /** The notice about playback or the connection, which stays on the page beneath a sheet. */
+    val standingSpec: NetworkNoticeSpec? by derivedStateOf {
         when {
-            brief != null -> brief.toSpec()
             playbackNotice != null -> playbackNotice
             networkSpec != null && dismissedTone == networkSpec?.tone -> null
             else -> networkSpec
         }
     }
+
+    val spec: NetworkNoticeSpec? by derivedStateOf { briefSpec ?: standingSpec }
 
     internal fun dismissCurrent() {
         val brief = briefItem
@@ -295,12 +305,20 @@ internal fun rememberNoticePillState(): NoticePillState {
     return state
 }
 
+/**
+ * Calls [onRefresh] when the connection is lost and when it returns, for a page that shows a catalog.
+ * A page that is opened while Android still holds the connection of the app back has loaded nothing,
+ * so for that one the end of such a wait counts as well.
+ */
 @Composable
 internal fun RefreshCatalogOnConnectionChange(onRefresh: () -> Unit) {
     val refresh by rememberUpdatedState(onRefresh)
     LaunchedEffect(Unit) {
-        NetworkNoticeStore.state.map { it.offline to it.connectivityGeneration }
-            .distinctUntilChanged().drop(1).collect { refresh() }
+        var waits = NetworkNoticeStore.state.value.offline
+        NetworkNoticeStore.state.map {
+            waits = waits && it.offline
+            Triple(it.lost, it.returns, waits)
+        }.distinctUntilChanged().drop(1).collect { refresh() }
     }
 }
 
@@ -323,14 +341,52 @@ internal fun CatalogUnavailable(title: String, modifier: Modifier = Modifier, on
     }
 }
 
+/** Height of the top row in which a page without a bottom bar shows its messages. */
+private val TOP_ROW = 52.dp
+
+/** Room kept free on both sides of that row for the page's own buttons, such as Back. */
+private val TOP_ROW_BUTTONS = 72.dp
+
 /**
- * Renders the shared notice in the current screen's layout. Degraded-connection notices
- * can be dismissed with a tap.
+ * The shared notice over the current page: just above the bars at the bottom, which are [barHeight]
+ * high, or, on a page without any (null), in the page's top row between its buttons, because further
+ * down it would cover one of the page's rows.
  */
 @Composable
-internal fun NoticePill(modifier: Modifier = Modifier) {
+internal fun BoxScope.PageNotice(barHeight: Dp?) {
+    if (barHeight != null) {
+        val inset = if (barHeight > 0.dp) Modifier.padding(bottom = barHeight) else Modifier.navigationBarsPadding()
+        NoticePill(Modifier.align(Alignment.BottomCenter).then(inset).padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+    } else {
+        Box(
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().height(TOP_ROW).padding(horizontal = TOP_ROW_BUTTONS),
+            contentAlignment = Alignment.Center,
+        ) {
+            NoticePill(fromTop = true)
+        }
+    }
+}
+
+/**
+ * Renders the shared notice in the current screen's layout. Degraded-connection notices
+ * can be dismissed with a tap. While a sheet covers the screen, the sheet draws the brief messages
+ * and the screen leaves them out.
+ */
+@Composable
+internal fun NoticePill(modifier: Modifier = Modifier, fromTop: Boolean = false) {
     val notice = LocalNoticePill.current
-    val spec = notice.spec
+    val covered = LocalSheetCover.current?.open == true
+    NoticePill(if (covered) notice.standingSpec else notice.spec, modifier, fromTop)
+}
+
+/**
+ * Renders [spec] as the shared notice, or lets the last one leave when it is null. It slides in from
+ * below, or from above with [fromTop].
+ */
+@Composable
+internal fun NoticePill(spec: NetworkNoticeSpec?, modifier: Modifier, fromTop: Boolean = false) {
+    val notice = LocalNoticePill.current
+    val side = if (fromTop) -1 else 1
     var lastSpec by remember { mutableStateOf(spec) }
     if (spec != null) lastSpec = spec
     val active = spec ?: lastSpec ?: return
@@ -343,8 +399,8 @@ internal fun NoticePill(modifier: Modifier = Modifier) {
 
     AnimatedVisibility(
         visible = spec != null,
-        enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
-        exit = fadeOut(tween(150)) + slideOutVertically(tween(170)) { it / 2 },
+        enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { side * it / 2 },
+        exit = fadeOut(tween(150)) + slideOutVertically(tween(170)) { side * it / 2 },
         modifier = modifier,
     ) {
         AnimatedContent(
@@ -397,6 +453,7 @@ internal fun NoticePillBody(
     pillColor: Color,
     onTap: (() -> Unit)?,
     onAction: () -> Unit,
+    button: FocusRequester? = null,
 ) {
     val brief = state.noticeId != 0L
     Row(
@@ -446,14 +503,16 @@ internal fun NoticePillBody(
         state.actionLabel?.let { label ->
             Text(
                 text = Lang.t(label),
-                color = Color.White,
+                // The control that a remote is on is filled.
+                color = if (button == null) Color.White else pillColor,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 modifier = Modifier
                     .padding(start = 4.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.20f))
+                    .background(Color.White.copy(alpha = if (button == null) 0.20f else 1f))
+                    .then(if (button == null) Modifier else Modifier.focusRequester(button))
                     .clickable(onClick = onAction)
                     .padding(horizontal = 11.dp, vertical = 4.dp),
             )

@@ -37,7 +37,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -71,6 +73,9 @@ import com.music.spotui.extensions.ExtensionFeature
 import com.music.spotui.extensions.ExtensionListing
 import com.music.spotui.extensions.ExtensionPhase
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.alongText
+import com.music.spotui.ui.components.shrinkingFrom
+import com.music.spotui.ui.navigation.asPageBar
 import com.music.spotui.ui.theme.AppSans
 
 /*
@@ -185,7 +190,7 @@ private fun DrawScope.drawStoreGlyph(glyph: StoreGlyph, color: Color, filled: Bo
         }
         StoreGlyph.Back -> {
             val chevron = Path().apply { moveTo(0.60f * s, 0.20f * s); lineTo(0.30f * s, 0.5f * s); lineTo(0.60f * s, 0.80f * s) }
-            drawPath(chevron, color, style = line)
+            alongText { drawPath(chevron, color, style = line) }
         }
         StoreGlyph.Close -> {
             drawLine(color, p(0.24f, 0.24f), p(0.76f, 0.76f), strokeWidth = w, cap = StrokeCap.Round)
@@ -279,7 +284,7 @@ internal fun StoreBottomBar(
     badge: Boolean,
     onSelect: (StoreTab) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().background(StorePalette.Background)) {
+    Column(Modifier.fillMaxWidth().asPageBar().background(StorePalette.Background)) {
         Spacer(Modifier.fillMaxWidth().height(0.5.dp).background(StorePalette.Outline))
         Row(
             modifier = Modifier
@@ -336,11 +341,17 @@ internal fun StoreBottomBar(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
-                    StoreText(
+                    // A long word at a large text size gets a little smaller and keeps its end.
+                    BasicText(
                         Lang.t(tab.label),
-                        12.sp,
-                        color = if (active) StorePalette.TextPrimary else StorePalette.TextSecondary,
-                        weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        style = LocalTextStyle.current.merge(
+                            color = if (active) StorePalette.TextPrimary else StorePalette.TextSecondary,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            fontFamily = AppSans,
+                        ),
+                        overflow = TextOverflow.Ellipsis,
+                        maxLines = 1,
+                        autoSize = shrinkingFrom(12.sp, 8.sp),
                     )
                 }
             }

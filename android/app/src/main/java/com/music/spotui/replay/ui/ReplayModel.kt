@@ -16,6 +16,7 @@ package com.music.spotui.replay.ui
 import com.music.spotui.replay.compat.*
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,8 +40,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
+import com.music.spotui.ui.DateText
 
 /**
  * The Replay's state: which stretch of listening is being shown, and the
@@ -181,34 +182,40 @@ private const val SETTLE_MILLIS = 1_200L
  */
 data class HeadlineRun(val text: String, val bold: Boolean)
 
-private fun runs(vararg parts: Pair<String, Boolean>): List<HeadlineRun> =
-    parts.map { HeadlineRun(it.first, it.second) }
+/** Whether the app's language puts spaces between words. */
+internal fun wordsAreSpaced(): Boolean = Locale.getDefault().language !in setOf("ja", "zh")
+
+/** A headline of [parts] in reading order, each with whether it is the emphasised part, and [end] right after the last. */
+internal fun runs(vararg parts: Pair<String, Boolean>, end: String = ""): List<HeadlineRun> {
+    val gap = if (wordsAreSpaced()) " " else ""
+    return parts.mapIndexed { index, (text, bold) ->
+        HeadlineRun(if (index == parts.lastIndex) text else text + gap, bold)
+    } + listOfNotNull(end.takeIf { it.isNotEmpty() }?.let { HeadlineRun(it, false) })
+}
+
+/** The text [id], which begins with a capital letter, as it is written in the middle of a sentence. */
+private fun Context.insideSentence(@StringRes id: Int): String =
+    tString(id).replaceFirstChar { it.lowercase(Locale.getDefault()) }
 
 /** The sentence at the top of [page]. */
 fun ReplaySummary.storyHeadline(context: Context, page: ReplayStoryPage): List<HeadlineRun> = when (page) {
     ReplayStoryPage.INTRO -> runs(
         context.tString(R.string.rp_replay_intro_start) to false,
-        " " to false,
         "Replay" to true,
-        " " to false,
         context.tString(R.string.rp_replay_intro_end) to false,
     )
     ReplayStoryPage.MINUTES -> runs(
         context.tString(R.string.rp_replay_minutes_start) to false,
-        " " to false,
         context.resources.tQuantity(
             R.plurals.rp_replay_minutes_unit,
             formatMinutes(totalMs).replace(",", "").toIntOrNull() ?: 0,
             formatMinutes(totalMs),
         ) to true,
-        " " to false,
         context.tString(R.string.rp_replay_minutes_end) to false,
     )
     ReplayStoryPage.SONGS -> runs(
         context.tString(R.string.rp_replay_songs_start) to false,
-        " " to false,
         context.replayCount(totalPlays, R.plurals.rp_replay_play_count) to true,
-        " " to false,
         context.tString(
             when (period) {
                 ReplayPeriod.THIS_WEEK -> R.string.rp_replay_songs_end_week
@@ -227,44 +234,33 @@ fun ReplaySummary.storyHeadline(context: Context, page: ReplayStoryPage): List<H
                 ReplayPeriod.ALL_TIME -> R.string.rp_replay_artist_start_all
             },
         ) to false,
-        " " to false,
-        context.tString(R.string.rp_replay_artist_focus) to true,
-        " " to false,
+        context.insideSentence(R.string.rp_replay_artist_focus) to true,
         context.tString(R.string.rp_replay_artist_end) to false,
     )
     ReplayStoryPage.ALBUMS -> runs(
         context.tString(R.string.rp_replay_album_start) to false,
-        " " to false,
-        context.tString(R.string.rp_replay_album_focus) to true,
-        " " to false,
+        context.insideSentence(R.string.rp_replay_album_focus) to true,
         context.tString(R.string.rp_replay_album_end) to false,
     )
     ReplayStoryPage.GENRES -> runs(
         context.tString(R.string.rp_replay_genre_start) to false,
-        " " to false,
-        context.tString(R.string.rp_replay_genre_focus) to true,
-        " " to false,
+        context.insideSentence(R.string.rp_replay_genre_focus) to true,
         context.tString(R.string.rp_replay_genre_end) to false,
     )
     ReplayStoryPage.HABITS -> runs(
         context.tString(R.string.rp_replay_habits_start) to false,
-        " " to false,
         context.replayCount(distinctSongs, R.plurals.rp_replay_song_count) to true,
-        " " to false,
         context.tString(R.string.rp_replay_habits_middle) to false,
-        " " to false,
         context.replayCount(distinctArtists, R.plurals.rp_replay_artist_count) to true,
-        "." to false,
+        end = if (wordsAreSpaced()) "." else "。",
     )
     ReplayStoryPage.SUMMARY -> runs(
         context.tString(R.string.rp_replay_summary_start) to false,
-        " " to false,
         when (period) {
             ReplayPeriod.THIS_WEEK -> context.tString(R.string.rp_replay_summary_end_week)
             ReplayPeriod.ALL_TIME -> context.tString(R.string.rp_replay_summary_lifetime)
             else -> localizedLabel(context)
         } to true,
-        " " to false,
         context.tString(R.string.rp_replay_summary_end) to false,
     )
 }
@@ -286,8 +282,7 @@ fun ReplayPeriod.localizedTab(context: Context): String = when (this) {
 
 fun ReplaySummary.localizedLabel(context: Context): String = when (period) {
     ReplayPeriod.THIS_WEEK -> context.tString(R.string.rp_replay_this_week)
-    ReplayPeriod.THIS_MONTH -> DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
-        .format(LocalDate.now())
+    ReplayPeriod.THIS_MONTH -> DateText.of(LocalDate.now(), "yMMMM")
         .replaceFirstChar { it.titlecase(Locale.getDefault()) }
     ReplayPeriod.THIS_YEAR -> LocalDate.now().year.toString()
     ReplayPeriod.ALL_TIME -> context.tString(R.string.rp_all_time)
@@ -374,20 +369,15 @@ fun formatMinutes(ms: Long): String = grouped(ms / 60_000)
 
 fun grouped(value: Long): String = String.format(Locale.US, "%,d", value)
 
-/** "3 pm", "midnight" — an hour of the day said the way anyone would say it. */
+/** "3 PM", "midnight" — an hour of the day said the way anyone would say it. */
 fun formatHour(context: Context, hour: Int): String = when (hour) {
     0 -> context.tString(R.string.rp_midnight)
     12 -> context.tString(R.string.rp_midday)
-    in 1..11 -> context.tString(R.string.rp_hour_am, hour)
-    else -> context.tString(R.string.rp_hour_pm, hour - 12)
+    else -> DateText.hour(hour)
 }
 
-/** `2026-08-14` as "14 August". */
-fun formatDay(context: Context, iso: String): String = runCatching {
-    LocalDate.parse(iso).format(
-        DateTimeFormatter.ofPattern("d MMMM", context.resources.configuration.locales[0]),
-    )
-}.getOrDefault(iso)
+/** `2026-08-14` as "August 14". */
+fun formatDay(iso: String): String = runCatching { DateText.of(LocalDate.parse(iso), "MMMMd") }.getOrDefault(iso)
 
 fun Context.replayCount(count: Int, plural: Int): String =
     resources.tQuantity(plural, count, grouped(count.toLong()))

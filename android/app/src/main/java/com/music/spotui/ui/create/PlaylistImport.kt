@@ -19,6 +19,8 @@ import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.models.SpotifyTrack
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.stream.Lang
+import com.music.spotui.update.ShownError
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
@@ -79,17 +81,19 @@ object PlaylistImport {
                 val n = input.read(buffer)
                 if (n < 0) break
                 total += n
-                if (total > MAX_FILE_BYTES) error("The file is larger than 8 MB.")
+                if (total > MAX_FILE_BYTES) error("larger than 8 MB")
                 out.write(buffer, 0, n)
             }
             out.toByteArray()
-        } ?: error("The file could not be opened.")
+        } ?: error("no content")
         PlaylistCsv.parse(decode(bytes))
     }
 
     /**
      * Decodes file bytes: UTF-16 when the file starts with its byte order mark (as spreadsheet
      * programs write "Unicode text"), UTF-8 when the bytes are valid UTF-8, Windows-1252 otherwise.
+     * Throws for a file that is no text, such as a spreadsheet's own format, whose bytes would
+     * otherwise be looked up as names of songs.
      */
     internal fun decode(bytes: ByteArray): String {
         if (bytes.size >= 2) {
@@ -98,6 +102,7 @@ object PlaylistImport {
             if (b0 == 0xFF && b1 == 0xFE) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
             if (b0 == 0xFE && b1 == 0xFF) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
         }
+        require(bytes.none { it == 0.toByte() }) { "not a text file" }
         return try {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
@@ -118,24 +123,46 @@ object PlaylistImport {
         playlist: CsvPlaylist,
         progress: (done: Int, found: Int) -> Unit,
     ): List<ImportRow> {
-        if (!SpotifyTokenProvider.ensurePublicCatalogToken(context.applicationContext)) {
-            error("The Spotify catalog is not reachable. Check your connection and try again.")
-        }
+        if (!SpotifyTokenProvider.ensurePublicCatalogToken(context.applicationContext)) throw unreachable()
+        return matchAll(playlist.tracks, progress, ::matchOne)
+    }
+
+    /**
+     * What [find] answers for each of [tracks], in their order. A song whose search got no answer is
+     * looked up once more after the others. If the connection is lost then, or the server refused every
+     * song, the import fails, because its songs would be listed as ones that the catalog does not have.
+     */
+    internal suspend fun matchAll(
+        tracks: List<CsvTrack>,
+        progress: (done: Int, found: Int) -> Unit,
+        find: suspend (CsvTrack) -> ImportedSong?,
+    ): List<ImportRow> = coroutineScope {
         val done = AtomicInteger()
         val found = AtomicInteger()
+        val refused = AtomicInteger()
         val gate = Semaphore(PARALLEL_SEARCHES)
-        return coroutineScope {
-            playlist.tracks.map { track ->
-                async(Dispatchers.IO) {
-                    val match = gate.withPermit { runCatching { matchOne(track) }.getOrNull() }
-                    if (match != null) found.incrementAndGet()
-                    val finished = done.incrementAndGet()
-                    withContext(Dispatchers.Main) { progress(finished, found.get()) }
-                    ImportRow(track, match)
-                }
-            }.awaitAll()
+        suspend fun lookUp(track: CsvTrack): ImportRow {
+            val match = gate.withPermit { find(track) }
+            if (match != null) found.incrementAndGet()
+            val finished = done.incrementAndGet()
+            withContext(Dispatchers.Main) { progress(finished, found.get()) }
+            return ImportRow(track, match)
         }
+        tracks.map { track -> async(Dispatchers.IO) { runCatching { lookUp(track) }.getOrNull() } }
+            .awaitAll()
+            .mapIndexed { index, row ->
+                async(Dispatchers.IO) {
+                    row ?: runCatching { lookUp(tracks[index]) }.getOrElse {
+                        // A server that refuses one song must not keep the others from the listener.
+                        if (it !is Spotify.SpotifyException || refused.incrementAndGet() == tracks.size) throw unreachable()
+                        ImportRow(tracks[index], null)
+                    }
+                }
+            }
+            .awaitAll()
     }
+
+    private fun unreachable() = ShownError(Lang.t("Couldn't reach Spotify. Check your connection."))
 
     private suspend fun matchOne(track: CsvTrack): ImportedSong? {
         if (track.spotifyId.isNotEmpty()) {
@@ -185,11 +212,16 @@ object PlaylistImport {
         return best?.takeIf { bestScore >= ImportScoring.ACCEPT }?.toImported()
     }
 
+    /** The songs found for [query]. Throws when the connection or the server gives no answer. */
     private suspend fun search(query: String, limit: Int): List<SpotifyTrack> =
         Spotify.search(query, types = listOf("track"), limit = limit)
             .onFailure { Log.w(TAG, "search failed: ${it.message}") }
-            .getOrNull()?.tracks?.items.orEmpty()
+            .getOrElse { if (isRefusal(it)) null else throw it }?.tracks?.items.orEmpty()
             .filter { it.id.isNotBlank() && it.isPlayable != false }
+
+    /** Whether the server refused this one query, which it would do again. */
+    private fun isRefusal(failure: Throwable): Boolean =
+        failure is Spotify.SpotifyException && (failure.graphQlError || failure.incomplete || failure.statusCode == 400)
 
     private fun SpotifyTrack.toImported() = ImportedSong(
         id = id,
@@ -235,6 +267,9 @@ object ImportScoring {
         "live", "remix", "acoustic", "instrumental", "karaoke", "sped", "slowed", "reverb",
         "nightcore", "demo", "cover", "unplugged", "orchestral", "piano", "lofi", "8d", "extended",
     )
+    private val brackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")
+    private val dash = Regex("\\s[-–—]\\s")
+    private val featuring = Regex("\\s(?:feat\\.?|ft\\.?|featuring)\\s", RegexOption.IGNORE_CASE)
     private val noiseWords = setOf("remaster", "remastered", "version", "mono", "stereo", "edit", "radio", "single", "original", "mix", "the", "a")
 
     fun score(row: CsvTrack, title: String, artists: List<String>, durationMs: Int): Double {
@@ -274,9 +309,9 @@ object ImportScoring {
 
     /** The title without bracketed parts, " - suffix" parts and featured artists, normalised. */
     fun coreTitle(title: String): String {
-        val noBrackets = title.replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ")
-        val noSuffix = noBrackets.split(Regex("\\s[-–—]\\s")).first()
-        val noFeat = noSuffix.split(Regex("\\s(?:feat\\.?|ft\\.?|featuring)\\s", RegexOption.IGNORE_CASE)).first()
+        val noBrackets = title.replace(brackets, " ")
+        val noSuffix = noBrackets.split(dash).first()
+        val noFeat = noSuffix.split(featuring).first()
         return normalise(noFeat)
     }
 

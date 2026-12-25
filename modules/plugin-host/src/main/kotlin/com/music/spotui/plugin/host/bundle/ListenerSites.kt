@@ -72,7 +72,10 @@ object ListenerSites {
         }
     }
 
-    /** Removes every server of [extensionId], for example when the extension is uninstalled. */
+    /**
+     * Removes every server of [extensionId]: when the extension is uninstalled, and once more when it is
+     * installed anew, because the first removal is not written while the storage is full.
+     */
     fun clear(context: Context, extensionId: String) {
         synchronized(this) { prefs(context).edit().remove(extensionId).apply() }
     }

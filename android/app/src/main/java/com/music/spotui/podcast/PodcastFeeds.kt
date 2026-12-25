@@ -15,6 +15,7 @@ import android.content.Context
 import android.util.Log
 import android.util.Xml
 import com.metrolist.spotify.models.SpotifyEpisodeDetails
+import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
 import java.text.Normalizer
@@ -78,43 +79,61 @@ internal object PodcastFeeds {
     }
 
     private val indexes = ConcurrentHashMap<String, Index>()
-    private val directoryMisses = ConcurrentHashMap<String, Long>()
+
+    /** Episodes no feed of their show has, and when that was found. */
+    private val misses = ConcurrentHashMap<String, Long>()
+
+    /** The address of the directory; replaced by tests. */
+    internal var directory = "https://itunes.apple.com/search"
 
     /**
      * The audio address and a format name ("MP3", "AAC") for [episode], or null when no feed of
      * the show has it. Runs network requests and must be called off the main thread.
+     *
+     * @throws IOException when the directory or a feed gave no answer, so nothing is known yet
      */
+    @Throws(IOException::class)
     fun find(context: Context, episode: SpotifyEpisodeDetails): Pair<String, String>? {
         val show = episode.showName.trim()
         if (show.isEmpty() || episode.name.isBlank()) return null
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val storeKey = FEED_PREFIX + episode.showId.ifBlank { normalize(show) }
         val stored = prefs.getString(storeKey, null)?.takeIf { it.startsWith("http") }
-        if (stored != null) {
-            lookIn(stored, episode)?.let { return it.url to formatOf(it) }
+        var unanswered: IOException? = null
+        fun look(feed: String): Entry? = try {
+            lookIn(feed, episode)
+        } catch (e: IOException) {
+            unanswered = e
+            null
         }
-        val missAt = directoryMisses[storeKey]
-        if (missAt != null && System.currentTimeMillis() - missAt < MISS_TTL_MS) return null
-        val feeds = runCatching { listings(show) }
-            .onFailure { Log.w(TAG, "directory lookup failed for \"$show\": ${it.message}") }
-            .getOrNull()
-            ?.let { pickFeeds(show, it) }
-            ?.filter { it != stored }
-            .orEmpty()
+        if (stored != null) {
+            look(stored)?.let { return it.url to formatOf(it) }
+        }
+        // One episode that is in no feed says nothing about the others of its show.
+        val missKey = "$storeKey/${episode.id}"
+        val missAt = misses[missKey]
+        val missed = missAt != null && System.currentTimeMillis() - missAt < MISS_TTL_MS
+        val feeds = if (missed) emptyList() else pickFeeds(show, listings(show)).filter { it != stored }
         for (feed in feeds.take(MAX_FEEDS_TRIED)) {
-            val entry = lookIn(feed, episode) ?: continue
+            val entry = look(feed) ?: continue
             prefs.edit().putString(storeKey, feed).apply()
             Log.i(TAG, "episode ${episode.id} found in the feed of \"$show\"")
             return entry.url to formatOf(entry)
         }
+        unanswered?.let { throw it }
+        if (missed) return null
         val now = System.currentTimeMillis()
-        directoryMisses.values.removeIf { now - it >= MISS_TTL_MS }
-        directoryMisses[storeKey] = now
+        misses.values.removeIf { now - it >= MISS_TTL_MS }
+        misses[missKey] = now
         Log.i(TAG, "episode ${episode.id} not found in any feed of \"$show\" (${feeds.size} tried)")
         return null
     }
 
-    /** Looks for [episode] in the cached part of [feed], reading the feed again when needed. */
+    /**
+     * Looks for [episode] in the cached part of [feed], reading the feed again when needed. A feed
+     * that is gone or cannot be read as one does not have the episode.
+     */
+    @Throws(IOException::class)
     private fun lookIn(feed: String, episode: SpotifyEpisodeDetails): Entry? {
         val target = Target.of(episode)
         val now = System.currentTimeMillis()
@@ -125,6 +144,7 @@ internal object PodcastFeeds {
         }
         return runCatching { read(feed, target) }
             .onFailure { Log.w(TAG, "feed not read: ${it.message}") }
+            .onFailure { if (it is IOException) throw it }
             .getOrNull()
     }
 
@@ -132,6 +152,7 @@ internal object PodcastFeeds {
     private fun read(feed: String, target: Target): Entry? {
         val request = Request.Builder().url(feed).header("User-Agent", USER_AGENT).build()
         client.newCall(request).execute().use { response ->
+            if (response.code >= 500 || response.code == 429) throw IOException("feed HTTP ${response.code}")
             if (!response.isSuccessful) throw IllegalStateException("feed HTTP ${response.code}")
             val body = response.body ?: throw IllegalStateException("empty feed")
             val entries = ArrayList<Entry>()
@@ -206,16 +227,21 @@ internal object PodcastFeeds {
     }
 
     /** Searches Apple's podcast directory for shows named like [show]. */
+    @Throws(IOException::class)
     private fun listings(show: String): List<Listing> {
         val term = URLEncoder.encode(show, "UTF-8")
         val country = Locale.getDefault().country.takeIf { it.length == 2 } ?: "US"
         val countries = if (country.equals("US", ignoreCase = true)) listOf("US") else listOf(country, "US")
         val found = ArrayList<Listing>()
+        var refused = 0
         for (code in countries) {
-            val url = "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=10&country=$code&term=$term"
+            val url = "$directory?media=podcast&entity=podcast&limit=10&country=$code&term=$term"
             val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use
+                if (!response.isSuccessful) {
+                    refused = response.code
+                    return@use
+                }
                 val results = JSONObject(response.body?.string().orEmpty()).optJSONArray("results") ?: return@use
                 for (i in 0 until results.length()) {
                     val o = results.optJSONObject(i) ?: continue
@@ -225,8 +251,9 @@ internal object PodcastFeeds {
                     }
                 }
             }
-            if (pickFeeds(show, found).isNotEmpty()) break
+            if (pickFeeds(show, found).isNotEmpty()) return found
         }
+        if (refused != 0) throw IOException("directory HTTP $refused")
         return found
     }
 
@@ -279,13 +306,16 @@ internal object PodcastFeeds {
         return null
     }
 
+    private val ACCENTS = Regex("\\p{M}+")
+    private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
+
     /** Lower case letters and digits separated by single spaces; accents and punctuation are dropped. */
     fun normalize(text: String): String {
         val plain = Normalizer.normalize(text, Normalizer.Form.NFKD)
-            .replace(Regex("\\p{M}+"), "")
+            .replace(ACCENTS, "")
             .lowercase(Locale.ROOT)
             .replace("&", " and ")
-        return plain.replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        return plain.replace(NON_WORD, " ").trim()
     }
 
     /** Seconds from an itunes:duration value ("2117", "35:17" or "1:02:03"); 0 when unknown. */

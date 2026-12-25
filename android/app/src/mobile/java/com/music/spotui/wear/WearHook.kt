@@ -15,4 +15,10 @@ import android.app.Application
 /** Starts the Wear OS bridge in the phone build (the TV build has an empty one). */
 object WearHook {
     fun start(app: Application) = WearBridge.start(app)
+
+    /** Playback started or stopped, or the position jumped: the watch is told at once. */
+    fun playbackChanged() = WearBridge.wake()
+
+    /** True while a watch plays the phone's queue itself, for which it needs this app. */
+    fun watchPlays(): Boolean = WearBridge.watchPlays
 }

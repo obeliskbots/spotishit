@@ -47,10 +47,12 @@ data class InstalledBundle(
 /**
  * Manages atomic installation, one-version rollback, discovery, data storage brokers, and
  * complete removal of sandboxed extension bundles inside `files/extensions/`.
+ * [onNew] is told the id of an extension that is installed without data of an earlier installation.
  */
 class BundleRepository(
     val rootDir: File,
     private val storageQuotaBytes: Long = ExtensionStorageBroker.DEFAULT_QUOTA_BYTES,
+    private val onNew: (String) -> Unit = {},
 ) {
     private val lock = Any()
     private val storageBrokers = ConcurrentHashMap<String, ExtensionStorageBroker>()
@@ -100,7 +102,7 @@ class BundleRepository(
         val id = verified.manifest.id
         val version = verified.manifest.version
         val extDir = extensionDirFor(id).apply { mkdirs() }
-        dataDirFor(id).apply { mkdirs() }
+        if (dataDirFor(id).mkdirs()) onNew(id)
         val existing = readInstalledLocked(extDir)
         val previousVersion = existing?.activeVersion?.takeIf { it != version }
 
@@ -110,13 +112,7 @@ class BundleRepository(
 
         try {
             extractBundleEntries(bundleFile, stagingDir, verified)
-            val targetVersionDir = File(extDir, versionDirName)
-            if (targetVersionDir.exists()) {
-                targetVersionDir.deleteRecursively()
-            }
-            if (!stagingDir.renameTo(targetVersionDir)) {
-                throw IOException("Failed to move staged extension into $targetVersionDir")
-            }
+            putInPlace(stagingDir, File(extDir, versionDirName))
 
             val meta = JSONObject().apply {
                 put("id", id)
@@ -153,6 +149,18 @@ class BundleRepository(
                 stagingDir.deleteRecursively()
             }
         }
+    }
+
+    /**
+     * Makes [staged] the folder [target]. A copy of the same version that is there already is moved
+     * aside for it, so that the extension is never without its files; the installation deletes it later.
+     */
+    private fun putInPlace(staged: File, target: File) {
+        val replaced = File(target.parentFile, ".replaced-${UUID.randomUUID()}").takeIf { target.renameTo(it) }
+        if (replaced == null) target.deleteRecursively()
+        if (staged.renameTo(target)) return
+        replaced?.renameTo(target)
+        throw IOException("Failed to move staged extension into $target")
     }
 
     /**
@@ -251,14 +259,16 @@ class BundleRepository(
         val metaFile = File(extDir, CURRENT_META_FILE)
         if (!metaFile.isFile) return null
         return runCatching {
-            val meta = JSONObject(metaFile.readText(StandardCharsets.UTF_8))
+            // These files are small and read several times at a start. Reading their bytes takes only
+            // their own size, where reading text through a reader takes about 25 KB for each file.
+            val meta = JSONObject(metaFile.readBytes().decodeToString())
             val activeVersion = meta.optString("activeVersion").trim()
             if (activeVersion.isEmpty()) return null
             val activeDir = File(extDir, sanitizeDirSegment(activeVersion))
             val manifestFile = File(activeDir, BundleVerifier.MANIFEST_ENTRY).takeIf { it.isFile }
                 ?: File(activeDir, BundleVerifier.ALT_MANIFEST_ENTRY)
             if (!manifestFile.isFile) return null
-            val manifest = BundleManifest.parse(manifestFile.readText(StandardCharsets.UTF_8))
+            val manifest = BundleManifest.parse(manifestFile.readBytes().decodeToString())
             val dexArray = meta.optJSONArray("dexEntries")
             val dexFiles = mutableListOf<File>()
             if (dexArray != null) {

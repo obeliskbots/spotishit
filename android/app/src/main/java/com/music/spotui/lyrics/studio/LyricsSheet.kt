@@ -55,8 +55,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.LongState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +77,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -92,14 +91,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.lyrics.LyricsTrackOffsets
 import com.music.spotui.lyrics.LyricsTranslator
+import com.music.spotui.lyrics.SpicyLyrics
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LyricsMoreSources
 import com.music.spotui.stream.SettingsGlyphs
+import com.music.spotui.ui.components.rememberSecondTap
 import com.music.spotui.ui.theme.AppSans
+import com.music.spotui.ui.window.DialogNavigationButtonsOver
 import com.music.spotui.vibes.BarButton
 import com.music.spotui.vibes.ChoiceRow
 import com.music.spotui.vibes.ChoiceTile
@@ -111,16 +114,17 @@ import com.music.spotui.vibes.Segmented
 import com.music.spotui.vibes.drawChevron
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /*
  * The lyrics settings sheet. It uses the fixed true-black palette and the row styles of the
  * Settings screens (SettingsKit, and its Compose form in vibes/CustomizeKit), whose layout
  * follows the settings of BitChord (GPL-3.0, credited in NOTICE.md); the code is Spotishit's
- * own. The first page shows a live sample of the lyrics, the lyrics style, the Quick looks,
- * the text size and the keep-screen-on choice, and links to one page per group of options.
- * Every change is saved at once through [StudioActions.saveSetting].
+ * own. Both lyrics styles, Studio and Classic, open this sheet. Its first page begins with the
+ * choice between them and goes on with the options of the chosen one: for Studio a live sample of
+ * the lyrics, the Quick looks and the text size, for Classic the few options that style has. Links
+ * lead to one page per further group of options. Every change is saved at once through
+ * [StudioActions.saveSetting].
  */
 
 /** The pages of the sheet: the first page and the pages it links to, with their Settings icon. */
@@ -135,14 +139,25 @@ private enum class SheetPage(val title: String, val glyph: String) {
     SOURCES("Sources", "cloud"),
 }
 
+/** The pages that have options for the Classic style too. */
+private val CLASSIC_PAGES = setOf(SheetPage.HOME, SheetPage.TIMING, SheetPage.SOURCES)
+
 /** The page the sheet showed last, kept while the app runs, so it opens where the listener left it. */
 private var lastPage = SheetPage.HOME
 
-/** In-player settings for Studio lyrics, using the same preferences as the renderer. */
+/**
+ * In-player settings of the lyrics, using the same preferences as the renderers. Choosing the
+ * other style shows its options at once; the lyrics themselves change when the sheet closes (see
+ * [com.music.spotui.lyrics.LyricsSurface.showsSettings]).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LyricsSheet(state: StudioUiState, clock: LongState, actions: StudioActions, onDismiss: () -> Unit) {
-    var page by remember { mutableStateOf(lastPage) }
+internal fun LyricsSheet(state: StudioUiState, clock: LyricsClock, actions: StudioActions, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var studio by remember { mutableStateOf(SpicyLyrics.studioStyle(context)) }
+    var page by remember { mutableStateOf(lastPage.takeIf { studio || it in CLASSIC_PAGES } ?: SheetPage.HOME) }
+    // Kept here, so Back from a page returns to the row that opened it.
+    val homeScroll = rememberScrollState()
     fun open(next: SheetPage) {
         page = next
         lastPage = next
@@ -158,6 +173,7 @@ internal fun LyricsSheet(state: StudioUiState, clock: LongState, actions: Studio
         scrimColor = Color.Black.copy(alpha = 0.5f),
         dragHandle = { Grabber() },
     ) {
+        DialogNavigationButtonsOver(Kit.Background)
         // Back on a page returns to the first page; on the first page it closes the sheet.
         BackHandler(enabled = page != SheetPage.HOME) { open(SheetPage.HOME) }
         NavBar(page, onBack = { open(SheetPage.HOME) }, onDone = onDismiss)
@@ -172,15 +188,19 @@ internal fun LyricsSheet(state: StudioUiState, clock: LongState, actions: Studio
             modifier = Modifier.fillMaxWidth().height(height),
             label = "LyricsSettingsPage",
         ) { shown ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            val scroll = if (shown == SheetPage.HOME) homeScroll else rememberScrollState()
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 32.dp)) {
                 when (shown) {
-                    SheetPage.HOME -> HomePage(state, actions, ::open)
+                    SheetPage.HOME -> HomePage(state, actions, studio, onStyle = {
+                        studio = it
+                        actions.saveSetting("style", if (it) "studio" else "classic")
+                    }, ::open)
                     SheetPage.TEXT -> TextPage(state.config, actions)
                     SheetPage.COLOUR -> ColourPage(state, actions)
                     SheetPage.MOTION -> MotionPage(state.config, actions)
                     SheetPage.LAYOUT -> LayoutPage(state.config, actions)
                     SheetPage.BEHAVIOUR -> BehaviourPage(state.config, actions)
-                    SheetPage.TIMING -> TimingPage(state, clock, actions)
+                    SheetPage.TIMING -> TimingPage(state, clock, actions, studio)
                     SheetPage.SOURCES -> SourcesPage(state, actions)
                 }
             }
@@ -231,10 +251,49 @@ private fun NavBar(page: SheetPage, onBack: () -> Unit, onDone: () -> Unit) {
 // ---- First page --------------------------------------------------------------------------------
 
 @Composable
-private fun HomePage(state: StudioUiState, actions: StudioActions, open: (SheetPage) -> Unit) {
+private fun HomePage(
+    state: StudioUiState,
+    actions: StudioActions,
+    studio: Boolean,
+    onStyle: (Boolean) -> Unit,
+    open: (SheetPage) -> Unit,
+) {
     val config = state.config
+    SheetGap(6.dp)
+    // The style comes first in both styles, so each of them leads back to the other.
+    SheetGroup {
+        ChoiceItem("Lyrics style", listOf("Studio", "Classic"), if (studio) 0 else 1) { onStyle(it == 0) }
+        ItemDivider()
+        TranslationItems(config, actions)
+    }
+    if (studio) StudioOptions(state, actions) else ClassicOptions(config, actions)
+    ScreenOption(config, actions)
+    SheetHeader("Customize")
+    SheetGroup {
+        val pages = listOf(
+            SheetPage.TEXT to "${lyricFontName(config.font)} · ${config.sizePercent} %",
+            SheetPage.COLOUR to Lang.t(StudioPrefs.HIGHLIGHT_NAMES.pick(config.highlight)),
+            SheetPage.MOTION to Lang.t(StudioPrefs.SWEEP_NAMES.pick(config.sweep)),
+            SheetPage.LAYOUT to Lang.t(StudioPrefs.POSITION_NAMES.pick(config.position)),
+            SheetPage.BEHAVIOUR to "",
+            SheetPage.TIMING to timingSummary(state),
+            SheetPage.SOURCES to state.timing.source,
+        ).filter { (target, _) -> studio || target in CLASSIC_PAGES }
+        pages.forEachIndexed { index, (target, value) ->
+            if (index > 0) ItemDivider(inset = ICON_INSET)
+            LinkItem(target.glyph, target.title, value) { open(target) }
+        }
+    }
+    SheetGap()
+    SheetGroup { ResetItem(actions) }
+}
+
+/** The Studio options of the first page: a sample of the lyrics, the Quick looks and the text size. */
+@Composable
+private fun StudioOptions(state: StudioUiState, actions: StudioActions) {
+    val config = state.config
+    SheetGap(10.dp)
     LivePreview(config, state.accent)
-    StyleChoice()
     QuickLooks(state, actions)
     SheetGap()
     SheetGroup {
@@ -243,6 +302,44 @@ private fun HomePage(state: StudioUiState, actions: StudioActions, open: (SheetP
         }
     }
     if (config.pinch) SheetFooter("You can also pinch the full screen lyrics with two fingers to resize them.")
+}
+
+/** The options of the Classic style, whose lyrics are visible above the sheet as they change. */
+@Composable
+private fun ClassicOptions(config: StudioConfig, actions: StudioActions) {
+    SheetHeader("Text")
+    SheetGroup {
+        SliderItem("Text size", config.classicSize, StudioPrefs.SIZE_RANGE, step = 5, format = { "$it %" }) {
+            actions.saveSetting("classic_size", it)
+        }
+        ItemDivider()
+        BoldItem(config, actions)
+        ItemDivider()
+        SpacingItem(config, actions)
+        ItemDivider()
+        AlignmentItem(config, actions)
+        ItemDivider()
+        RomanizedItem(config, actions)
+    }
+    SheetHeader("The list")
+    SheetGroup {
+        OtherLinesItem(config, actions)
+        ItemDivider()
+        BlurItem(config, actions)
+        ItemDivider()
+        SmoothItem(config, actions)
+        ItemDivider()
+        SliderItem("Early scroll", config.scrollLeadMs, StudioPrefs.SCROLL_LEAD_RANGE, step = 50, format = { "$it ms" }) {
+            actions.saveSetting("scroll_lead", it)
+        }
+        ItemDivider()
+        SwitchItem("Horizontal lyric lines", null, config.horizontal) { actions.saveSetting("horizontal", it) }
+    }
+}
+
+/** When the screen stays on over the lyrics, in either style. */
+@Composable
+private fun ScreenOption(config: StudioConfig, actions: StudioActions) {
     SheetHeader("Screen")
     SheetGroup {
         ChoiceItem("Keep the screen on", StudioPrefs.AWAKE_NAMES.toList(), config.awake) { actions.saveSetting("awake_mode", it) }
@@ -254,24 +351,6 @@ private fun HomePage(state: StudioUiState, actions: StudioActions, open: (SheetP
             else -> "The screen stays on while full screen lyrics are open and music plays."
         },
     )
-    SheetHeader("Customize")
-    SheetGroup {
-        val pages = listOf(
-            SheetPage.TEXT to "${Lang.t(StudioPrefs.FONT_NAMES.pick(config.font))} · ${config.sizePercent} %",
-            SheetPage.COLOUR to Lang.t(StudioPrefs.HIGHLIGHT_NAMES.pick(config.highlight)),
-            SheetPage.MOTION to Lang.t(StudioPrefs.SWEEP_NAMES.pick(config.sweep)),
-            SheetPage.LAYOUT to Lang.t(StudioPrefs.POSITION_NAMES.pick(config.position)),
-            SheetPage.BEHAVIOUR to "",
-            SheetPage.TIMING to timingSummary(state),
-            SheetPage.SOURCES to state.timing.source,
-        )
-        pages.forEachIndexed { index, (target, value) ->
-            if (index > 0) ItemDivider(inset = ICON_INSET)
-            LinkItem(target.glyph, target.title, value) { open(target) }
-        }
-    }
-    SheetGap()
-    SheetGroup { ResetItem(actions) }
 }
 
 private fun Array<String>.pick(index: Int): String = this[index.coerceIn(0, lastIndex)]
@@ -301,9 +380,17 @@ private fun LivePreview(config: StudioConfig, accent: Color?) {
     val highlight = studioHighlight(config, accent)
     val unsung = StudioPrefs.UNSUNG_ALPHA[config.unsung.coerceIn(0, StudioPrefs.UNSUNG_ALPHA.lastIndex)]
     val other = floatArrayOf(0.22f, 0.34f, 0.5f)[config.dim.coerceIn(0, 2)]
-    val align = when (config.align) { 1 -> TextAlign.Center; 2 -> TextAlign.End; else -> TextAlign.Start }
+    val align = when (config.align) {
+        1 -> TextAlign.Center
+        2 -> TextAlign.End
+        else -> TextAlign.Start
+    }
     val size = (19f * config.sizePercent / 100f).coerceIn(12f, 32f)
-    val tracking = when (config.tracking) { 0 -> (-0.4f).sp; 2 -> 1.2f.sp; else -> 0.sp }
+    val tracking = when (config.tracking) {
+        0 -> (-0.4f).sp
+        2 -> 1.2f.sp
+        else -> 0.sp
+    }
     val glowAlpha = floatArrayOf(0.35f, 0.6f, 0.9f)[config.glowStrength.coerceIn(0, 2)]
     val shadow = when {
         config.glow -> Shadow(highlight.copy(alpha = glowAlpha), Offset.Zero, 18f)
@@ -323,7 +410,11 @@ private fun LivePreview(config: StudioConfig, accent: Color?) {
         StudioPrefs.CASE_LOWER -> text.lowercase()
         else -> text
     }
-    val side = when (config.margin) { 0 -> 14.dp; 2 -> 32.dp; else -> 22.dp }
+    val side = when (config.margin) {
+        0 -> 14.dp
+        2 -> 32.dp
+        else -> 22.dp
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -339,18 +430,30 @@ private fun LivePreview(config: StudioConfig, accent: Color?) {
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         ) {
             if (config.past == StudioPrefs.PAST_DIM) {
-                Text(cased("The night was ours to keep"), style = style, color = Color.White.copy(alpha = other), maxLines = 1, modifier = Modifier.fillMaxWidth())
+                Text(
+                    cased(Lang.t("The night was ours to keep")),
+                    style = style,
+                    color = Color.White.copy(alpha = other),
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             Text(
                 buildAnnotatedString {
-                    withStyle(SpanStyle(color = highlight, shadow = shadow)) { append(cased("Sing along ")) }
-                    withStyle(SpanStyle(color = Color.White.copy(alpha = unsung))) { append(cased("with me")) }
+                    withStyle(SpanStyle(color = highlight, shadow = shadow)) { append(cased(Lang.t("Sing along")) + " ") }
+                    withStyle(SpanStyle(color = Color.White.copy(alpha = unsung))) { append(cased(Lang.t("with me"))) }
                 },
                 style = style,
                 maxLines = 2,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text(cased("Under the city lights"), style = style, color = Color.White.copy(alpha = other), maxLines = 1, modifier = Modifier.fillMaxWidth())
+            Text(
+                cased(Lang.t("Under the city lights")),
+                style = style,
+                color = Color.White.copy(alpha = other),
+                maxLines = 1,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -361,25 +464,6 @@ private fun backgroundFill(background: Int, accent: Color?): Brush = when (backg
     StudioPrefs.BACKGROUND_DARK -> Brush.linearGradient(listOf(Color(0xFF121016), Color(0xFF17141D)))
     StudioPrefs.BACKGROUND_COVER -> Brush.linearGradient(listOf((accent ?: Color(0xFF7A4B6B)).copy(alpha = 0.6f), Color(0xFF1B1420)))
     else -> Brush.linearGradient(listOf((accent ?: Color(0xFF3A2456)).copy(alpha = 0.85f), Color(0xFF16202B)))
-}
-
-/**
- * The lyrics style: Studio (this screen) or Classic, the earlier lyrics screen. The renderer is
- * chosen when lyrics open, so a change shows the next time they open.
- */
-@Composable
-private fun StyleChoice() {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences(StudioPrefs.PREFS, 0) }
-    var studio by remember { mutableStateOf(prefs.getString("spicy_lyrics_style", "studio") != "classic") }
-    SheetHeader("Lyrics style")
-    SheetGroup {
-        ChoiceItem("Style", listOf("Studio", "Classic"), if (studio) 0 else 1) { picked ->
-            studio = picked == 0
-            prefs.edit().putString("spicy_lyrics_style", if (studio) "studio" else "classic").apply()
-        }
-    }
-    if (!studio) SheetFooter("Classic shows the next time lyrics open. Its options are on its own settings button.")
 }
 
 /** Quick looks: one tap sets the text, colours and motion together. */
@@ -413,14 +497,18 @@ private fun QuickLooks(state: StudioUiState, actions: StudioActions) {
 private fun LookSample(look: StudioPrefs.Look, accent: Color?) {
     val background = (look.values["background"] as? Int) ?: StudioPrefs.BACKGROUND_MOVING
     val highlightIndex = (look.values["highlight"] as? Int) ?: StudioPrefs.HIGHLIGHT_WHITE
-    val highlight = if (highlightIndex == StudioPrefs.HIGHLIGHT_COVER) accent ?: Color(0xFFFFCDDB) else Color(StudioPrefs.HIGHLIGHT_COLORS[highlightIndex])
+    val highlight = if (highlightIndex == StudioPrefs.HIGHLIGHT_COVER) {
+        accent ?: Color(0xFFFFCDDB)
+    } else {
+        Color(StudioPrefs.HIGHLIGHT_COLORS[highlightIndex])
+    }
     val font = lyricFontFamily((look.values["font"] as? Int) ?: StudioPrefs.FONT_LYRICS, LocalStudioFont.current)
     val bold = (look.values["bold"] as? Boolean) ?: true
     Box(Modifier.fillMaxSize().background(backgroundFill(background, accent)), contentAlignment = Alignment.Center) {
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = highlight)) { append("Sing ") }
-                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.45f))) { append("along") }
+                withStyle(SpanStyle(color = highlight)) { append(Lang.t("Sing") + " ") }
+                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.45f))) { append(Lang.t("along")) }
             },
             style = TextStyle(fontFamily = font, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, fontSize = fixedSp(15f)),
             maxLines = 1,
@@ -428,28 +516,15 @@ private fun LookSample(look: StudioPrefs.Look, accent: Color?) {
     }
 }
 
-/** Resets every lyrics option; the first tap asks for a second one within three seconds. */
+/** Resets every lyrics option on the second tap. */
 @Composable
 private fun ResetItem(actions: StudioActions) {
-    var armed by remember { mutableStateOf(false) }
-    LaunchedEffect(armed) {
-        if (armed) {
-            delay(3_000)
-            armed = false
-        }
-    }
+    val taps = rememberSecondTap()
     ActionItem(
-        if (armed) "Tap again to reset every lyrics option" else "Reset all lyrics options",
+        if (taps.asked) "Tap again to reset every lyrics option" else "Reset all lyrics options",
         color = Kit.Danger,
         centered = true,
-    ) {
-        if (armed) {
-            armed = false
-            actions.resetLook()
-        } else {
-            armed = true
-        }
-    }
+    ) { taps.tap(actions::resetLook) }
 }
 
 // ---- Pages -------------------------------------------------------------------------------------
@@ -465,29 +540,56 @@ private fun TextPage(config: StudioConfig, actions: StudioActions) {
     SheetHeader("Font")
     FontTiles(config.font) { actions.saveSetting("font", it) }
     SheetGap()
-    SheetGroup {
-        SwitchItem("Bold lyrics", null, config.bold) { actions.saveSetting("bold", it) }
-    }
+    SheetGroup { BoldItem(config, actions) }
     SheetHeader("Letters and lines")
     SheetGroup {
         ChoiceItem("Letter case", StudioPrefs.CASE_NAMES.toList(), config.letterCase) { actions.saveSetting("letter_case", it) }
         ItemDivider()
         ChoiceItem("Letter spacing", StudioPrefs.TRACKING_NAMES.toList(), config.tracking) { actions.saveSetting("tracking", it) }
         ItemDivider()
-        ChoiceItem("Line spacing", listOf("Tight", "Normal", "Roomy"), config.spacing) { actions.saveSetting("spacing", it) }
+        SpacingItem(config, actions)
         ItemDivider()
-        ChoiceItem("Alignment", listOf("Left", "Centre", "Right"), config.align) { actions.saveSetting("align", it) }
+        AlignmentItem(config, actions)
     }
     SheetGap()
     SheetGroup {
         SwitchItem("Text shadow", "Keeps words readable over bright covers", config.shadow) { actions.saveSetting("shadow", it) }
         ItemDivider()
-        SwitchItem("Romanized lyrics", "Latin letters for Japanese, Korean, Chinese and other scripts when available", config.romanized) {
-            actions.saveSetting("romanized", it)
-        }
+        RomanizedItem(config, actions)
     }
-    TranslationSettings(config, actions)
 }
+
+// The options that both styles have, on the pages of either.
+
+@Composable
+private fun BoldItem(config: StudioConfig, actions: StudioActions) =
+    SwitchItem("Bold lyrics", null, config.bold) { actions.saveSetting("bold", it) }
+
+@Composable
+private fun SpacingItem(config: StudioConfig, actions: StudioActions) =
+    ChoiceItem("Line spacing", listOf("Tight", "Normal", "Roomy"), config.spacing) { actions.saveSetting("spacing", it) }
+
+@Composable
+private fun AlignmentItem(config: StudioConfig, actions: StudioActions) =
+    ChoiceItem("Alignment", listOf("Left", "Centre", "Right"), config.align) { actions.saveSetting("align", it) }
+
+@Composable
+private fun RomanizedItem(config: StudioConfig, actions: StudioActions) =
+    SwitchItem("Romanized lyrics", "Latin letters for Japanese, Korean, Chinese and other scripts when available", config.romanized) {
+        actions.saveSetting("romanized", it)
+    }
+
+@Composable
+private fun OtherLinesItem(config: StudioConfig, actions: StudioActions) =
+    ChoiceItem("Other lines", listOf("Faint", "Normal", "Bright"), config.dim) { actions.saveSetting("dim", it) }
+
+@Composable
+private fun BlurItem(config: StudioConfig, actions: StudioActions) =
+    SwitchItem("Soft blur on other lines", null, config.blur) { actions.saveSetting("blur", it) }
+
+@Composable
+private fun SmoothItem(config: StudioConfig, actions: StudioActions) =
+    SwitchItem("Smooth scrolling", null, config.smooth) { actions.saveSetting("smooth_scroll", it) }
 
 /** The fonts as "Aa" tiles drawn in each font. */
 @Composable
@@ -495,7 +597,7 @@ private fun FontTiles(selected: Int, onPick: (Int) -> Unit) {
     val lyrics = LocalStudioFont.current
     ChoiceRow(StudioPrefs.FONT_NAMES.indices.toList(), initial = selected) { index ->
         ChoiceTile(
-            Lang.t(StudioPrefs.FONT_NAMES[index]),
+            lyricFontName(index),
             selected == index,
             onClick = { if (index != selected) onPick(index) },
             width = 72.dp,
@@ -517,30 +619,24 @@ private fun FontTiles(selected: Int, onPick: (Int) -> Unit) {
  * picked) and whether songs without a translation of their own may be sent online.
  */
 @Composable
-private fun TranslationSettings(config: StudioConfig, actions: StudioActions) {
+private fun TranslationItems(config: StudioConfig, actions: StudioActions) {
+    SwitchItem("Show translation", null, config.translate) { actions.saveSetting("translate", it) }
+    if (!config.translate) return
     val context = LocalContext.current
-    SheetHeader("Translation")
-    SheetGroup {
-        SwitchItem("Show translation", "A translation appears under each line. Translations in the lyrics file are used first.", config.translate) {
-            actions.saveSetting("translate", it)
-        }
-        if (config.translate) {
-            ItemDivider()
-            val appLanguage = Lang.t("App language") + " (" + LyricsTranslator.languageName(LyricsTranslator.target(context)) + ")"
-            val names = listOf(appLanguage) + LyricsTranslator.TARGETS.map { it[1] }
-            val current = config.translateTo
-            val index = if (current.isEmpty()) 0 else 1 + LyricsTranslator.TARGETS.indexOfFirst { it[0] == current }.coerceAtLeast(0)
-            PickItem("Translate into", names, index, translate = false) { picked ->
-                actions.saveSetting("translate_to", if (picked == 0) "" else LyricsTranslator.TARGETS[picked - 1][0])
-            }
-            ItemDivider()
-            SwitchItem(
-                "Online translation",
-                "Songs without a translation of their own are sent once to Google Translate and kept on this phone.",
-                config.translateOnline,
-            ) { actions.saveSetting("translate_online", it) }
-        }
+    val appLanguage = Lang.t("App language") + " (" + LyricsTranslator.shownName(LyricsTranslator.target(context)) + ")"
+    val names = listOf(appLanguage) + LyricsTranslator.TARGETS.map { it[1] }
+    val current = config.translateTo
+    val index = if (current.isEmpty()) 0 else 1 + LyricsTranslator.TARGETS.indexOfFirst { it[0] == current }.coerceAtLeast(0)
+    ItemDivider()
+    PickItem("Translate into", names, index, translate = false) { picked ->
+        actions.saveSetting("translate_to", if (picked == 0) "" else LyricsTranslator.TARGETS[picked - 1][0])
     }
+    ItemDivider()
+    SwitchItem(
+        "Online translation",
+        "Songs without a translation of their own are sent once to Google Translate and kept on this phone.",
+        config.translateOnline,
+    ) { actions.saveSetting("translate_online", it) }
 }
 
 @Composable
@@ -557,7 +653,7 @@ private fun ColourPage(state: StudioUiState, actions: StudioActions) {
     SheetGroup {
         ChoiceItem("Words not sung yet", StudioPrefs.UNSUNG_NAMES.toList(), config.unsung) { actions.saveSetting("unsung", it) }
         ItemDivider()
-        ChoiceItem("Other lines", listOf("Faint", "Normal", "Bright"), config.dim) { actions.saveSetting("dim", it) }
+        OtherLinesItem(config, actions)
     }
     SheetHeader("Background")
     SheetGroup {
@@ -622,11 +718,11 @@ private fun MotionPage(config: StudioConfig, actions: StudioActions) {
     SheetGroup {
         ChoiceItem("Focus on the current line", StudioPrefs.EMPHASIS_NAMES.toList(), config.emphasis) { actions.saveSetting("emphasis", it) }
         ItemDivider()
-        SwitchItem("Soft blur on other lines", null, config.blur) { actions.saveSetting("blur", it) }
+        BlurItem(config, actions)
         ItemDivider()
         ChoiceItem("Scroll speed", StudioPrefs.SPEED_NAMES.toList(), config.scrollSpeed) { actions.saveSetting("scroll_speed", it) }
         ItemDivider()
-        SwitchItem("Smooth scrolling", null, config.smooth) { actions.saveSetting("smooth_scroll", it) }
+        SmoothItem(config, actions)
     }
     SheetHeader("Breaks and backing")
     SheetGroup {
@@ -684,8 +780,8 @@ private fun BehaviourPage(config: StudioConfig, actions: StudioActions) {
 }
 
 @Composable
-private fun TimingPage(state: StudioUiState, clock: LongState, actions: StudioActions) {
-    val track = state.trackId
+private fun TimingPage(state: StudioUiState, clock: LyricsClock, actions: StudioActions, studio: Boolean) {
+    val track = LyricsTrackOffsets.song(state.trackId, state.title, state.artist)
     val offset = state.timing.trackOffsetMs
     val limit = LyricsTrackOffsets.LIMIT_MS
     val lines = remember(state.lines) { state.lines.filterNot { it.isGap } }
@@ -706,9 +802,9 @@ private fun TimingPage(state: StudioUiState, clock: LongState, actions: StudioAc
             }
         }
         SheetFooter("Or tap Now when you hear the start of a line.")
-        val nearbyIndex by remember(lines, clock) {
-            derivedStateOf { lines.indexOfLast { it.timeMs <= clock.longValue }.coerceAtLeast(0) }
-        }
+        val nearbyIndex = rememberClockValue(clock, lines) { now ->
+            lines.indexOfLast { it.timeMs <= now }.coerceAtLeast(0).toLong()
+        }.longValue.toInt()
         SheetGap(10.dp)
         SheetGroup {
             val nearby = lines.subList((nearbyIndex - 1).coerceAtLeast(0), (nearbyIndex + 2).coerceAtMost(lines.size))
@@ -718,13 +814,13 @@ private fun TimingPage(state: StudioUiState, clock: LongState, actions: StudioAc
                     Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    KitText(line.text, 14.5.sp, maxLines = 2, modifier = Modifier.weight(1f).padding(end = 10.dp))
+                    KitText(Lang.name(line.text), 14.5.sp, maxLines = 2, modifier = Modifier.weight(1f).padding(end = 10.dp))
                     PillButton(
                         "Now",
                         enabled = true,
                         modifier = Modifier.semantics { contentDescription = Lang.t("Sync this line to now") + ": " + line.text },
                     ) {
-                        val aligned = offset + clock.longValue - line.timeMs
+                        val aligned = offset + clock.positionMs - line.timeMs
                         actions.setTiming(track, aligned.coerceIn(-limit.toLong(), limit.toLong()).toInt())
                     }
                 }
@@ -738,6 +834,12 @@ private fun TimingPage(state: StudioUiState, clock: LongState, actions: StudioAc
         SliderItem("Offset", state.config.offsetMs, -2000..2000, step = 25, format = ::signedMs) { actions.saveSetting("offset", it) }
         ItemDivider()
         SwitchItem("Check lyrics timing automatically", null, state.config.autoTiming) { actions.saveSetting("auto_timing", it) }
+        if (!studio) {
+            ItemDivider()
+            SwitchItem("Seek fade-in compensation", "Start 300 ms before a tapped lyric line.", state.config.seekCompensation) {
+                actions.saveSetting("seek_compensation", it)
+            }
+        }
     }
     SheetFooter("Negative values show lyrics earlier. Positive values show them later.")
 }
@@ -757,11 +859,11 @@ private fun SourcesPage(state: StudioUiState, actions: StudioActions) {
     SheetHeader("This song")
     SheetGroup {
         InfoItem(
-            if (timing.source.isEmpty()) Lang.t("Lyrics source unavailable") else Lang.t("Lyrics from") + " " + timing.source,
+            if (timing.source.isEmpty()) Lang.t("Lyrics source unavailable") else Lang.format("Lyrics from {}", timing.source),
             timingNotes(timing).joinToString("\n").takeIf { it.isNotEmpty() },
         )
         ItemDivider()
-        ActionItem("Find lyrics again", enabled = track.isNotEmpty() && !state.loading) { actions.action("retry") }
+        ActionItem("Find lyrics again", enabled = state.title.isNotEmpty() && !state.loading) { actions.action("retry") }
     }
     SheetHeader("Your TTML")
     SheetGroup {
@@ -794,7 +896,7 @@ private fun MoreSources() {
         for (index in 0 until LyricsMoreSources.count()) {
             if (index > 0) ItemDivider()
             var on by remember { mutableStateOf(LyricsMoreSources.isOn(context, index)) }
-            SwitchItem(LyricsMoreSources.name(index), LyricsMoreSources.detail(index), on, translate = false) {
+            SwitchItem(LyricsMoreSources.name(index), Lang.t(LyricsMoreSources.detail(index)), on, translate = false) {
                 on = it
                 LyricsMoreSources.setOn(context, index, it)
             }
@@ -971,9 +1073,15 @@ private fun PickItem(title: String, options: List<String>, selected: Int, transl
         ) {
             KitText(Lang.t(title), 15.5.sp, maxLines = 2, modifier = Modifier.weight(1f).padding(end = 10.dp))
             KitText(labels.getOrElse(selected) { "" }, 15.sp, color = Kit.Muted, modifier = Modifier.padding(end = 6.dp))
-            Canvas(Modifier.size(13.dp).rotate(turn)) { drawChevron(Kit.Faint, right = true) }
+            Canvas(Modifier.size(13.dp).rotate(if (LocalLayoutDirection.current == LayoutDirection.Rtl) -turn else turn)) {
+                drawChevron(Kit.Faint, right = true)
+            }
         }
-        AnimatedVisibility(open, enter = expandVertically(tween(220)) + fadeIn(tween(180)), exit = shrinkVertically(tween(200)) + fadeOut(tween(140))) {
+        AnimatedVisibility(
+            open,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(200)) + fadeOut(tween(140)),
+        ) {
             Column(Modifier.fillMaxWidth()) {
                 labels.forEachIndexed { index, label ->
                     ItemDivider(inset = 32.dp)

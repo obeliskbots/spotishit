@@ -52,7 +52,7 @@ This log records how v1.1 addresses each of the 21 requests. See the architectur
 18. Manifest meta-data for pre-bind ordering (default priority, network support) and declared quality tiers (`PluginInfo.supportedQualities` plus a manifest key), so per-quality ordering has defaults before a plugin is bound. **Done.** Added manifest defaults and bound quality tiers.
 19. Section 6.1 omits the `hires` quality that `PluginContract.Quality.HIRES` defines. **Done.** Documented hires as a requested tier.
 20. Specify the `hostConfig` keys passed to `initialize` (locale, app version, allowed network type, device conditions from items 2, 10 and 14). **Done.** Documented the initialize configuration keys.
-21. Section 3.1 says target API 34; the framework builds with compileSdk 36 and minSdk 29. **Done.** Documented compileSdk 36 and minSdk 29.
+21. Section 3.1 says target API 34; the framework builds with compileSdk 36 and minSdk 29. **Done.** Documented compileSdk 36 and minSdk 29 (since December 2026 the framework runs from API 26, the plugin API still says 29).
 
 ## Patch 1.1.1 (not one of the 21 requests)
 

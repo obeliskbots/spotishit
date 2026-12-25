@@ -57,6 +57,7 @@ class BestQualityDownloadTest {
     private val second = ProviderDefaults.ARCOD_ID
     private val backup = ProviderDefaults.DIRECT_ID
     private val asked = mutableListOf<String>()
+    private val stopped = mutableListOf<String>()
     private lateinit var staging: File
 
     private val cd = AudioMetadata(mimeType = "audio/flac", bitDepth = 16, sampleRateHz = 44_100, lossless = true)
@@ -78,7 +79,8 @@ class BestQualityDownloadTest {
         staging.deleteRecursively()
     }
 
-    private fun source(id: String, audio: AudioMetadata) = object : BuiltInProvider {
+    /** A source whose file has [bytes], which it says before it sends it. */
+    private fun source(id: String, audio: AudioMetadata, bytes: Long = 0L) = object : BuiltInProvider {
         override val providerId = id
         override val displayName = id
         override val capabilities = setOf(ProviderCapability.DOWNLOAD)
@@ -86,12 +88,17 @@ class BestQualityDownloadTest {
         override suspend fun canDownload(track: TrackDescriptor) = true
         override suspend fun startDownload(request: DownloadRequest, callback: IDownloadCallback): PluginHostResult<Unit> {
             synchronized(asked) { asked += id }
+            if (bytes > 0L) callback.onProgress(request.requestId, 1L, bytes)
             FileOutputStream(request.targetFd!!.fileDescriptor).apply {
                 write(id.toByteArray())
                 flush()
             }
             callback.onCompleted(request.requestId, audio)
             return PluginHostResult.Success(Unit)
+        }
+
+        override suspend fun cancelDownload(requestId: String) {
+            synchronized(stopped) { stopped += id }
         }
     }
 
@@ -145,6 +152,37 @@ class BestQualityDownloadTest {
         val outcome = dispatcher.startDownload(TrackDescriptor("t1"), staging, lossless, rank = byFormat).getOrNull()
         assertEquals(first, outcome?.providerId)
         assertEquals(listOf(first), asked)
+    }
+
+    /** Each lossless source sent its whole file, which took as many times the data and the requests. */
+    @Test
+    fun aFileThatIsTooSmallToBeBetterIsNotTransferred() = runBlocking {
+        val bySize: suspend (DownloadOutcome) -> DownloadRank? = { byFormat(it)!!.copy(outweighsBytes = 1_150L) }
+        val same = dispatcher(source(first, cd), source(second, cd, bytes = 1_010L))
+        assertEquals(first, same.startDownload(TrackDescriptor("t1"), staging, lossless, rank = bySize).getOrNull()?.providerId)
+        assertEquals(listOf(second), stopped)
+        assertEquals(listOf(first), stagedFiles())
+
+        val larger = dispatcher(source(first, cd), source(second, hiRes96, bytes = 2_000L))
+        assertEquals(second, larger.startDownload(TrackDescriptor("t2"), staging, lossless, rank = bySize).getOrNull()?.providerId)
+        assertEquals(listOf(second), stopped)
+    }
+
+    private fun earlier(audio: AudioMetadata) =
+        DownloadOutcome("earlier", "played", File(staging, "earlier").apply { writeText("played") }, audio)
+
+    @Test
+    fun aFileThatThePhoneHoldsIsJudgedFirst() = runBlocking {
+        val dispatcher = dispatcher(source(first, cd), source(second, hiRes96), source(backup, mp3))
+        suspend fun search(audio: AudioMetadata) =
+            dispatcher.startDownload(TrackDescriptor("t1"), staging, lossless, rank = byFormat, earlier = earlier(audio)).getOrNull()?.providerId
+        assertEquals("played", search(hiRes192))
+        assertEquals("nothing better can come", emptyList<String>(), asked)
+        assertEquals(second, search(cd))
+        assertEquals(listOf(first, second), asked)
+        assertEquals("the lesser files are gone", listOf(second), stagedFiles())
+        val without = dispatcher(source(first, cd), source(backup, mp3))
+        assertEquals("played", without.startDownload(TrackDescriptor("t1"), staging, lossless, rank = byFormat, earlier = earlier(hiRes96)).getOrNull()?.providerId)
     }
 
     @Test

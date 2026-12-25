@@ -31,6 +31,8 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.WindowRecomposerFactory
 import androidx.compose.ui.platform.WindowRecomposerPolicy
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
+import com.music.spotui.NewerAndroid
+import com.music.spotui.ui.components.windowOpened
 import java.lang.reflect.Method
 
 /**
@@ -48,8 +50,9 @@ import java.lang.reflect.Method
  * scale is checked and set again at those moments. Animations that stand for real time, such as
  * a story card timed to a music clip, run under [realTime] instead.
  *
- * Window and activity transitions are drawn by the system and keep the system's speed; the
- * Settings windows' own transition resources are written at the shorter length already.
+ * Window and activity transitions are drawn by the system and keep the system's speed;
+ * [WindowMotion] gives the app's own windows shorter ones. The Settings windows' transition
+ * resources are written at the shorter length already.
  */
 object QuickMotion {
     private const val TAG = "SpotishitMotion"
@@ -100,7 +103,7 @@ object QuickMotion {
         applyScale()
         watchSetting(app)
         watchAnimatorScale()
-        app.registerActivityLifecycleCallbacks(ResumeCheck)
+        app.registerActivityLifecycleCallbacks(Activities)
         Log.i(TAG, "Animations at ${current.floatValue}x (system ${systemScale}x, views ${if (setter != null) "on" else "unavailable"})")
     }
 
@@ -110,7 +113,7 @@ object QuickMotion {
         // place of the one Compose would read from the system setting.
         WindowRecomposerPolicy.setFactory(object : WindowRecomposerFactory {
             override fun createRecomposer(windowRootView: View): Recomposer =
-                windowRootView.createLifecycleAwareWindowRecomposer(scale)
+                windowRootView.createLifecycleAwareWindowRecomposer(scale).also { windowOpened(it.effectCoroutineContext) }
         })
     }
 
@@ -145,7 +148,9 @@ object QuickMotion {
     /** Takes a [ValueAnimator] scale that something else set as the system's new choice. */
     private fun recheck() {
         if (setter == null) return
-        val now = ValueAnimator.getDurationScale()
+        // Public since Android 13; earlier versions may refuse the call.
+        //noinspection NewApi
+        val now = runCatching { ValueAnimator.getDurationScale() }.getOrElse { return }
         if (now == applied) return
         systemScale = now
         applyScale()
@@ -182,17 +187,18 @@ object QuickMotion {
             if (value != applied) main.post(::recheck)
         }
         scaleListener = listener
-        ValueAnimator.registerDurationScaleChangeListener(listener)
+        NewerAndroid.onAnimatorScale(listener)
     }
 
-    // The window manager sets the scale when the first window of the process is added, which
-    // happens after the activity's onResume, so the check is posted to run once that is done.
-    private object ResumeCheck : Application.ActivityLifecycleCallbacks {
+    private object Activities : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = WindowMotion.onCreated(activity)
+
+        // The window manager sets the scale when the first window of the process is added, which
+        // happens after the activity's onResume, so the check is posted to run once that is done.
         override fun onActivityResumed(activity: Activity) {
             main.post(::recheck)
         }
 
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
         override fun onActivityStarted(activity: Activity) = Unit
         override fun onActivityPaused(activity: Activity) = Unit
         override fun onActivityStopped(activity: Activity) = Unit

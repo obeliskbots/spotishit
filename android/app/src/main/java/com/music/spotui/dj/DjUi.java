@@ -11,131 +11,29 @@
 
 package com.music.spotui.dj;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.util.Log;
+import androidx.compose.runtime.MutableFloatState;
+import androidx.compose.runtime.PrimitiveSnapshotStateKt;
+import androidx.compose.ui.Modifier;
+import androidx.navigation.NavController;
+import com.music.spotui.AppContext;
 import com.music.spotui.data.entity.LibraryEntry;
-import java.lang.reflect.Method;
 
 /** Framework component for dj ui. */
 public final class DjUi {
     static final String LIBRARY_ID = "spotishit-dj";
-    private static final int KEY_ART = 0x5d1a0002;
-    private static boolean failed;
-    private static Method androidView;
-    private static Method startGroup;
-    private static Method endGroup;
-    private static Method remembered;
-    private static Method remember;
-    private static Object noUpdate;
-    private static Object centered;
-    private static Object bottom;
 
     private DjUi() {
-    }
-
-    private static final class Factories {
-        final Object talk;
-        final Object pill;
-
-        Factories() throws Exception {
-            talk = DjReflect.function("Function1", args -> {
-                Context context = (Context) args[0];
-                DjEngine.get(context);
-                return new DjTalkView(context);
-            });
-            pill = DjReflect.function("Function1", args -> {
-                Context context = (Context) args[0];
-                DjEngine.get(context);
-                return new DjPillView(context, false);
-            });
-        }
-    }
-
-    private static synchronized boolean ready() {
-        if (failed) {
-            return false;
-        }
-        if (androidView != null) {
-            return true;
-        }
-        try {
-            Class<?> composer = Class.forName("androidx.compose.runtime.Composer");
-            startGroup = composer.getMethod("startReplaceGroup", int.class);
-            endGroup = composer.getMethod("endReplaceGroup");
-            remembered = composer.getMethod("rememberedValue");
-            remember = composer.getMethod("updateRememberedValue", Object.class);
-            java.lang.reflect.Field companion = Class.forName("androidx.compose.ui.Modifier").getDeclaredField("Companion");
-            companion.setAccessible(true);
-            Object modifier = companion.get(null);
-            Class<?> interop = Class.forName("androidx.compose.ui.viewinterop.AndroidView_androidKt");
-            noUpdate = interop.getMethod("getNoOpUpdate").invoke(null);
-            Method view = null;
-            for (Method candidate : interop.getMethods()) {
-                if (candidate.getName().equals("AndroidView") && candidate.getParameterCount() == 6) {
-                    view = candidate;
-                }
-            }
-            if (view == null) {
-                throw new NoSuchMethodException("AndroidView");
-            }
-            centered = modifier;
-            bottom = modifier;
-            try {
-                Class<?> alignment = Class.forName("androidx.compose.ui.Alignment");
-                java.lang.reflect.Field ac = alignment.getDeclaredField("Companion");
-                ac.setAccessible(true);
-                Object alignCompanion = ac.get(null);
-                Object bottomCenter = alignCompanion.getClass().getMethod("getBottomCenter").invoke(alignCompanion);
-                Object center = alignCompanion.getClass().getMethod("getCenter").invoke(alignCompanion);
-                Class<?> scopeType = Class.forName("androidx.compose.foundation.layout.BoxScopeInstance");
-                Object scope = scopeType.getField("INSTANCE").get(null);
-                Method align = scopeType.getMethod("align", Class.forName("androidx.compose.ui.Modifier"), alignment);
-                bottom = align.invoke(scope, modifier, bottomCenter);
-                centered = align.invoke(scope, modifier, center);
-            } catch (Throwable alignError) {
-                Log.w(DjSource.TAG, "box align unavailable " + alignError);
-            }
-            androidView = view;
-            return true;
-        } catch (Throwable error) {
-            failed = true;
-            Log.w(DjSource.TAG, "DJ player views unavailable " + error);
-            return false;
-        }
-    }
-
-    public static void art(Object composer) {
-        if (composer == null || !ready()) {
-            return;
-        }
-        try {
-            startGroup.invoke(composer, KEY_ART);
-            try {
-                Object value = remembered.invoke(composer);
-                Factories factories;
-                if (value instanceof Factories) {
-                    factories = (Factories) value;
-                } else {
-                    factories = new Factories();
-                    remember.invoke(composer, factories);
-                }
-                androidView.invoke(null, factories.talk, centered, noUpdate, composer, 0, 0);
-                androidView.invoke(null, factories.pill, bottom, noUpdate, composer, 0, 0);
-            } finally {
-                endGroup.invoke(composer);
-            }
-        } catch (Throwable error) {
-            failed = true;
-            Log.w(DjSource.TAG, "DJ player views failed " + error);
-        }
     }
 
     /** Returns the DJ entry for Library surfaces when the application is ready. */
     public static LibraryEntry libraryEntry() {
         try {
-            Context context = DjReflect.app();
+            Context context = AppContext.get();
             if (context == null) {
                 return null;
             }
@@ -148,121 +46,67 @@ public final class DjUi {
         }
     }
 
-    public static boolean libraryOpen(Object entry, Object nav) {
-        try {
-            if (entry == null || !LIBRARY_ID.equals(DjReflect.text(entry, "getSpotifyId"))) {
-                return false;
-            }
-            Object context = DjReflect.quiet(nav, "getContext");
-            if (context instanceof Context) {
-                open((Context) context);
-            }
-            return true;
-        } catch (Throwable error) {
-            Log.w(DjSource.TAG, "library DJ open failed " + error);
+    /** Opens the DJ when [entry] is its row in the Library. Returns whether it was. */
+    @SuppressLint("RestrictedApi")
+    public static boolean libraryOpen(LibraryEntry entry, NavController nav) {
+        if (!LIBRARY_ID.equals(entry.getSpotifyId())) {
             return false;
         }
+        open(nav.getContext());
+        return true;
     }
 
-    private static Object tintState;
-    private static boolean tintFailed;
+    /** How far Now Playing has moved to the DJ's red, from 0 to 1. */
+    private static final MutableFloatState tintState = PrimitiveSnapshotStateKt.mutableFloatStateOf(0f);
     private static android.animation.ValueAnimator tintAnimator;
-    private static float tintValue;
 
-    private static synchronized Object tintState() {
-        if (tintState == null && !tintFailed) {
-            try {
-                Class<?> kt = Class.forName("androidx.compose.runtime.SnapshotStateKt");
-                Method make = kt.getMethod("mutableStateOf$default", Object.class, Class.forName("androidx.compose.runtime.SnapshotMutationPolicy"), int.class, Object.class);
-                tintState = make.invoke(null, Float.valueOf(0f), null, 2, null);
-            } catch (Throwable error) {
-                tintFailed = true;
-                Log.w(DjSource.TAG, "player tint unavailable " + error);
-            }
-        }
-        return tintState;
-    }
-
+    /** The packed [color] moved towards the DJ's red while the DJ speaks. */
     public static long tint(long color) {
-        try {
-            Object state = tintState();
-            if (state == null) {
-                return color;
-            }
-            Object value = DjReflect.call(state, "getValue");
-            float p = value instanceof Float ? (Float) value : 0f;
-            if (p <= 0.002f || (color & 0x3fL) != 0) {
-                return color;
-            }
-            int argb = (int) (color >>> 32);
-            int target = 0xffb3142a;
-            float k = Math.min(1f, p) * 0.88f;
-            int a = 0xff;
-            int r = (int) (((argb >> 16) & 0xff) * (1 - k) + ((target >> 16) & 0xff) * k);
-            int g = (int) (((argb >> 8) & 0xff) * (1 - k) + ((target >> 8) & 0xff) * k);
-            int b = (int) ((argb & 0xff) * (1 - k) + (target & 0xff) * k);
-            int mixed = (a << 24) | (r << 16) | (g << 8) | b;
-            return ((long) mixed) << 32;
-        } catch (Throwable error) {
+        float p = tintState.getFloatValue();
+        if (p <= 0.002f || (color & 0x3fL) != 0) {
             return color;
         }
+        int argb = (int) (color >>> 32);
+        int target = 0xffb3142a;
+        float k = Math.min(1f, p) * 0.88f;
+        int r = (int) (((argb >> 16) & 0xff) * (1 - k) + ((target >> 16) & 0xff) * k);
+        int g = (int) (((argb >> 8) & 0xff) * (1 - k) + ((target >> 8) & 0xff) * k);
+        int b = (int) ((argb & 0xff) * (1 - k) + (target & 0xff) * k);
+        int mixed = 0xff000000 | (r << 16) | (g << 8) | b;
+        return ((long) mixed) << 32;
     }
 
     static void tintTo(final boolean on) {
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
         main.post(() -> {
-            final Object state = tintState();
-            if (state == null) {
-                return;
-            }
             if (tintAnimator != null) {
                 tintAnimator.cancel();
             }
-            android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(tintValue, on ? 1f : 0f);
+            android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(tintState.getFloatValue(), on ? 1f : 0f);
             animator.setDuration(on ? 650 : 1400);
             animator.setInterpolator(new android.view.animation.DecelerateInterpolator(on ? 1.6f : 1.2f));
-            animator.addUpdateListener(a -> {
-                tintValue = (Float) a.getAnimatedValue();
-                try {
-                    DjReflect.call(state, "setValue", Float.valueOf(tintValue));
-                } catch (Throwable ignored) {
-                }
-            });
+            animator.addUpdateListener(a -> tintState.setFloatValue((Float) a.getAnimatedValue()));
             tintAnimator = animator;
             animator.start();
         });
     }
 
-    public static Object miniArt(Object model) {
-        try {
-            if (DjMini.readLive()) {
-                Context context = DjReflect.app();
-                String file = context == null ? "" : DjArt.coverFile(context);
-                return file.length() > 0 ? file : model;
-            }
-        } catch (Throwable ignored) {
-        }
-        return model;
-    }
-
+    /** The packed [color] of the mini player, replaced by the vibe's or the DJ's own while the DJ plays. */
     public static long miniTint(long color) {
-        try {
-            if (DjMini.readLive()) {
-                int[] colors = DjMini.vibe;
-                int tint = 0xff8e1020;
-                if (colors != null && colors.length > 0) {
-                    // The vibe's first colour at about half brightness, like the plain DJ red.
-                    int c = colors[0];
-                    int r = ((c >> 16) & 0xff) * 55 / 100;
-                    int g = ((c >> 8) & 0xff) * 55 / 100;
-                    int bl = (c & 0xff) * 55 / 100;
-                    tint = 0xff000000 | (r << 16) | (g << 8) | bl;
-                }
-                return ((long) tint) << 32;
-            }
-        } catch (Throwable ignored) {
+        if (!DjMini.readLive()) {
+            return color;
         }
-        return color;
+        int[] colors = DjMini.vibe;
+        int tint = 0xff8e1020;
+        if (colors != null && colors.length > 0) {
+            // The vibe's first colour at about half brightness, like the plain DJ red.
+            int c = colors[0];
+            int r = ((c >> 16) & 0xff) * 55 / 100;
+            int g = ((c >> 8) & 0xff) * 55 / 100;
+            int b = (c & 0xff) * 55 / 100;
+            tint = 0xff000000 | (r << 16) | (g << 8) | b;
+        }
+        return ((long) tint) << 32;
     }
 
     /**
@@ -273,14 +117,16 @@ public final class DjUi {
         DjMini.vibe = colors;
     }
 
-    public static Object miniOuter(Object modifier) {
-        Context context = DjReflect.app();
-        return context == null ? modifier : DjMini.wrap(modifier, false, DjMini::outer, context);
+    /** [modifier] with the DJ's live border around the mini player. */
+    public static Modifier miniOuter(Modifier modifier) {
+        Context context = AppContext.get();
+        return context == null ? modifier : DjMini.border(modifier, context);
     }
 
-    public static Object miniBadge(Object modifier) {
-        Context context = DjReflect.app();
-        return context == null ? modifier : DjMini.wrap(modifier, false, DjMini::badge, context);
+    /** [modifier] with the DJ's sign in the corner of the mini player's cover. */
+    public static Modifier miniBadge(Modifier modifier) {
+        Context context = AppContext.get();
+        return context == null ? modifier : DjMini.wrap(modifier, DjMini::badge, context, true);
     }
 
     static Activity activity(Context context) {

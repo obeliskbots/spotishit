@@ -17,19 +17,25 @@ import org.junit.Test
 /** Checks that token expiry clamping prevents rapid re-fetch storms near expiry. */
 class SpotifyTokenProviderTest {
     @Test
-    fun effectiveExpiryClampsNearExpiryAndExpiredTokensToReuseWindow() {
+    fun aTokenNearOrPastItsExpiryIsStillUsedForAWhile() {
         val now = 1_795_800_000_000L
         // A token with 45 seconds remaining (inside the 60s refresh margin) is clamped so the
         // client reuses it for at least 30s instead of re-fetching on every request.
-        val nearExpiry = SpotifyTokenProvider.effectiveExpiryMs(now + 45_000L, now)
-        assertTrue("effective expiry must remain outside 60s refresh margin", nearExpiry - 60_000L >= now + 30_000L)
+        val nearExpiry = SpotifyTokenProvider.lifetimeMs(now + 45_000L, now)
+        assertTrue("the end must remain outside the 60s refresh margin", nearExpiry - 60_000L >= 30_000L)
 
         // An already-expired or zero timestamp is clamped the same way.
-        val zeroExpiry = SpotifyTokenProvider.effectiveExpiryMs(0L, now)
-        assertEquals(now + 90_000L, zeroExpiry)
+        assertEquals(90_000L, SpotifyTokenProvider.lifetimeMs(0L, now))
 
         // A normal one-hour token keeps its server-reported expiry unchanged.
-        val normalExpiry = now + 3_600_000L
-        assertEquals(normalExpiry, SpotifyTokenProvider.effectiveExpiryMs(normalExpiry, now))
+        assertEquals(3_600_000L, SpotifyTokenProvider.lifetimeMs(now + 3_600_000L, now))
+    }
+
+    @Test
+    fun aWrongDateNeverKeepsATokenLongerThanItLasts() {
+        val now = 1_795_800_000_000L
+        val years = 4L * 365 * 24 * 3_600_000L
+        assertEquals("the device is four years behind", 3_600_000L, SpotifyTokenProvider.lifetimeMs(now + 3_600_000L, now - years))
+        assertEquals("the device is four years ahead", 90_000L, SpotifyTokenProvider.lifetimeMs(now + 3_600_000L, now + years))
     }
 }

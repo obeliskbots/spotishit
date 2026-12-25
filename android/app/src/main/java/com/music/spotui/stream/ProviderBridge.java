@@ -45,6 +45,15 @@ public interface ProviderBridge {
     default boolean available(String provider, Context context) { return false; }
     default void selected(Context context, String query) { }
     default void next(Context context, Object queue, int id) { }
+    /**
+     * Ends the preparation of songs for a possible tap. Called when the app leaves the screen while
+     * nothing plays; {@link #prepareAgain} offers the songs on screen again when the listener returns.
+     */
+    default void stopPreparing() { }
+    /** Offers the songs again whose preparation {@link #stopPreparing} may have cut short. */
+    default void prepareAgain(Context context) { }
+    /** Whether {@link #stopPreparing} also ended the offer of the next song, and none was made since. */
+    default boolean nextOfferEnded() { return false; }
     default boolean browserActive() { return false; }
     default boolean clockPlaying(boolean playing) { return playing; }
     /**
@@ -87,11 +96,6 @@ public interface ProviderBridge {
      */
     default List<?> mergeLikedSongs(List<?> fresh, List<?> cached) { return fresh; }
     /**
-     * Opens the alternative-source picker of a connected source plugin for the current song, with the
-     * user's current choice (or null). Without such a plugin nothing is shown.
-     */
-    default void openSourcePicker(Object currentAlternative) { }
-    /**
      * Returns a connected source plugin's display label for a playing source, or null when the
      * plugin does not own that source. Without such a plugin the caller keeps its own label.
      */
@@ -108,8 +112,6 @@ public interface ProviderBridge {
     default androidx.media3.datasource.DataSource.Factory wrapMediaSource(androidx.media3.datasource.DataSource.Factory upstream) { return null; }
     /** Resolves a lossless audio item for a track through a connected source plugin, or null. */
     default Lossless losslessTrack(String spotifyId, String isrc, String albumId) { return null; }
-    /** Whether downloads are currently permitted. Allowed unless a connected plugin restricts them. */
-    default boolean downloadAllowed() { return true; }
     /** Tells a connected download plugin whether the current playback is from a local file. */
     default void localPlayback(boolean local) { }
     /** A lossless audio item returned by a source plugin: URL, display label, quality tag and container. */
@@ -184,13 +186,6 @@ public interface ProviderBridge {
         return null;
     }
     default void capture(JSONObject event) { }
-
-    /**
-     * Asks the connected web-player plugin to answer the browser API request in this message.
-     *
-     * @param message the decoded request from the page
-     */
-    default void completeBrowserApi(JSONObject message) { }
 
     default void pushConfiguration() { }
     default void syncStarted(Context context) { }

@@ -25,7 +25,7 @@ Android library module (`com.music.spotui.plugin.host`) implementing the host si
 
 ## Building Standalone
 
-Requires JDK 21 and Android SDK (`compileSdk 36`, `minSdk 29`). The module is normally built as part of the `android/` project, which resolves the plugin API from `android/libs/maven`. Run its tests from there with `./gradlew :plugin-host:testDebugUnitTest`.
+Requires JDK 21 and Android SDK (`compileSdk 36`, `minSdk 26`). The module is normally built as part of the `android/` project, which resolves the plugin API from `android/libs/maven`. Run its tests from there with `./gradlew :plugin-host:testDebugUnitTest`.
 
 ```bash
 ./gradlew assembleDebug testDebugUnitTest

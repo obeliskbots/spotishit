@@ -11,12 +11,12 @@
 
 package com.music.spotui.stream
 
-import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.AudioMetadata
+import com.music.spotui.plugin.host.registry.ProviderDefaults
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** The format and tier texts of the song's Sources sheet. */
+/** The format texts of the song's Sources sheet. */
 class SongSourcesTest {
 
     @Test
@@ -54,20 +54,20 @@ class SongSourcesTest {
         // A label that says where a compressed answer came from stays.
         val fallback = AudioMetadata(mimeType = "audio/mp4", codec = "aac", qualityLabel = "Lossless FLAC · JioSaavn · AAC 320k")
         assertEquals("AAC · Lossless FLAC · JioSaavn · AAC 320k", SongSources.formatOf("lossless", fallback))
+        // The name of the source itself is on the row already.
+        val named = AudioMetadata(codec = "flac", bitDepth = 24, lossless = true, qualityLabel = "Monochrome · Hi-Res · FLAC · 24-bit · 48kHz")
+        assertEquals("FLAC 24-bit · Hi-Res · 48kHz", SongSources.formatOf(ProviderDefaults.MONOCHROME_ID, named))
+        // One that says the format in more detail stands alone.
+        val alac = AudioMetadata(mimeType = "audio/mp4", codec = "alac", bitDepth = 24, sampleRateHz = 44_100, lossless = true, qualityLabel = "ALAC 24-bit · 44.1 kHz")
+        assertEquals("ALAC 24-bit · 44.1 kHz", SongSources.formatOf("ak1ra", alac))
     }
 
     @Test
     fun errorPagesAreReducedToTheirMessage() {
         val page = "Cyan: Search failed with HTTP 404: <!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-wi"
-        assertEquals("Cyan: Search failed with HTTP 404", SongSources.tidy(page))
+        assertEquals("Not available", SongSources.tidy(page))
+        assertEquals("Not available", SongSources.tidy("ARCOD: ARCOD answered HTTP 500"))
+        assertEquals("Monochrome needs a quick browser check", SongSources.tidy("<p>Monochrome needs  a quick browser check</p>"))
         assertEquals(140, SongSources.tidy("x".repeat(500)).length)
-    }
-
-    @Test
-    fun tierLabels() {
-        assertEquals("Lossless", SongSources.tierLabel(PluginContract.Quality.LOSSLESS))
-        assertEquals("Hi-Res", SongSources.tierLabel(PluginContract.Quality.HIRES))
-        assertEquals("High", SongSources.tierLabel(PluginContract.Quality.HIGH))
-        assertEquals("Data saver", SongSources.tierLabel(PluginContract.Quality.DATA_SAVER))
     }
 }

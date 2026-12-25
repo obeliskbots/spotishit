@@ -17,11 +17,17 @@ import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.models.SpotifyEpisodeDetails
 import com.metrolist.spotify.models.SpotifyImage
 import com.metrolist.spotify.models.SpotifyShowDetails
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.PlaybackRecoveryPolicy
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -85,6 +91,7 @@ object Podcasts {
     /** Episode audio addresses kept in memory at most; older answers are asked again. */
     private const val AUDIO_KEPT = 64
     private const val AUDIO_TTL_MS = 30L * 60_000L
+    private const val DETAILS_TTL_MS = 10_000L
     private const val FOLLOWED_REFRESH_MS = 5L * 60_000L
 
     private val _followed = MutableStateFlow<List<ShowInfo>?>(null)
@@ -94,7 +101,7 @@ object Podcasts {
 
     /**
      * One episode's audio answer. [generation] is the account data generation
-     * ([Api.HomeCache.generation]) read when the lookup started; an answer of an earlier
+     * ([HomeCache.generation]) read when the lookup started; an answer of an earlier
      * generation was issued to another session and is not used.
      */
     private class Audio(val url: String?, val format: String, val at: Long, val fromFeed: Boolean = false, val generation: Long = -1L)
@@ -102,6 +109,32 @@ object Podcasts {
     /** The episode audio request; tests replace it. */
     @Volatile
     internal var audioSource: suspend (String) -> Result<com.metrolist.spotify.models.SpotifyEpisodeAudio> = { Spotify.episodeAudio(it) }
+
+    /** The episode details request; tests replace it. */
+    @Volatile
+    internal var detailsSource: suspend (String) -> Result<com.metrolist.spotify.models.SpotifyEpisodeDetails> = { Spotify.episodeDetails(it) }
+
+    /** A request for the catalog entry of episode [id], under way or answered. */
+    private class DetailsAsk(val id: String, val generation: Long, val at: Long, val answer: Deferred<Result<SpotifyEpisodeDetails>>)
+
+    private val detailsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var lastDetails: DetailsAsk? = null
+
+    /**
+     * The catalog entry of [episodeId]. The parts of an episode's page ask for it at the same
+     * moment, and its playback soon after; they share one request for [DETAILS_TTL_MS].
+     */
+    internal suspend fun details(episodeId: String): Result<SpotifyEpisodeDetails> {
+        val generation = HomeCache.generation()
+        val ask = synchronized(detailsScope) {
+            val now = System.currentTimeMillis()
+            lastDetails?.takeIf { it.id == episodeId && it.generation == generation && now - it.at < DETAILS_TTL_MS }
+                ?: DetailsAsk(episodeId, generation, now, detailsScope.async { detailsSource(episodeId) }).also { lastDetails = it }
+        }
+        return ask.answer.await().onFailure {
+            synchronized(detailsScope) { if (lastDetails === ask) lastDetails = null }
+        }
+    }
 
     private val audio = ConcurrentHashMap<String, Audio>()
 
@@ -124,7 +157,7 @@ object Podcasts {
      */
     suspend fun serviceCopy(context: Context, episodeId: String): ServiceCopy? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         copies[episodeId]?.takeIf { now - it.at < COPY_TTL_MS && it.generation == generation }?.let { return@withContext it.copy }
         ready(context)
         val result = audioSource(episodeId)
@@ -133,13 +166,13 @@ object Podcasts {
         val address = result.copyUrls.firstOrNull { it.contains(".spotifycdn.com/") } ?: result.copyUrls.firstOrNull()
         val copy = if (address != null && result.fileId.isNotEmpty()) {
             // The Direct route clamps seeks to the length it expects, so the catalog length is read.
-            val length = Spotify.episodeDetails(episodeId).getOrNull()?.durationMs ?: 0L
+            val length = details(episodeId).getOrNull()?.durationMs ?: 0L
             ServiceCopy(address, result.fileId, length)
         } else {
             null
         }
         if (copies.size >= AUDIO_KEPT) copies.entries.removeIf { now - it.value.at >= COPY_TTL_MS }
-        if (Api.HomeCache.generation() == generation) copies[episodeId] = CopyAnswer(copy, now, generation)
+        if (HomeCache.generation() == generation) copies[episodeId] = CopyAnswer(copy, now, generation)
         copy
     }
 
@@ -177,6 +210,23 @@ object Podcasts {
             explicit = episode.explicit,
             durationMs = episode.durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
         )
+    }
+
+    /** The queue entry for an episode listed in a playlist, or null when [row] is a song. */
+    fun songOf(row: com.metrolist.spotify.models.SpotifyTrack): SongsModel? {
+        val id = row.episodeId ?: return null
+        val song = songOf(
+            SpotifyEpisodeDetails(
+                id = id,
+                name = row.name,
+                durationMs = row.durationMs.toLong(),
+                images = row.album?.images.orEmpty(),
+                showName = row.album?.name.orEmpty(),
+                explicit = row.explicit,
+            ),
+        )
+        // An episode that was taken down has an address and nothing else, like a song without a name.
+        return if (row.name.isBlank()) song.copy(album = "", singer = "") else song
     }
 
     private fun cover(images: List<SpotifyImage>): String =
@@ -231,8 +281,14 @@ object Podcasts {
             if (!ready(context)) return@withContext Result.failure(IllegalStateException("Spotify catalog unavailable"))
             Spotify.showEpisodePage(showId, offset, 50).map { page ->
                 page.items.map { it.toInfo(context, show) } to page.nextOffset
-            }
+            }.onSuccess { (items, _) -> if (offset == 0) ShowDates.note(context, showId, items) }
         }
+
+    /** One episode with its show. */
+    suspend fun episode(context: Context, episodeId: String): Result<EpisodeInfo> = withContext(Dispatchers.IO) {
+        if (!ready(context)) return@withContext Result.failure(IllegalStateException("Spotify catalog unavailable"))
+        details(episodeId).map { it.toInfo(context, null) }
+    }
 
     /**
      * The address of the publisher's audio file for [episodeId] and its format name, or null when
@@ -246,40 +302,60 @@ object Podcasts {
     suspend fun audioUrl(context: Context, episodeId: String, refresh: Boolean = false): Pair<String, String>? =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            val generation = Api.HomeCache.generation()
+            val generation = HomeCache.generation()
             if (!refresh) audio[episodeId]?.takeIf { now - it.at < AUDIO_TTL_MS && it.generation == generation }?.let { cached ->
                 return@withContext cached.url?.let { it to cached.format }
             }
             ready(context)
-            val result = audioSource(episodeId)
+            val lookup = audioSource(episodeId)
                 .onFailure { Log.w(TAG, "episode audio lookup failed for $episodeId: ${it.message}") }
-                .getOrNull()
+            val result = lookup.getOrNull()
             result?.url?.let { url ->
                 if (!rememberIfCurrent(episodeId, Audio(url, result.format, now, generation = generation))) return@withContext null
                 return@withContext url to result.format
             }
-            val fromFeed = Spotify.episodeDetails(episodeId)
-                .onFailure { Log.w(TAG, "episode details not read for $episodeId: ${it.message}") }
-                .getOrNull()
-                ?.let { PodcastFeeds.find(context, it) }
-            // A failed catalog request is not remembered, so the next play asks again.
-            if (result != null || fromFeed != null) {
+            // A lookup without an answer, such as a lost connection, is not remembered, so the next
+            // play asks again.
+            var answered = result != null
+            val feed = details(episodeId).mapCatching { PodcastFeeds.find(context, it) }
+                .onFailure {
+                    answered = false
+                    Log.w(TAG, "no answer about the feed of $episodeId: ${it.message}")
+                }
+            noteLookup(episodeId, listOfNotNull(lookup.exceptionOrNull(), feed.exceptionOrNull()))
+            val fromFeed = feed.getOrNull()
+            if (answered || fromFeed != null) {
                 if (!rememberIfCurrent(episodeId, Audio(fromFeed?.first, fromFeed?.second.orEmpty(), now, fromFeed != null, generation))) {
                     return@withContext null
                 }
-            } else if (Api.HomeCache.generation() != generation) {
+            } else if (HomeCache.generation() != generation) {
                 return@withContext null
             }
             fromFeed
         }
+
+    /** The episodes whose last [audioUrl] failed because of a server or the connection. */
+    private val failedLookups: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Whether a server gave no answer about the audio of [episodeId], so that it may play later. */
+    fun lookupFailed(episodeId: String): Boolean = episodeId in failedLookups
+
+    private fun noteLookup(episodeId: String, errors: List<Throwable>) {
+        if (failedLookups.size >= AUDIO_KEPT) failedLookups.clear()
+        if (errors.any { PlaybackRecoveryPolicy.isServerFailure(it) || PlaybackRecoveryPolicy.isNetworkThrowable(it) }) {
+            failedLookups += episodeId
+        } else {
+            failedLookups -= episodeId
+        }
+    }
 
     /**
      * Keeps [entry] for [episodeId] when its account data generation is still current, under the
      * lock that an account change takes, and returns whether it was kept.
      */
     private fun rememberIfCurrent(episodeId: String, entry: Audio): Boolean =
-        Api.HomeCache.underAccountLock {
-            (Api.HomeCache.generation() == entry.generation).also { if (it) remember(episodeId, entry) }
+        HomeCache.underAccountLock {
+            (HomeCache.generation() == entry.generation).also { if (it) remember(episodeId, entry) }
         }
 
     /**
@@ -294,13 +370,18 @@ object Podcasts {
         audio.entries.sortedBy { it.value.at }.take(audio.size - AUDIO_KEPT).forEach { audio.remove(it.key, it.value) }
     }
 
+    /** Whether the catalog and the show's feed answered lately that [episodeId] has no file of its publisher. */
+    internal fun withoutFile(episodeId: String): Boolean = audio[episodeId]?.let {
+        it.url == null && it.generation == HomeCache.generation() && System.currentTimeMillis() - it.at < AUDIO_TTL_MS
+    } ?: false
+
     /**
      * Whether the last audio address found for [episodeId] came from the show's public RSS feed
      * rather than the catalog. Such a file may be a different recording, so [SponsorSkip] uses
      * only segments whose marked length matches it.
      */
     fun audioFromFeed(episodeId: String): Boolean =
-        audio[episodeId]?.let { it.fromFeed && it.url != null && it.generation == Api.HomeCache.generation() } ?: false
+        audio[episodeId]?.let { it.fromFeed && it.url != null && it.generation == HomeCache.generation() } ?: false
 
     /** A short label for a catalog format name such as "MP3_128" ("MP3 · 128 kbps"). */
     fun formatLabel(format: String): String {
@@ -319,19 +400,19 @@ object Podcasts {
         // The stored list and the answer are kept only while the account that asked is still
         // signed in. They are decoded and encoded outside the account data lock, which then
         // covers only the change of the shown list.
-        val scope = Api.HomeCache.scope(app)
+        val scope = HomeCache.scope(app)
         val owner = scope.owner
         loadStored(app, scope, owner)
         val now = System.currentTimeMillis()
         if (!force && now - followedReadAt < FOLLOWED_REFRESH_MS) return@withContext
         // The wait is set only for the account that asks, so a request that started before an
         // account change does not hold back the first request of the account signed in since.
-        if (!Api.HomeCache.publish(app, scope.key, scope.generation) { followedReadAt = now }) return@withContext
+        if (!HomeCache.publish(app, scope.key, scope.generation) { followedReadAt = now }) return@withContext
         if (!SpotifyTokenProvider.ensureToken(app)) return@withContext
         followedSource()
             .onSuccess { shows ->
                 val list = shows.map { it.toInfo(true) }
-                if (Api.HomeCache.publish(app, scope.key, scope.generation) { _followed.value = list }) {
+                if (HomeCache.publish(app, scope.key, scope.generation) { _followed.value = list }) {
                     store(app, owner, list)
                 }
             }
@@ -353,7 +434,7 @@ object Podcasts {
      * Forgets what belongs to the account that was signed in: the followed shows in memory and
      * the episode audio addresses, which the catalog issued to that session. The stored copy is
      * kept under that account's own id (see [store]) and is not read for another account, so it
-     * is left in place. Called only by [Api.HomeCache.retireAccount], under the account data
+     * is left in place. Called only by [HomeCache.retireAccount], under the account data
      * lock, so it does no disk work.
      */
     @Suppress("UNUSED_PARAMETER")
@@ -366,15 +447,15 @@ object Podcasts {
     /** Loads the stored followed shows of the signed-in account once, without a network request. */
     fun loadStored(context: Context) {
         val app = context.applicationContext
-        val scope = Api.HomeCache.scope(app)
+        val scope = HomeCache.scope(app)
         loadStored(app, scope, scope.owner)
     }
 
     /** Shows the stored list of [owner] when nothing is shown yet and [scope] is still current. */
-    private fun loadStored(app: Context, scope: Api.HomeCache.Scope, owner: String) {
+    private fun loadStored(app: Context, scope: HomeCache.Scope, owner: String) {
         if (_followed.value != null) return
         val saved = stored(app, owner)
-        Api.HomeCache.publish(app, scope.key, scope.generation) {
+        HomeCache.publish(app, scope.key, scope.generation) {
             if (_followed.value == null) _followed.value = saved
         }
     }
@@ -383,23 +464,24 @@ object Podcasts {
      * Follows or unfollows [show] on the listener's account. The local list changes at once and
      * is restored when the account does not accept the change. Every step belongs to the account
      * signed in when the change was asked for: after another account signs in, the request is
-     * not sent, the shown list of the new account is not changed and nothing is stored.
+     * not sent, the shown list of the new account is not changed and nothing is stored. The change
+     * is made to its end, also when the page it was asked for on closes before the answer.
      */
-    suspend fun setFollowed(context: Context, show: ShowInfo, follow: Boolean): Boolean = withContext(Dispatchers.IO) {
+    suspend fun setFollowed(context: Context, show: ShowInfo, follow: Boolean): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         val app = context.applicationContext
-        val scope = Api.HomeCache.scope(app)
+        val scope = HomeCache.scope(app)
         val owner = scope.owner
-        fun current() = Api.HomeCache.isCurrent(app, scope.key, scope.generation)
+        fun current() = HomeCache.isCurrent(app, scope.key, scope.generation)
         val before = _followed.value ?: stored(app, owner)
         val after = if (follow) listOf(show.copy(followed = true)) + before.filter { it.id != show.id }
         else before.filter { it.id != show.id }
-        if (!Api.HomeCache.publish(app, scope.key, scope.generation) { _followed.value = after }) return@withContext false
+        if (!HomeCache.publish(app, scope.key, scope.generation) { _followed.value = after }) return@withContext false
         val ok = SpotifyTokenProvider.ensureToken(app) && current() && followSender(show.id, follow)
         if (ok) {
             if (current()) store(app, owner, after)
         } else {
             // Restored only while the optimistic list is still the one shown for this account.
-            Api.HomeCache.publish(app, scope.key, scope.generation) {
+            HomeCache.publish(app, scope.key, scope.generation) {
                 if (_followed.value === after) _followed.value = before
             }
         }
@@ -425,7 +507,7 @@ object Podcasts {
     }.getOrDefault(emptyList())
 
     /**
-     * Stores the followed shows of [owner] (`Api.HomeCache.accountOwner`) under that account's
+     * Stores the followed shows of [owner] (`HomeCache.accountOwner`) under that account's
      * own key. The copies of the other accounts stored most recently are left as they are, up to
      * [MAX_FOLLOWED_OWNERS] accounts in all; older copies are removed. The copy an earlier build
      * stored without an owner is left as it is. Callers store only while [owner] is signed in.

@@ -11,25 +11,21 @@
 package com.music.spotui.wear
 
 import android.content.Context
-import android.os.SystemClock
 import androidx.wear.tiles.TileService
 import com.music.spotui.wear.tile.SpotishitTileService
 
-/** Asks the system to redraw the Spotishit tile when the song changes, at most every 5 seconds. */
+/** Asks the system to redraw the Spotishit tile when something it shows has changed. */
 object SpotishitTile {
-    private const val MIN_GAP_MS = 5_000L
-    @Volatile private var lastTitle = ""
-    @Volatile private var lastPlaying = false
-    @Volatile private var lastAt = 0L
+    /** What the tile shows, or was asked to show last; null while this process does not know it. */
+    @Volatile private var shown: Triple<String, String, Boolean>? = null
+
+    /** Remembers [now] as what the tile shows; returns whether that is a change. */
+    fun shows(now: NowState): Boolean {
+        val look = Triple(now.title, now.artist, now.playing)
+        return (look != shown).also { shown = look }
+    }
 
     fun changed(context: Context) {
-        val now = PhoneLink.now.value
-        if (now.title == lastTitle && now.playing == lastPlaying) return
-        val at = SystemClock.elapsedRealtime()
-        if (at - lastAt < MIN_GAP_MS && now.title == lastTitle) return
-        lastTitle = now.title
-        lastPlaying = now.playing
-        lastAt = at
-        runCatching { TileService.getUpdater(context.applicationContext).requestUpdate(SpotishitTileService::class.java) }
+        if (shows(PhoneLink.now.value)) runCatching { TileService.getUpdater(context.applicationContext).requestUpdate(SpotishitTileService::class.java) }
     }
 }

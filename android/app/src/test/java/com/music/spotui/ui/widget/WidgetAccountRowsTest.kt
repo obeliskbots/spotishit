@@ -13,7 +13,7 @@ package com.music.spotui.ui.widget
 
 import android.app.Application
 import android.content.Context
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
@@ -54,7 +54,7 @@ class WidgetAccountRowsTest {
     fun setUp() {
         widgetPrefs().edit().clear().commit()
         SpotifySession.replaceSession(context, "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
         SpotifySession.replaceSession(context, "cookie-widget-a")
         // The removal started by the switch above runs on its own thread; let it finish first.
         Thread.sleep(200)
@@ -64,13 +64,13 @@ class WidgetAccountRowsTest {
     @After
     fun tearDown() {
         SpotifySession.replaceSession(context, "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
     }
 
     @Test
     fun rowsLoadedForAnEarlierGenerationAreNotWritten() {
-        val key = Api.HomeCache.accountCacheKey(context)
-        val generation = Api.HomeCache.generation()
+        val key = HomeCache.accountCacheKey(context)
+        val generation = HomeCache.generation()
         WidgetFeed.homeLoaded(context, feed, key, generation - 1)
         WidgetFeed.homeLoaded(context, feed, "another-account", generation)
         WidgetFeed.libraryLoaded(context, library, emptyList(), key, generation - 1)
@@ -88,9 +88,9 @@ class WidgetAccountRowsTest {
 
     @Test
     fun removalKeepsTheRowsOfTheAccountSignedInNow() {
-        val key = Api.HomeCache.accountCacheKey(context)
-        WidgetFeed.homeLoaded(context, feed, key, Api.HomeCache.generation())
-        WidgetFeed.libraryLoaded(context, library, emptyList(), key, Api.HomeCache.generation())
+        val key = HomeCache.accountCacheKey(context)
+        WidgetFeed.homeLoaded(context, feed, key, HomeCache.generation())
+        WidgetFeed.libraryLoaded(context, library, emptyList(), key, HomeCache.generation())
         WidgetFeed.awaitWritesForTest()
 
         // A removal that runs after the signed-in account wrote its rows keeps them.
@@ -101,16 +101,16 @@ class WidgetAccountRowsTest {
 
     @Test
     fun rowsOfTheNewAccountOutlastTheSwitchCleanupAndTheOldShortcutsDoNot() {
-        val keyA = Api.HomeCache.accountCacheKey(context)
-        WidgetFeed.libraryLoaded(context, library, emptyList(), keyA, Api.HomeCache.generation())
+        val keyA = HomeCache.accountCacheKey(context)
+        WidgetFeed.libraryLoaded(context, library, emptyList(), keyA, HomeCache.generation())
         WidgetFeed.awaitWritesForTest()
 
         // Account B signs in and writes its Home rows; the removal started by the switch runs on
         // its own thread and may already have run. Either way A's shortcuts are not shown (the
         // read guard alone is checked by rowsOfAnotherAccountFoundAtStartAreNotShown).
         SpotifySession.replaceSession(context, "cookie-widget-b")
-        val keyB = Api.HomeCache.accountCacheKey(context)
-        WidgetFeed.homeLoaded(context, feed, keyB, Api.HomeCache.generation())
+        val keyB = HomeCache.accountCacheKey(context)
+        WidgetFeed.homeLoaded(context, feed, keyB, HomeCache.generation())
         WidgetFeed.awaitWritesForTest()
         assertTrue("account A's shortcuts are not shown for account B", WidgetState.shortcuts(context).isEmpty())
         assertEquals(1, WidgetState.homeSections(context).size)
@@ -122,8 +122,8 @@ class WidgetAccountRowsTest {
 
     @Test
     fun rowsOfAnotherAccountFoundAtStartAreNotShown() {
-        val key = Api.HomeCache.accountCacheKey(context)
-        WidgetFeed.homeLoaded(context, feed, key, Api.HomeCache.generation())
+        val key = HomeCache.accountCacheKey(context)
+        WidgetFeed.homeLoaded(context, feed, key, HomeCache.generation())
         WidgetFeed.awaitWritesForTest()
         // Stored by another account before a restart, without a removal in between.
         widgetPrefs().edit().putString("homeSectionsAccount", "another-account").commit()
@@ -143,12 +143,12 @@ class WidgetAccountRowsTest {
 
     @Test
     fun renderReadBeforeAnAccountChangeIsNotSent() {
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         assertTrue(SpotishitWidgets.renderStillCurrent(generation))
         // Account B signs in while a render that read account A's rows is being built.
         SpotifySession.replaceSession(context, "cookie-widget-b")
         Thread.sleep(200)
         assertFalse("the render is dropped and drawn again", SpotishitWidgets.renderStillCurrent(generation))
-        assertTrue(SpotishitWidgets.renderStillCurrent(Api.HomeCache.generation()))
+        assertTrue(SpotishitWidgets.renderStillCurrent(HomeCache.generation()))
     }
 }

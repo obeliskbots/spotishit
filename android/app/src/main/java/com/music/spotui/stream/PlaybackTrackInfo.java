@@ -12,497 +12,389 @@
 package com.music.spotui.stream;
 
 import android.content.Context;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.icu.text.CompactDecimalFormat;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.TextUtils;
-import android.view.Gravity;
+import android.util.Log;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
-import android.widget.Toast;
-import java.lang.reflect.Method;
+import com.metrolist.spotify.HtmlEntities;
+import com.music.spotui.cache.RecentMap;
+import com.music.spotui.data.entity.SongsModel;
+import com.music.spotui.di.CurrentSongState;
+import com.music.spotui.di.SongPlayer;
+import com.music.spotui.threads.Workers;
+import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import kotlin.Unit;
+import kotlin.jvm.functions.Function1;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Framework component for playback track info. */
+/**
+ * What the Now Playing page shows below the lyrics about the song that plays: a card about its
+ * first artist and a card with its credits. This class loads and keeps the texts; {@link
+ * TrackInfoCards} draws them.
+ */
 public final class PlaybackTrackInfo {
-    static final int SURFACE = 0xff202b2f;
-    static final int TEXT = 0xffc8ecfa;
-    static final int SUBDUED = 0xff829aa5;
-    static final int OUTLINE = 0xff829aa5;
-    static final int ACCENT = 0xff1ed760;
-    static final int COLLAPSED_CREDITS = 3;
+    /** How long a song whose request failed is not asked for again. */
     static final long RETRY_COOLDOWN_MS = 6000L;
-    private static Handler main;
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor(runnable -> { Thread thread = new Thread(runnable, "Spotishit-track-info"); thread.setDaemon(true); return thread; });
-    private static final Map<String, Info> CACHE = new LinkedHashMap<String, Info>(16, 0.75f, true) {
-        protected boolean removeEldestEntry(Map.Entry<String, Info> item) { return size() > 16; }
-    };
-    private static Typeface typeface;
-    private PlaybackTrackInfo() { }
-    private static synchronized Handler main() { if (main == null) { main = new Handler(Looper.getMainLooper()); } return main; }
 
-    static final class Credit {
-        final String name;
-        final String role;
-        final String artistId;
-        Credit(String name, String role, String artistId) { this.name = name; this.role = role; this.artistId = artistId; }
+    private static final ExecutorService WORK = Workers.single("Spotishit-track-info");
+
+    /** The answers by track. Guarded by itself. */
+    private static final Map<String, Info> CACHE = new RecentMap<>(16);
+
+    private static Handler main;
+
+    private PlaybackTrackInfo() {}
+
+    /** Made when it is first needed, so that tests without a main thread can load this class. */
+    private static synchronized Handler main() {
+        if (main == null) {
+            main = new Handler(Looper.getMainLooper());
+        }
+        return main;
     }
 
+    /** A person or group that worked on the track. */
+    static final class Credit {
+        private static final String ROLE_SEPARATOR = ", ";
+
+        final String name;
+        /** What they did, such as "Composer, Producer"; may be empty. */
+        final String role;
+        /** Their id in the catalog, or "" when they have no page. */
+        final String artistId;
+
+        Credit(String name, String role, String artistId) {
+            this.name = name;
+            this.role = role;
+            this.artistId = artistId;
+        }
+
+        private Credit withRole(String added) {
+            if (added.isEmpty() || listed(role).contains(listed(added))) {
+                return this;
+            }
+            String both = role.isEmpty() ? added : role + ROLE_SEPARATOR + added;
+            return new Credit(name, both, artistId);
+        }
+
+        /** [roles] for a comparison of whole roles: "Producer" is not a part of "Co-Producer". */
+        private static String listed(String roles) {
+            return ROLE_SEPARATOR + roles.toLowerCase(Locale.ROOT) + ROLE_SEPARATOR;
+        }
+    }
+
+    /** The texts and the picture of the cards of one track. */
     static final class Info {
         String artistId = "";
         String artistName = "";
         String image = "";
+        /** The artist's monthly listeners, or -1 when unknown. */
         long listeners = -1;
+
         String biography = "";
         final List<Credit> credits = new ArrayList<>();
+        /** The companies that the credits come from. */
         final List<String> sources = new ArrayList<>();
-        boolean empty() { return artistId.isEmpty() && credits.isEmpty(); }
+
+        boolean empty() {
+            return artistId.isEmpty() && credits.isEmpty();
+        }
     }
 
+    /**
+     * "42.5M monthly listeners", with the number shortened as the app's language does it; empty
+     * when unknown.
+     */
     static String listeners(long count) {
-        if (count < 0) { return ""; }
-        String value;
-        if (count >= 1_000_000_000L) { value = compact(count / 1e9) + "B"; }
-        else if (count >= 1_000_000L) { value = compact(count / 1e6) + "M"; }
-        else if (count >= 1_000L) { value = compact(count / 1e3) + "K"; }
-        else { value = String.valueOf(count); }
-        return value + (count == 1 ? " monthly listener" : " monthly listeners");
+        if (count < 0) {
+            return "";
+        }
+        CompactDecimalFormat number =
+                CompactDecimalFormat.getInstance(
+                        Locale.getDefault(), CompactDecimalFormat.CompactStyle.SHORT);
+        number.setMaximumFractionDigits(1);
+        number.setRoundingMode(BigDecimal.ROUND_DOWN);
+        return Lang.format(
+                count == 1 ? "{} monthly listener" : "{} monthly listeners", number.format(count));
     }
 
-    private static String compact(double value) {
-        double rounded = Math.floor(value * 10 + 1e-9) / 10;
-        return rounded == Math.floor(rounded) ? String.valueOf((long) rounded) : String.format(Locale.US, "%.1f", rounded);
-    }
-
+    /** The text of [html] with its line breaks and without its tags. */
     static String plain(String html) {
-        if (html == null || html.isEmpty()) { return ""; }
+        if (html == null || html.isEmpty()) {
+            return "";
+        }
         String text = html.replaceAll("(?i)<br\\s*/?>", "\n").replaceAll("<[^>]+>", "");
-        text = text.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ");
+        text = HtmlEntities.decode(text);
         return text.replaceAll("[ \\t]+", " ").replaceAll("\\n{3,}", "\n\n").trim();
     }
 
+    /** Reads the answer of {@link PlaybackGql#npvArtist}. */
     static Info parse(JSONObject data) {
         Info info = new Info();
         JSONObject artist = data.optJSONObject("artistUnion");
         if (artist != null) {
-            info.artistId = artist.optString("id", "");
-            if (!PlaybackArtistsData.id(info.artistId)) { info.artistId = PlaybackGql.id(artist.optString("uri", ""), "artist"); }
-            JSONObject profile = artist.optJSONObject("profile");
-            if (profile != null) {
-                info.artistName = profile.optString("name", "");
-                JSONObject biography = profile.optJSONObject("biography");
-                if (biography != null) { info.biography = plain(biography.optString("text", "")); }
-            }
-            JSONObject stats = artist.optJSONObject("stats");
-            if (stats != null && stats.has("monthlyListeners") && !stats.isNull("monthlyListeners")) { info.listeners = stats.optLong("monthlyListeners", -1); }
-            JSONObject header = artist.optJSONObject("headerImage");
-            info.image = PlaybackGql.image(header == null ? null : header.optJSONObject("data"), 1000);
-            JSONObject visuals = artist.optJSONObject("visuals");
-            if (info.image.isEmpty() && visuals != null) {
-                JSONObject gallery = visuals.optJSONObject("gallery"); JSONArray items = gallery == null ? null : gallery.optJSONArray("items");
-                if (items != null && items.length() > 0) { info.image = PlaybackGql.image(items.optJSONObject(0), 1000); }
-            }
-            if (info.image.isEmpty() && visuals != null) { info.image = PlaybackGql.image(visuals.optJSONObject("avatarImage"), 640); }
+            readArtist(info, artist);
         }
         JSONObject track = data.optJSONObject("trackUnion");
-        JSONObject trait = track == null ? null : track.optJSONObject("creditsTrait");
-        if (trait != null) {
-            JSONObject contributors = trait.optJSONObject("contributors"); JSONArray items = contributors == null ? null : contributors.optJSONArray("items");
-            java.util.Map<String, Credit> merged = new LinkedHashMap<>();
-            for (int i = 0; items != null && i < items.length(); i++) {
-                JSONObject item = items.optJSONObject(i); if (item == null) { continue; }
-                String name = item.optString("name", "").trim(); if (name.isEmpty()) { continue; }
-                String role = item.optString("role", "").trim();
-                String id = PlaybackGql.id(item.optString("uri", ""), "artist");
-                String key = id.isEmpty() ? name.toLowerCase(Locale.ROOT) : id;
-                Credit previous = merged.get(key);
-                if (previous == null) { merged.put(key, new Credit(name, role, id)); }
-                else if (!role.isEmpty() && !previous.role.toLowerCase(Locale.ROOT).contains(role.toLowerCase(Locale.ROOT))) {
-                    merged.put(key, new Credit(previous.name, previous.role.isEmpty() ? role : previous.role + ", " + role, previous.artistId));
-                }
-            }
-            info.credits.addAll(merged.values());
-            JSONObject sources = trait.optJSONObject("sources"); JSONArray list = sources == null ? null : sources.optJSONArray("items");
-            for (int i = 0; list != null && i < list.length(); i++) {
-                JSONObject source = list.optJSONObject(i); String name = source == null ? "" : source.optString("name", "").trim();
-                if (!name.isEmpty()) { info.sources.add(name); }
-            }
+        JSONObject credits = track == null ? null : track.optJSONObject("creditsTrait");
+        if (credits != null) {
+            info.credits.addAll(readCredits(PlaybackGql.items(credits, "contributors")));
+            info.sources.addAll(readNames(PlaybackGql.items(credits, "sources")));
         }
         return info;
     }
 
-    private static final class Holder extends LinearLayout {
-        View lyrics;
-        LinearLayout cards;
+    private static void readArtist(Info info, JSONObject artist) {
+        info.artistId = PlaybackArtistsData.idOf(artist, "artist");
+        JSONObject profile = artist.optJSONObject("profile");
+        if (profile != null) {
+            info.artistName = PlaybackGql.text(profile, "name");
+            info.biography =
+                    plain(PlaybackGql.text(profile.optJSONObject("biography"), "text"));
+        }
+        JSONObject stats = artist.optJSONObject("stats");
+        if (stats != null && !stats.isNull("monthlyListeners")) {
+            info.listeners = stats.optLong("monthlyListeners", -1);
+        }
+        info.image = readImage(artist);
+    }
+
+    /** The widest picture there is: the header, the first of the gallery, or the portrait. */
+    private static String readImage(JSONObject artist) {
+        JSONObject header = artist.optJSONObject("headerImage");
+        String image =
+                PlaybackGql.image(header == null ? null : header.optJSONObject("data"), 1000);
+        JSONObject visuals = artist.optJSONObject("visuals");
+        if (image.isEmpty() && visuals != null) {
+            JSONArray gallery = PlaybackGql.items(visuals, "gallery");
+            image = PlaybackGql.image(gallery.optJSONObject(0), 1000);
+        }
+        if (image.isEmpty() && visuals != null) {
+            image = PlaybackGql.image(visuals.optJSONObject("avatarImage"), 640);
+        }
+        return image;
+    }
+
+    /** One credit for each contributor, who may be listed once for each role. */
+    private static Collection<Credit> readCredits(JSONArray contributors) {
+        Map<String, Credit> credits = new LinkedHashMap<>();
+        for (int i = 0; i < contributors.length(); i++) {
+            JSONObject contributor = contributors.optJSONObject(i);
+            String name = PlaybackGql.text(contributor, "name").trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            String role = PlaybackGql.text(contributor, "role").trim();
+            String id = PlaybackGql.id(contributor.optString("uri", ""), "artist");
+            credits.merge(
+                    id.isEmpty() ? name.toLowerCase(Locale.ROOT) : id,
+                    new Credit(name, role, id),
+                    (known, added) -> known.withRole(added.role));
+        }
+        return credits.values();
+    }
+
+    private static List<String> readNames(JSONArray items) {
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            String name = PlaybackGql.text(items.optJSONObject(i), "name").trim();
+            if (!name.isEmpty()) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    /** The lyrics view and, below it, the cards of the song it shows. */
+    static final class Holder extends LinearLayout {
+        final View lyrics;
+        final LinearLayout cards;
+
+        /** The song whose cards are shown or being loaded, or "". */
         String trackId = "";
+
         String failedTrackId = "";
         long failedAtMs;
+
+        /** Counts the songs, so that an answer for an earlier one is recognised. */
         long generation;
+
         boolean creditsExpanded;
         boolean bioExpanded;
-        Holder(Context context) { super(context); setOrientation(VERTICAL); }
+
+        Holder(Context context, View lyrics) {
+            super(context);
+            this.lyrics = lyrics;
+            cards = new LinearLayout(context);
+            cards.setOrientation(VERTICAL);
+            setOrientation(VERTICAL);
+            addView(lyrics, TrackInfoCards.fullWidth());
+            addView(cards, TrackInfoCards.fullWidth());
+        }
+
+        private void setFailed(String trackId, long atMs) {
+            failedTrackId = trackId;
+            failedAtMs = atMs;
+        }
     }
 
-    public static Object factory(Object original) {
-        try {
-            return PlaybackReflect.function("Function1", (self, method, args) -> {
-                View lyrics = (View) PlaybackReflect.call(original, "invoke", args[0]);
-                try {
-                    Context context = (Context) args[0];
-                    Holder holder = new Holder(context);
-                    if (lyrics.getParent() instanceof ViewGroup) { ((ViewGroup) lyrics.getParent()).removeView(lyrics); }
-                    holder.lyrics = lyrics;
-                    holder.addView(lyrics, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                    holder.cards = new LinearLayout(context); holder.cards.setOrientation(LinearLayout.VERTICAL);
-                    holder.addView(holder.cards, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                    return holder;
-                } catch (Throwable ignored) { return lyrics; }
-            });
-        } catch (Throwable ignored) { return original; }
+    /**
+     * Builds the view of [lyrics] and places it above the cards about the artist and the credits.
+     */
+    public static Function1<Context, View> factory(Function1<Context, View> lyrics) {
+        return context -> new Holder(context, lyrics.invoke(context));
     }
 
-    public static Object update(Object original) {
-        try {
-            String title = String.valueOf(PlaybackReflect.field(original, "title"));
-            return PlaybackReflect.function("Function1", (self, method, args) -> {
-                Object view = args[0];
-                if (view instanceof Holder) {
-                    Holder holder = (Holder) view;
-                    PlaybackReflect.call(original, "invoke", holder.lyrics);
-                    try { refresh(holder, title); } catch (Throwable ignored) { }
-                    return PlaybackReflect.unit();
-                }
-                return PlaybackReflect.call(original, "invoke", view);
-            });
-        } catch (Throwable ignored) { return original; }
-    }
-
-    static String currentTrack(String title) {
-        try {
-            Object state = PlaybackReflect.field(Class.forName("com.music.spotui.di.SongPlayer"), "boundState");
-            if (state == null) { return ""; }
-            List<?> queue = (List<?>) PlaybackReflect.value(PlaybackReflect.call(state, "getQueue"));
-            int songId = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongId"))).intValue();
-            int index = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongIndex"))).intValue();
-            Object song = null;
-            if (queue != null && index >= 0 && index < queue.size() && ((Number) PlaybackReflect.call(queue.get(index), "getId")).intValue() == songId) { song = queue.get(index); }
-            for (int i = 0; song == null && queue != null && i < queue.size(); i++) {
-                if (((Number) PlaybackReflect.call(queue.get(i), "getId")).intValue() == songId) { song = queue.get(i); }
+    /**
+     * Hands the lyrics view inside the holder to [lyrics] and shows the cards of the song titled
+     * [title].
+     */
+    public static Function1<View, Unit> update(Function1<View, Unit> lyrics, String title) {
+        return view -> {
+            if (!(view instanceof Holder holder)) {
+                return lyrics.invoke(view);
             }
-            if (song == null) { return ""; }
-            String songTitle = PlaybackArtistsData.string(song, "getTitle");
-            if (title != null && !title.isEmpty() && !"null".equals(title) && !songTitle.isEmpty() && !songTitle.equals(title)) { return ""; }
-            String url = PlaybackArtistsData.string(song, "getUrl");
-            if (url.startsWith("episode:")) { return ""; }
-            return PlaybackArtistsData.extractTrackId(PlaybackArtistsData.string(song, "getSpotifyTrackId"), url);
-        } catch (Throwable ignored) { return ""; }
+            lyrics.invoke(holder.lyrics);
+            // A card that cannot be drawn leaves the lyrics above it untouched.
+            try {
+                refresh(holder, title);
+            } catch (RuntimeException ignored) {
+            }
+            return Unit.INSTANCE;
+        };
     }
 
-    static boolean shouldSkipRetry(String trackId, String failedTrackId, long failedAtMs, long nowMs) {
-        return !trackId.isEmpty() && trackId.equals(failedTrackId) && nowMs - failedAtMs < RETRY_COOLDOWN_MS;
+    /**
+     * The track id of the song that is playing, or "" for an episode, an unknown song or another
+     * title.
+     */
+    static String currentTrack(String title) {
+        CurrentSongState state = SongPlayer.INSTANCE.currentState();
+        SongsModel song = state == null ? null : song(state);
+        if (song == null) {
+            return "";
+        }
+        if (!title.isEmpty() && !song.getTitle().isEmpty() && !song.getTitle().equals(title)) {
+            return "";
+        }
+        if (song.getUrl().startsWith("episode:")) {
+            return "";
+        }
+        return PlaybackArtistsData.extractTrackId(song.getSpotifyTrackId(), song.getUrl());
+    }
+
+    /** The playing song's row in the queue: the selected row, or else the first one with its id. */
+    private static SongsModel song(CurrentSongState state) {
+        List<SongsModel> queue = state.getQueue().getValue();
+        int id = state.getSongId().getValue();
+        int index = state.getSongIndex().getValue();
+        if (index >= 0 && index < queue.size() && queue.get(index).getId() == id) {
+            return queue.get(index);
+        }
+        for (SongsModel song : queue) {
+            if (song.getId() == id) {
+                return song;
+            }
+        }
+        return null;
+    }
+
+    /** Whether the request for [trackId] failed less than {@link #RETRY_COOLDOWN_MS} ago. */
+    static boolean shouldSkipRetry(
+            String trackId, String failedTrackId, long failedAtMs, long nowMs) {
+        return !trackId.isEmpty()
+                && trackId.equals(failedTrackId)
+                && nowMs - failedAtMs < RETRY_COOLDOWN_MS;
     }
 
     private static void refresh(Holder holder, String title) {
         String trackId = currentTrack(title);
-        if (trackId.equals(holder.trackId)) { return; }
-        long nowMs = SystemClock.elapsedRealtime();
-        if (shouldSkipRetry(trackId, holder.failedTrackId, holder.failedAtMs, nowMs)) { return; }
-        if (!trackId.equals(holder.failedTrackId)) {
-            holder.failedTrackId = "";
-            holder.failedAtMs = 0L;
+        if (trackId.equals(holder.trackId)) {
+            return;
         }
-        holder.trackId = trackId; long generation = ++holder.generation;
-        holder.creditsExpanded = false; holder.bioExpanded = false;
+        long now = SystemClock.elapsedRealtime();
+        if (shouldSkipRetry(trackId, holder.failedTrackId, holder.failedAtMs, now)) {
+            return;
+        }
+        if (!trackId.equals(holder.failedTrackId)) {
+            holder.setFailed("", 0);
+        }
+        holder.trackId = trackId;
+        long generation = ++holder.generation;
+        holder.creditsExpanded = false;
+        holder.bioExpanded = false;
         holder.cards.removeAllViews();
-        if (trackId.isEmpty()) { return; }
-        Info cached; synchronized (CACHE) { cached = CACHE.get(trackId); }
-        if (cached != null) { render(holder, cached); return; }
+        if (trackId.isEmpty()) {
+            return;
+        }
+        Info cached;
+        synchronized (CACHE) {
+            cached = CACHE.get(trackId);
+        }
+        if (cached != null) {
+            TrackInfoCards.show(holder, cached);
+            return;
+        }
         WORK.execute(() -> {
-            Info info = null;
-            try {
-                List<PlaybackArtistsData.Entry> entries = PlaybackArtistsData.load(trackId);
-                String artistId = "";
-                for (PlaybackArtistsData.Entry entry : entries) { if (entry.artist()) { artistId = entry.id; break; } }
-                if (!artistId.isEmpty()) { info = parse(PlaybackGql.npvArtist(artistId, trackId)); }
-            } catch (Throwable error) {
-                android.util.Log.w("SpotishitArtists", "track info failed track=" + trackId + " " + PlaybackArtistsData.describe(error));
-            }
-            final Info loaded = info;
-            if (loaded != null && !loaded.empty()) { synchronized (CACHE) { CACHE.put(trackId, loaded); } }
+            Info info = load(trackId);
             main().post(() -> {
-                if (holder.generation != generation) { return; }
-                if (loaded != null && !loaded.empty()) {
-                    holder.failedTrackId = "";
-                    holder.failedAtMs = 0L;
-                    render(holder, loaded);
-                } else {
-                    holder.failedTrackId = trackId;
-                    holder.failedAtMs = SystemClock.elapsedRealtime();
-                    holder.trackId = "";
+                if (holder.generation == generation) {
+                    showLoaded(holder, trackId, info);
                 }
             });
         });
     }
 
-    private static int dp(Context context, float value) { return Math.round(context.getResources().getDisplayMetrics().density * value); }
-
-    private static Typeface font(Context context, boolean bold) {
-        if (typeface == null) {
-            try { typeface = context.getResources().getFont(com.music.spotui.R.font.montserrat_extrabold); }
-            catch (Throwable ignored) { typeface = Typeface.create("sans-serif", Typeface.BOLD); }
-        }
-        return bold ? typeface : Typeface.create("sans-serif", Typeface.NORMAL);
-    }
-
-    private static TextView text(Context context, String value, float size, int color, boolean bold) {
-        TextView view = new TextView(context); Lang.setText(view, value); view.setTextSize(size); view.setTextColor(color);
-        view.setTypeface(font(context, bold)); view.setIncludeFontPadding(false); return view;
-    }
-
-    private static GradientDrawable round(int color, float radius) {
-        GradientDrawable drawable = new GradientDrawable(); drawable.setColor(color); drawable.setCornerRadius(radius); return drawable;
-    }
-
-    private static LinearLayout card(Context context) {
-        LinearLayout card = new LinearLayout(context); card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(round(ThemeStore.map(SURFACE), dp(context, 25))); card.setClipToOutline(true);
-        return card;
-    }
-
-    private static LinearLayout.LayoutParams cardParams(Context context) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.setMargins(dp(context, 16), 0, dp(context, 16), dp(context, 24)); return params;
-    }
-
-    private static final class Ratio extends FrameLayout {
-        Ratio(Context context) { super(context); }
-        protected void onMeasure(int width, int height) {
-            int w = MeasureSpec.getSize(width);
-            super.onMeasure(width, MeasureSpec.makeMeasureSpec(Math.round(w * 0.62f), MeasureSpec.EXACTLY));
-        }
-    }
-
-    private static void load(ImageView view, String url, int width, int height) {
+    /** Asks for the cards of [trackId] and keeps the answer. Returns null when there is none. */
+    private static Info load(String trackId) {
         try {
-            ((com.bumptech.glide.RequestBuilder) com.bumptech.glide.Glide.with(view).load(url)
-                    .override(Math.max(1, width), Math.max(1, height)).centerCrop()).into(view);
-        } catch (Throwable ignored) { }
-    }
-
-    private static Method find(Class<?> type, String name, Class<?>... parameters) throws Exception {
-        try { Method method = type.getMethod(name, parameters); method.setAccessible(true); return method; }
-        catch (NoSuchMethodException error) { com.music.spotui.LookupLog.missingMethod(type, name, parameters.length); throw error; }
-    }
-
-    private static TextView follow(Context context, PlaybackArtistsData.Entry entry, java.util.Map<PlaybackArtistsData.Entry, List<TextView>> buttons) {
-        TextView button = text(context, "Follow", 14, ThemeStore.map(TEXT), true); button.setGravity(Gravity.CENTER); button.setMaxLines(1);
-        button.setPadding(dp(context, 16), 0, dp(context, 16), 0);
-        GradientDrawable outline = round(Color.TRANSPARENT, dp(context, 18)); outline.setStroke(Math.max(1, dp(context, 1)), ThemeStore.map(OUTLINE)); button.setBackground(outline);
-        button.setMinWidth(dp(context, 88)); Lang.describe(button, "Follow " + entry.name);
-        button.setOnClickListener(view -> {
-            boolean save = !Boolean.TRUE.equals(entry.saved); entry.pending = true; entry.revision++;
-            for (TextView each : buttons.get(entry)) { each.setEnabled(false); Lang.setText(each, "…"); }
-            WORK.execute(() -> {
-                boolean success = false; try { success = PlaybackArtistsData.save(entry, save); } catch (Throwable ignored) { }
-                final boolean accepted = success;
-                main().post(() -> {
-                    entry.pending = false;
-                    for (TextView each : buttons.get(entry)) { each.setEnabled(true); label(each, entry); }
-                    if (!accepted) { Lang.toast(context, "Couldn't update your Spotify library. Try again.", Toast.LENGTH_SHORT).show(); }
-                });
-            });
-        });
-        buttons.computeIfAbsent(entry, key -> new ArrayList<>()).add(button);
-        if (entry.saved != null) { label(button, entry); }
-        return button;
-    }
-
-    private static void label(TextView button, PlaybackArtistsData.Entry entry) {
-        boolean following = Boolean.TRUE.equals(entry.saved);
-        Lang.setText(button, following ? "Following" : "Follow");
-        Lang.describe(button, (following ? "Unfollow " : "Follow ") + entry.name);
-    }
-
-    private static void render(Holder holder, Info info) {
-        Context context = holder.getContext();
-        holder.cards.removeAllViews();
-        List<PlaybackArtistsData.Entry> follows = new ArrayList<>();
-        java.util.Map<PlaybackArtistsData.Entry, List<TextView>> buttons = new java.util.IdentityHashMap<>();
-        if (!info.artistId.isEmpty()) { holder.cards.addView(about(holder, info, follows, buttons), cardParams(context)); }
-        List<Credit> combinedCredits = new ArrayList<>(info.credits);
-        String extCredit = com.music.spotui.extensions.ExtensionOverlays.creditLineFor(holder.trackId);
-        if (extCredit != null && !extCredit.isEmpty()) {
-            combinedCredits.add(new Credit("Blocks Demo", extCredit, ""));
-        }
-        if (!combinedCredits.isEmpty()) {
-            Info displayInfo = new Info();
-            displayInfo.artistId = info.artistId;
-            displayInfo.artistName = info.artistName;
-            displayInfo.image = info.image;
-            displayInfo.listeners = info.listeners;
-            displayInfo.biography = info.biography;
-            displayInfo.credits.addAll(combinedCredits);
-            displayInfo.sources.addAll(info.sources);
-            holder.cards.addView(credits(holder, displayInfo, follows, buttons), cardParams(context));
-        }
-        if (follows.isEmpty()) { return; }
-        long generation = holder.generation;
-        WORK.execute(() -> {
-            try { PlaybackArtistsData.status(follows); } catch (Throwable ignored) { }
-            main().post(() -> {
-                if (holder.generation != generation) { return; }
-                for (PlaybackArtistsData.Entry entry : follows) { relabel(buttons, entry); }
-            });
-        });
-    }
-
-    private static void relabel(java.util.Map<PlaybackArtistsData.Entry, List<TextView>> buttons, PlaybackArtistsData.Entry entry) {
-        List<TextView> list = buttons.get(entry); if (list == null || entry.pending) { return; }
-        for (TextView button : list) { if (button.isEnabled()) { label(button, entry); } }
-    }
-
-    private static PlaybackArtistsData.Entry entry(List<PlaybackArtistsData.Entry> follows, String id, String name) {
-        for (PlaybackArtistsData.Entry entry : follows) { if (entry.id.equals(id)) { return entry; } }
-        PlaybackArtistsData.Entry entry = new PlaybackArtistsData.Entry(id, name, "Artist", "", ""); follows.add(entry); return entry;
-    }
-
-    private static View about(Holder holder, Info info, List<PlaybackArtistsData.Entry> follows, java.util.Map<PlaybackArtistsData.Entry, List<TextView>> buttons) {
-        Context context = holder.getContext();
-        LinearLayout card = card(context);
-        View.OnClickListener open = view -> PlaybackArtists.openArtist(info.artistId, info.artistName);
-        if (!info.image.isEmpty()) {
-            Ratio frame = new Ratio(context);
-            ImageView image = new ImageView(context); image.setScaleType(ImageView.ScaleType.CENTER_CROP); image.setBackgroundColor(ThemeStore.map(0xff2b363a));
-            Lang.describe(image, info.artistName);
-            frame.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            View shade = new View(context);
-            shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x99000000, 0x00000000}));
-            frame.addView(shade, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 72), Gravity.TOP));
-            TextView heading = text(context, "About the artist", 16, Color.WHITE, true);
-            heading.setShadowLayer(dp(context, 4), 0, 0, 0x80000000);
-            FrameLayout.LayoutParams headingParams = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
-            headingParams.setMargins(dp(context, 16), dp(context, 16), dp(context, 16), 0);
-            frame.addView(heading, headingParams);
-            frame.setOnClickListener(open);
-            card.addView(frame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            int width = context.getResources().getDisplayMetrics().widthPixels - dp(context, 32);
-            image.post(() -> load(image, info.image, image.getWidth() > 0 ? image.getWidth() : width, image.getHeight() > 0 ? image.getHeight() : Math.round(width * 0.62f)));
-        } else {
-            TextView heading = text(context, "About the artist", 16, ThemeStore.map(TEXT), true);
-            heading.setPadding(dp(context, 16), dp(context, 16), dp(context, 16), 0);
-            card.addView(heading);
-        }
-        LinearLayout body = new LinearLayout(context); body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(context, 16), dp(context, 16), dp(context, 16), dp(context, 20));
-        LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout words = new LinearLayout(context); words.setOrientation(LinearLayout.VERTICAL);
-        TextView name = text(context, info.artistName, 20, ThemeStore.map(TEXT), true); name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END);
-        words.addView(name);
-        String count = listeners(info.listeners);
-        if (!count.isEmpty()) {
-            TextView listeners = text(context, count, 14, ThemeStore.map(SUBDUED), false); listeners.setPadding(0, dp(context, 6), 0, 0); words.addView(listeners);
-        }
-        words.setOnClickListener(open);
-        row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        PlaybackArtistsData.Entry artist = entry(follows, info.artistId, info.artistName);
-        TextView button = follow(context, artist, buttons);
-        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 36));
-        buttonParams.setMargins(dp(context, 12), 0, 0, 0);
-        row.addView(button, buttonParams);
-        body.addView(row);
-        if (!info.biography.isEmpty()) {
-            TextView bio = text(context, info.biography, 14, ThemeStore.map(SUBDUED), false); bio.setLineSpacing(dp(context, 3), 1f);
-            bio.setPadding(0, dp(context, 14), 0, 0);
-            TextView more = text(context, "see more", 14, ThemeStore.map(TEXT), true); more.setPadding(0, dp(context, 6), 0, 0);
-            Runnable apply = () -> {
-                bio.setMaxLines(holder.bioExpanded ? Integer.MAX_VALUE : 3);
-                bio.setEllipsize(holder.bioExpanded ? null : TextUtils.TruncateAt.END);
-                Lang.setText(more, holder.bioExpanded ? "see less" : "see more");
-            };
-            apply.run();
-            View.OnClickListener toggle = view -> { holder.bioExpanded = !holder.bioExpanded; apply.run(); };
-            bio.setOnClickListener(toggle); more.setOnClickListener(toggle);
-            body.addView(bio); body.addView(more);
-            bio.post(() -> {
-                if (holder.bioExpanded || bio.getLayout() == null) { return; }
-                int lines = bio.getLayout().getLineCount();
-                boolean clipped = lines > 0 && bio.getLayout().getEllipsisCount(lines - 1) > 0;
-                more.setVisibility(clipped ? View.VISIBLE : View.GONE);
-            });
-        }
-        card.addView(body);
-        return card;
-    }
-
-    private static View credits(Holder holder, Info info, List<PlaybackArtistsData.Entry> follows, java.util.Map<PlaybackArtistsData.Entry, List<TextView>> buttons) {
-        Context context = holder.getContext();
-        LinearLayout card = card(context);
-        card.setPadding(dp(context, 16), dp(context, 18), dp(context, 16), dp(context, 12));
-        LinearLayout header = new LinearLayout(context); header.setGravity(Gravity.CENTER_VERTICAL);
-        header.addView(text(context, "Credits", 18, ThemeStore.map(TEXT), true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView all = text(context, "Show all", 14, ACCENT, true); all.setPadding(dp(context, 8), dp(context, 8), 0, dp(context, 8));
-        boolean expandable = info.credits.size() > COLLAPSED_CREDITS;
-        all.setVisibility(expandable ? View.VISIBLE : View.GONE);
-        header.addView(all);
-        card.addView(header);
-        LinearLayout rows = new LinearLayout(context); rows.setOrientation(LinearLayout.VERTICAL);
-        card.addView(rows);
-        Runnable fill = () -> {
-            for (int i = 0; i < rows.getChildCount(); i++) { forget(buttons, rows.getChildAt(i)); }
-            rows.removeAllViews();
-            int shown = holder.creditsExpanded ? info.credits.size() : Math.min(COLLAPSED_CREDITS, info.credits.size());
-            for (int i = 0; i < shown; i++) { rows.addView(credit(context, info.credits.get(i), follows, buttons)); }
-            if (holder.creditsExpanded && !info.sources.isEmpty()) {
-                TextView source = text(context, "Source: " + String.join(", ", info.sources), 13, ThemeStore.map(SUBDUED), false);
-                source.setPadding(0, dp(context, 10), 0, dp(context, 6)); rows.addView(source);
+            String artistId = firstArtist(PlaybackArtistsData.load(trackId));
+            if (artistId.isEmpty()) {
+                return null;
             }
-            Lang.setText(all, holder.creditsExpanded ? "Show less" : "Show all");
-        };
-        fill.run();
-        all.setOnClickListener(view -> { holder.creditsExpanded = !holder.creditsExpanded; fill.run(); });
-        return card;
+            Info info = parse(PlaybackGql.npvArtist(artistId, trackId));
+            if (info.empty()) {
+                return null;
+            }
+            synchronized (CACHE) {
+                CACHE.put(trackId, info);
+            }
+            return info;
+        } catch (Throwable error) {
+            String reason = PlaybackArtistsData.describe(error);
+            Log.w("SpotishitArtists", "track info failed track=" + trackId + " " + reason);
+            return null;
+        }
     }
 
-    private static void forget(java.util.Map<PlaybackArtistsData.Entry, List<TextView>> buttons, View row) {
-        if (!(row instanceof ViewGroup)) { return; }
-        ViewGroup group = (ViewGroup) row;
-        for (int i = 0; i < group.getChildCount(); i++) { View child = group.getChildAt(i); for (List<TextView> list : buttons.values()) { list.remove(child); } }
+    private static String firstArtist(List<PlaybackArtistsData.Entry> entries) {
+        for (PlaybackArtistsData.Entry entry : entries) {
+            if (entry.artist()) {
+                return entry.id;
+            }
+        }
+        return "";
     }
 
-    private static View credit(Context context, Credit credit, List<PlaybackArtistsData.Entry> follows, java.util.Map<PlaybackArtistsData.Entry, List<TextView>> buttons) {
-        LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(context, 12), 0, dp(context, 12)); row.setMinimumHeight(dp(context, 64));
-        LinearLayout words = new LinearLayout(context); words.setOrientation(LinearLayout.VERTICAL);
-        TextView name = text(context, credit.name, 16, ThemeStore.map(TEXT), false); name.setMaxLines(1); name.setEllipsize(TextUtils.TruncateAt.END);
-        words.addView(name);
-        if (!credit.role.isEmpty()) {
-            TextView role = text(context, credit.role, 14, ThemeStore.map(SUBDUED), false); role.setMaxLines(2); role.setEllipsize(TextUtils.TruncateAt.END);
-            role.setPadding(0, dp(context, 5), 0, 0); words.addView(role);
+    private static void showLoaded(Holder holder, String trackId, Info info) {
+        if (info == null) {
+            holder.setFailed(trackId, SystemClock.elapsedRealtime());
+            // The next update of the page asks again, once the wait is over.
+            holder.trackId = "";
+            return;
         }
-        row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if (!credit.artistId.isEmpty()) {
-            words.setOnClickListener(view -> PlaybackArtists.openArtist(credit.artistId, credit.name));
-            PlaybackArtistsData.Entry entry = entry(follows, credit.artistId, credit.name);
-            TextView button = follow(context, entry, buttons);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 36));
-            params.setMargins(dp(context, 12), 0, 0, 0);
-            row.addView(button, params);
-        }
-        return row;
+        holder.setFailed("", 0);
+        TrackInfoCards.show(holder, info);
     }
 }

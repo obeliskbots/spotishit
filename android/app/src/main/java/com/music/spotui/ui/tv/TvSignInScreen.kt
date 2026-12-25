@@ -14,6 +14,8 @@ package com.music.spotui.ui.tv
 import android.annotation.SuppressLint
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -40,11 +42,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -52,6 +58,7 @@ import com.metrolist.spotify.SpotifyAuth
 import com.music.spotui.auth.SocialLoginWebViewSupport
 import com.music.spotui.auth.SpotifyLoginTransport
 import com.music.spotui.data.api.SpotifySession
+import com.music.spotui.lyrics.ResourceWeb
 import com.music.spotui.ui.theme.AppTitle
 
 /**
@@ -72,10 +79,12 @@ fun TvSignInScreen(onSignedIn: () -> Unit, onBack: () -> Unit) {
     val signedIn by rememberUpdatedState(onSignedIn)
     var ready by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    val retryFocus = remember { FocusRequester() }
 
     BackHandler {
         val view = webView
-        if (view != null && view.canGoBack()) view.goBack() else onBack()
+        if (view != null && !failed && view.canGoBack()) view.goBack() else onBack()
     }
 
     // The session cookie appears once Spotify accepts the email and password.
@@ -97,6 +106,7 @@ fun TvSignInScreen(onSignedIn: () -> Unit, onBack: () -> Unit) {
         onDispose {
             webView?.apply {
                 stopLoading()
+                ResourceWeb.released(this)
                 destroy()
             }
         }
@@ -136,6 +146,7 @@ fun TvSignInScreen(onSignedIn: () -> Unit, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        ResourceWeb.foreign(this)
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                         isFocusable = true
                         isFocusableInTouchMode = true
@@ -172,6 +183,16 @@ fun TvSignInScreen(onSignedIn: () -> Unit, onBack: () -> Unit) {
                                     null,
                                 )
                             }
+
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError?) {
+                                if (request.isForMainFrame) failed = true
+                            }
+
+                            // Android ends the app with the page's renderer unless the page handles its loss.
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                onBack()
+                                return true
+                            }
                         }
                         webView = this
                         // A previous session must not sign the TV in again on its own.
@@ -184,6 +205,30 @@ fun TvSignInScreen(onSignedIn: () -> Unit, onBack: () -> Unit) {
                     }
                 },
             )
+            if (failed) {
+                LaunchedEffect(Unit) { runCatching { retryFocus.requestFocus() } }
+                Column(
+                    modifier = Modifier.fillMaxSize().background(Color(0xFF121212)).padding(48.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        "Spotify's login page could not load. Check your connection and try again.",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    TvFocusPill(
+                        label = "Try again",
+                        modifier = Modifier.focusRequester(retryFocus),
+                        onClick = {
+                            failed = false
+                            webView?.loadUrl(SpotifyAuth.PASSWORD_LOGIN_URL)
+                            webView?.requestFocus()
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -208,7 +253,7 @@ private fun spotifyCookie(name: String): String? {
  * is returned (H37). Returns the login that was retired, an empty string when nobody was signed
  * in, or null when the Log out was not made.
  */
-internal fun tvSignOut(context: android.content.Context, expected: com.music.spotui.data.api.Api.HomeCache.Scope? = null): String? {
+internal fun tvSignOut(context: android.content.Context, expected: com.music.spotui.data.api.HomeCache.Scope? = null): String? {
     val owner = SpotifySession.logOut(context, "", expected) ?: return null
     runCatching {
         CookieManager.getInstance().removeAllCookies(null)

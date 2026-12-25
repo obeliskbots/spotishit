@@ -7,6 +7,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- The plugin API is published for Android 10 and later, but it calls nothing newer than
+         Android 8 without asking for the version first. -->
+    <uses-sdk tools:overrideLibrary="com.music.spotui.plugin.api" />
+
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
@@ -14,6 +18,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <!-- Android 8 and 9: saves downloads in the Music folder and pictures in the gallery. Later
+         versions need no permission for files the app makes itself. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
@@ -25,9 +32,12 @@
     <uses-permission android:name="android.permission.CAMERA"/>
     <!-- Vibration feedback for cover and mini-player gestures. -->
     <uses-permission android:name="android.permission.VIBRATE"/>
-    <!-- Battery optimisation exemption offered in the setup screens. -->
+    <!-- Exemption from battery optimization, offered in the setup screens (BackgroundUse). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:ignore="BatteryLife"/>
     <!-- Lock screen glow: restores the user's own wallpaper when the feature is turned off. -->
     <uses-permission android:name="android.permission.SET_WALLPAPER"/>
+    <!-- "Update" on Home hands a new version to Android's installer, which asks first. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- Optional "All files access", which Android requires before an app may read the current
          wallpaper. Lock screen glow asks for it only to remember the user's background; without it
          the user picks the picture instead. -->
@@ -55,6 +65,11 @@
         <!-- Lets the DJ find the installed text-to-speech engines for the phone voice. -->
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE"/>
+        </intent>
+        <!-- Lets the app find the system page for its own battery use (BackgroundUse). -->
+        <intent>
+            <action android:name="android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL"/>
+            <data android:scheme="package"/>
         </intent>
         <!-- Lets the playback service read whether Android Auto is projecting (CarConnection). -->
         <provider android:authorities="androidx.car.app.connection"/>
@@ -262,13 +277,15 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- Opens Spotify item links. -->
+        <!-- Opens Spotify item links. It has no window and leaves the screen to the app at once. -->
         <activity
             android:name="com.music.spotui.stream.LinkActivity"
+            android:excludeFromRecents="true"
             android:exported="true"
-            android:label="Open in Spotishit"
+            android:label="@string/label_open_link"
             android:noHistory="true"
-            android:theme="@android:style/Theme.Material.NoActionBar">
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -284,6 +301,12 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
+            android:name="com.music.spotui.stream.DownloadFolderPicker"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
             android:name="com.music.spotui.stream.ThemeFiles"
             android:excludeFromRecents="true"
             android:exported="false"
@@ -293,7 +316,7 @@
         <activity
             android:name="com.music.spotui.ui.plugins.PluginsActivity"
             android:exported="false"
-            android:label="Extensions"
+            android:label="@string/label_extensions"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <!-- Additional Spotify accounts for extensions: the screen and provider run in the main
@@ -301,28 +324,27 @@
         <activity
             android:name="com.music.spotui.accounts.SpotifyAccountsActivity"
             android:exported="false"
-            android:label="Spotify accounts"
+            android:label="@string/label_accounts"
             android:theme="@style/Theme.SettingsActivity" />
-        <!-- Customize editor: themes, colours, bars, decorations and player buttons on a live preview. -->
+        <!-- Connects Google Drive and holds its settings (see DrivePage and DriveSettingsPage). -->
+        <activity
+            android:name="com.music.spotui.ui.drive.DriveActivity"
+            android:exported="false"
+            android:label="Google Drive"
+            android:theme="@style/Theme.SettingsActivity" />
         <!-- The music video on the whole screen, in landscape (see MusicVideoMode). -->
         <activity
             android:name="com.music.spotui.video.MusicVideoActivity"
             android:exported="false"
-            android:label="Music video"
+            android:label="@string/label_music_video"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
 
         <activity
-            android:name="com.music.spotui.vibes.VibeStudioActivity"
-            android:exported="false"
-            android:label="Customize"
-            android:theme="@style/Theme.SettingsActivity" />
-
-        <activity
             android:name="com.music.spotui.accounts.AccountSignInActivity"
             android:exported="false"
-            android:label="Add a Spotify account"
+            android:label="@string/label_add_account"
             android:process=":spotishit_accounts"
             android:windowSoftInputMode="adjustResize"
             android:theme="@android:style/Theme.Material.NoActionBar" />
@@ -369,6 +391,7 @@
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
+            tools:ignore="MissingClass"
             tools:node="merge">
             <meta-data
                 android:name="androidx.emoji2.text.EmojiCompatInitializer"
@@ -378,7 +401,7 @@
         <activity
             android:name="com.music.spotui.stream.PlaybackAccountActivity"
             android:exported="false"
-            android:label="Spotify playback account"
+            android:label="@string/label_playback_account"
             android:process=":spotify_playback_auth"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
@@ -480,6 +503,11 @@
                 android:resource="@xml/compact_widget_info" />
         </receiver>
 
+        <!-- Hears from Android's installer how an update that the listener asked for goes. -->
+        <receiver
+            android:name="com.music.spotui.update.InstallAnswer"
+            android:exported="false" />
+
         <receiver
             android:name="com.music.spotui.ui.widget.LibraryWidget"
             android:exported="true"
@@ -508,6 +536,21 @@
              Not exported: only the widget's own pending intents reach it. -->
         <receiver
             android:name="com.music.spotui.ui.widget.WidgetActionReceiver"
+            android:exported="false" />
+
+        <!-- Unpacks the chosen language and fonts after an update, before the app is opened. Only the
+             system sends this action. -->
+        <receiver
+            android:name="com.music.spotui.update.AfterUpdate"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Counts how often the notice about restricted background use was removed. -->
+        <receiver
+            android:name="com.music.spotui.power.BackgroundUse$Dismissed"
             android:exported="false" />
 
         <!-- Carries out widget taps while PlaybackService is not running, without showing a
@@ -558,9 +601,27 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Goes on with podcast episodes whose download was not finished. -->
+        <service
+            android:name="com.music.spotui.podcast.EpisodeDownloadJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Writes the settings backup to the file the listener chose for automatic backups. -->
         <service
             android:name="com.music.spotui.stream.AutoBackupJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Saves the settings and played songs in the listener's Google Drive, once it is connected. -->
+        <service
+            android:name="com.music.spotui.drive.DriveJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- The work of the night for listeners with a bedtime, run by the system job scheduler. -->
+        <service
+            android:name="com.music.spotui.bedtime.BedtimeJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
@@ -595,7 +656,8 @@
         <activity
             android:name="com.music.spotui.extensions.ExtensionSignInActivity"
             android:exported="false"
-            android:label="Sign in"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:label="@string/label_sign_in"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <!-- An Orpheon extension's own page (webview.page), shown in a locked WebView. -->

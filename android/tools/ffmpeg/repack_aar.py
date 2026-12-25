@@ -33,7 +33,7 @@ import zipfile
 
 GROUP = "com.music.spotui"
 ARTIFACT = "ffmpeg-kit-audio-min"
-VERSION = "6.0-2.LTS-min.1"
+VERSION = "6.0-2.LTS-min.3"
 ORIGINAL_SHA256 = "774371e1131da4dba503544d0b66778d164faa680e8d0eb97db88d508fcd34b7"
 ABIS = ("arm64-v8a", "armeabi-v7a")
 KEPT = (

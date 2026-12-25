@@ -15,6 +15,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -36,6 +37,7 @@ object TvSyncStore {
     private const val KEY_SYNC_REVISION = "sync_revision"
     private const val KEY_TV_DARK_MODE_DEFAULT = "tv_dark_mode_default"
     private const val KEY_TV_STREAM_FROM_PHONE = "tv_stream_from_phone"
+    private const val KEY_OWN_ORDER = "tv_own_order"
     private const val KEY_PHONE_DOWNLOADS = "phone_downloads_cache"
 
     internal val json = Json {
@@ -81,6 +83,17 @@ object TvSyncStore {
 
     /** True once the paired phone's reachability was checked in this process. */
     val phoneChecked: StateFlow<Boolean> = _phoneChecked.asStateFlow()
+
+    private val _phoneCommands = MutableStateFlow(0)
+
+    /** Grows with each command or question the paired phone sends to this TV. */
+    val phoneCommands: StateFlow<Int> = _phoneCommands.asStateFlow()
+
+    /** Records a command of the paired phone, which is reachable then. */
+    fun phoneCommandArrived() {
+        setPhoneOnline(true)
+        _phoneCommands.update { it + 1 }
+    }
 
     fun setPhoneOnline(online: Boolean) {
         _phoneOnline.value = online
@@ -175,6 +188,13 @@ object TvSyncStore {
 
     fun setTvDarkModeDefault(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_TV_DARK_MODE_DEFAULT, enabled).apply()
+    }
+
+    /** Whether the source order was changed on this TV; a sync then leaves it as it is. */
+    fun hasOwnOrder(context: Context): Boolean = prefs(context).getBoolean(KEY_OWN_ORDER, false)
+
+    fun setOwnOrder(context: Context, own: Boolean) {
+        prefs(context).edit().putBoolean(KEY_OWN_ORDER, own).apply()
     }
 
     fun isTvStreamFromPhoneEnabled(context: Context): Boolean =

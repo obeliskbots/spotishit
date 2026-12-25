@@ -12,7 +12,7 @@ package com.music.spotui.wear.ui
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -30,14 +30,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -49,19 +48,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import com.music.spotui.wear.NowState
 import com.music.spotui.wear.PhoneLink
+import com.music.spotui.wear.R
 import com.music.spotui.wear.playback.WatchSpeaker
 import com.music.spotui.wear.shared.WearProtocol
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 /**
@@ -76,27 +84,17 @@ fun NowPlayingScreen(onQueue: () -> Unit, onMore: () -> Unit, onOutput: () -> Un
     val cover by PhoneLink.cover.collectAsState()
     val reachable by PhoneLink.phoneReachable.collectAsState()
     val speaker by WatchSpeaker.state.collectAsState()
-    var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            clock = System.currentTimeMillis()
-            if (speaker.active) WatchSpeaker.publish()
-            delay(250)
-        }
-    }
     val tone by animateColorAsState(WearColors.coverTone(now.accent), tween(600), label = "tone")
     val onWatch = now.onWatch && speaker.active
     val playing = if (onWatch) speaker.playing else now.playing
     val loading = if (onWatch) speaker.buffering else now.loading
     val duration = if (onWatch && speaker.durationMs > 0) speaker.durationMs else now.durationMs
-    val position = if (onWatch) speaker.positionMs else now.positionNow(clock)
-    val progress by animateFloatAsState(
-        if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
-        tween(250),
-        label = "progress",
-    )
-    val title = if (onWatch) now.queue.firstOrNull { it.row == speaker.row }?.title ?: now.title else now.title
-    val artist = if (onWatch) now.queue.firstOrNull { it.row == speaker.row }?.artist ?: now.artist else now.artist
+    val width = LocalConfiguration.current.screenWidthDp
+    // Buttons and gaps shrink on a small watch, so that they stay round and inside the ring.
+    val fit = (width / FULL_WIDTH_DP).coerceAtMost(1f)
+    val onWatchSong = if (onWatch) now.queue.firstOrNull { it.row == speaker.row } else null
+    val title = onWatchSong?.title ?: now.title
+    val artist = onWatchSong?.artist ?: now.artist
 
     Box(Modifier.fillMaxSize().background(WearColors.Black)) {
         // The cover, blurred where the system can blur, under a dark fade so the text reads.
@@ -119,15 +117,17 @@ fun NowPlayingScreen(onQueue: () -> Unit, onMore: () -> Unit, onOutput: () -> Un
                 ),
             ),
         )
-        ProgressRing(progress, tone)
+        ProgressRing(tone, duration, moving = if (onWatch) playing else now.moving, since = if (onWatch) speaker else now) {
+            if (onWatch) WatchSpeaker.positionMs() else now.positionNow()
+        }
         TimeText()
 
         if (!now.known) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Message(
-                    text = if (reachable) "Waiting for Spotishit on your phone" else "Open Spotishit on your phone",
+                    text = if (reachable) stringResource(R.string.waiting_for_phone) else stringResource(R.string.open_on_phone),
                     icon = WearIcons.Phone,
-                    action = "Try again",
+                    action = stringResource(R.string.try_again),
                     onAction = { PhoneLink.refreshPhone(context) },
                 )
             }
@@ -137,30 +137,31 @@ fun NowPlayingScreen(onQueue: () -> Unit, onMore: () -> Unit, onOutput: () -> Un
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
-            modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(18.dp * fit))
             SpeakerChip(
                 text = when {
-                    !reachable && !onWatch -> "Phone not connected"
-                    onWatch -> "On this watch"
-                    now.onWatch -> "Paused on the watch"
-                    else -> "On your phone"
+                    !reachable && !onWatch -> stringResource(R.string.phone_not_connected)
+                    onWatch -> stringResource(R.string.on_this_watch)
+                    now.onWatch -> stringResource(R.string.paused_on_watch)
+                    else -> stringResource(R.string.on_your_phone)
                 },
                 onWatch = now.onWatch,
                 tone = tone,
+                modifier = Modifier.widthIn(max = width.dp * 0.78f),
                 onClick = onOutput,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(6.dp * fit))
             Text(
-                text = title.ifEmpty { "Nothing playing" },
+                text = title.ifEmpty { stringResource(R.string.nothing_playing) },
                 color = WearColors.Text,
                 fontFamily = Montserrat,
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
                 maxLines = 1,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().basicMarquee(iterations = 2),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp).basicMarquee(iterations = 2),
             )
             Text(
                 text = artist,
@@ -170,35 +171,38 @@ fun NowPlayingScreen(onQueue: () -> Unit, onMore: () -> Unit, onOutput: () -> Un
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp),
             )
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                RoundButton(WearIcons.Previous, "Previous", 42.dp, onClick = { previous(context, onWatch) })
-                Box(contentAlignment = Alignment.Center) {
-                    RoundButton(
-                        icon = if (playing) WearIcons.Pause else WearIcons.Play,
-                        label = if (playing) "Pause" else "Play",
-                        size = 58.dp,
-                        filled = true,
-                        accent = tone,
-                        onClick = { toggle(context, now, onWatch) },
-                    )
-                    if (loading) Spinner(64.dp, tone.copy(alpha = 0.8f))
+            Spacer(Modifier.height(10.dp * fit))
+            // The arrows point to the song before and after in every language, so their places stay as well.
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp * fit)) {
+                    RoundButton(WearIcons.Previous, stringResource(R.string.previous), 42.dp * fit, onClick = { previous(context, onWatch) })
+                    Box(contentAlignment = Alignment.Center) {
+                        RoundButton(
+                            icon = if (playing) WearIcons.Pause else WearIcons.Play,
+                            label = if (playing) stringResource(R.string.pause) else stringResource(R.string.play),
+                            size = 58.dp * fit,
+                            filled = true,
+                            accent = tone,
+                            onClick = { toggle(context, now, onWatch) },
+                        )
+                        if (loading) Spinner(64.dp * fit, tone.copy(alpha = 0.8f))
+                    }
+                    RoundButton(WearIcons.Next, stringResource(R.string.next), 42.dp * fit, onClick = { PhoneLink.command(context, WearProtocol.Command.NEXT) })
                 }
-                RoundButton(WearIcons.Next, "Next", 42.dp, onClick = { PhoneLink.command(context, WearProtocol.Command.NEXT) })
             }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                RoundButton(
+            Spacer(Modifier.height(10.dp * fit))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp * fit)) {
+                if (now.savable) RoundButton(
                     icon = if (now.liked) WearIcons.HeartFilled else WearIcons.Heart,
-                    label = if (now.liked) "Remove from Liked Songs" else "Add to Liked Songs",
-                    size = 34.dp,
+                    label = if (now.liked) stringResource(R.string.unlike) else stringResource(R.string.like),
+                    size = 34.dp * fit,
                     tint = if (now.liked) WearColors.Green else WearColors.Text,
                     onClick = { PhoneLink.command(context, WearProtocol.Command.LIKE) },
                 )
-                RoundButton(WearIcons.Queue, "Queue", 34.dp, onClick = onQueue)
-                RoundButton(WearIcons.More, "More", 34.dp, onClick = onMore)
+                RoundButton(WearIcons.Queue, stringResource(R.string.queue), 34.dp * fit, onClick = onQueue)
+                RoundButton(WearIcons.More, stringResource(R.string.more), 34.dp * fit, onClick = onMore)
             }
         }
     }
@@ -225,10 +229,10 @@ private fun previous(context: android.content.Context, onWatch: Boolean) {
 
 /** Which device plays the sound; a tap opens the output choice. */
 @Composable
-private fun SpeakerChip(text: String, onWatch: Boolean, tone: Color, onClick: () -> Unit) {
+private fun SpeakerChip(text: String, onWatch: Boolean, tone: Color, modifier: Modifier, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(if (onWatch) tone.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f))
             .clickable(onClick = onClick)
@@ -236,14 +240,28 @@ private fun SpeakerChip(text: String, onWatch: Boolean, tone: Color, onClick: ()
     ) {
         WearIcon(if (onWatch) WearIcons.Watch else WearIcons.Phone, if (onWatch) tone else WearColors.TextDim, 12.dp)
         Spacer(Modifier.width(4.dp))
-        Text(text, color = if (onWatch) tone else WearColors.TextDim, fontFamily = Montserrat, fontSize = 10.sp, maxLines = 1)
+        Text(text, color = if (onWatch) tone else WearColors.TextDim, fontFamily = Montserrat, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** The song's progress as an arc along the round screen's edge. */
+/**
+ * The song's progress as an arc along the round screen's edge. While [moving] it goes on by one pixel
+ * at a time and is drawn without the rest of the page; [since] is the report [position] counts from.
+ */
 @Composable
-private fun ProgressRing(progress: Float, tone: Color) {
-    Canvas(Modifier.fillMaxSize()) {
+private fun ProgressRing(tone: Color, durationMs: Long, moving: Boolean, since: Any, position: () -> Long) {
+    fun share() = if (durationMs > 0) (position().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    val progress = remember { Animatable(share()) }
+    val pixels = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.toPx() } * PI.toFloat()
+    WhileInFront(since, durationMs, moving) {
+        if (abs(share() - progress.value) * pixels > RING_JUMP_PX) progress.animateTo(share(), tween(250))
+        progress.snapTo(share())
+        while (moving && progress.value < 1f) {
+            delay((durationMs / pixels).toLong().coerceAtLeast(MOTION_STEP_MS))
+            progress.snapTo(share())
+        }
+    }
+    Canvas(Modifier.fillMaxSize().graphicsLayer()) {
         val stroke = 5.dp.toPx()
         val inset = stroke / 2 + 2.dp.toPx()
         val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
@@ -256,11 +274,11 @@ private fun ProgressRing(progress: Float, tone: Color) {
             size = arcSize,
             style = Stroke(stroke),
         )
-        if (progress > 0f) {
+        if (progress.value > 0f) {
             drawArc(
                 color = tone,
                 startAngle = -90f,
-                sweepAngle = 360f * progress,
+                sweepAngle = 360f * progress.value,
                 useCenter = false,
                 topLeft = Offset(inset, inset),
                 size = arcSize,
@@ -269,3 +287,9 @@ private fun ProgressRing(progress: Float, tone: Color) {
         }
     }
 }
+
+/** The width of the screen for which the page is laid out. */
+private const val FULL_WIDTH_DP = 225f
+
+/** A change of the progress larger than this many pixels is a seek or another song, to which the ring glides. */
+private const val RING_JUMP_PX = 4f

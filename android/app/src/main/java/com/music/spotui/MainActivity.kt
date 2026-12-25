@@ -12,16 +12,19 @@
 package com.music.spotui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import com.music.spotui.ui.components.PartialComposeView
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -33,6 +36,8 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.ui.AppWindow
+import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.SessionStartup
 import com.music.spotui.di.SpotifyWebPlayer
 import com.music.spotui.local.LocalLibraryStore
 import com.music.spotui.stream.DownloadRecognition
@@ -42,6 +47,7 @@ import com.music.spotui.lyrics.SpicyPerformance
 import com.music.spotui.play.SearchBoost
 import com.music.spotui.stream.GithubNudge
 import com.music.spotui.stream.Lang
+import com.music.spotui.stream.LanguagePicker
 import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.ProtectedWarmup
 import com.music.spotui.stream.SoundFx
@@ -53,6 +59,7 @@ import com.music.spotui.ui.widget.WidgetLinks
 import com.music.spotui.update.NetworkNotice
 import com.music.spotui.update.UpdateNotice
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 /**
  * The single application activity.
@@ -82,6 +89,9 @@ class MainActivity : ComponentActivity() {
 
     private var tvModeActive = false
 
+    @Inject
+    lateinit var currentSongState: CurrentSongState
+
     private val savedMusicPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -100,6 +110,11 @@ class MainActivity : ComponentActivity() {
         savedMusicPermission.launch(LocalLibraryStore.audioPermission())
     }
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Lang.layOut(this, base)
+    }
+
     @OptIn(UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen().setKeepOnScreenCondition {
@@ -109,8 +124,13 @@ class MainActivity : ComponentActivity() {
         SoundFx.init(this)
         ThemeStore.init(this)
         LookUi.init(this)
+        com.music.spotui.ui.theme.AppFonts.load(this)
+        com.music.spotui.vibes.PageStyles.load(this)
         com.music.spotui.vibes.Vibes.load(this)
         super.onCreate(savedInstanceState)
+        val restoreSession = SessionStartup.begin(this, currentSongState)
+        // Before Android 9 the volume keys set the ringer while nothing plays.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) volumeControlStream = AudioManager.STREAM_MUSIC
 
         tvModeActive = com.music.spotui.tvsync.TvMode.isTv(this)
         val welcomeDone = tvModeActive || com.music.spotui.ui.onboarding.OnboardingState.isDone(this)
@@ -131,9 +151,9 @@ class MainActivity : ComponentActivity() {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             if (welcomeDone) {
-                WhatsNew.show(this)
+                WhatsNew.launched(this, savedInstanceState)
                 GithubNudge.launched(this, savedInstanceState)
-                Lang.welcome(this)
+                LanguagePicker.welcome(this)
             }
             AppWindow.orient(this)
         }
@@ -169,10 +189,11 @@ class MainActivity : ComponentActivity() {
         externalExtensionIntent.value = launchIntent?.takeIf { isExternalExtensionIntent(it) }
         tvPairUri.value = extractTvPairUri(launchIntent)
         openCatchupIfAsked(launchIntent)
-        setContent {
-            if (tvModeActive) {
-                com.music.spotui.ui.tv.TvApp()
-            } else {
+        restoreSession()
+        if (tvModeActive) {
+            setContentView(PartialComposeView(this) { com.music.spotui.ui.tv.TvApp() })
+        } else {
+            val app = PartialComposeView(this) {
                 SpotuiTheme {
                     App(
                         widgetIntent = widgetIntent.value,
@@ -185,6 +206,11 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            // The Customize editor shows the running app smaller, so the app has a view of its own to scale.
+            val stage = com.music.spotui.vibes.CustomizeStage(this)
+            stage.addView(app, android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+            setContentView(stage)
+            com.music.spotui.vibes.Customize.register(this, stage)
         }
 
         if (!tvModeActive) {
@@ -197,9 +223,6 @@ class MainActivity : ComponentActivity() {
         // content view does not replace it.
         if (AppModes.spotifyEnabled(this) && SpotifySession.spDc(this).isNotBlank()) {
             SpotifyWebPlayer.attach(this)
-        }
-        if (AppModes.localEnabled(this)) {
-            LocalLibraryStore.ensureStarted(this)
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -245,16 +268,18 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         SpicyPerformance.foreground(true)
         super.onStart()
-        // A vibe chosen with its colours changes the colour theme, which the screens read
-        // once; the activity is recreated so every screen picks the new colours up.
-        if (com.music.spotui.vibes.Vibes.takePaletteChange()) window.decorView.post { recreate() }
         // The battery saving modes hold the display at 60 Hz while Spotishit is in front.
         com.music.spotui.power.PowerMode.applyWindow(this)
         ForegroundTrim.started(this)
         SpotifyWebPlayer.onHostStarted(this)
+        // Also after a visit to the system settings, where access to the music may have been given.
+        if (AppModes.localEnabled(this) || LocalLibraryStore.outdated) LocalLibraryStore.ensureStarted(this)
+        com.music.spotui.ui.notification.PhoneCovers.askAgain()
         if (!tvModeActive) {
             com.music.spotui.cache.PredictiveCache.onForeground()
+            com.music.spotui.stream.ProviderBridge.current().prepareAgain(this)
             com.music.spotui.ui.HiddenUiRelease.started(this)
+            com.music.spotui.ui.notification.ForegroundWatch.screenShown(this)
             UpdateNotice.started(this)
             NetworkNotice.started(this)
         }
@@ -265,9 +290,12 @@ class MainActivity : ComponentActivity() {
         com.music.spotui.di.ResumePoint.saveNow()
         if (!tvModeActive) {
             com.music.spotui.ui.HiddenUiRelease.stopped(this)
+            com.music.spotui.ui.notification.ForegroundWatch.screenHidden(this)
             AppWindow.stopped(this)
             UpdateNotice.stopped()
             NetworkNotice.stopped()
+            com.music.spotui.drive.DriveJobs.appHidden(this)
+            if (!com.music.spotui.di.SongPlayer.playsOrWaits()) com.music.spotui.stream.ProviderBridge.current().stopPreparing()
         } else {
             // On TV the window helper is not used, so the app is reported as hidden here; otherwise
             // the foreground state set in onStart would stay on after the activity stops.
@@ -290,35 +318,9 @@ class MainActivity : ComponentActivity() {
         ForegroundTrim.interacted()
     }
 
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (tvModeActive && event.action == KeyEvent.ACTION_DOWN) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    if (com.music.spotui.di.SongPlayer.isPlaying()) com.music.spotui.di.SongPlayer.pause()
-                    else com.music.spotui.di.SongPlayer.play()
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                    com.music.spotui.di.SongPlayer.play()
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                    com.music.spotui.di.SongPlayer.pause()
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    val pos = com.music.spotui.di.SongPlayer.getCurrentPosition()
-                    val dur = com.music.spotui.di.SongPlayer.getDuration().coerceAtLeast(0L)
-                    com.music.spotui.di.SongPlayer.seekTo((pos + 10_000L).coerceAtMost(dur))
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    val pos = com.music.spotui.di.SongPlayer.getCurrentPosition()
-                    com.music.spotui.di.SongPlayer.seekTo((pos - 10_000L).coerceAtLeast(0L))
-                    return true
-                }
-            }
-        }
+        if (tvModeActive && event.action == KeyEvent.ACTION_DOWN && com.music.spotui.ui.tv.TvMediaKeys.press(event)) return true
         // While a Cast speaker is the output, the volume keys change the speaker's volume.
         if (com.music.spotui.cast.SpeakerCast.active &&
             (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)

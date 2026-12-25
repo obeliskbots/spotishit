@@ -10,6 +10,7 @@
  */
 package com.music.spotui.cast
 
+import com.music.spotui.threads.Workers
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.OutputStream
@@ -19,7 +20,6 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -78,15 +78,15 @@ class CastChannel(
         s.tcpNoDelay = true
         socket = s
         output = s.getOutputStream()
-        lastHeardMs = System.currentTimeMillis()
+        lastHeardMs = awakeMs()
         val input = DataInputStream(BufferedInputStream(s.getInputStream()))
-        Thread({ readLoop(input) }, "Spotishit-cast-read").apply { isDaemon = true }.start()
+        // Sent before anything can be answered: the receiver ignores a sender it has no connection to.
         connectTo(CastMessages.RECEIVER_ID)
-        timer = Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "Spotishit-cast-heartbeat").apply { isDaemon = true }
-        }.also { t ->
+        // Before the reader, whose end stops the timer: a receiver may close the connection at once.
+        timer = Workers.timer("Spotishit-cast-heartbeat").also { t ->
             t.scheduleWithFixedDelay({ heartbeat() }, HEARTBEAT_MS, HEARTBEAT_MS, TimeUnit.MILLISECONDS)
         }
+        Thread({ readLoop(input) }, "Spotishit-cast-read").apply { isDaemon = true }.start()
     }
 
     /** Opens a virtual connection to [destination] (the receiver platform or an app's transport). */
@@ -136,9 +136,15 @@ class CastChannel(
         shutdown(null)
     }
 
+    /**
+     * A clock that stands still while the phone sleeps and that no change of the time moves. By the time
+     * of day, a sleep or a corrected clock would look like a receiver that stopped answering.
+     */
+    private fun awakeMs(): Long = System.nanoTime() / 1_000_000L
+
     private fun heartbeat() {
         if (closed.get()) return
-        if (System.currentTimeMillis() - lastHeardMs > SILENCE_LIMIT_MS) {
+        if (awakeMs() - lastHeardMs > SILENCE_LIMIT_MS) {
             shutdown(java.io.IOException("The receiver stopped answering"))
             return
         }
@@ -149,7 +155,7 @@ class CastChannel(
         try {
             while (!closed.get()) {
                 val frame = CastWire.read(input)
-                lastHeardMs = System.currentTimeMillis()
+                lastHeardMs = awakeMs()
                 val json = runCatching { JSONObject(frame.payload) }.getOrNull() ?: continue
                 if (frame.namespace == CastMessages.NS_HEARTBEAT) {
                     if (json.optString("type") == "PING") {
@@ -208,11 +214,16 @@ class CastChannel(
             val context = SSLContext.getInstance("TLS")
             context.init(null, arrayOf<TrustManager>(trustDevice), SecureRandom())
             val plain = Socket()
-            plain.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-            val tls = context.socketFactory.createSocket(plain, host, port, true) as SSLSocket
-            tls.soTimeout = CONNECT_TIMEOUT_MS
-            tls.startHandshake()
-            return tls
+            try {
+                plain.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                val tls = context.socketFactory.createSocket(plain, host, port, true) as SSLSocket
+                tls.soTimeout = CONNECT_TIMEOUT_MS
+                tls.startHandshake()
+                return tls
+            } catch (error: Exception) {
+                plain.close()
+                throw error
+            }
         }
     }
 }

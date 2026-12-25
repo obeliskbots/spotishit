@@ -11,6 +11,7 @@
 
 package com.music.spotui.playcount
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -26,6 +27,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.music.spotui.MainActivity
 import com.music.spotui.R
+import com.music.spotui.stream.Lang
 
 /**
  * A low-priority foreground service that runs only while Spotify Catchup sends plays. Its
@@ -38,6 +40,8 @@ class CatchupService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // The type is named in the manifest, which this check does not find for a class in another folder.
+    @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
@@ -134,7 +138,7 @@ class CatchupService : Service() {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Spotify Catchup", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shown while Spotify Catchup sends plays that Spotify missed."
+                    description = Lang.t("Shown while Spotify Catchup sends plays that Spotify missed.")
                     setShowBadge(false)
                 },
             )
@@ -155,7 +159,7 @@ class CatchupService : Service() {
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_new_release)
                 .setContentTitle(line.title)
-                .setContentText(line.text)
+                .setContentText(Lang.view(line.text))
                 .setSubText("Spotify Catchup")
                 // Determinate while a play is sent; indeterminate while Spotify's page opens.
                 .setProgress(100, line.progress.coerceIn(0, 100), line.progress < 0)
@@ -164,7 +168,7 @@ class CatchupService : Service() {
                 .setOnlyAlertOnce(true)
                 .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 .setContentIntent(open)
-                .addAction(0, "Stop", pause)
+                .addAction(0, Lang.t("Stop"), pause)
                 .build()
         }
 

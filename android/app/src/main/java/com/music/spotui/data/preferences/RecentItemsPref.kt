@@ -12,6 +12,7 @@
 package com.music.spotui.data.preferences
 
 import android.content.Context
+import com.music.spotui.data.entity.AlbumsModel
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -69,9 +70,24 @@ private fun save(context: Context, items: List<RecentItem>) {
         .edit().putString(KEY, arr.toString()).apply()
 }
 
+/** The album [album] of a search as a recent item. */
+internal fun recentAlbum(album: AlbumsModel) = RecentItem(
+    type = "album",
+    key = album.spotifyId.ifBlank { album.name },
+    name = album.name,
+    singer = album.artists,
+    image = album.coverUri,
+)
+
+/** The catalog id of the artist or album, or an empty text when only the name is known. */
+internal val RecentItem.catalogId: String get() = key.takeIf { it != name }.orEmpty()
+
 fun addRecentItem(context: Context, item: RecentItem) {
     if (item.name.isBlank()) return
-    val rest = getRecentItems(context).filterNot { it.type == item.type && it.key == item.key }
+    val rest = getRecentItems(context).filterNot {
+        // An item that was noted by its name before is the same one as with its id.
+        it.type == item.type && (it.key == item.key || it.catalogId.isEmpty() && it.name == item.name && it.singer == item.singer)
+    }
     save(context, (listOf(item) + rest).take(MAX_ITEMS))
 }
 

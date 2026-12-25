@@ -15,6 +15,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.PhoneList
 import com.music.spotui.di.TrackRepeat
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -43,7 +44,8 @@ import org.json.JSONObject
  * file is written only when the queue itself changes. Records written by older builds hold
  * the queue inline; they are still read, and are moved to the file layout once in the
  * background. The queue file is complete on disk before the record that names it is
- * committed, and older queue files are removed only after that commit.
+ * committed, and older queue files are removed only after that commit. While shuffle is on, a
+ * second small file next to it holds the order before shuffling as rows of that queue.
  *
  * Start-up reads the record and the whole queue in one call on the main thread
  * ([loadLastPlaybackSession]), as earlier builds read the whole record. When the queue file
@@ -74,6 +76,9 @@ private val sessionLock = Any()
  */
 private class QueueMemo(val file: String, queue: List<SongsModel>) {
     val queue = WeakReference(queue)
+
+    /** The order before shuffling that was last written for [file]. */
+    var before = WeakReference<List<SongsModel>>(null)
 }
 
 @Volatile
@@ -130,6 +135,28 @@ data class PlaybackSessionRecord(
     // empty. Older builds ignore this key and restore the song alone.
     val queueFile: String? = null,
     val queueSize: Int = 0,
+    // See [QueueDetails]; the order before shuffling has its own file.
+    val addedByHand: Int = 0,
+    val radio: String? = null,
+    val edited: Boolean = false,
+    val recommended: Set<Int> = emptySet(),
+    val phoneList: PhoneList? = null,
+)
+
+/** What a playback session holds about its queue besides the songs and their order. */
+data class QueueDetails(
+    /** The songs in the order before shuffling, or null while shuffle is off or it is not known. */
+    val before: List<SongsModel>? = null,
+    /** How many songs after the current one were added by hand. */
+    val addedByHand: Int = 0,
+    /** Whether the queue goes on with song radio (see [com.music.spotui.di.CurrentSongState.radio]). */
+    val radio: String? = null,
+    /** True when the queue is no longer in the order of its Spotify context, which then only names it. */
+    val edited: Boolean = false,
+    /** The ids of the songs that Autoplay added after the end of the list. */
+    val recommended: Set<Int> = emptySet(),
+    /** See [com.music.spotui.di.CurrentSongState.phoneList]. */
+    val phoneList: PhoneList? = null,
 )
 
 /** A session read back from storage, with the queue position resolved and the stored position. */
@@ -142,6 +169,7 @@ data class RestoredPlaybackSession(
     val spotifyContextId: String?,
     val shuffle: Boolean,
     val trackRepeat: TrackRepeat,
+    val details: QueueDetails = QueueDetails(),
 )
 
 /**
@@ -159,6 +187,7 @@ fun saveLastPlayback(
     shuffle: Boolean = false,
     repeat: Boolean = false,
     trackRepeat: TrackRepeat = if (repeat) TrackRepeat.ON else TrackRepeat.OFF,
+    details: QueueDetails = QueueDetails(),
 ): Boolean {
     if (song.title.isBlank() || song.url.isBlank()) return false
     val preferences = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -176,6 +205,7 @@ fun saveLastPlayback(
         }
         // When the queue file cannot be written, the queue is stored inline as before.
         val queueFile = storeQueue(context, storedQueue)
+        if (queueFile != null && details.before != null) storeOrder(context, queueFile, storedQueue, details.before)
         val record = PlaybackSessionRecord(
             song = song,
             queue = if (queueFile == null) storedQueue else emptyList(),
@@ -187,6 +217,11 @@ fun saveLastPlayback(
             trackRepeat = trackRepeat,
             queueFile = queueFile,
             queueSize = storedQueue.size,
+            addedByHand = details.addedByHand,
+            radio = details.radio,
+            edited = details.edited,
+            recommended = details.recommended,
+            phoneList = details.phoneList,
         )
         saveStageForTest?.invoke(STAGE_QUEUE_STORED)
         val editor = preferences.edit()
@@ -298,6 +333,14 @@ private fun restoredFrom(
         spotifyContextId = record.spotifyContextId,
         shuffle = record.shuffle,
         trackRepeat = record.trackRepeat ?: if (record.repeat) TrackRepeat.ON else TrackRepeat.OFF,
+        details = QueueDetails(
+            before = if (record.shuffle && record.queueFile != null) readOrder(context, record.queueFile, queue) else null,
+            addedByHand = record.addedByHand,
+            radio = record.radio,
+            edited = record.edited,
+            recommended = record.recommended,
+            phoneList = record.phoneList,
+        ),
     )
 }
 
@@ -420,11 +463,45 @@ private fun readQueue(context: Context, name: String, useMemo: Boolean = true): 
     }
 }
 
-/** Removes every queue file except [keep] (all of them when [keep] is null), including temporary files. */
+private fun orderFile(context: Context, queueFile: String): File = File(queueDir(context), "$queueFile.order")
+
+/**
+ * Writes the order [before] shuffling for the [queue] stored in [queueFile], as the rows of the
+ * queue in that order. Without this file a restart keeps the shuffled order when shuffle is
+ * switched off.
+ */
+private fun storeOrder(context: Context, queueFile: String, queue: List<SongsModel>, before: List<SongsModel>) {
+    val memo = queueMemo?.takeIf { it.file == queueFile }
+    if (memo != null && memo.before.get() === before) return
+    val rows = HashMap<Int, ArrayDeque<Int>>(queue.size * 2)
+    queue.forEachIndexed { row, song -> rows.getOrPut(song.id) { ArrayDeque(1) }.add(row) }
+    val order = before.mapNotNull { rows[it.id]?.removeFirstOrNull() }
+    val target = orderFile(context, queueFile)
+    val temp = File(target.path + ".tmp")
+    try {
+        temp.writeText(order.joinToString(" "))
+        if (temp.renameTo(target)) memo?.before = WeakReference(before) else temp.delete()
+    } catch (e: Exception) {
+        temp.delete()
+        log("Queue order not written: ${e.javaClass.simpleName}")
+    }
+}
+
+/** The songs of [queue], stored in [queueFile], in the order before shuffling, or null when it is not stored. */
+private fun readOrder(context: Context, queueFile: String, queue: List<SongsModel>): List<SongsModel>? {
+    if (!QUEUE_NAME.matches(queueFile)) return null
+    val file = orderFile(context, queueFile)
+    if (!file.isFile) return null
+    return runCatching { file.readText().split(' ').mapNotNull { queue.getOrNull(it.toInt()) } }
+        .onFailure { log("Queue order not read: ${it.javaClass.simpleName}") }
+        .getOrNull()?.takeIf { it.isNotEmpty() }
+}
+
+/** Removes every queue file except [keep] and its order (all of them when [keep] is null), including temporary files. */
 private fun removeOtherQueues(context: Context, keep: String?) {
     val files = queueDir(context).listFiles() ?: return
     for (file in files) {
-        if (file.name != keep) file.delete()
+        if (keep == null || file.name != keep && file.name != "$keep.order") file.delete()
     }
 }
 

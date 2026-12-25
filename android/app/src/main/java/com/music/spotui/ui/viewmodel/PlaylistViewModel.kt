@@ -14,7 +14,7 @@ package com.music.spotui.ui.viewmodel
 import androidx.compose.runtime.State
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.SongsModel
@@ -23,6 +23,8 @@ import com.music.spotui.di.PlaybackTransitionGuard
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.SpotifyPlaybackContext
 import com.music.spotui.ui.repository.AppRepository
+import com.music.spotui.ui.screens.PlaylistSortField
+import com.music.spotui.ui.screens.PlaylistSortStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +55,19 @@ class PlaylistViewModel @Inject constructor(
     private val _playlist: MutableStateFlow<Response<AlbumsModel>> = MutableStateFlow(Response.Loading())
     val playlist: StateFlow<Response<AlbumsModel>> = _playlist
 
+    private val _readingSongs = MutableStateFlow(false)
+
+    /** True while the songs of the open playlist are being read, so more of them may still come. */
+    val readingSongs: StateFlow<Boolean> = _readingSongs
+
+    private val _rowsArriving = MutableStateFlow(false)
+
+    /**
+     * True while the page of a playlist that was not stored fills up: the rows shown are the first
+     * ones only. A stored list is whole, also while it is compared with the playlist service.
+     */
+    val rowsArriving: StateFlow<Boolean> = _rowsArriving
+
     val queue: State<List<SongsModel>> get() = currentSongState.queue
 
     private var playlistKey: String? = null
@@ -77,19 +92,30 @@ class PlaylistViewModel @Inject constructor(
     }
 
     init {
-        Api.HomeCache.addRetireListener(accountRetired)
+        HomeCache.addRetireListener(accountRetired)
     }
 
     override fun onCleared() {
-        Api.HomeCache.removeRetireListener(accountRetired)
+        HomeCache.removeRetireListener(accountRetired)
         super.onCleared()
     }
 
     /** Replaces the queue with [songs] minus rows that carry no metadata. Unavailable rows stay queued and are passed over during playback. */
-    fun updateQueue(songs: List<SongsModel>) = currentSongState.replaceQueueByUser(PlaybackTransitionGuard.withoutBlankRows(songs))
+    fun updateQueue(songs: List<SongsModel>) =
+        currentSongState.replaceQueueByUser(PlaybackTransitionGuard.withoutBlankRows(songs), SpotifyPlaybackContext.playlist(playlistKey ?: ""))
+
+    /** Keeps the queue when it plays from [songs] already; see [CurrentSongState.continueList]. */
+    fun continueList(songs: List<SongsModel>) =
+        currentSongState.continueList(PlaybackTransitionGuard.withoutBlankRows(songs), SpotifyPlaybackContext.playlist(playlistKey ?: ""))
 
     /** Adds rows loaded after playback started from this playlist; see [CurrentSongState.followLoadedList]. */
     fun followLoadedRows(songs: List<SongsModel>) = currentSongState.followLoadedList(PlaybackTransitionGuard.withoutBlankRows(songs))
+
+    /** Makes [picked], one of the [songs] recommended under the playlist, the current song and lets the others follow. */
+    fun playRecommended(picked: SongsModel, songs: List<SongsModel>) {
+        currentSongState.replaceQueueByUser(songs)
+        updateSongState(picked.coverUri, picked.title, picked.singer, true, picked.id, songs.indexOf(picked), picked.album)
+    }
 
     fun startOrdered(songs: List<SongsModel>): SongsModel? =
         currentSongState.startOrdered(songs, SpotifyPlaybackContext.playlist(playlistKey ?: ""))
@@ -127,7 +153,7 @@ class PlaylistViewModel @Inject constructor(
      * across such a change is not shown.
      */
     fun preparePlaylist(playlistId: String) {
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         if (playlistKey == playlistId && _songs.value is Response.Success && seededGeneration == generation) return
         playlistRefreshJob?.cancel()
         songsRefreshJob?.cancel()
@@ -147,7 +173,7 @@ class PlaylistViewModel @Inject constructor(
             val header = cachedHeader ?: repository.getCachedPlaylist(playlistId)
             val songs = cachedSongs ?: repository.getCachedPlaylistSongs(playlistId)
             withContext(Dispatchers.Main) {
-                if (playlistKey != playlistId || Api.HomeCache.generation() != generation) return@withContext
+                if (playlistKey != playlistId || HomeCache.generation() != generation) return@withContext
                 if (header != null && _playlist.value !is Response.Success) {
                     _playlist.value = Response.Success(header)
                 }
@@ -165,18 +191,32 @@ class PlaylistViewModel @Inject constructor(
         // Answers emitted after a sign-in, sign-out or switch belong to the previous account. The
         // check and the assignment run together on the main thread, where the reset after an
         // account change runs, so an answer that passed the check is never shown after it (M42).
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         playlistRefreshJob = viewModelScope.launch(Dispatchers.IO) {
-            repository.providePlaylist(playlistId).collect {
-                withContext(Dispatchers.Main.immediate) { if (Api.HomeCache.generation() == generation) _playlist.value = it }
+            // The playlist's own order is the only one that later rows do not change.
+            val ownOrder = PlaylistSortStore.load(repository.appContext, playlistId).field == PlaylistSortField.CUSTOM
+            val showFirst: suspend (List<SongsModel>) -> Unit = { rows ->
+                withContext(Dispatchers.Main.immediate) {
+                    if (ownOrder && HomeCache.generation() == generation && _songs.value is Response.Loading) {
+                        _songs.value = withRecentEdits(playlistId, Response.Success(rows))
+                    }
+                }
+            }
+            repository.providePlaylist(playlistId, showFirst).collect {
+                withContext(Dispatchers.Main.immediate) { if (HomeCache.generation() == generation) _playlist.value = it }
             }
         }
+        _readingSongs.value = true
+        _rowsArriving.value = false
         songsRefreshJob = viewModelScope.launch(Dispatchers.IO) {
             repository.providePlaylistSongs(playlistId).collect {
                 withContext(Dispatchers.Main.immediate) {
-                    if (Api.HomeCache.generation() == generation) _songs.value = withRecentEdits(playlistId, it)
+                    if (it is Response.Loading) _rowsArriving.value = true
+                    if (HomeCache.generation() == generation) _songs.value = withRecentEdits(playlistId, it)
                 }
             }
+            _rowsArriving.value = false
+            _readingSongs.value = false
         }
     }
 

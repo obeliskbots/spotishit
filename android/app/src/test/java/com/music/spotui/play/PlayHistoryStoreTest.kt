@@ -13,6 +13,7 @@ package com.music.spotui.play
 
 import android.app.Application
 import java.io.File
+import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -88,6 +89,21 @@ class PlayHistoryStoreTest {
         assertEquals(line(502), lines.first())
         assertEquals(line(3_501), lines.last())
         assertEquals("sid3501", PlayHistory.recent(1).single().sid)
+    }
+
+    @Test
+    fun cuttingTheFileBackLeavesTheEarlierFileUntilTheNewOneIsComplete() {
+        history.writeText((1..3_500).joinToString("") { line(it) + "\n" })
+        // A second name for the file shows whether it is emptied and written over in place, which
+        // would lose the history when the process ends or the storage runs full meanwhile.
+        val sameFile = File(history.parentFile, "history-link.tsv").apply { delete() }
+        Files.createLink(sameFile.toPath(), history.toPath())
+
+        PlayHistory.record(entry(3_501))
+
+        assertEquals(3_000, history.readLines().size)
+        assertEquals(3_501, sameFile.readLines().size)
+        sameFile.delete()
     }
 
     @Test

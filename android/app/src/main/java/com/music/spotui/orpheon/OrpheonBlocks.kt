@@ -186,7 +186,8 @@ object OrpheonBlocks {
             )
             "image" -> OrpheonBlock.Image(
                 image(o, "url") ?: throw OrpheonBlockException("blocks: an image needs its \"url\""),
-                ((o["ratio"] as? Number)?.toFloat() ?: 1.78f).coerceIn(0.5f, 3f),
+                // Scripts compute the ratio from sizes that may be unknown, which gives NaN; that is no shape.
+                ((o["ratio"] as? Number)?.toFloat()?.takeUnless { it.isNaN() } ?: 1.78f).coerceIn(0.5f, 3f),
                 target(o, type),
             )
             else -> null

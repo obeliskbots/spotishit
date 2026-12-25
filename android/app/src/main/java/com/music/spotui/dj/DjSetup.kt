@@ -76,6 +76,7 @@ import com.music.spotui.ui.onboarding.OnboardingFrame
 import com.music.spotui.ui.onboarding.SignatureBackdrop
 import com.music.spotui.ui.onboarding.StepDots
 import com.music.spotui.ui.onboarding.riseIn
+import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppTitle
 import kotlinx.coroutines.delay
 
@@ -119,13 +120,27 @@ object DjSetup {
 
 private enum class SetupStep { HELLO, VOICE, NAME, BRAIN, STYLE, READY }
 
-/** The DJ's greeting on the first step, shown in its bubble and spoken. */
-private fun helloLine(name: String): String = (if (name.isNotEmpty()) "Hey $name! " else "Hey! ") +
-    "I pick songs I think you'll love, tell you why, and keep the mix going. Give me a minute to get ready?"
+/** What the DJ offers on the first step. */
+private const val HELLO = "I pick songs I think you'll love, tell you why, and keep the mix going. Give me a minute to get ready?"
 
-/** The DJ's last line, shown in its bubble and spoken. */
+/** The DJ's greeting on the first step as it is spoken; the voices speak English. */
+private fun helloLine(name: String): String = (if (name.isNotEmpty()) "Hey $name! " else "Hey! ") + HELLO
+
+/** The greeting as its bubble shows it, in the language of the app. */
+private fun helloText(name: String): String =
+    (if (name.isNotEmpty()) Lang.format("Hey {}!", name) else Lang.t("Hey!")) + " " + Lang.t(HELLO)
+
+/** The DJ's last line as it is spoken. */
 private fun readyLine(name: String): String =
     "Ready when you are" + (if (name.isNotEmpty()) ", $name" else "") + ". Let's find something good."
+
+/** The last line as its bubble shows it. */
+private fun readyText(name: String): String =
+    if (name.isNotEmpty()) {
+        Lang.format("Ready when you are, {}. Let's find something good.", name)
+    } else {
+        Lang.t("Ready when you are. Let's find something good.")
+    }
 
 @Composable
 private fun DjSetupScreen(engine: DjEngine, onClose: (start: Boolean) -> Unit) {
@@ -341,7 +356,7 @@ private fun ColumnScope.HelloStep(name: String, onNext: () -> Unit, onLater: () 
         modifier = Modifier.riseIn(300),
     )
     Spacer(Modifier.height(18.dp))
-    SpeechBubble(text = helloLine(name), startDelayMs = 700)
+    SpeechBubble(text = helloText(name), startDelayMs = 700)
     Spacer(Modifier.height(18.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.riseIn(1_100)) {
         Fact(Lang.t("A voice"))
@@ -379,7 +394,13 @@ private fun ColumnScope.NameStep(name: String, profileName: String, onName: (Str
             value = name,
             onValueChange = onName,
             singleLine = true,
-            textStyle = TextStyle(color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center),
+            textStyle = TextStyle(
+                color = Color.White,
+                fontFamily = AppSans,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+            ),
             cursorBrush = SolidColor(BrandRedHot),
             keyboardOptions = KeyboardOptions(
                 capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
@@ -392,7 +413,7 @@ private fun ColumnScope.NameStep(name: String, profileName: String, onName: (Str
     if (profileName.isNotEmpty() && name.trim() != profileName) {
         Spacer(Modifier.height(10.dp))
         Text(
-            Lang.t("Use") + " " + profileName,
+            Lang.format("Use {}", profileName),
             color = BrandMuted,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
@@ -453,7 +474,7 @@ private fun ColumnScope.ReadyStep(name: String, voice: String, smart: Boolean, t
         modifier = Modifier.riseIn(200),
     )
     Spacer(Modifier.height(18.dp))
-    SpeechBubble(text = readyLine(name), startDelayMs = 500)
+    SpeechBubble(text = readyText(name), startDelayMs = 500)
     Spacer(Modifier.height(18.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.riseIn(900)) {
         Fact(voice)

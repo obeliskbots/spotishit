@@ -14,10 +14,12 @@ package com.music.spotui.ui.screens
 /**
  * Owner restriction for playlists in "Your Library". [ALL] keeps every playlist,
  * [BY_YOU] keeps playlists whose owner matches the signed-in account name, and
- * [BY_SPOTIFY] keeps playlists published by Spotify or labelled "Made for".
+ * [BY_SPOTIFY] keeps playlists published by Spotify or labelled "Made for". [FOLDERS] shows the
+ * folders of playlists alone.
  */
 enum class PlaylistOwnerFilter(val label: String) {
     ALL("All playlists"),
     BY_YOU("By you"),
     BY_SPOTIFY("By Spotify"),
+    FOLDERS("Folders"),
 }

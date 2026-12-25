@@ -43,7 +43,9 @@ data class BundleManifest(
      * person completes, is sent to the done address as `?token=`. `bridge`: the page hands the
      * full done address to the `SpotiflacGrant` bridge itself, so the host only waits for the
      * result. `storage:<key>`: the value the sign-in page stores under `<key>` in its local
-     * storage is sent as `?session=`. Null for the default flow.
+     * storage is sent as `?session=`. `youtube`: the person presses Done on YouTube Music, and
+     * the page's identity is stored with the cookies, as JSON under `spotishit.auth.identity`.
+     * Null for the default flow.
      */
     val signInCapture: String? = null,
     /** One line the sign-in window shows above the page (manifest `signInHint`). */

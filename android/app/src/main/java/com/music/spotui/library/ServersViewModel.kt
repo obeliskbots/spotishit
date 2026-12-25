@@ -15,17 +15,25 @@ import androidx.compose.runtime.State
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.PhoneList
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.extensions.BundledExtensions
 import com.music.spotui.extensions.ExtensionStore
 import com.music.spotui.plugin.api.v1.LibraryItem
+import com.music.spotui.ui.navigation.serverRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** State and actions of the Your servers page: connecting a server, browsing it and playing from it. */
 @HiltViewModel
@@ -77,9 +85,9 @@ class ServersViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var searchJob: Job? = null
 
-    /** Reads the library extensions and their servers again. */
+    /** Reads the library extensions that take a server, and their servers, again. */
     fun refresh(context: Context) {
-        _sources.value = ServerLibrary.sources(context)
+        _sources.value = ServerLibrary.sources(context).filter { it.takesServer }
     }
 
     /** True when the bundled Home Server extension is installed, whether it is on or off. */
@@ -130,14 +138,35 @@ class ServersViewModel @Inject constructor(
     fun open(pluginId: String, title: String) {
         _browsing.value = pluginId
         _path.value = listOf(Folder("", title.ifBlank { "Your server" }))
-        _searchResults.value = null
+        endSearch()
+        load()
+    }
+
+    /** The folder shown and the way to it, as [openAt] reads them. Empty on the start page. */
+    fun place(): String {
+        val pluginId = _browsing.value ?: return ""
+        val path = JSONArray(_path.value.map { JSONArray(listOf(it.id, it.title, it.artworkId)) })
+        return JSONObject().put("server", pluginId).put("path", path).toString()
+    }
+
+    /** Whether the folder that the page was opened with has been shown, which happens once. */
+    private var placeOpened = false
+
+    /** Opens the folder [place], for a page that leads back to where the music comes from. */
+    fun openAt(place: String) {
+        if (placeOpened || place.isEmpty()) return
+        placeOpened = true
+        val about = JSONObject(place)
+        val path = about.getJSONArray("path")
+        _browsing.value = about.getString("server")
+        _path.value = List(path.length()) { path.getJSONArray(it).run { Folder(getString(0), getString(1), getString(2)) } }
         load()
     }
 
     /** Opens the folder [item] inside the folder shown. */
     fun openFolder(item: LibraryItem) {
         _path.value = _path.value + Folder(item.id, item.title, item.artworkId)
-        _searchResults.value = null
+        endSearch()
         load()
     }
 
@@ -147,8 +176,7 @@ class ServersViewModel @Inject constructor(
      */
     fun back(): Boolean {
         if (_searchResults.value != null) {
-            searchJob?.cancel()
-            _searchResults.value = null
+            endSearch()
             return true
         }
         val path = _path.value
@@ -166,6 +194,12 @@ class ServersViewModel @Inject constructor(
         }
     }
 
+    /** Shows the folder again; an answer to the search that is still on its way is not shown. */
+    private fun endSearch() {
+        searchJob?.cancel()
+        _searchResults.value = null
+    }
+
     /** Loads the folder shown again. */
     fun load() {
         val pluginId = _browsing.value ?: return
@@ -174,6 +208,7 @@ class ServersViewModel @Inject constructor(
         _listing.value = Listing.Loading
         loadJob = viewModelScope.launch {
             val result = if (folder.id.isEmpty()) ServerLibrary.root(pluginId) else ServerLibrary.children(pluginId, folder.id)
+            ensureActive()
             _listing.value = result.fold(
                 onSuccess = { Listing.Items(it) },
                 onFailure = { Listing.Failed(it.message ?: "The server did not answer") },
@@ -193,7 +228,9 @@ class ServersViewModel @Inject constructor(
         _searchResults.value = Listing.Loading
         searchJob = viewModelScope.launch {
             delay(SEARCH_PAUSE_MS)
-            _searchResults.value = ServerLibrary.search(pluginId, text).fold(
+            val result = ServerLibrary.search(pluginId, text)
+            ensureActive()
+            _searchResults.value = result.fold(
                 onSuccess = { Listing.Items(it) },
                 onFailure = { Listing.Failed(it.message ?: "The server did not answer") },
             )
@@ -202,8 +239,8 @@ class ServersViewModel @Inject constructor(
 
     /**
      * Plays [item] with the other songs of [row] after it in the queue, in the order shown. A tap
-     * on the song that is playing pauses or resumes it. The folder's cover is read first, so the
-     * queue, the notification and the car show it.
+     * on the song that is playing pauses or resumes it. Covers that were not read before are added
+     * once they are there; see [addCovers].
      */
     fun play(context: Context, row: List<LibraryItem>, item: LibraryItem, shuffle: Boolean = false) {
         val pluginId = _browsing.value ?: return
@@ -214,19 +251,34 @@ class ServersViewModel @Inject constructor(
             SongPlayer.togglePlayback()
             return
         }
-        viewModelScope.launch {
-            val covers = HashMap<String, String>()
-            for (artworkId in tracks.map { it.artworkId }.filter { it.isNotBlank() }.distinct().take(MAX_COVERS)) {
-                ServerLibrary.artwork(context, pluginId, artworkId)?.let { covers[artworkId] = it.absolutePath }
+        val ordered = if (shuffle) tracks.shuffled() else tracks
+        val start = if (shuffle) 0 else ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+        val queue = ordered.map { ServerLibrary.songOf(context, pluginId, it) }
+        val song = queue[start]
+        SongPlayer.registerSongs(queue)
+        currentSongState.replaceQueueByUser(queue)
+        // Search results belong to no folder.
+        val folder = _path.value.lastOrNull()?.takeIf { _searchResults.value == null }
+        if (folder != null) currentSongState.nameStartedList(PhoneList(folder.title, serverRoute(place())))
+        currentSongState.updateSongState(song.coverUri, song.title, song.singer, true, song.id, start, song.album)
+        SongPlayer.playChosen(song.url, context)
+        addCovers(context.applicationContext, pluginId, ordered.drop(start) + ordered.take(start))
+    }
+
+    /**
+     * Reads the covers of [tracks] that are not on the phone yet, the first ones first, and shows
+     * each in the queue, the notification and the car as it arrives. It goes on when the page is
+     * left; a folder started later takes its place.
+     */
+    private fun addCovers(context: Context, pluginId: String, tracks: List<LibraryItem>) {
+        coverJob?.cancel()
+        val missing = tracks.filter { it.artworkId.isNotBlank() && ServerLibrary.cachedArtwork(context, pluginId, it.artworkId) == null }
+            .groupBy { it.artworkId }
+        coverJob = coverScope.launch {
+            for ((artworkId, songs) in missing.entries.take(MAX_COVERS)) {
+                val cover = ServerLibrary.artwork(context, pluginId, artworkId)?.absolutePath ?: continue
+                currentSongState.updateMissingCovers(songs.associate { ServerLibrary.queryOf(pluginId, it.id) to cover })
             }
-            val ordered = if (shuffle) tracks.shuffled() else tracks
-            val start = if (shuffle) 0 else ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-            val queue = ordered.map { ServerLibrary.songOf(context, pluginId, it, covers[it.artworkId].orEmpty()) }
-            val song = queue[start]
-            SongPlayer.registerSongs(queue)
-            currentSongState.replaceQueueByUser(queue)
-            currentSongState.updateSongState(song.coverUri, song.title, song.singer, true, song.id, start, song.album)
-            SongPlayer.playSong(song.url, context)
         }
     }
 
@@ -242,5 +294,9 @@ class ServersViewModel @Inject constructor(
     private companion object {
         const val SEARCH_PAUSE_MS = 450L
         const val MAX_COVERS = 12
+
+        /** Outlives the page, whose music plays on after it is closed. */
+        val coverScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        var coverJob: Job? = null
     }
 }

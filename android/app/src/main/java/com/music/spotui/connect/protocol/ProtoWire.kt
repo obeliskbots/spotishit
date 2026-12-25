@@ -53,9 +53,6 @@ class ProtoWriter {
         return this
     }
 
-    fun entry(field: Int, key: String, value: String): ProtoWriter =
-        message(field, ProtoWriter().string(1, key).string(2, value))
-
     fun toByteArray(): ByteArray = out.toByteArray()
 
     private fun tag(field: Int, wireType: Int) {

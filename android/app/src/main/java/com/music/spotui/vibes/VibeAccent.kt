@@ -25,6 +25,9 @@ object VibeAccent {
     private val LANTERN = intArrayOf(0xFFFF7043.toInt(), 0xFFFFCA28.toInt())
     private val LOVE = intArrayOf(0xFFFF4F8B.toInt(), 0xFFFF9EC4.toInt())
     private val BLOSSOM = intArrayOf(0xFFFFB7D5.toInt(), 0xFFFFFFFF.toInt(), 0xFFFF80AB.toInt())
+    private val WISTERIA = intArrayOf(0xFFC9A7FF.toInt(), 0xFFF3E6FF.toInt(), 0xFF8A5CF0.toInt())
+    private val SUNNY = intArrayOf(0xFFFFE14D.toInt(), 0xFFFFFFFF.toInt(), 0xFF9BD65A.toInt())
+    private val LEAFY = intArrayOf(0xFF7ED957.toInt(), 0xFF2FAE66.toInt(), 0xFFFF6F91.toInt())
     private val AUTUMN = intArrayOf(0xFFFF8F00.toInt(), 0xFFD84315.toInt(), 0xFFFFC107.toInt())
     private val SPOOKY = intArrayOf(0xFFB04BFF.toInt(), 0xFFFF9800.toInt())
     private val PUMPKIN = intArrayOf(0xFFFF9800.toInt(), 0xFFFFC107.toInt())
@@ -36,19 +39,23 @@ object VibeAccent {
 
     /** The colours for [settings], or null when none of its effects is on. */
     fun colours(settings: VibeSettings): IntArray? = when (settings.decor) {
-        Decor.LIGHTS, Decor.BAUBLES, Decor.TINSEL -> FESTIVE
-        Decor.ICICLES, Decor.SNOWFLAKES -> ICE
-        Decor.STARS, Decor.MOON -> GOLD_NIGHT
+        Decor.LIGHTS, Decor.BAUBLES, Decor.TINSEL, Decor.HOLLY -> FESTIVE
+        Decor.ICICLES, Decor.SNOWFLAKES, Decor.CRYSTALS -> ICE
+        Decor.STARS, Decor.MOON, Decor.PLANETS -> GOLD_NIGHT
         Decor.BUNTING -> PARTY
-        Decor.DISCO -> DISCO
-        Decor.LANTERNS -> LANTERN
+        Decor.DISCO, Decor.STAGE, Decor.NEON -> DISCO
+        Decor.LANTERNS, Decor.MARIGOLDS, Decor.CANDLES -> LANTERN
         Decor.HEARTS -> LOVE
-        Decor.BLOSSOM -> BLOSSOM
-        Decor.LEAVES -> AUTUMN
+        Decor.BLOSSOM, Decor.ROSES, Decor.CHERRY, Decor.ORCHIDS -> BLOSSOM
+        Decor.WISTERIA, Decor.DREAMCATCHERS -> WISTERIA
+        Decor.DAISIES, Decor.LEMONS, Decor.SUNFLOWERS -> SUNNY
+        Decor.IVY, Decor.TROPICAL, Decor.GARDENS -> LEAFY
+        Decor.BUTTERFLIES, Decor.CRANES, Decor.RECORDS, Decor.UMBRELLAS, Decor.BALLOONS -> PARTY
+        Decor.LEAVES, Decor.MAPLE -> AUTUMN
         Decor.COBWEB, Decor.BATS -> SPOOKY
         Decor.PUMPKINS -> PUMPKIN
         Decor.CLOUDS -> RAIN
-        Decor.JELLYFISH -> SEA
+        Decor.JELLYFISH, Decor.AURORA -> SEA
         Decor.JARS -> GLOW
         Decor.NOTES, Decor.NONE, Decor.SEASONAL -> fromParticles(settings)
     }

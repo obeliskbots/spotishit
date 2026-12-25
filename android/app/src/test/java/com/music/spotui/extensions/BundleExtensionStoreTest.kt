@@ -31,6 +31,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -38,6 +40,86 @@ class BundleExtensionStoreTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    /** The page is left while a newer list loads: the store keeps neither its loading state nor the old list. */
+    @Test
+    fun `leaving the page while the list loads still finishes it`() = runBlocking {
+        val key = "a".repeat(64)
+        val gate = CompletableDeferred<Unit>()
+        var fetched = 0
+        val store = BundleExtensionStore(
+            context = testContext(tempFolder.newFolder("files")),
+            hostProvider = { null },
+            chartsEnabled = false,
+            trustedKeysProvider = { setOf(key) },
+            trustedCatalogKeysProvider = { setOf(key) },
+            catalogFetcher = { _, _ ->
+                if (++fetched == 2) runBlocking { gate.await() }
+                VerifiedCatalog(
+                    index = CatalogIndex(
+                        version = 2,
+                        extensions = listOf(sampleEntry(id = "com.music.spotui.plugin.youtube", name = "YouTube", version = "1.0.$fetched", key = key)),
+                        publishers = listOf(CatalogPublisher("obeliskbots", "Obelisk Bots", PublisherKind.OFFICIAL, keys = setOf(key))),
+                    ),
+                    rawBytes = """{"version":2,"extensions":[]}""".toByteArray(),
+                    signatureBase64 = "sig",
+                )
+            },
+        )
+        store.refreshCatalog(force = false)
+        val page = async(kotlinx.coroutines.Dispatchers.Default) { store.refreshCatalog(force = true) }
+        while (store.state.value.catalogStatus !is CatalogStatus.Loading) kotlinx.coroutines.delay(5)
+        page.cancel()
+        gate.complete(Unit)
+        page.join()
+        store.refreshCatalog(force = false)
+        assertEquals(CatalogStatus.Idle, store.state.value.catalogStatus)
+        assertEquals(listOf("1.0.2"), store.state.value.discover.map { it.latestVersion })
+    }
+
+    /** A list that is built slowly from the old catalog must not replace the one of the new catalog. */
+    @Test
+    fun `a list that was begun earlier does not replace a later one`() = runBlocking {
+        val key = "a".repeat(64)
+        val begun = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        var fetched = 0
+        var slow: Thread? = null
+        val store = BundleExtensionStore(
+            context = testContext(tempFolder.newFolder("files")),
+            hostProvider = { null },
+            chartsEnabled = false,
+            trustedKeysProvider = {
+                // Asked while the list is built, after the catalog has been read.
+                if (Thread.currentThread() === slow) {
+                    begun.countDown()
+                    gate.await(10, TimeUnit.SECONDS)
+                }
+                setOf(key)
+            },
+            trustedCatalogKeysProvider = { setOf(key) },
+            catalogFetcher = { _, _ ->
+                fetched++
+                VerifiedCatalog(
+                    index = CatalogIndex(
+                        version = 2,
+                        extensions = listOf(sampleEntry(id = "com.music.spotui.plugin.youtube", name = "YouTube", version = "1.0.$fetched", key = key)),
+                        publishers = listOf(CatalogPublisher("obeliskbots", "Obelisk Bots", PublisherKind.OFFICIAL, keys = setOf(key))),
+                    ),
+                    rawBytes = """{"version":2,"extensions":[]}""".toByteArray(),
+                    signatureBase64 = "sig",
+                )
+            },
+        )
+        store.refreshCatalog(force = false)
+        val older = Thread { runBlocking { store.setDeveloperMode(true) } }.also { slow = it }
+        older.start()
+        assertTrue(begun.await(10, TimeUnit.SECONDS))
+        store.refreshCatalog(force = true)
+        gate.countDown()
+        older.join()
+        assertEquals(listOf("1.0.2"), store.state.value.discover.map { it.latestVersion })
+    }
 
     @Test
     fun `refreshCatalog uses 10-minute stale-while-revalidate and coalesces concurrent calls`() = runBlocking {

@@ -20,6 +20,11 @@ import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
+import androidx.core.view.accessibility.AccessibilityViewCommand;
+import com.music.spotui.stream.Lang;
+import com.music.spotui.ui.components.Haptics;
 
 final class DjPillView extends View implements DjEngine.Listener {
     static final int NONE = -1;
@@ -34,14 +39,23 @@ final class DjPillView extends View implements DjEngine.Listener {
     private int pressed = NONE;
     private int flash = NONE;
     private long flashAt;
-    private final boolean inline;
 
-    DjPillView(Context context, boolean inline) {
+    DjPillView(Context context) {
         super(context);
-        this.inline = inline;
         density = context.getResources().getDisplayMetrics().density;
-        com.music.spotui.stream.Lang.describe(this, "DJ controls: thumbs down, switch it up, thumbs up");
+        Lang.describe(this, "DJ controls: thumbs down, switch it up, thumbs up");
         setHapticFeedbackEnabled(true);
+        // The three buttons are drawn into one view, so a screen reader is offered them as its actions.
+        ViewCompat.replaceAccessibilityAction(this, AccessibilityActionCompat.ACTION_CLICK, Lang.t("Switch it up"), actionOf(RING));
+        ViewCompat.addAccessibilityAction(this, Lang.t("More like this"), actionOf(UP));
+        ViewCompat.addAccessibilityAction(this, Lang.t("Less like this"), actionOf(DOWN));
+    }
+
+    private AccessibilityViewCommand actionOf(int which) {
+        return (view, arguments) -> {
+            act(which);
+            return true;
+        };
     }
 
     @Override
@@ -70,7 +84,7 @@ final class DjPillView extends View implements DjEngine.Listener {
 
     private void sync() {
         DjEngine engine = DjEngine.peek();
-        boolean now = inline || (engine != null && engine.active && !engine.talking);
+        boolean now = engine != null && engine.active && !engine.talking;
         if (now != showing) {
             showing = now;
             requestLayout();
@@ -84,7 +98,7 @@ final class DjPillView extends View implements DjEngine.Listener {
             setMeasuredDimension(0, 0);
             return;
         }
-        setMeasuredDimension((int) (196 * density), (int) ((inline ? 60 : 66) * density));
+        setMeasuredDimension((int) (196 * density), (int) (66 * density));
     }
 
     private int zone(float x) {
@@ -127,17 +141,19 @@ final class DjPillView extends View implements DjEngine.Listener {
 
     private void act(int which) {
         DjEngine engine = DjEngine.get(getContext());
-        performHapticFeedback(which == RING ? HapticFeedbackConstants.LONG_PRESS : android.os.Build.VERSION.SDK_INT >= 30 ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY);
+        Haptics.play(this, which == RING
+                ? HapticFeedbackConstants.LONG_PRESS
+                : android.os.Build.VERSION.SDK_INT >= 30
+                        ? HapticFeedbackConstants.CONFIRM
+                        : HapticFeedbackConstants.VIRTUAL_KEY);
         flash = which;
         flashAt = SystemClock.uptimeMillis();
         if (which == DOWN) {
             engine.thumb(false);
         } else if (which == UP) {
             engine.thumb(true);
-        } else if (engine.active) {
-            engine.switchItUp();
         } else {
-            DjUi.open(getContext());
+            engine.switchItUp();
         }
         performClick();
     }
@@ -153,11 +169,11 @@ final class DjPillView extends View implements DjEngine.Listener {
             return;
         }
         float w = getWidth();
-        float h = getHeight() - (inline ? 0 : 10 * density);
+        float h = getHeight() - 10 * density;
         rect.set(0, 0, w, h);
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(inline ? com.music.spotui.stream.ThemeStore.map(DjArt.RAISED) : 0xd9182225);
+        paint.setColor(0xd9182225);
         canvas.drawRoundRect(rect, h / 2, h / 2, paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(density);

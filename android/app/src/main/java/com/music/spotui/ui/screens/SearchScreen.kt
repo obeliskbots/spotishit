@@ -11,7 +11,7 @@
 
 package com.music.spotui.ui.screens
 
-import com.music.spotui.ui.navigation.bottomChromeInset
+import android.os.Bundle
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +46,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,14 +55,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -67,44 +73,65 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.R
+import com.music.spotui.data.api.Response
+import com.music.spotui.data.entity.PodcastModel
+import com.music.spotui.data.entity.SearchResults
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.RecentItem
+import com.music.spotui.data.preferences.addRecentItem
+import com.music.spotui.data.preferences.catalogId
+import com.music.spotui.data.preferences.getRecentItems
+import com.music.spotui.data.preferences.isSongLiked
+import com.music.spotui.data.preferences.recentAlbum
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.local.LocalChips
 import com.music.spotui.local.LocalGroupRow
-import com.music.spotui.local.LocalGroupSheet
 import com.music.spotui.local.LocalGroupedCard
 import com.music.spotui.local.LocalLibraryStore
 import com.music.spotui.local.LocalPermissionCard
-import com.music.spotui.local.LocalSong
 import com.music.spotui.local.LocalSongRow
 import com.music.spotui.local.playLocalSongs
 import com.music.spotui.modes.AppModes
+import com.music.spotui.play.LikeBus
+import com.music.spotui.play.SearchOverlay
+import com.music.spotui.podcast.EpisodePages
+import com.music.spotui.radio.RadioDirectory
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
-import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.stream.NativePrefetch
-import com.music.spotui.play.SearchOverlay
-import com.music.spotui.data.api.Response
-import com.music.spotui.data.entity.SearchResults
-import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.api.SpotifySync
-import com.music.spotui.data.preferences.LikeToggle
-import com.music.spotui.data.preferences.isSongLiked
-import com.music.spotui.di.SongPlayer
-import com.music.spotui.play.LikeBus
+import com.music.spotui.ui.components.BeatReactiveTrackTitle
+import com.music.spotui.ui.components.EpisodeListRow
+import com.music.spotui.ui.components.SaveButton
+import com.music.spotui.ui.components.SaveSheet
+import com.music.spotui.ui.components.offlineUnavailableContent
+import com.music.spotui.ui.components.rememberOfflineUnavailableTrackIds
+import com.music.spotui.ui.components.themedBackground
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
+import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.navigation.categoryRoute
+import com.music.spotui.ui.navigation.localAlbumRoute
+import com.music.spotui.ui.navigation.localArtistRoute
+import com.music.spotui.ui.navigation.localFolderRoute
 import com.music.spotui.ui.navigation.showRoute
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
-import com.music.spotui.ui.components.BeatReactiveTrackTitle
-import com.music.spotui.ui.components.offlineUnavailableContent
-import com.music.spotui.ui.components.rememberOfflineUnavailableTrackIds
+import com.music.spotui.ui.theme.PageGrey
 import com.music.spotui.ui.theme.ZiroSurfaceSoft
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.ui.viewmodel.SearchViewModel
+import com.music.spotui.ui.window.acrossPage
+import com.music.spotui.ui.window.columnsOnPage
+import com.music.spotui.ui.window.pagePadding
+import com.music.spotui.update.CatalogUnavailable
+import com.music.spotui.update.RefreshCatalogOnConnectionChange
 
-
+/** What the search looks through while Spotify is switched off. */
+private const val LOCAL = "Local"
+private const val PODCASTS = "Podcasts"
 
 @Composable
 fun SearchScreen(navController: NavController) {
@@ -131,13 +158,7 @@ fun SearchScreen(navController: NavController) {
     val searchResults = (results as? Response.Success)?.data ?: SearchResults()
 
     Surface(
-        modifier = LookUi.bgd(
-            Modifier.fillMaxSize(),
-            Color(AppBackground.toArgb()).value.toLong(),
-            null,
-            2,
-            null,
-        )
+        modifier = Modifier.fillMaxSize().themedBackground(AppBackground)
     ) {
         SumUpSearchScreen(navController = navController, searchResults, searchViewModel)
     }
@@ -191,17 +212,14 @@ fun SumUpSearchScreen(
         if (localEnabled) LocalLibraryStore.ensureStarted(context)
     }
 
+    // An open search comes back after Android has ended the app in the background.
+    rememberSaveable(saver = Saver<Unit, Bundle>(save = { SearchOverlay.save() }, restore = { SearchOverlay.restore(it) })) { }
+
     LazyColumn(
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomChromeInset()),
+        contentPadding = pagePadding(bottom = bottomChromeInset()),
         // The status-bar inset wraps the painted background, as in the shipped
         // build, so the tint stops below the status bar.
-        modifier = (LookUi.bgd(
-            Modifier.fillMaxSize(),
-            Color(AppBackground.toArgb()).value.toLong(),
-            null,
-            2,
-            null,
-        ) as Modifier).statusBarsPadding()
+        modifier = Modifier.fillMaxSize().themedBackground(AppBackground).statusBarsPadding()
     ){
         // Share text and focus with the shell's focused mobile search overlay and
         // hide this list while the overlay is composed, as the shipped page does.
@@ -243,13 +261,13 @@ fun SumUpSearchScreen(
                     ) {
                         Text(
                             "Recent searches",
-                            color = Color.White,
+                            color = ZiroTextPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
                             "Clear",
-                            color = Color(0xFFB3B3B3),
+                            color = PageGrey,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.clickable(
@@ -268,7 +286,15 @@ fun SumUpSearchScreen(
                         item = item,
                         onClick = {
                             when (item.type) {
-                                "song" -> {
+                                "song" -> if (item.songUrl.startsWith("episode:")) {
+                                    com.music.spotui.podcast.EpisodePages.open(
+                                        navController,
+                                        SongsModel(
+                                            item.songId, item.name, item.songAlbum, item.singer, item.image, item.songUrl,
+                                            explicit = item.explicit, durationMs = item.durationMs,
+                                        ),
+                                    )
+                                } else {
                                     val songUrl = item.songUrl.ifBlank {
                                         SongPlayer.buildSpotifyPlayQuery(item.spotifyTrackId, item.name, item.singer)
                                     }.let { savedUrl ->
@@ -291,10 +317,10 @@ fun SumUpSearchScreen(
                                     searchViewModel.startRadioFromSong(song)
                                     searchViewModel.updateSongState(
                                         song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
-                                    SongPlayer.playSong(song.url, context)
+                                    SongPlayer.playChosen(song.url, context)
                                 }
-                                "artist" -> navController.navigate(artistRoute(item.name, item.key.takeIf { it != item.name }.orEmpty()))
-                                "album" -> navController.navigate(albumRoute(item.name, item.singer))
+                                "artist" -> navController.navigate(artistRoute(item.name, item.catalogId))
+                                "album" -> navController.navigate(albumRoute(item.name, item.singer, id = item.catalogId))
                                 "show" -> navController.navigate(showRoute(item.key, item.name))
                             }
                         },
@@ -310,7 +336,7 @@ fun SumUpSearchScreen(
                     // Real Spotify opens a genre *catalogue* (a page of curated
                     // playlists) rather than running a keyword song search.
                     // A radio extension adds a Live radio tile in front of the categories.
-                    val radio = remember { com.music.spotui.radio.RadioDirectory.available() }
+                    val radio = remember { RadioDirectory.available() }
                     BrowseAllSection(
                         showRadio = radio,
                         onRadio = { navController.navigate(com.music.spotui.ui.navigation.Routes.Radio.route) },
@@ -342,49 +368,12 @@ fun SumUpSearchScreen(
                         navController.navigate(artistRoute(row.artist.name, row.artist.id))
                     }
                     is SearchRow.Album -> SearchAlbumRow(row.album) {
-                        recordRecent(com.music.spotui.data.preferences.RecentItem(
-                            type = "album",
-                            key = row.album.name,
-                            name = row.album.name,
-                            singer = row.album.artists,
-                            image = row.album.coverUri,
-                        ))
-                        navController.navigate(albumRoute(row.album.name, row.album.artists, row.album.time))
+                        recordRecent(recentAlbum(row.album))
+                        navController.navigate(albumRoute(row.album.name, row.album.artists, row.album.time, row.album.spotifyId))
                     }
                 }
             }
-            // ── Podcasts: shows (→ detail) then individual episodes (→ play) ──
-            if (results.shows.isNotEmpty()) {
-                item { SearchSectionHeader("Podcasts") }
-                items(results.shows.size) { i ->
-                    val show = results.shows[i]
-                    SearchShowRow(show) {
-                        recordRecent(com.music.spotui.data.preferences.RecentItem(
-                            type = "show",
-                            key = show.id,
-                            name = show.name,
-                            singer = show.publisher,
-                            image = show.coverUri,
-                        ))
-                        navController.navigate(showRoute(show.id, show.name))
-                    }
-                }
-            }
-            if (results.episodes.isNotEmpty()) {
-                item { SearchSectionHeader("Episodes") }
-                items(results.episodes.size) { i ->
-                    val ep = results.episodes[i]
-                    SearchSongRow(
-                        ep,
-                        results.episodes,
-                        searchViewModel,
-                        offlineUnavailable = ep.id in offlineUnavailableIds,
-                        onPlayed = {
-                            recordRecent(ep.toRecentItem())
-                        },
-                    )
-                }
-            }
+            podcastResults(results, navController, playerVm, searchViewModel, recordRecent)
             if (localEnabled && text.isNotBlank()) {
                 val q = text.trim().lowercase(java.util.Locale.ROOT)
                 val localMatches = localSnap.songs.filter {
@@ -396,10 +385,7 @@ fun SumUpSearchScreen(
                     item { SearchSectionHeader(Lang.t("Local")) }
                     items(localMatches.size) { i ->
                         val song = localMatches[i]
-                        LocalSongRow(
-                            song = song,
-                            onClick = { playLocalSongs(localMatches, i, playerVm, context) },
-                        )
+                        LocalSongRow(song, navController, playerVm) { playLocalSongs(localMatches, i, playerVm, context) }
                     }
                 }
             }
@@ -412,25 +398,74 @@ fun SumUpSearchScreen(
     }
 }
 
+/** The podcasts a search has found, then single episodes. A show opens its page, an episode plays. */
+private fun LazyListScope.podcastResults(
+    results: SearchResults,
+    navController: NavController,
+    player: PlayerViewModel,
+    search: SearchViewModel,
+    onOpened: (RecentItem) -> Unit,
+) {
+    if (results.shows.isNotEmpty()) {
+        item { SearchSectionHeader("Podcasts") }
+        items(results.shows) { show ->
+            SearchShowRow(show) {
+                onOpened(RecentItem(type = "show", key = show.id, name = show.name, singer = show.publisher, image = show.coverUri))
+                navController.navigate(showRoute(show.id, show.name))
+            }
+        }
+    }
+    if (results.episodes.isNotEmpty()) {
+        item { SearchSectionHeader("Episodes") }
+        items(results.episodes) { episode ->
+            val context = LocalContext.current
+            EpisodeListRow(
+                navController,
+                player,
+                EpisodePages.infoOf(episode),
+                subtitle = Lang.t("Episode") + (if (episode.singer.isNotBlank()) " • ${episode.singer}" else ""),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                onOpen = {
+                    onOpened(episode.toRecentItem())
+                    EpisodePages.open(navController, episode)
+                },
+            ) {
+                onOpened(episode.toRecentItem())
+                if (episode.id == player.currentSongId.value) {
+                    SongPlayer.togglePlayback()
+                } else {
+                    search.startRadioFromSong(episode)
+                    player.updateSongState(episode.coverUri, episode.title, episode.singer, true, episode.id, 0, episode.album)
+                    SongPlayer.playSong(episode.url, context)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Search while Spotify is switched off: the music on this phone or, when the listener chooses them,
+ * podcasts, which are looked up in the public catalogue.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LocalSearchScreen(navController: NavController) {
+internal fun LocalSearchScreen(
+    navController: NavController,
+    radio: Boolean = remember { RadioDirectory.available() },
+    playerViewModel: PlayerViewModel = hiltViewModel(),
+    searchViewModel: SearchViewModel = hiltViewModel(),
+) {
     val context = LocalContext.current
-    val playerViewModel: PlayerViewModel = hiltViewModel()
     val snapshot by LocalLibraryStore.snapshot.collectAsState()
     LaunchedEffect(context) { LocalLibraryStore.ensureStarted(context) }
 
-    var text by remember { mutableStateOf("") }
-    var sheetState by remember { mutableStateOf<Triple<String, String, List<LocalSong>>?>(null) }
-
-    sheetState?.let { (title, subtitle, songs) ->
-        LocalGroupSheet(
-            title = title,
-            subtitle = subtitle,
-            songs = songs,
-            onDismiss = { sheetState = null },
-            onPlaySong = { index -> playLocalSongs(songs, index, playerViewModel, context) },
-        )
+    var text by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf(LOCAL) }
+    val found by searchViewModel.results.collectAsState()
+    // Nothing that is typed leaves the phone while its own music is searched.
+    LaunchedEffect(kind, text) { if (kind == PODCASTS) searchViewModel.search(text.trim()) }
+    RefreshCatalogOnConnectionChange {
+        if (kind == PODCASTS && found is Response.Error) searchViewModel.search(text.trim())
     }
 
     val q = text.trim().lowercase(java.util.Locale.ROOT)
@@ -462,27 +497,16 @@ private fun LocalSearchScreen(navController: NavController) {
         }
     }
 
+    // The rows of a card touch each other, so the space between the parts of the page is their own.
+    val gap = 10.dp
     Surface(
-        modifier = LookUi.bgd(
-            Modifier.fillMaxSize(),
-            Color(AppBackground.toArgb()).value.toLong(),
-            null,
-            2,
-            null,
-        ),
+        modifier = Modifier.fillMaxSize().themedBackground(AppBackground),
     ) {
         LazyColumn(
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomChromeInset()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = (LookUi.bgd(
-                Modifier.fillMaxSize(),
-                Color(AppBackground.toArgb()).value.toLong(),
-                null,
-                2,
-                null,
-            ) as Modifier).statusBarsPadding(),
+            contentPadding = pagePadding(bottom = bottomChromeInset()),
+            modifier = Modifier.fillMaxSize().themedBackground(AppBackground).statusBarsPadding(),
         ) {
-            item { SearchTopBar() }
+            item { Box(Modifier.padding(bottom = gap)) { SearchTopBar() } }
             stickyHeader {
                 SearchStickyBar(
                     text = text,
@@ -490,28 +514,32 @@ private fun LocalSearchScreen(navController: NavController) {
                     onTextChange = { text = it },
                 )
             }
-            if (!snapshot.hasPermission) {
-                item { LocalPermissionCard() }
+            item { LocalChips(listOf(LOCAL, PODCASTS), kind, Modifier.padding(top = 4.dp)) { kind = it } }
+            if (radio && q.isEmpty() && kind == LOCAL) {
+                item { LiveRadioRow(Modifier.padding(top = gap)) { navController.navigate(Routes.Radio.route) } }
+            }
+            if (kind == PODCASTS) {
+                localPodcasts(text.trim(), found, navController, playerViewModel, searchViewModel) { addRecentItem(context, it) }
+            } else if (!snapshot.hasPermission) {
+                item { LocalPermissionCard(Modifier.padding(top = gap)) }
             } else if (q.isEmpty()) {
                 item {
                     Text(
                         text = Lang.t("Search songs, albums and artists on this phone."),
                         color = ZiroTextSecondary,
                         fontSize = 14.5.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(top = gap).padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                 }
                 val recent = snapshot.recentlyAdded.take(5)
                 if (recent.isNotEmpty()) {
-                    item {
-                        LocalSectionCard(Lang.t("Recently added"), recent, countText = Lang.t("Local")) { i, song ->
-                            LocalSongRow(song = song, onClick = { playLocalSongs(recent, i, playerViewModel, context) })
-                        }
+                    localSectionCard("local-recently-added", Lang.t("Recently added"), recent, top = gap, countText = Lang.t("Local")) { i, song ->
+                        LocalSongRow(song, navController, playerViewModel) { playLocalSongs(recent, i, playerViewModel, context) }
                     }
                 }
             } else if (matchingSongs.isEmpty() && matchingAlbums.isEmpty() && matchingArtists.isEmpty() && matchingFolders.isEmpty()) {
-                item {
-                    LocalGroupedCard {
+                if (!snapshot.loading) item {
+                    LocalGroupedCard(Modifier.padding(top = gap)) {
                         Text(
                             text = Lang.t("No matching local tracks."),
                             color = ZiroTextSecondary,
@@ -522,50 +550,107 @@ private fun LocalSearchScreen(navController: NavController) {
                 }
             } else {
                 if (matchingSongs.isNotEmpty()) {
-                    item {
-                        LocalSectionCard(Lang.t("Songs"), matchingSongs, countText = matchingSongs.size.toString()) { i, song ->
-                            LocalSongRow(song = song, onClick = { playLocalSongs(matchingSongs, i, playerViewModel, context) })
-                        }
+                    localSectionCard("local-songs", Lang.t("Songs"), matchingSongs, top = gap, countText = matchingSongs.size.toString()) { i, song ->
+                        LocalSongRow(song, navController, playerViewModel) { playLocalSongs(matchingSongs, i, playerViewModel, context) }
                     }
                 }
                 if (matchingAlbums.isNotEmpty()) {
-                    item {
-                        LocalSectionCard(Lang.t("Albums"), matchingAlbums, countText = matchingAlbums.size.toString()) { _, album ->
-                            LocalGroupRow(
-                                title = album.name,
-                                subtitle = "${album.artist} · ${localCountLabel("{} songs", album.songs.size)}",
-                                artUri = album.artUri,
-                                onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
-                            )
-                        }
+                    localSectionCard("local-albums", Lang.t("Albums"), matchingAlbums, top = gap, countText = matchingAlbums.size.toString()) { _, album ->
+                        LocalGroupRow(
+                            title = album.name,
+                            subtitle = Lang.name(Lang.format("{} · {}", album.artist, localCountLabel("{} songs", album.songs.size))),
+                            artUri = album.artUri,
+                            onClick = { navController.navigate(localAlbumRoute(album.id, album.name)) },
+                        )
                     }
                 }
                 if (matchingArtists.isNotEmpty()) {
-                    item {
-                        LocalSectionCard(Lang.t("Artists"), matchingArtists, countText = matchingArtists.size.toString()) { _, artist ->
-                            val count = localCountLabel("{} songs", artist.songs.size)
-                            LocalGroupRow(
-                                title = artist.name,
-                                subtitle = count,
-                                artUri = artist.artUri,
-                                circleArt = true,
-                                onClick = { sheetState = Triple(artist.name, count, artist.songs) },
-                            )
-                        }
+                    localSectionCard("local-artists", Lang.t("Artists"), matchingArtists, top = gap, countText = matchingArtists.size.toString()) { _, artist ->
+                        val count = localCountLabel("{} songs", artist.songs.size)
+                        LocalGroupRow(
+                            title = artist.name,
+                            subtitle = count,
+                            artUri = artist.artUri,
+                            circleArt = true,
+                            onClick = { navController.navigate(localArtistRoute(artist.name)) },
+                        )
                     }
                 }
                 if (matchingFolders.isNotEmpty()) {
-                    item {
-                        LocalSectionCard(Lang.t("Folders"), matchingFolders, countText = matchingFolders.size.toString()) { _, folder ->
-                            LocalGroupRow(
-                                title = folder.name,
-                                subtitle = localCountLabel("{} songs", folder.songs.size),
-                                artUri = folder.songs.firstNotNullOfOrNull { it.albumArtUri },
-                                onClick = { sheetState = Triple(folder.name, folder.path, folder.songs) },
-                            )
-                        }
+                    localSectionCard("local-folders", Lang.t("Folders"), matchingFolders, top = gap, countText = matchingFolders.size.toString()) { _, folder ->
+                        LocalGroupRow(
+                            title = folder.name,
+                            subtitle = localCountLabel("{} songs", folder.songs.size),
+                            artUri = folder.songs.firstNotNullOfOrNull { it.albumArtUri },
+                            onClick = { navController.navigate(localFolderRoute(folder)) },
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The podcasts found for [query], or without one those opened from a search before. */
+private fun LazyListScope.localPodcasts(
+    query: String,
+    found: Response<SearchResults>,
+    navController: NavController,
+    player: PlayerViewModel,
+    search: SearchViewModel,
+    onOpened: (RecentItem) -> Unit,
+) {
+    if (query.isEmpty()) {
+        item { OpenedShows(navController) }
+        return
+    }
+    if (found is Response.Error) {
+        item { CatalogUnavailable("Couldn't load results", Modifier.fillMaxWidth().padding(top = 48.dp)) { search.search(query) } }
+        return
+    }
+    val results = (found as? Response.Success)?.data ?: return
+    if (results.shows.isEmpty() && results.episodes.isEmpty()) {
+        if (!search.hasAnswered(query)) return
+        item {
+            Text(
+                text = Lang.format("No results found for “{}”", query),
+                color = ZiroTextSecondary,
+                fontSize = 15.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+            )
+        }
+        return
+    }
+    podcastResults(results, navController, player, search, onOpened)
+}
+
+/** The podcasts that were opened from a search before, or what the page is for while there are none. */
+@Composable
+private fun OpenedShows(navController: NavController) {
+    val context = LocalContext.current
+    val shows = remember { getRecentItems(context).filter { it.type == "show" } }
+    if (shows.isEmpty()) {
+        Column(
+            Modifier.fillMaxWidth().padding(top = 88.dp, start = 40.dp, end = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(painterResource(R.drawable.ic_search_big), contentDescription = null, modifier = Modifier.size(48.dp), tint = ZiroTextSecondary)
+            Text(
+                Lang.t("Play what you love"),
+                Modifier.padding(top = 16.dp),
+                color = ZiroTextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+        }
+        return
+    }
+    Column {
+        SearchSectionHeader("Recent searches")
+        shows.forEach { show ->
+            SearchShowRow(PodcastModel(show.key, show.name, show.singer, show.image)) {
+                navController.navigate(showRoute(show.key, show.name))
             }
         }
     }
@@ -648,19 +733,19 @@ fun RecentItemRow(
                 .weight(1f)
                 .padding(start = 10.dp, end = 8.dp),
         ) {
-            Text(text = item.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(text = Lang.name(item.name), color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val subtitle = when (item.type) {
-                "song" -> "Song • ${item.singer}"
+                "song" -> "Song • ${Lang.name(item.singer)}"
                 "artist" -> "Artist"
-                "album" -> "Album • ${item.singer}"
-                "show" -> "Podcast" + (if (item.singer.isNotBlank()) " • ${item.singer}" else "")
+                "album" -> "Album • ${Lang.name(item.singer)}"
+                "show" -> "Podcast" + (if (item.singer.isNotBlank()) " • ${Lang.name(item.singer)}" else "")
                 else -> ""
             }
-            Text(text = subtitle, color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(text = subtitle, color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(
             imageVector = Icons.Default.Close,
-            tint = Color(0xFFB3B3B3),
+            tint = PageGrey,
             modifier = Modifier
                 .size(20.dp)
                 .clickable(
@@ -683,11 +768,11 @@ fun SearchSongRow(
     onPlayed: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    var isLiked by remember {
+    var isLiked by remember(song.id) {
         mutableStateOf(LikeBus.expect(context, song.id.toString())).also { LikeBus.bind(it) }
     }
     val likeState = searchViewModel.likeState.value
-    LaunchedEffect(likeState) { isLiked = isSongLiked(context, song.id.toString()) }
+    LaunchedEffect(song.id, likeState) { isLiked = isSongLiked(context, song.id.toString()) }
 
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -712,7 +797,7 @@ fun SearchSongRow(
                     0,
                     song.album,
                 )
-                SongPlayer.playSong(song.url, context)
+                SongPlayer.playChosen(song.url, context)
                 NativePrefetch.row(song)
             },
     ) {
@@ -745,33 +830,22 @@ fun SearchSongRow(
                     subtitle = if (song.url.startsWith("episode:")) "" else song.spotifyTrackId,
                     isCurrent = song.id == searchViewModel.currentSongId.value,
                     isPlaying = searchViewModel.currentSongPlayingState.value,
-                    color = Color.White,
+                    color = ZiroTextPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                 )
-                Text(text = "Song • ${song.singer}", color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(text = "Song • ${Lang.name(song.singer)}", color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
-        Icon(
-            modifier = Modifier
-                .size(20.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    // The heart changes only after Spotify confirms the change.
-                    val target = LikeToggle.target(isLiked)
-                    SpotifySync.setLiked(context, song.id, song.spotifyTrackId, target) { ok ->
-                        if (ok) searchViewModel.updateLikeState(!searchViewModel.likeState.value)
-                    }
-                },
-            painter = if (isLiked) painterResource(id = R.drawable.added) else painterResource(id = R.drawable.ic_add),
-            tint = (if (isLiked) Color.White else Color.Gray).copy(
-                alpha = if (SpotifySync.isLikePending(song.id.toString())) 0.4f else 1f,
-            ),
-            contentDescription = "",
-        )
+        val saveView = LocalView.current
+        SaveButton(
+            saved = isLiked,
+            item = song.id,
+            size = 20.dp,
+            touch = 36.dp,
+            off = Color.Gray,
+        ) { SaveSheet.tap(context, saveView, song) }
     }
 }
 
@@ -821,7 +895,7 @@ private fun SearchMediaRow(
             contentDescription = "",
         )
         Column {
-            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = titleMaxLines)
+            Text(Lang.name(title), color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = titleMaxLines)
             Text(subtitle, color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = subtitleMaxLines)
         }
     }
@@ -855,7 +929,7 @@ fun SearchAlbumRow(album: com.music.spotui.data.entity.AlbumsModel, onClick: () 
     SearchMediaRow(
         coverUri = album.coverUri,
         title = album.name,
-        subtitle = "Album • ${album.artists}",
+        subtitle = "Album • ${Lang.name(album.artists)}",
         onClick = onClick,
     )
 }
@@ -885,6 +959,8 @@ internal val browseCategories: List<Triple<String, Color, String>> = listOf(
 /** The name of the Live radio tile; a tap opens the Radio page instead of a category. */
 private const val LIVE_RADIO_TILE = "Live radio"
 
+private val LiveRadioColor = Color(0xFFB0302A)
+
 /** The name of the Previews tile; a tap opens the preview reel instead of a category. */
 private const val PREVIEWS_TILE = "Previews"
 
@@ -897,18 +973,19 @@ fun BrowseAllSection(
 ) {
     val own = buildList {
         if (onPreviews != null) add(Triple(PREVIEWS_TILE, Color(0xFF6D3FD8), ""))
-        if (showRadio) add(Triple(LIVE_RADIO_TILE, Color(0xFFB0302A), ""))
+        if (showRadio) add(Triple(LIVE_RADIO_TILE, LiveRadioColor, ""))
     }
     val tiles = own + browseCategories
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val columns = columnsOnPage(2, atMost = 4)
+    Column(modifier = Modifier.acrossPage().fillMaxWidth()) {
         Text(
             text = "Browse all",
-            color = Color.White,
+            color = ZiroTextPrimary,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 8.dp),
         )
-        tiles.chunked(2).forEach { rowItems ->
+        tiles.chunked(columns).forEach { rowItems ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -929,10 +1006,23 @@ fun BrowseAllSection(
                         }
                     }
                 }
-                // Keep a half-width spacer if the last row has a single tile.
-                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                // The last row keeps the width of its tiles when it has fewer of them.
+                repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+    }
+}
+
+/** The Live radio tile by itself, as wide as it is among the other tiles. */
+@Composable
+private fun LiveRadioRow(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val columns = columnsOnPage(2, atMost = 4)
+    Row(
+        modifier = modifier.acrossPage().fillMaxWidth().padding(8.dp, 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        BrowseCategoryTile(LIVE_RADIO_TILE, LiveRadioColor, "", Modifier.weight(1f), R.drawable.radio_live, onClick)
+        repeat(columns - 1) { Spacer(Modifier.weight(1f)) }
     }
 }
 
@@ -960,32 +1050,25 @@ private fun BrowseCategoryTile(
         }
     }
     Box(
-        modifier = LookUi.bgd(
-            modifier
-                .height(96.dp)
-                .clip(LookUi.round(8f)),
-            color.value.toLong(),
-            null,
-            2,
-            null,
-        )
+        modifier = modifier
+            .height(96.dp)
+            .clip(LookUi.round(8f))
+            .themedBackground(color)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { onClick() },
     ) {
         if (cover.isNotBlank()) {
-            GlideImage(
-                requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
-                model = cover,
-                contentScale = ContentScale.Crop,
-                contentDescription = null,
+            com.music.spotui.ui.components.TiltedCover(
+                url = cover,
+                size = 64.dp,
+                shape = LookUi.round(4f),
+                degrees = 25f,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(64.dp)
-                    .offset(x = 16.dp, y = 10.dp)
-                    .rotate(25f)
-                    .clip(LookUi.round(4f)),
+                    .offset(x = 16.dp, y = 10.dp),
             )
         }
         if (iconRes != null) {
@@ -1006,6 +1089,7 @@ private fun BrowseCategoryTile(
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(12.dp),
         )
     }
@@ -1016,6 +1100,7 @@ fun SearchTopBar() {
     Row(horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
+            .acrossPage()
             .fillMaxWidth()
             .padding(16.dp)
     ) {
@@ -1044,17 +1129,14 @@ fun SearchStickyBar(
     onTextChange: (String) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
-    val baseModifier = LookUi.bgd(
-        Modifier
-            .fillMaxWidth()
-            .padding(10.dp)
-            .clip(LookUi.round(10f))
-            .height(55.dp),
-        ZiroSurfaceSoft.value.toLong(),
-        null,
-        2,
-        null,
-    )
+    val shape = LookUi.round(10f)
+    val baseModifier = Modifier
+        .acrossPage()
+        .fillMaxWidth()
+        .padding(10.dp)
+        .clip(shape)
+        .height(55.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
+        .themedBackground(ZiroSurfaceSoft, shape)
     val rowModifier = if (onOpenOverlay != null) {
         baseModifier
             .clickable {
@@ -1102,6 +1184,7 @@ fun SearchStickyBar(
                     textAlign = TextAlign.Start,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     text = "What do you want to listen to?"
 
                 )

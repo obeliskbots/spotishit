@@ -75,7 +75,7 @@ public final class AppIcons {
             String active = current(c);
 
             LinearLayout grid = new LinearLayout(c); grid.setOrientation(LinearLayout.VERTICAL);
-            grid.setPadding(SoundSettings.dp(c, 8), SoundSettings.dp(c, 8), SoundSettings.dp(c, 8), SoundSettings.dp(c, 8));
+            grid.setPadding(SettingsRows.dp(c, 8), SettingsRows.dp(c, 8), SettingsRows.dp(c, 8), SettingsRows.dp(c, 8));
             SettingsKit.block(content, grid);
             LinearLayout line = null;
             for (int i = 0; i < IDS.length; i++) {
@@ -84,7 +84,6 @@ public final class AppIcons {
                 line.addView(tile(c, mipmap(c, id), NAMES[i], id.equals(active), () -> {
                     if (id.equals(current(c))) return;
                     use(c, id);
-                    SoundSettings.toast(c, "Icon changed. Your launcher can take a few seconds to show it.");
                     page(c, host);
                 }), new LinearLayout.LayoutParams(0, -2, 1));
             }
@@ -94,23 +93,23 @@ public final class AppIcons {
 
     private static LinearLayout tile(Context c, int icon, String label, boolean on, Runnable pick) {
         LinearLayout tile = new LinearLayout(c); tile.setOrientation(LinearLayout.VERTICAL); tile.setGravity(Gravity.CENTER_HORIZONTAL);
-        tile.setPadding(0, SoundSettings.dp(c, 10), 0, SoundSettings.dp(c, 10));
+        tile.setPadding(0, SettingsRows.dp(c, 10), 0, SettingsRows.dp(c, 10));
         FrameLayout frame = new FrameLayout(c);
-        int pad = SoundSettings.dp(c, 4);
+        int pad = SettingsRows.dp(c, 4);
         frame.setPadding(pad, pad, pad, pad);
         if (on) {
             android.graphics.drawable.GradientDrawable ring = new android.graphics.drawable.GradientDrawable();
-            ring.setCornerRadius(SoundSettings.dp(c, 24)); ring.setStroke(SoundSettings.dp(c, 3), SoundSettings.brand());
+            ring.setCornerRadius(SettingsRows.dp(c, 24)); ring.setStroke(SettingsRows.dp(c, 3), SettingsRows.brand());
             frame.setBackground(ring);
         }
         ImageView image = new ImageView(c); image.setImageResource(icon); image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        frame.addView(image, new FrameLayout.LayoutParams(SoundSettings.dp(c, 60), SoundSettings.dp(c, 60)));
+        frame.addView(image, new FrameLayout.LayoutParams(SettingsRows.dp(c, 60), SettingsRows.dp(c, 60)));
         // The ring hugs the icon instead of stretching across the tile.
         tile.addView(frame, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        TextView name = SoundSettings.label(c, label, 13, on ? 1 : 0, on ? SoundSettings.text() : SoundSettings.muted());
-        name.setGravity(Gravity.CENTER); name.setPadding(0, SoundSettings.dp(c, 6), 0, 0);
+        TextView name = SettingsRows.label(c, label, 13, on ? 1 : 0, on ? SettingsRows.text() : SettingsRows.muted());
+        name.setGravity(Gravity.CENTER); name.setPadding(0, SettingsRows.dp(c, 6), 0, 0);
         tile.addView(name);
-        tile.setBackground(SoundSettings.ripple()); tile.setFocusable(true); tile.setClickable(true);
+        tile.setBackground(SettingsRows.ripple()); tile.setFocusable(true); tile.setClickable(true);
         Lang.describe(tile, label + " icon" + (on ? ", in use" : ""));
         tile.setOnClickListener(v -> pick.run());
         return tile;

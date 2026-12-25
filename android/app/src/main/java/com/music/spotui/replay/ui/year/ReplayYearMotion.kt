@@ -15,17 +15,16 @@ package com.music.spotui.replay.ui.year
 
 import com.music.spotui.replay.compat.*
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -39,6 +38,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.spotui.replay.compat.Haptic
 import com.music.spotui.replay.ui.HeadlineRun
+import com.music.spotui.replay.ui.wordsAreSpaced
+import com.music.spotui.stream.Lang
+import java.text.BreakIterator
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -221,6 +223,32 @@ fun Modifier.breathe(clock: SlideClock, start: Long, amount: Float = 0.025f, per
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
+/** One word of a sentence, and whether a space follows it. */
+private class Word(val text: String, val bold: Boolean, val spaced: Boolean)
+
+/** The words of [runs]. Japanese and Chinese have no spaces to go by, so the phone's dictionary finds them there. */
+private fun wordsOf(runs: List<HeadlineRun>): List<Word> = runs.flatMap { run ->
+    val pieces = if (wordsAreSpaced()) run.text.split(AFTER_SPACE) else dictionaryWords(run.text)
+    pieces.filter { it.isNotBlank() }.map { Word(it.trimEnd(), run.bold, spaced = it.endsWith(' ')) }
+}
+
+private val AFTER_SPACE = Regex("(?<= )")
+
+/** The words of [text]; spaces and punctuation stay with the word before them. */
+private fun dictionaryWords(text: String): List<String> {
+    val words = ArrayList<String>()
+    val bounds = BreakIterator.getWordInstance().apply { setText(text) }
+    var from = bounds.first()
+    var to = bounds.next()
+    while (to != BreakIterator.DONE) {
+        val piece = text.substring(from, to)
+        if (words.isEmpty() || piece.any(Char::isLetterOrDigit)) words += piece else words[words.lastIndex] += piece
+        from = to
+        to = bounds.next()
+    }
+    return words
+}
+
 /**
  * A sentence that arrives a word at a time, each word rising and turning into
  * place a beat after the one before it. The emphasised runs are set heavy and
@@ -236,33 +264,30 @@ fun KineticText(
     modifier: Modifier = Modifier,
     stagger: Long = 55,
     color: Color = Color.White,
-    center: Boolean = false,
 ) {
     val clock = LocalSlideClock.current
-    val words = remember(runs) {
-        runs.flatMap { run ->
-            run.text.split(' ').filter { it.isNotEmpty() }.map { it to run.bold }
-        }
-    }
+    val words = remember(runs) { wordsOf(runs) }
     // Each word is its own text, carrying its side bearings into the gap, so the
     // gap is set well under a typed space to read as one.
     val gap = style.fontSize.value.dp * 0.16f
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = if (center) Arrangement.spacedBy(gap, Alignment.CenterHorizontally) else Arrangement.spacedBy(gap),
-    ) {
-        words.forEachIndexed { index, (word, bold) ->
+    FlowRow(modifier) {
+        words.forEachIndexed { index, word ->
             Text(
-                text = word,
+                // A finished sentence or a name: its words are no texts of the app.
+                text = Lang.name(word.text),
                 style = style,
-                fontWeight = if (bold) FontWeight.W900 else FontWeight.W500,
-                color = if (bold) color else color.copy(alpha = 0.82f),
-                modifier = Modifier.enter(
-                    clock,
-                    start = start + index * stagger,
-                    fromY = 30.dp,
-                    fromRotation = if (index % 2 == 0) 7f else -5f,
-                ),
+                fontWeight = if (word.bold) FontWeight.W900 else FontWeight.W500,
+                color = if (word.bold) color else color.copy(alpha = 0.82f),
+                // Words in different scripts have different heights, so they share a baseline.
+                modifier = Modifier
+                    .alignByBaseline()
+                    .padding(end = if (word.spaced) gap else 0.dp)
+                    .enter(
+                        clock,
+                        start = start + index * stagger,
+                        fromY = 30.dp,
+                        fromRotation = if (index % 2 == 0) 7f else -5f,
+                    ),
             )
         }
     }

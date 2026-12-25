@@ -46,13 +46,13 @@ class StorageBudgetTest {
 
     @Test
     fun extensionCachesCountAtTheirShare() {
-        assertEquals(24 * mb, StorageBudget.extensionCacheShareBytes(500 * mb))
-        assertEquals(50 * mb, StorageBudget.extensionCacheShareBytes(2 * gb))
-        assertEquals(96 * mb, StorageBudget.extensionCacheShareBytes(200 * gb))
+        assertEquals(24 * mb, StorageBudget.extensionCacheShareBytes(400 * mb))
+        assertEquals(100 * mb, StorageBudget.extensionCacheShareBytes(2 * gb))
+        assertEquals(200 * mb, StorageBudget.extensionCacheShareBytes(200 * gb))
         val breakdown = StorageBudget.Breakdown(
             mapOf(Group.EXTENSION_CACHE to 180 * mb, Group.ADD_ONS to 20 * mb, Group.APP_DATA to 100 * mb),
         )
-        assertEquals(120 * mb + 50 * mb, StorageBudget.outsideAt(breakdown, 0L, 2 * gb))
+        assertEquals(120 * mb + 100 * mb, StorageBudget.outsideAt(breakdown, 0L, 2 * gb))
     }
 
     @Test
@@ -81,6 +81,13 @@ class StorageBudgetTest {
         assertEquals(Group.TEMPORARY, StorageBudget.cacheGroupByName("pack.zip", directory = false))
         assertEquals(Group.TEMPORARY, StorageBudget.cacheGroupByName("song.part", directory = false))
         assertNull(StorageBudget.cacheGroupByName("pack.zip", directory = true))
+        // Songs that were being written for Google Drive or tagged when Android ended the app.
+        for (name in listOf("drive-1b9d6bcd.flac", "spotishit-tags-42.m4a", "spotishit-lyrics-42.m4a", "folder-lyrics-42.flac", "folder-move-42.flac")) {
+            assertEquals(Group.TEMPORARY, StorageBudget.cacheGroupByName(name, directory = false))
+        }
+        for (name in listOf("direct-download-1b9d6bcd", "drmare-1b9d6bcd", "direct-save", "update")) {
+            assertEquals(Group.TEMPORARY, StorageBudget.cacheGroupByName(name, directory = true))
+        }
         assertNull(StorageBudget.cacheGroupByName("settings.json", directory = false))
     }
 }

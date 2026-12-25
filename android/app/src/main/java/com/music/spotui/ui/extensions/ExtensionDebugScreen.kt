@@ -23,7 +23,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -69,6 +68,7 @@ import com.music.spotui.plugin.host.debug.ExtensionDebug
 import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.PluginRoutes
+import com.music.spotui.ui.components.rememberCopyLabel
 import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.extensions.StorePalette.Accent as AppPalette
 import com.music.spotui.ui.extensions.StorePalette.Background as ZiroBackground
@@ -76,6 +76,7 @@ import com.music.spotui.ui.extensions.StorePalette.Red as ZiroRed
 import com.music.spotui.ui.extensions.StorePalette.Raised as ZiroSurfaceRaised
 import com.music.spotui.ui.extensions.StorePalette.TextPrimary as ZiroTextPrimary
 import com.music.spotui.ui.extensions.StorePalette.TextSecondary as ZiroTextSecondary
+import com.music.spotui.ui.window.pagePadding
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -172,7 +173,7 @@ fun ExtensionDebugScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(ZiroBackground),
-        contentPadding = PaddingValues(bottom = bottomChromeInset() + 32.dp),
+        contentPadding = pagePadding(bottom = bottomChromeInset() + 32.dp),
     ) {
         item(key = "header") {
             Column(
@@ -262,7 +263,7 @@ fun ExtensionDebugScreen(
                     onClick = {
                         val song = viewModel.currentSong()
                         if (song == null || host == null) {
-                            com.music.spotui.update.AppNotice.show(Lang.t("Play a song first, then run the test."))
+                            com.music.spotui.update.AppNotice.show(Lang.t("Play a song first"))
                             return@ExtensionPillButton
                         }
                         testRunning = true
@@ -277,9 +278,16 @@ fun ExtensionDebugScreen(
                     text = Lang.t("Share report"),
                     onClick = { scope.launch { shareReport(context, extensionId) } },
                 )
+                val copyLabel = rememberCopyLabel("Copy report")
                 ExtensionGhostButton(
-                    text = Lang.t("Copy report"),
-                    onClick = { scope.launch { copyReport(context, extensionId) } },
+                    text = Lang.t(copyLabel.text),
+                    modifier = copyLabel.keepsSize,
+                    onClick = {
+                        scope.launch {
+                            copyText(context, reportText(context, extensionId))
+                            copyLabel.confirm()
+                        }
+                    },
                 )
                 ExtensionGhostButton(
                     text = Lang.t("Restart extension"),
@@ -299,7 +307,7 @@ fun ExtensionDebugScreen(
                 ExtensionGhostButton(
                     text = Lang.t("Clear"),
                     contentColor = ZiroRed,
-                    onClick = { ExtensionDebug.clear(extensionId) },
+                    onClick = { scope.launch { withContext(Dispatchers.IO) { ExtensionDebug.clear(extensionId) } } },
                 )
             }
         }
@@ -352,7 +360,7 @@ fun ExtensionDebugScreen(
                             "W" -> extensionWarningColor()
                             else -> ZiroTextPrimary
                         },
-                        onLongPress = { copyText(context, line) },
+                        onCopy = { copyText(context, line) },
                     )
                 }
             }
@@ -378,7 +386,7 @@ fun ExtensionDebugScreen(
                     append(event.message)
                     if (event.durationMs >= 0) append("  [").append(event.durationMs).append(" ms]")
                 }
-                LogLine(text = text, color = color, onLongPress = { copyText(context, text) })
+                LogLine(text = text, color = color, onCopy = { copyText(context, text) })
             }
         }
 
@@ -437,20 +445,24 @@ private fun EmptyNote(text: String) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LogLine(text: String, color: Color, onLongPress: () -> Unit) {
+private fun LogLine(text: String, color: Color, onCopy: () -> Unit) {
+    val label = rememberCopyLabel(text)
     Text(
-        text = text,
+        text = Lang.t(label.text),
         color = color,
         fontSize = 11.sp,
         lineHeight = 15.sp,
         fontFamily = FontFamily.Monospace,
-        modifier = Modifier
+        modifier = label.keepsSize
             .fillMaxWidth()
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {},
-                onLongClick = onLongPress,
+                onLongClick = {
+                    onCopy()
+                    label.confirm()
+                },
             )
             .padding(horizontal = 16.dp, vertical = 3.dp),
     )
@@ -541,12 +553,7 @@ private suspend fun shareReport(context: Context, extensionId: String) {
         .onFailure { com.music.spotui.update.AppNotice.error(Lang.t("Couldn't open the share sheet")) }
 }
 
-private suspend fun copyReport(context: Context, extensionId: String) {
-    copyText(context, reportText(context, extensionId))
-}
-
 private fun copyText(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText("Spotishit extension debug", text))
-    com.music.spotui.update.AppNotice.success(Lang.t("Copied"))
 }

@@ -19,6 +19,8 @@ import android.util.Log
 import com.music.spotui.connect.ConnectState
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
+import com.music.spotui.update.shownText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -73,6 +75,10 @@ object TvCast {
     @Volatile
     private var target: PairedTv? = null
 
+    /** Pair id of the TV that is asked to play, or null once another output was chosen. */
+    @Volatile
+    private var starting: String? = null
+
     private val _activePairId = MutableStateFlow<String?>(null)
 
     /** Pair id of the TV that is the output, or null; for screens that show the current output. */
@@ -84,10 +90,13 @@ object TvCast {
     val tvName: StateFlow<String?> = _activeName
 
     /**
-     * Name of the remote output, a paired TV or a Cast speaker ([com.music.spotui.cast.SpeakerCast]),
-     * or null; the player shows "Playing on" this name.
+     * Name of the remote output, a paired TV, a Cast speaker ([com.music.spotui.cast.SpeakerCast])
+     * or a followed Spotify device ([com.music.spotui.connect.RemoteFollow]), or null; the player
+     * shows "Playing on" this name.
      */
-    val activeName: StateFlow<String?> = combine(_activeName, com.music.spotui.cast.SpeakerCast.activeName) { tv, speaker -> tv ?: speaker }
+    val activeName: StateFlow<String?> = combine(
+        _activeName, com.music.spotui.cast.SpeakerCast.activeName, com.music.spotui.connect.RemoteFollow.activeName,
+    ) { tv, speaker, device -> tv ?: speaker ?: device }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     @Volatile
@@ -123,28 +132,36 @@ object TvCast {
 
     /**
      * Moves the phone's current queue and position to [tv] and makes it the output. [done] is
-     * called on the main thread with whether it worked and a message for the user.
+     * called on the main thread with whether it worked and a message for the user, which is empty when
+     * another output was chosen meanwhile.
      */
     fun start(context: Context, tv: PairedTv, done: (Boolean, String) -> Unit) {
         val app = context.applicationContext
         appContext = app
         val state = SongPlayer.currentState()
         val queue = state?.queue?.value.orEmpty()
-        val songId = state?.songId?.value ?: 0
-        val index = queue.indexOfFirst { it.id == songId }
+        val index = state?.currentRow() ?: -1
         if (index < 0) {
             done(false, "Pick a track to start")
             return
         }
         val position = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
         val wasPlaying = SongPlayer.isPlaying()
+        starting = tv.pairId
         scope.launch(commands) {
-            val result = TvRemoteClient.playQueue(tv, queue, index, position, contextName = "")
+            val result = TvRemoteClient.playQueue(tv, queue, index, position)
             main.post {
+                if (starting != tv.pairId) {
+                    if (result.isSuccess) scope.launch(commands) { TvRemoteClient.command(tv, "pause") }
+                    done(false, "")
+                    return@post
+                }
                 result.fold(
                     onSuccess = { remote ->
                         // The phone stops before the TV becomes the output; afterwards pause is forwarded.
-                        if (wasPlaying || SongPlayer.isPlaying()) SongPlayer.pause()
+                        // A Spotify device shown here is left first: it can be the TV itself.
+                        com.music.spotui.connect.RemoteFollow.release()
+                        if (wasPlaying || SongPlayer.playsOrWaits()) SongPlayer.pause()
                         target = tv
                         _activePairId.value = tv.pairId
                         _activeName.value = tv.label
@@ -160,11 +177,16 @@ object TvCast {
                     },
                     onFailure = { error ->
                         Log.w(TAG, "could not start on ${tv.label}: ${error.message}")
-                        done(false, error.message ?: "Couldn't reach ${tv.label}")
+                        done(false, error.shownText(Lang.format("Couldn't reach {}", tv.label)))
                     },
                 )
             }
         }
+    }
+
+    /** Called when another output is chosen: a TV that answers after that is paused and does not become the output. */
+    fun forgetStart() {
+        starting = null
     }
 
     /**
@@ -218,7 +240,8 @@ object TvCast {
     /** Makes [tv], which is already playing, the output without sending it anything. */
     private fun attach(app: Context, tv: PairedTv, state: TvRemoteState, songs: List<SongsModel>, index: Int) {
         // The phone stops before the TV becomes the output; afterwards pause would be forwarded.
-        if (SongPlayer.isPlaying()) SongPlayer.pause()
+        com.music.spotui.connect.RemoteFollow.release()
+        if (SongPlayer.playsOrWaits()) SongPlayer.pause()
         target?.let { release() }
         target = tv
         _activePairId.value = tv.pairId
@@ -238,7 +261,7 @@ object TvCast {
         val current = SongPlayer.currentState() ?: return
         if (songs.isEmpty()) return
         val at = index.takeIf { it in songs.indices }
-            ?: songs.indexOfFirst { it.spotifyTrackId == state.spotifyTrackId }.takeIf { it >= 0 }
+            ?: rowOf(songs, state, -1).takeIf { it >= 0 }
             ?: return
         val song = songs[at]
         // A queue changed on the TV is a list the listener chose there (see replaceQueueByUser).
@@ -326,14 +349,14 @@ object TvCast {
         val tv = target ?: return false
         val state = SongPlayer.currentState()
         var queue: List<SongsModel> = state?.queue?.value.orEmpty()
-        var index = queue.indexOfFirst { it.url == query }
+        var index = state?.rowOf(query) ?: -1
         if (index < 0) {
             val title = state?.title?.value.orEmpty()
             queue = listOf(
                 SongsModel(
                     id = state?.songId?.value ?: 0,
                     title = title,
-                    album = state?.album?.value.orEmpty(),
+                    album = state?.songAlbum?.value.orEmpty(),
                     singer = state?.singer?.value.orEmpty(),
                     coverUri = state?.coverUri?.value.orEmpty(),
                     url = query,
@@ -360,7 +383,7 @@ object TvCast {
         val sentQueue = queue
         val sentIndex = index
         scope.launch(commands) {
-            TvRemoteClient.playQueue(tv, sentQueue, sentIndex, startMs.coerceAtLeast(0L), contextName = "")
+            TvRemoteClient.playQueue(tv, sentQueue, sentIndex, startMs.coerceAtLeast(0L))
                 .onFailure { Log.w(TAG, "track change not sent to ${tv.label}: ${it.message}") }
         }
         return true
@@ -465,11 +488,11 @@ object TvCast {
             adoptQueue(songs, songsIndex, state)
             return
         }
+        if (state.spotifyTrackId.isBlank() && state.title.isBlank()) return
         val queue = current.queue.value
-        val playingId = current.songId.value
-        val localTrack = queue.firstOrNull { it.id == playingId }?.spotifyTrackId.orEmpty()
-        if (state.spotifyTrackId.isBlank() || state.spotifyTrackId == localTrack) return
-        val index = queue.indexOfFirst { it.spotifyTrackId == state.spotifyTrackId }
+        val shown = current.currentRow()
+        val index = rowOf(queue, state, shown)
+        if (index >= 0 && index == shown) return
         if (index < 0) {
             if (songs.isEmpty()) {
                 needQueue = true
@@ -482,6 +505,20 @@ object TvCast {
         val song = queue[index]
         // The TV moved on (end of track, or its own remote): the phone follows without playing.
         current.updateSongState(song.coverUri, song.title, song.singer, state.playing, song.id, index, song.album)
+    }
+
+    /**
+     * The row of [songs] that holds what the TV reports as playing, or -1. It is found by its
+     * catalog id, or by its title and artist when it has none (a podcast episode or a song of an
+     * extension). The row [at] and the rows after it come first, because a list can hold a song
+     * more than once.
+     */
+    internal fun rowOf(songs: List<SongsModel>, state: TvRemoteState, at: Int): Int {
+        fun plays(song: SongsModel) =
+            if (state.spotifyTrackId.isNotBlank()) song.spotifyTrackId == state.spotifyTrackId
+            else song.title == state.title && song.singer == state.artist
+        for (row in at.coerceAtLeast(0) until songs.size) if (plays(songs[row])) return row
+        return songs.indexOfFirst(::plays)
     }
 
     /** Set while the TV's modes are taken over, so they are not sent back to the TV. */
@@ -515,11 +552,9 @@ object TvCast {
     private fun resumeLocally(state: TvRemoteState?) {
         val app = appContext ?: return
         val current = SongPlayer.currentState() ?: return
+        com.music.spotui.connect.RemoteFollow.release()
         val queue = current.queue.value
-        val index = state?.spotifyTrackId?.takeIf { it.isNotBlank() }
-            ?.let { id -> queue.indexOfFirst { it.spotifyTrackId == id } }
-            ?.takeIf { it >= 0 }
-            ?: queue.indexOfFirst { it.id == current.songId.value }
+        val index = state?.let { rowOf(queue, it, current.currentRow()) }?.takeIf { it >= 0 } ?: current.currentRow()
         val song = queue.getOrNull(index) ?: return
         val position = state?.let { currentPosition(it) } ?: 0L
         current.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)

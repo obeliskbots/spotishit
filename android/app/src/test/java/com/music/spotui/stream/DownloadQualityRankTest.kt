@@ -15,6 +15,7 @@ import com.music.spotui.plugin.api.v1.AudioMetadata
 import com.music.spotui.plugin.host.dispatch.DownloadOutcome
 import com.music.spotui.stream.DownloadQualityRank.Facts
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -55,6 +56,18 @@ class DownloadQualityRankTest {
         assertFalse(rank(true, 16, 96_000, Kind.UPSAMPLED).score > cd)
         // A 24-bit file that uses only 16 bits ranks like a 16-bit file.
         assertFalse(rank(true, 24, 44_100, Kind.PADDED).score > cd)
+    }
+
+    /** Every lossless source sent its whole file, although most of them have the same one. */
+    @Test
+    fun aFileOfTheSameSizeCannotBeBetter() {
+        fun outweighed(bits: Int, verdict: Kind?, lossless: Boolean = true) =
+            DownloadQualityRank.outweighed(Facts(lossless, bits, 44_100, verdict), 1_000_000L)
+        assertEquals("a 24-bit file is half as large again", 1_150_000L, outweighed(16, Kind.VERIFIED))
+        assertEquals("a file at 48 kHz is nearly a tenth larger", 1_020_000L, outweighed(24, null))
+        assertEquals(0L, outweighed(24, Kind.PADDED))
+        assertEquals(0L, outweighed(16, Kind.LOSSY_SOURCE))
+        assertEquals(0L, outweighed(0, null, lossless = false))
     }
 
     private fun outcome(file: File?, metadata: AudioMetadata) =

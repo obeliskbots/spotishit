@@ -40,7 +40,7 @@ enum class CoverFont(val label: String) {
     CLASSIC("Classic"),
     NARROW("Narrow"),
     MONO("Mono"),
-    LIGHT("Light"),
+    LIGHT("Thin"),
     SCRIPT("Script"),
 }
 

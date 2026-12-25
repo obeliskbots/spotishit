@@ -11,16 +11,16 @@
 
 package com.music.spotui.data.api
 
+import com.music.spotui.threads.Workers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Shares one catalog request between callers that ask for the same data at about the same time,
  * for example the start-up warm-up and the Home screen. A caller that arrives while a request for
- * the same account is running waits for it instead of sending another, and a successful result is
+ * the same key (an account, a song) is running waits for it instead of sending another, and a successful result is
  * reused for [reuseMs] after it arrived. Failures are not reused. [invalidate] (account data
  * cleared) stops sharing every earlier request.
  *
@@ -34,7 +34,7 @@ internal class SharedFetch<T>(
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val expire: (delayMs: Long, action: () -> Unit) -> Unit = ::scheduleExpiry,
 ) {
-    private class Entry<T>(val id: Long, val account: String, val generation: Long) {
+    private class Entry<T>(val id: Long, val key: String, val generation: Long) {
         val result = CompletableDeferred<Result<T>>()
         @Volatile var finishedAt = Long.MIN_VALUE
     }
@@ -51,22 +51,22 @@ internal class SharedFetch<T>(
     }
 
     /**
-     * The result of [fetch] for [account], shared with concurrent and recent callers. With
+     * The result of [fetch] for [key], shared with concurrent and recent callers. With
      * [force], a finished result is not reused.
      */
-    suspend fun load(account: String, force: Boolean = false, fetch: suspend () -> Result<T>): Result<T> {
+    suspend fun load(key: String, force: Boolean = false, fetch: suspend () -> Result<T>): Result<T> {
         repeat(2) {
             val epoch = generation.get()
             var owner = false
             val mine = synchronized(lock) {
                 val current = entry
-                val reusable = current != null && current.account == account && current.generation == epoch &&
+                val reusable = current != null && current.key == key && current.generation == epoch &&
                     (!current.result.isCompleted || (!force && clockMs() - current.finishedAt < reuseMs))
                 if (reusable) {
                     current!!
                 } else {
                     owner = true
-                    Entry<T>(++entryCounter, account, epoch).also { entry = it }
+                    Entry<T>(++entryCounter, key, epoch).also { entry = it }
                 }
             }
             if (!owner) {
@@ -118,9 +118,7 @@ internal class SharedFetch<T>(
         const val REUSE_MS = 15_000L
 
         /** Releases finished results once their reuse time is over. */
-        private val expiry = Executors.newSingleThreadScheduledExecutor { runnable ->
-            Thread(runnable, "spotishit-shared-fetch").apply { isDaemon = true }
-        }
+        private val expiry = Workers.timer("spotishit-shared-fetch")
 
         private fun scheduleExpiry(delayMs: Long, action: () -> Unit) {
             runCatching { expiry.schedule(Runnable { action() }, delayMs, TimeUnit.MILLISECONDS) }

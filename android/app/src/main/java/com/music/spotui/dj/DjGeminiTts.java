@@ -84,7 +84,9 @@ final class DjGeminiTts {
             body.put("model", settings.ttsModel());
             body.put("input", new JSONArray().put(new JSONObject().put("type", "user_input").put("content", new JSONArray().put(text))));
             body.put("response_format", new JSONObject().put("type", "audio").put("mime_type", "audio/wav").put("sample_rate", 24000));
-            body.put("generation_config", new JSONObject().put("speech_config", new JSONArray().put(new JSONObject().put("voice", settings.ttsVoice()))));
+            body.put(
+                    "generation_config",
+                    new JSONObject().put("speech_config", new JSONArray().put(new JSONObject().put("voice", settings.ttsVoice()))));
             body.put("stream", false);
             c = open("/interactions", "POST", key, 20000);
             c.setRequestProperty("Content-Type", "application/json");
@@ -226,7 +228,7 @@ final class DjGeminiTts {
     static boolean online(Context context) {
         try {
             ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-            NetworkCapabilities caps = cm == null ? null : cm.getNetworkCapabilities(cm.getActiveNetwork());
+            NetworkCapabilities caps = cm == null ? null : com.music.spotui.net.ActiveNetwork.capabilities(cm);
             return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
         } catch (Throwable error) {
             return true;

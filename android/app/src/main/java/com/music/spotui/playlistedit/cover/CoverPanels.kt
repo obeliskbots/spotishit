@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.choice
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
@@ -188,6 +189,7 @@ private fun Chip(label: String, selected: Boolean, icon: ImageVector? = null, on
         Modifier
             .clip(RoundedCornerShape(50))
             .background(if (selected) ZiroTextPrimary else ZiroSurfaceRaised)
+            .choice(selected)
             .clickable(onClick = onClick)
             .padding(start = if (icon != null) 12.dp else 15.dp, end = 15.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -13,35 +13,28 @@ package com.music.spotui.stream;
 
 import android.os.Handler;
 import android.os.Looper;
+import androidx.compose.runtime.MutableIntState;
+import androidx.compose.runtime.SnapshotIntStateKt;
 
 public final class PlaybackOfflineSignal {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static Object state;
-    private static int version;
+    /** Raised when connectivity or pinned artwork changes. */
+    private static final MutableIntState VERSION = SnapshotIntStateKt.mutableIntStateOf(0);
     private static boolean posted;
     private PlaybackOfflineSignal() { }
     /** Reads the Compose snapshot state so composables recompose when connectivity or pinned artwork changes. */
-    public static int currentVersion() {
-        read();
-        synchronized (PlaybackOfflineSignal.class) {
-            return version;
-        }
-    }
-    static void read() {
-        try {
-            if (state == null) { state = PlaybackReflect.stat("androidx.compose.runtime.SnapshotStateKt", "mutableStateOf", version, PlaybackReflect.stat("androidx.compose.runtime.SnapshotStateKt", "structuralEqualityPolicy")); }
-            PlaybackReflect.value(state);
-        } catch (Throwable ignored) { }
-    }
+    public static int currentVersion() { return VERSION.getIntValue(); }
+    static void read() { VERSION.getIntValue(); }
     static synchronized void changed() {
         if (posted) { return; }
         posted = true;
         MAIN.post(() -> {
-            synchronized (PlaybackOfflineSignal.class) { posted = false; version++; }
-            try { if (state != null) { PlaybackReflect.call(state, "setValue", version); } } catch (Throwable ignored) { }
+            synchronized (PlaybackOfflineSignal.class) { posted = false; }
+            raise();
             PlaybackArtwork.refreshViews();
         });
     }
+    private static void raise() { VERSION.setIntValue(VERSION.getIntValue() + 1); }
     /**
      * Updates Compose observers on the current frame when already on the main thread, so video
      * visibility and cover hiding change together without a one-frame overlap.
@@ -51,15 +44,6 @@ public final class PlaybackOfflineSignal {
             changed();
             return;
         }
-        int next;
-        synchronized (PlaybackOfflineSignal.class) {
-            version++;
-            next = version;
-        }
-        try {
-            if (state != null) {
-                PlaybackReflect.call(state, "setValue", next);
-            }
-        } catch (Throwable ignored) { }
+        raise();
     }
 }

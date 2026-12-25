@@ -75,9 +75,17 @@ object ExternalBundleVerifier {
     const val REFUSED_NOT_IN_CATALOG_MESSAGE = "This extension isn't in the obeliskbots.us catalog."
     const val REFUSED_UNAVAILABLE_MESSAGE = "This extension is not available yet."
 
+    /** What a listener reads about a bundle that [BundleVerifier] refused for [reasonCode]. */
+    internal fun refusalFor(reasonCode: String): String = when (reasonCode) {
+        "incompatible_api" -> "Needs a newer Spotishit"
+        "missing_signature", "invalid_signer", "untrusted_signer" -> REFUSED_UNTRUSTED_MESSAGE
+        "missing_file" -> "Extension file could not be read."
+        else -> "This extension file is damaged"
+    }
+
     /**
      * Verifies an external `.sxt` [bundleFile] against [officialKeys], [catalog] (if loaded),
-     * and [developerMode].
+     * and [developerMode], in which a refusal names what is wrong with the file.
      */
     fun verifyBundleFile(
         bundleFile: File,
@@ -92,7 +100,7 @@ object ExternalBundleVerifier {
         if (inspected is BundleInspectionResult.Invalid) {
             return ExternalBundleDecision.Refused(
                 name = displayName?.removeSuffix(".sxt")?.takeIf { it.isNotBlank() },
-                reason = inspected.plainMessage,
+                reason = if (developerMode) inspected.detail else inspected.plainMessage,
             )
         }
         inspected as BundleInspectionResult.Ready

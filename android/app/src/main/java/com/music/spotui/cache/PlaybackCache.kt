@@ -22,6 +22,10 @@ import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import com.music.spotui.data.preferences.getSpotifyCachedInfo
+import com.music.spotui.data.preferences.isSpotifyPlaybackCacheEnabled
+import com.music.spotui.plugin.api.v1.TrackDescriptor
+import com.music.spotui.threads.Workers
+import com.music.spotui.update.NetworkNoticeStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,7 +35,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -66,6 +69,9 @@ object PlaybackCache {
 
     /** Cached opening bytes that are enough to start a song before its stream is resolved. */
     const val INSTANT_START_BYTES: Long = 192L * 1024L
+
+    /** How long a cached opening must play, so that its extension need not prepare the song ahead. */
+    private const val OPENING_MS: Long = 5_000L
 
     private val SPOTIFY_ID = Regex("spotify:track:([A-Za-z0-9]{22})")
 
@@ -126,13 +132,8 @@ object PlaybackCache {
         likedTracks = songs.mapTo(HashSet(songs.size)) { it.spotifyTrackId }
     }
 
-    private val worker = Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "spotishit-playback-cache").apply { isDaemon = true }
-    }
+    private val worker = Workers.timer("spotishit-playback-cache")
     private val sweepScheduled = AtomicBoolean(false)
-
-    /** Set once the largest folders have been logged in this process (see [StorageBudget.logLargest]). */
-    private val storageLogged = AtomicBoolean(false)
 
     /**
      * The media cache, created on first use. Read-only questions asked on the main thread are
@@ -186,6 +187,11 @@ object PlaybackCache {
                         "media cache ready: ${CacheSettings.format(cache.cacheSpace)} in $keys songs " +
                             "(waited ${android.os.SystemClock.elapsedRealtime() - started} ms)",
                     )
+                    val (kept, unusable) = cache.keys.filter(::isOutdated)
+                        .partition { isEarlierCopy(it) && isFullyCached(app, it) }
+                    kept.forEach(::playOfflineOnly)
+                    unusable.forEach { removeCopy(app, it) }
+                    if (kept.isNotEmpty()) Log.i(TAG, "${kept.size} songs stored under earlier rules play offline only")
                 }
             }
             return wrapped
@@ -205,14 +211,80 @@ object PlaybackCache {
      * warmed ahead are read when the song is played.
      */
     fun extensionKey(providerId: String, tier: String, canonicalTrack: String, asset: String): String {
-        // Earlier YouTube matches may have been accepted on duration alone.
+        val song = "extension|$providerId|$tier|$canonicalTrack|"
+        val earlier = song in earlierCopies && NetworkNoticeStore.state.value.offline
+        return song + (if (earlier) earlierVersion(providerId) else copyVersion(providerId)) + asset
+    }
+
+    /** The version that copies of [providerId]'s streams carry in their key, or an empty text. */
+    private fun copyVersion(providerId: String): String = when {
+        // Earlier YouTube and package answers may hold another recording of the song.
+        providerId == ProviderDefaults.YOUTUBE_ID -> "match-v3:"
+        providerId.startsWith("orpheon.") -> "match-v2:"
         // Older archive streams had no seek index, so they cannot seek.
-        val matcherVersion = when (providerId) {
-            ProviderDefaults.YOUTUBE_ID -> "match-v2:"
-            "com.music.spotui.plugin.ak1ra" -> "alac-v2:"
-            else -> ""
-        }
-        return "extension|$providerId|$tier|$canonicalTrack|$matcherVersion$asset"
+        providerId == "com.music.spotui.plugin.ak1ra" -> "alac-v2:"
+        else -> ""
+    }
+
+    /** What the key of an extension stream says of its copy. [rules] is the [copyVersion] it was stored under. */
+    internal class CopyName(val provider: String, val tier: String, val trackId: String, val rules: String, val asset: String) {
+        val key: String get() = extensionKey(provider, tier, "spotify:track:$trackId", asset)
+    }
+
+    /** The parts of [key], or null for other keys and for copies stored under earlier rules. */
+    internal fun nameOf(key: String): CopyName? {
+        val parts = key.split('|', limit = 5)
+        val trackId = spotifyIdOf(key)
+        if (parts.size != 5 || parts[0] != "extension" || trackId == null) return null
+        val rules = copyVersion(parts[1])
+        if (!parts[4].startsWith(rules)) return null
+        return CopyName(parts[1], parts[2], trackId, rules, parts[4].removePrefix(rules))
+    }
+
+    /** The rules under which copies of [provider]'s streams are stored now. */
+    internal fun rulesOf(provider: String): String = copyVersion(provider)
+
+    /** Whether copies of [provider]'s streams are still stored under [rules]. */
+    internal fun isCurrent(provider: String, rules: String): Boolean = copyVersion(provider) == rules
+
+    /** The version before [copyVersion] where such copies are still played offline, or null. */
+    private fun earlierVersion(providerId: String): String? = when {
+        providerId == ProviderDefaults.YOUTUBE_ID -> "match-v2:"
+        providerId.startsWith("orpheon.") -> ""
+        else -> null
+    }
+
+    /**
+     * The whole songs whose copies were stored under [earlierVersion], as [songPart] of their keys.
+     * Such a copy plays while the phone is offline. Online the song is looked up again under the
+     * current rules, and its new copy replaces the earlier one once it is complete.
+     */
+    private val earlierCopies: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Adds the copy stored under [key] to [earlierCopies]. */
+    @androidx.annotation.VisibleForTesting
+    internal fun playOfflineOnly(key: String) {
+        earlierCopies += songPart(key)
+    }
+
+    /** Ends the use of the copy stored under [key], which was removed or shortened, as an earlier one. */
+    private fun forgetEarlierCopy(key: String) {
+        if (earlierCopies.isNotEmpty() && isOutdated(key)) earlierCopies -= songPart(key)
+    }
+
+    /** The part of an extension stream's key that names its provider, quality and track. */
+    private fun songPart(key: String): String = key.split('|').take(4).joinToString("|", postfix = "|")
+
+    /** True for the key of an extension stream that was stored before the current [copyVersion]. */
+    internal fun isOutdated(key: String): Boolean {
+        val parts = key.split('|', limit = 5)
+        return parts.size == 5 && parts[0] == "extension" && !parts[4].startsWith(copyVersion(parts[1]))
+    }
+
+    /** True when the outdated [key] was stored under [earlierVersion]. */
+    private fun isEarlierCopy(key: String): Boolean {
+        val (provider, asset) = key.split('|', limit = 5).let { it[1] to it[4] }
+        return earlierVersion(provider)?.let(asset::startsWith) == true
     }
 
     /** Deterministic asset tag for a seekable-FD stream served by an external extension. */
@@ -224,7 +296,7 @@ object PlaybackCache {
      * scanning any cached asset stored for the same provider, tier and canonical track.
      */
     internal fun cachedExtensionAsset(
-        keys: Set<String>,
+        keys: () -> Set<String>,
         keyPrefix: String,
         preferredAsset: String?,
         isUsable: (String) -> Boolean,
@@ -233,7 +305,7 @@ object PlaybackCache {
             val preferredKey = keyPrefix + preferredAsset
             if (isUsable(preferredKey)) return preferredAsset
         }
-        return keys.asSequence()
+        return keys().asSequence()
             .filter { it.startsWith(keyPrefix) && it.length > keyPrefix.length }
             .firstOrNull(isUsable)
             ?.removePrefix(keyPrefix)
@@ -241,6 +313,9 @@ object PlaybackCache {
 
     /** The Spotify track id named in [key], or null. */
     fun spotifyIdOf(key: String): String? = SPOTIFY_ID.find(key)?.groupValues?.get(1)
+
+    /** Whether the main thread is told what the cache holds, and need not wait for it (see [MainThreadCache]). */
+    val isKnownOnMain: Boolean get() = mirror.ready
 
     /** Contiguous bytes cached from the start of [key]. */
     fun cachedPrefixBytes(context: Context, key: String): Long =
@@ -272,6 +347,22 @@ object PlaybackCache {
     fun hasInstantStart(context: Context, key: String): Boolean =
         isFullyCached(context, key) ||
             (!isPipeOnly(context, key) && cachedPrefixBytes(context, key) >= INSTANT_START_BYTES)
+
+    /**
+     * True when the cached opening of [track] from the extension [providerId] plays for at least
+     * [OPENING_MS]. Playback asks the extension for the rest as soon as the song starts, so an
+     * opening of this length bridges the answer.
+     */
+    fun holdsOpening(context: Context, providerId: String, track: TrackDescriptor): Boolean {
+        val id = track.spotifyTrackId?.takeIf { it.length == 22 } ?: return false
+        if (!isSpotifyPlaybackCacheEnabled(context)) return false
+        val tier = track.preferredQuality
+        val key = extensionKey(providerId, tier, "spotify:track:$id", externalAssetKey(providerId, tier, id))
+        if (!hasInstantStart(context, key)) return false
+        val length = contentLength(context, key)
+        return length > 0L && track.durationMs > 0L &&
+            cachedPrefixBytes(context, key) * track.durationMs >= length * minOf(OPENING_MS, track.durationMs)
+    }
 
     /** Returns Spotify track IDs that currently have a complete cached stream on disk. */
     fun completeSpotifyTrackIds(context: Context): Set<String> {
@@ -423,6 +514,7 @@ object PlaybackCache {
             if (expectedLength > 0L && contentLength(context, key) != expectedLength) {
                 false
             } else {
+                forgetEarlierCopy(key)
                 runCatching { cache.removeResource(key); true }.getOrDefault(false)
             }
         } finally {
@@ -503,6 +595,7 @@ object PlaybackCache {
 
     /** Ends the claim [claimForTrim] made for [key]. */
     private fun finishTrim(key: String) {
+        forgetEarlierCopy(key)
         holdLock.withLock { removing.remove(key) }
     }
 
@@ -557,7 +650,6 @@ object PlaybackCache {
     fun sweep(context: Context, full: Boolean = false) {
         val app = context.applicationContext
         val cache = cache(app)
-        if (storageLogged.compareAndSet(false, true)) runCatching { StorageBudget.logLargest(app) }
         val media = runCatching { cache.cacheSpace }.getOrDefault(0L)
         var intros = folderBytes(introFolder(app))
         var copies = folderBytes(copyFolder(app))

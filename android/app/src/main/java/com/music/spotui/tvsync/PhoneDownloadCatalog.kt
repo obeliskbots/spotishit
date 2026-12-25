@@ -12,6 +12,7 @@
 package com.music.spotui.tvsync
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.music.spotui.data.entity.SongsModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,7 @@ object PhoneDownloadCatalog {
     @Volatile
     private var hydrated = false
 
+    // Both on the clock that runs from the start of the TV: many TVs start with a wrong date.
     @Volatile
     private var phoneUnreachableUntilMs = 0L
 
@@ -66,7 +68,7 @@ object PhoneDownloadCatalog {
         hydrated = true
         replaceIndex(list)
         TvSyncStore.saveCachedPhoneDownloads(context, list)
-        lastRefreshMs = System.currentTimeMillis()
+        lastRefreshMs = SystemClock.elapsedRealtime()
     }
 
     fun clear(context: Context) {
@@ -79,7 +81,7 @@ object PhoneDownloadCatalog {
 
     /** Records a transient LAN reachability failure so playback skips phone probing briefly. */
     fun markPhoneUnreachable() {
-        phoneUnreachableUntilMs = System.currentTimeMillis() + UNREACHABLE_COOLDOWN_MS
+        phoneUnreachableUntilMs = SystemClock.elapsedRealtime() + UNREACHABLE_COOLDOWN_MS
         TvSyncStore.setPhoneOnline(false)
     }
 
@@ -89,7 +91,7 @@ object PhoneDownloadCatalog {
     }
 
     fun isInUnreachableCooldown(): Boolean =
-        System.currentTimeMillis() < phoneUnreachableUntilMs
+        SystemClock.elapsedRealtime() < phoneUnreachableUntilMs
 
     /** Fast in-memory check used by TV lists to show the "On Phone" indicator badge. */
     fun hasTrack(song: SongsModel?): Boolean = findInMemory(song, song?.url.orEmpty())?.cached == false
@@ -112,43 +114,24 @@ object PhoneDownloadCatalog {
 
     /** Refreshes the download manifest from the paired phone over LAN (blocking; call off UI thread). */
     fun refreshFromPhone(context: Context, force: Boolean = false): Boolean {
-        val now = System.currentTimeMillis()
-        if (!force && now - lastRefreshMs < 30_000L) return true
+        val last = lastRefreshMs
+        if (!force && last > 0L && SystemClock.elapsedRealtime() - last < 30_000L) return true
         val phone = TvSyncStore.pairedPhone(context) ?: return false
         if (!phone.streamDownloadsEnabled) return false
         val pairKey = runCatching { TvSyncCrypto.decodeBase64Url(phone.pairKeyBase64) }.getOrNull() ?: return false
         val path = "/v1/downloads/index"
-        var host = phone.phoneHost
-        var port = phone.phonePort
 
         var resp = runCatching {
-            TvLanHttp.execute(
-                host = host,
-                port = port,
-                method = "GET",
-                pathAndQuery = path,
-                headers = TvLanHttp.signedHeaders(phone.pairId, pairKey, "GET", path),
-                connectTimeoutMs = 1_500,
-                readTimeoutMs = 5_000,
-            )
+            TvLanHttp.askPhone(phone, pairKey, "GET", path, connectTimeoutMs = 1_500, readTimeoutMs = 5_000)
         }.getOrNull()
 
         if (resp == null) {
             val relocated = TvLanDiscovery.locatePairedPhone(context, phone.pairId, pairKey)
             if (relocated != null) {
-                host = relocated.first
-                port = relocated.second
+                val (host, port) = relocated
                 TvSyncStore.updatePairedPhoneEndpoint(context, host, port)
                 resp = runCatching {
-                    TvLanHttp.execute(
-                        host = host,
-                        port = port,
-                        method = "GET",
-                        pathAndQuery = path,
-                        headers = TvLanHttp.signedHeaders(phone.pairId, pairKey, "GET", path),
-                        connectTimeoutMs = 1_500,
-                        readTimeoutMs = 5_000,
-                    )
+                    TvLanHttp.askPhone(phone, pairKey, "GET", path, 1_500, 5_000, host, port)
                 }.getOrNull()
             }
         }
@@ -189,15 +172,7 @@ object PhoneDownloadCatalog {
 
         fun tryHost(host: String, port: Int): ConfirmedPhoneStream? {
             val resp = runCatching {
-                TvLanHttp.execute(
-                    host = host,
-                    port = port,
-                    method = "HEAD",
-                    pathAndQuery = pathAndQuery,
-                    headers = TvLanHttp.signedHeaders(phone.pairId, pairKey, "HEAD", pathAndQuery),
-                    connectTimeoutMs = 900,
-                    readTimeoutMs = 1_500,
-                )
+                TvLanHttp.askPhone(phone, pairKey, "HEAD", pathAndQuery, 900, 1_500, host, port)
             }.getOrNull() ?: return null
             if (!resp.isSuccessful) return null
             val len = resp.header("content-length")?.toLongOrNull() ?: entry.bytes

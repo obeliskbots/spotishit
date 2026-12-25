@@ -13,6 +13,9 @@ package com.music.spotui.ui.screens
 
 import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.library.LibraryFolder
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.folderCountText
 
 /**
  * One row of the "Your Library" list. [stableKey] identifies the row across
@@ -37,4 +40,17 @@ sealed interface LibraryUiItem {
         override val subtitle: String = "Artist"
     }
 
+    /** A folder of playlists. */
+    data class Folder(val value: LibraryFolder) : LibraryUiItem {
+        override val stableKey: String = "folder:${value.id}"
+        override val title: String = value.name
+        override val subtitle: String get() = folderCountText(value)
+    }
+
+    /** A playlist that a folder still names but that the account's library no longer has. */
+    data class Missing(val id: String) : LibraryUiItem {
+        override val stableKey: String = "missing:$id"
+        override val title: String get() = Lang.t("This playlist is no longer available")
+        override val subtitle: String get() = Lang.t("Playlist")
+    }
 }

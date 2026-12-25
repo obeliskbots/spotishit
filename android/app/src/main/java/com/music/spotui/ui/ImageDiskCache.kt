@@ -21,8 +21,11 @@ import com.bumptech.glide.disklrucache.DiskLruCache
 import com.bumptech.glide.load.Key
 import com.bumptech.glide.load.engine.cache.DiskCache
 import com.bumptech.glide.load.engine.cache.SafeKeyGenerator
+import com.bumptech.glide.load.model.GlideUrl
+import com.music.spotui.net.PictureDownloads
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -387,6 +390,9 @@ class ImageLoaderModule : com.bumptech.glide.module.GlideModule {
         val app = context.applicationContext
         val lowEnd = com.music.spotui.cache.BackgroundBudget.lowEndDevice(app)
         builder.setDiskCache { ImageDiskCache.create(app) }
+        // A picture that does not exist is an everyday case, such as the cover of a local song. The
+        // default level writes the stack trace of every attempt to the system log.
+        builder.setLogLevel(android.util.Log.ERROR)
         // Size the image loader's in-memory caches for hardware-decoded artwork: Compose surfaces
         // decode straight into GPU-resident bitmaps via LeanArtwork, so the software bitmap pool
         // needs far less than Glide's default four screens.
@@ -422,5 +428,7 @@ class ImageLoaderModule : com.bumptech.glide.module.GlideModule {
         fun arrayPoolBytes(lowEnd: Boolean): Int = if (lowEnd) 512 * 1024 else 1 shl 20
     }
 
-    override fun registerComponents(context: Context, glide: Glide, registry: Registry) = Unit
+    override fun registerComponents(context: Context, glide: Glide, registry: Registry) {
+        registry.replace(GlideUrl::class.java, InputStream::class.java, PictureDownloads())
+    }
 }

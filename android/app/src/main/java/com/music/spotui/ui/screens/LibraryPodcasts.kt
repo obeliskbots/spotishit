@@ -41,12 +41,30 @@ import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
+import com.music.spotui.library.FindText
+import com.music.spotui.podcast.ShowDates
 import com.music.spotui.podcast.ShowInfo
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.columnsOnPage
+import com.music.spotui.ui.window.pageSide
+import java.util.Locale
+
+/** Whether the search text [query] of the Library finds this show, by its name or publisher. */
+internal fun ShowInfo.matches(query: String): Boolean = FindText(query).isIn(name, publisher)
+
+/** [shows] in [order]; [latest] holds the time of each show's latest episode by show id. */
+internal fun sortedShows(shows: List<ShowInfo>, order: LibrarySortOrder, latest: Map<String, Long>): List<ShowInfo> =
+    when (order) {
+        LibrarySortOrder.RECENTS, LibrarySortOrder.CUSTOM -> shows
+        LibrarySortOrder.UPDATED -> ShowDates.order(shows, latest)
+        LibrarySortOrder.ALPHABETICAL -> shows.sortedBy { it.name.lowercase(Locale.ROOT) }
+        LibrarySortOrder.CREATOR ->
+            shows.sortedWith(compareBy({ it.publisher.lowercase(Locale.ROOT) }, { it.name.lowercase(Locale.ROOT) }))
+    }
 
 /**
  * The Podcasts filter of Your Library: the shows the listener follows, as a list or a grid like
@@ -61,10 +79,7 @@ internal fun LibraryPodcastSection(
     onOpen: (ShowInfo) -> Unit,
 ) {
     val trimmed = query.trim()
-    val visible = shows.orEmpty().filter {
-        trimmed.isBlank() || it.name.contains(trimmed, ignoreCase = true) ||
-            it.publisher.contains(trimmed, ignoreCase = true)
-    }
+    val visible = shows.orEmpty().filter { it.matches(trimmed) }
     if (visible.isEmpty()) {
         Column(
             Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 40.dp),
@@ -94,16 +109,16 @@ internal fun LibraryPodcastSection(
         }
         return
     }
-    val side = if (grid) 15.dp else 13.dp
+    val side = if (grid) 15.dp else 13.dp + pageSide()
     LazyVerticalGrid(
-        columns = GridCells.Fixed(if (grid) 3 else 1),
+        columns = GridCells.Fixed(if (grid) columnsOnPage(com.music.spotui.vibes.PageStyles.current.columns) else 1),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = side, top = 4.dp, end = side, bottom = bottomChromeInset()),
         verticalArrangement = Arrangement.spacedBy(if (grid) 16.dp else 2.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(visible, key = { "show:" + it.id }) { show ->
-            val subtitle = listOf(Lang.t("Podcast"), show.publisher).filter { it.isNotBlank() }.joinToString(" • ")
+            val subtitle = listOf(Lang.t("Podcast"), Lang.name(show.publisher)).filter { it.isNotBlank() }.joinToString(" • ")
             if (grid) {
                 Column(
                     Modifier
@@ -121,7 +136,7 @@ internal fun LibraryPodcastSection(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        show.name,
+                        Lang.name(show.name),
                         color = ZiroTextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -151,7 +166,7 @@ internal fun LibraryPodcastSection(
                     )
                     Column(Modifier.weight(1f).padding(start = 11.dp, end = 6.dp)) {
                         Text(
-                            show.name,
+                            Lang.name(show.name),
                             color = ZiroTextPrimary,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,

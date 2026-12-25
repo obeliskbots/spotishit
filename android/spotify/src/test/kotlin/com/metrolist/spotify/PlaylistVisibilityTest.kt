@@ -29,28 +29,28 @@ class PlaylistVisibilityTest {
             """{"ownerV2":{"data":{"uri":"spotify:user:me"}},"basePermission":"BLOCKED",
                "currentUserCapabilities":{"canEditItems":true,"canEditMetadata":true,"canAdministratePermissions":true}}""",
         ).jsonObject
-        assertEquals(Spotify.PlaylistPermission.PRIVATE, Spotify.parsePlaylistAccess(playlist).basePermission)
+        assertEquals(Spotify.PlaylistPermission.PRIVATE, PlaylistCatalog.parsePlaylistAccess(playlist).basePermission)
         val without = Json.parseToJsonElement("""{"ownerV2":{"data":{"uri":"spotify:user:me"}}}""").jsonObject
-        assertNull(Spotify.parsePlaylistAccess(without).basePermission)
+        assertNull(PlaylistCatalog.parsePlaylistAccess(without).basePermission)
     }
 
     @Test
     fun permissionServiceAnswersAreReadInEveryShape() {
-        assertEquals("VIEWER", Spotify.parseBasePermission("""{"permissionLevel":"VIEWER","revision":"AAA="}"""))
-        assertEquals("BLOCKED", Spotify.parseBasePermission("""{"permission":{"permissionLevel":"BLOCKED"}}"""))
-        assertEquals("CONTRIBUTOR", Spotify.parseBasePermission("""{"basePermission":{"permissionLevel":"CONTRIBUTOR"}}"""))
-        assertEquals("BLOCKED", Spotify.parseBasePermission("""{"resultingPermission":{"permissionLevel":"BLOCKED"}}"""))
-        assertNull(Spotify.parseBasePermission("""{"other":1}"""))
-        assertNull(Spotify.parseBasePermission("not json"))
+        assertEquals("VIEWER", PlaylistSharing.parseBasePermission("""{"permissionLevel":"VIEWER","revision":"AAA="}"""))
+        assertEquals("BLOCKED", PlaylistSharing.parseBasePermission("""{"permission":{"permissionLevel":"BLOCKED"}}"""))
+        assertEquals("CONTRIBUTOR", PlaylistSharing.parseBasePermission("""{"basePermission":{"permissionLevel":"CONTRIBUTOR"}}"""))
+        assertEquals("BLOCKED", PlaylistSharing.parseBasePermission("""{"resultingPermission":{"permissionLevel":"BLOCKED"}}"""))
+        assertNull(PlaylistSharing.parseBasePermission("""{"other":1}"""))
+        assertNull(PlaylistSharing.parseBasePermission("not json"))
     }
 
     @Test
     fun basePermissionRevisionIsReadInEveryShape() {
-        assertEquals("AAA=", Spotify.parseBaseRevision("""{"permissionLevel":"VIEWER","revision":"AAA="}"""))
-        assertEquals("BBB=", Spotify.parseBaseRevision("""{"permission":{"permissionLevel":"BLOCKED","revision":"BBB="}}"""))
-        assertEquals("CCC=", Spotify.parseBaseRevision("""{"basePermission":{"revision":"CCC="}}"""))
-        assertNull(Spotify.parseBaseRevision("""{"permissionLevel":"VIEWER"}"""))
-        assertNull(Spotify.parseBaseRevision("not json"))
+        assertEquals("AAA=", PlaylistSharing.parseBaseRevision("""{"permissionLevel":"VIEWER","revision":"AAA="}"""))
+        assertEquals("BBB=", PlaylistSharing.parseBaseRevision("""{"permission":{"permissionLevel":"BLOCKED","revision":"BBB="}}"""))
+        assertEquals("CCC=", PlaylistSharing.parseBaseRevision("""{"basePermission":{"revision":"CCC="}}"""))
+        assertNull(PlaylistSharing.parseBaseRevision("""{"permissionLevel":"VIEWER"}"""))
+        assertNull(PlaylistSharing.parseBaseRevision("not json"))
     }
 
     private val rootlist = """
@@ -65,22 +65,22 @@ class PlaylistVisibilityTest {
 
     @Test
     fun aPlaylistOnTheProfileIsFoundAtItsOwnPosition() {
-        val entry = Spotify.profileEntry(rootlist, "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa")!!
+        val entry = PlaylistSharing.profileEntry(rootlist, "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa")!!
         assertEquals(1, entry.index)
         assertEquals("AAAAEnJldg==", entry.revision)
     }
 
     @Test
     fun nothingIsChangedForAPlaylistNotOnTheProfileOrMissing() {
-        assertNull(Spotify.profileEntry(rootlist, "spotify:playlist:bbbbbbbbbbbbbbbbbbbbbb"))
-        assertNull(Spotify.profileEntry(rootlist, "spotify:playlist:cccccccccccccccccccccc"))
-        assertNull(Spotify.profileEntry("""{"contents":{"items":[]}}""", "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa"))
+        assertNull(PlaylistSharing.profileEntry(rootlist, "spotify:playlist:bbbbbbbbbbbbbbbbbbbbbb"))
+        assertNull(PlaylistSharing.profileEntry(rootlist, "spotify:playlist:cccccccccccccccccccccc"))
+        assertNull(PlaylistSharing.profileEntry("""{"contents":{"items":[]}}""", "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa"))
     }
 
     @Test
     fun profileRemovalClearsOnlyThePublicAttributeAtThatPosition() {
-        val entry = Spotify.ProfileEntry("AAAAEnJldg==", 7, "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa")
-        val change = Spotify.profileRemovalChanges(entry)
+        val entry = PlaylistSharing.ProfileEntry("AAAAEnJldg==", 7, "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa")
+        val change = PlaylistSharing.profileRemovalChanges(entry)
         assertEquals("AAAAEnJldg==", change["baseRevision"]!!.jsonPrimitive.content)
         val op = change["deltas"]!!.jsonArray[0].jsonObject["ops"]!!.jsonArray.single().jsonObject
         assertEquals(5, op["kind"]!!.jsonPrimitive.int)

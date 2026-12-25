@@ -15,10 +15,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import com.music.spotui.stream.LyricsProviders;
+import com.music.spotui.threads.Workers;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 /**
@@ -54,11 +54,7 @@ public final class LyricsRecording {
     public interface Done { void done(Fit fit); }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "SpotishitLyricsRecording");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService WORK = Workers.single("SpotishitLyricsRecording");
     private static final Map<String, Fit> CACHE = java.util.Collections.synchronizedMap(new LinkedHashMap<String, Fit>(16, 0.75f, true) {
         protected boolean removeEldestEntry(Map.Entry<String, Fit> eldest) { return size() > 64; }
     });

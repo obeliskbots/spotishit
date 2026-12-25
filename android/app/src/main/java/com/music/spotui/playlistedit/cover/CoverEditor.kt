@@ -100,11 +100,14 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.music.spotui.playlistedit.PlaylistEdit
 import com.music.spotui.playlistedit.PlaylistEditLogic
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.CoversWindowsBelow
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.DialogNavigationButtonsOver
+import com.music.spotui.ui.window.insideWindow
 import com.music.spotui.update.AppNotice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -374,7 +377,7 @@ fun CoverEditor(
     fun pickPhoto(replace: Long? = null) {
         replacing = replace
         runCatching { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-            .onFailure { AppNotice.error(Lang.t("No photo picker is available on this device.")) }
+            .onFailure { AppNotice.error(Lang.t("No photo picker available")) }
     }
 
     fun addArtwork(url: String) {
@@ -426,8 +429,9 @@ fun CoverEditor(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
         CoverWindow()
+        CoversWindowsBelow()
         Box(Modifier.fillMaxSize().background(AppBackground)) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Column(Modifier.fillMaxSize().insideWindow().statusBarsPadding().navigationBarsPadding()) {
                 TopBar(saving = saving, onCancel = { back() }, onSave = { save() })
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val side = min(maxWidth - 32.dp, maxHeight - ACTION_ROW - MIN_PANEL).coerceAtLeast(180.dp)
@@ -503,6 +507,7 @@ private val MIN_PANEL = 156.dp
 /** Makes the editor's dialog window fill the screen without a dim, resizing for the keyboard. */
 @Composable
 private fun CoverWindow() {
+    DialogNavigationButtonsOver(AppBackground)
     val view = LocalView.current
     LaunchedEffect(view) {
         (view.parent as? DialogWindowProvider)?.window?.let { window ->

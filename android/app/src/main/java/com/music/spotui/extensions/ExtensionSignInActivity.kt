@@ -23,6 +23,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -31,11 +32,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.music.spotui.lyrics.ResourceWeb
 import com.music.spotui.orpheon.applyAuthBrowserIdentity
-import com.music.spotui.orpheon.installAuthBrowserCompat
 import com.music.spotui.plugin.api.sandbox.ExtensionStorage
 import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.Lang
+import com.music.spotui.update.AppNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,6 +60,7 @@ class ExtensionSignInActivity : Activity() {
     private var doneUrlPrefix: String = ""
     private var capture: String = ""
     private var completed = false
+    private var doneButton: Button? = null
     private var pendingCompletionUrl: String? = null
     private val settleHandler = Handler(Looper.getMainLooper())
     private val finishAfterSettle = Runnable {
@@ -76,6 +79,7 @@ class ExtensionSignInActivity : Activity() {
         doneUrlPrefix = intent.getStringExtra(EXTRA_DONE_URL_PREFIX).orEmpty()
         capture = intent.getStringExtra(EXTRA_SIGN_IN_CAPTURE).orEmpty()
         val hint = intent.getStringExtra(EXTRA_SIGN_IN_HINT).orEmpty().trim()
+        val youTube = YouTubeSignIn.applies(capture)
 
         if (extensionId.isBlank() || !signInUrl.startsWith("https://")) {
             finish()
@@ -100,8 +104,10 @@ class ExtensionSignInActivity : Activity() {
         }
         val doneBtn = Button(this).apply {
             text = Lang.t("Done")
-            setOnClickListener { captureCookiesAndFinish(webView?.url ?: signInUrl) }
+            setOnClickListener { if (youTube) finishOnYouTube() else captureCookiesAndFinish(webView?.url ?: signInUrl) }
+            isEnabled = !youTube
         }
+        doneButton = doneBtn
         val cancelBtn = Button(this).apply {
             text = Lang.t("Cancel")
             setOnClickListener { finish() }
@@ -122,6 +128,7 @@ class ExtensionSignInActivity : Activity() {
         }
 
         val wv = WebView(this).apply {
+            ResourceWeb.foreign(this)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -133,6 +140,7 @@ class ExtensionSignInActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val target = request?.url?.toString().orEmpty()
+                    if (youTube) return false
                     if (doneUrlPrefix.isNotEmpty() && target.startsWith(doneUrlPrefix)) {
                         checkAndCompleteIfSignedIn(target)
                         // Once sign-in is complete the done page is not loaded, so a web app on that page
@@ -144,18 +152,30 @@ class ExtensionSignInActivity : Activity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     val loaded = url.orEmpty()
+                    if (youTube) return
                     if (doneUrlPrefix.isNotEmpty() && loaded.startsWith(doneUrlPrefix)) {
                         checkAndCompleteIfSignedIn(loaded)
                     }
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    if (youTube) doneButton?.isEnabled = isDonePage(url)
+                }
+
+                // Android ends the app with the page's renderer unless the page handles its loss.
+                // A result the page has already handed over is still passed on.
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (pendingCompletionUrl == null) finish()
+                    return true
                 }
             }
         }
         webView = wv
         applyAuthBrowserIdentity(wv, extensionId)
-        installAuthBrowserCompat(wv)
         installCapture(wv)
         root.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        if (youTube && savedInstanceState == null) YouTubeSignIn.forgetCookies()
         wv.loadUrl(signInUrl)
     }
 
@@ -170,6 +190,8 @@ class ExtensionSignInActivity : Activity() {
      * - `storage:<key>`: the value the page stores under `<key>` in its local storage (for
      *   example a session it created after the person passed its check) is sent as
      *   `<done prefix>?session=<value>`.
+     *
+     * `youtube` adds no script: the person presses Done on YouTube Music (see [YouTubeSignIn]).
      */
     private fun installCapture(wv: WebView) {
         val script = captureScript(capture, doneUrlPrefix) ?: return
@@ -188,15 +210,29 @@ class ExtensionSignInActivity : Activity() {
     private fun checkAndCompleteIfSignedIn(url: String) {
         if (completed) return
         val cookies = CookieManager.getInstance().getCookie(url).orEmpty()
-        val hasSession = cookies.contains("SAPISID=") ||
-            cookies.contains("SID=") ||
-            cookies.contains("session", ignoreCase = true) ||
-            cookies.contains("token", ignoreCase = true)
         // Services that sign in with an authorization code return it in the query of the done address.
         // The extension exchanges that code itself, so such an address completes sign-in without cookies.
         val carriesAnswer = url.length > doneUrlPrefix.length && !android.net.Uri.parse(url).query.isNullOrBlank()
-        if (hasSession || carriesAnswer) {
+        if (holdsSession(cookies) || carriesAnswer) {
             captureCookiesAndFinish(url)
+        }
+    }
+
+    private fun isDonePage(url: String?): Boolean =
+        doneUrlPrefix.isNotEmpty() && url.orEmpty().startsWith(doneUrlPrefix)
+
+    /** Stores the session of the YouTube Music page in front, or says that it has none. */
+    private fun finishOnYouTube() {
+        val page = webView ?: return
+        page.evaluateJavascript(YouTubeSignIn.PAGE_STATE_JS) { state ->
+            val url = page.url
+            if (completed || isDestroyed || url == null || !isDonePage(url)) return@evaluateJavascript
+            val identity = YouTubeSignIn.identity(CookieManager.getInstance().getCookie(url), state)
+            if (identity == null) {
+                AppNotice.warning(Lang.t("Not signed in"))
+            } else {
+                captureCookiesAndFinish(url, identity)
+            }
         }
     }
 
@@ -211,7 +247,7 @@ class ExtensionSignInActivity : Activity() {
     }
 
     private fun completeFromBridge(message: String) {
-        if (completed) return
+        if (completed || YouTubeSignIn.applies(capture)) return
         val value = message.trim()
         val candidate = when {
             doneUrlPrefix.isNotEmpty() && value.startsWith(doneUrlPrefix) -> value
@@ -230,7 +266,7 @@ class ExtensionSignInActivity : Activity() {
         }
     }
 
-    private fun captureCookiesAndFinish(url: String) {
+    private fun captureCookiesAndFinish(url: String, identity: String? = null) {
         if (completed) return
         completed = true
         pendingCompletionUrl = null
@@ -245,11 +281,13 @@ class ExtensionSignInActivity : Activity() {
         if (host != null) {
             val broker = host.bundleRepository.storageBrokerFor(extensionId)
             if (cookies.isNotBlank()) broker.putString(ExtensionStorage.KEY_AUTH_COOKIES, cookies)
+            if (identity != null) broker.putString(YouTubeSignIn.KEY_IDENTITY, identity)
             val userAgent = runCatching { webView?.settings?.userAgentString }.getOrNull().orEmpty()
             if (userAgent.isNotBlank()) broker.putString("spotishit.auth.user_agent", userAgent)
             broker.putString(ExtensionStorage.KEY_AUTH_DONE_URL, url)
             broker.reloadFromDisk()
             host.bindingManager.clearStatus(extensionId)
+            host.dispatcher.forgetTrackMisses(extensionId)
             scope.launch { deliverSignIn(host, extensionId) }
         }
         setResult(RESULT_OK)
@@ -258,8 +296,12 @@ class ExtensionSignInActivity : Activity() {
 
     override fun onDestroy() {
         settleHandler.removeCallbacks(finishAfterSettle)
-        webView?.destroy()
+        webView?.let {
+            ResourceWeb.released(it)
+            it.destroy()
+        }
         webView = null
+        doneButton = null
         super.onDestroy()
     }
 
@@ -270,6 +312,19 @@ class ExtensionSignInActivity : Activity() {
         const val EXTRA_DONE_URL_PREFIX = "done_url_prefix"
         const val EXTRA_SIGN_IN_CAPTURE = "sign_in_capture"
         const val EXTRA_SIGN_IN_HINT = "sign_in_hint"
+
+        /** Cookie YouTube gives every visitor, signed in or not. */
+        private const val VISITOR_COOKIE = "__Secure-ROLLOUT_TOKEN"
+
+        /** True when the names in [cookies] (`name=value; ...`) include one of a signed-in session. */
+        internal fun holdsSession(cookies: String): Boolean =
+            cookies.split(';').map { it.substringBefore('=').trim() }.any { name ->
+                name != VISITOR_COOKIE && (
+                    name.endsWith("SID") ||
+                        name.contains("session", ignoreCase = true) ||
+                        name.contains("token", ignoreCase = true)
+                    )
+            }
 
         /** Time a verification page stays open after its result so its cookies can arrive. */
         private const val TURNSTILE_SETTLE_MS = 3_000L
@@ -446,11 +501,6 @@ class ExtensionSignInActivity : Activity() {
       o.callback = function (token) {
         forward(token);
         if (typeof done === 'function') return done.apply(this, arguments);
-      };
-      var asks = o['before-interactive-callback'];
-      o['before-interactive-callback'] = function () {
-        try { if (window.SpotiflacGrant) window.SpotiflacGrant.postMessage('spotishit:interactive'); } catch (e) {}
-        if (typeof asks === 'function') return asks.apply(this, arguments);
       };
       return original.call(this, el, o);
     };

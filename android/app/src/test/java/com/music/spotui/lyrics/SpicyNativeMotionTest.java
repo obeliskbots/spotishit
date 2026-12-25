@@ -34,6 +34,18 @@ public class SpicyNativeMotionTest {
     }
 
     @Test
+    public void aTransitionStartsFromTheValueOnScreenAndEndsOnTime() {
+        SpicyNativeMotion.Transition blur = new SpicyNativeMotion.Transition(400.0);
+        assertEquals(5.0, blur.follow(5.0, 1000.0), 0.0);
+        assertEquals(5.0, blur.follow(0.0, 2000.0), 1e-3);
+        // "ease" has done 80 % of the way after half of the time.
+        assertEquals(1.0, blur.follow(0.0, 2200.0), 0.05);
+        double onScreen = blur.follow(0.0, 2100.0);
+        assertEquals(onScreen, blur.follow(5.0, 2100.0), 1e-3);
+        assertEquals(5.0, blur.follow(5.0, 2500.0), 0.0);
+    }
+
+    @Test
     public void springConvergesAndSleeps() {
         SpicyNativeMotion.Spring spring = new SpicyNativeMotion.Spring(0.0, 2.4, 1.0);
         spring.setGoal(100.0, false);
@@ -120,7 +132,7 @@ public class SpicyNativeMotionTest {
         assertEquals(0, activeFirst.focusIndex);
         assertTrue(rows.get(0).active);
         assertFalse(rows.get(1).active);
-        assertTrue(rows.get(1).blurRadiusPx > 0f);
+        assertTrue(rows.get(1).blurPx > 0f);
         assertTrue(rows.get(0).panPosition > 0f);
 
         // Manual scroll suppresses blur and auto-scroll until timeout + focus intersection.
@@ -129,7 +141,10 @@ public class SpicyNativeMotionTest {
                 3500.0, 0.016, 300.0, 50.0, 400.0, 500.0, -1.0, 1.0);
         assertTrue(reading.reading);
         assertFalse(reading.following);
-        assertEquals(0f, rows.get(0).blurRadiusPx, 1e-6);
+        assertEquals(0f, rows.get(0).blurPx, 1e-6);
+        assertTrue("the blur fades", rows.get(1).blurPx > 0f);
+        controller.update(3510.0, 0.016, 800.0, 50.0, 400.0, 500.0, -1.0, 1.0);
+        assertEquals(0f, rows.get(1).blurPx, 1e-6);
 
         // After manual timeout (200 + 750 = 950) with focusRow intersecting viewport, following resumes.
         SpicyNativeMotion.MotionResult resumed = controller.update(
@@ -137,6 +152,34 @@ public class SpicyNativeMotionTest {
         assertFalse(resumed.reading);
         assertTrue(resumed.following);
         assertEquals(1, resumed.focusIndex);
+    }
+
+    @Test
+    public void theSungLineIsShownWhereTheLayoutPutsIt() {
+        SpicyNativeMotion.MotionController controller = new SpicyNativeMotion.MotionController();
+        List<SpicyNativeMotion.WordTiming> noWords = Collections.emptyList();
+        List<SpicyNativeMotion.LineData> noLines = Collections.emptyList();
+        controller.setLyrics(Arrays.asList(
+                new SpicyNativeMotion.LineData("One", "", 0L, 1000L, false, noWords, noLines),
+                new SpicyNativeMotion.LineData("Two", "", 1000L, 9000L, false, noWords, noLines)), "Line");
+
+        // A paused song: the position stays the same from before the first layout on.
+        assertEquals(0f, scrollAt(controller, 100.0, 0f), 0f);
+        controller.rows().get(1).top = 600f;
+        controller.layoutChanged();
+        float scroll = scrollAt(controller, 116.0, 0f);
+        assertEquals("the first layout is shown at once", 440f, scroll, 0f);
+
+        controller.rows().get(1).top = 700f;
+        controller.layoutChanged();
+        scroll = scrollAt(controller, 132.0, scroll);
+        assertTrue("a later one is scrolled to", scroll < 500f);
+        for (int frame = 0; frame < 120; frame++) scroll = scrollAt(controller, 148.0 + frame * 16.0, scroll);
+        assertEquals(540f, scroll, 0.5f);
+    }
+
+    private static float scrollAt(SpicyNativeMotion.MotionController controller, double nowMs, float scroll) {
+        return controller.update(2000.0, 0.016, nowMs, scroll, 400.0, 900.0, -1.0, 1.0).scrollPosition;
     }
 
     @Test

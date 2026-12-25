@@ -44,7 +44,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -169,6 +168,10 @@ internal class FakeServiceBindingHandle(
 ) : ServiceBindingHandle {
     var unbindCount: Int = 0
         private set
+
+    @Volatile
+    var restCount: Int = 0
+        private set
     private val recipients = mutableListOf<IBinder.DeathRecipient>()
 
     override fun linkToDeath(recipient: IBinder.DeathRecipient) {
@@ -181,6 +184,10 @@ internal class FakeServiceBindingHandle(
 
     override fun unbind() {
         unbindCount += 1
+    }
+
+    override fun rest() {
+        restCount += 1
     }
 
     fun simulateDeath() {
@@ -217,9 +224,9 @@ internal class ExampleTonePluginFixtureBinder(
     private val downloadProviderOverride: IDownloadProvider? = null,
     private val lyricsProviderOverride: ILyricsProvider? = null,
     private val extraCapabilities: Int = 0,
+    private val libraryProviderOverride: com.music.spotui.plugin.api.v1.IMusicLibraryProvider? = null,
 ) : ISpotishitPlugin.Stub() {
 
-    private val executor = Executors.newCachedThreadPool()
     var lastHostCallback: IHostCallback? = null
     var lastHostConfig: Bundle? = null
     var shutdownCalled: Boolean = false
@@ -261,7 +268,6 @@ internal class ExampleTonePluginFixtureBinder(
 
     override fun shutdown() {
         shutdownCalled = true
-        executor.shutdownNow()
     }
 
     override fun getMediaSource(): IMediaSourcePlugin = object : IMediaSourcePlugin.Stub() {
@@ -293,12 +299,9 @@ internal class ExampleTonePluginFixtureBinder(
             val readEnd = pipe[0]
             val writeEnd = pipe[1]
             val wavBytes = TestPluginFixtures.buildWavToneBytes(frequencyHz = 440, durationMs = 50L)
-            executor.execute {
-                ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { output ->
-                    output.write(wavBytes)
-                    output.flush()
-                }
-            }
+            // The tone is smaller than a pipe's buffer, so it is written before the reader starts.
+            // Host tests back a pipe with a file, where a reader ahead of the writer finds the end.
+            ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { it.write(wavBytes) }
             return StreamResult(
                 status = PluginContract.StreamStatus.OK,
                 transportType = PluginContract.TransportType.PIPE_FD,
@@ -335,7 +338,7 @@ internal class ExampleTonePluginFixtureBinder(
     override fun getLyricsProvider(): ILyricsProvider? = lyricsProviderOverride
     override fun getConnectPlugin(): IConnectPlugin? = null
     override fun getRadioProvider(): com.music.spotui.plugin.api.v1.IRadioProvider? = null
-    override fun getLibraryProvider(): com.music.spotui.plugin.api.v1.IMusicLibraryProvider? = null
+    override fun getLibraryProvider(): com.music.spotui.plugin.api.v1.IMusicLibraryProvider? = libraryProviderOverride
 
     override fun getSettingsProvider(): IPluginSettingsProvider = object : IPluginSettingsProvider.Stub() {
         override fun getSettingsSchema(): List<SettingItem> = listOf(

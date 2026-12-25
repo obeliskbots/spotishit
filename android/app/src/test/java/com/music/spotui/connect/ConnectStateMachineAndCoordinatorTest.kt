@@ -10,7 +10,6 @@
  */
 package com.music.spotui.connect
 
-import android.os.Bundle
 import com.music.spotui.connect.*
 import com.music.spotui.connect.auth.ClientTokenClient
 import com.music.spotui.connect.auth.SpotifyToken
@@ -80,6 +79,55 @@ class ConnectStateMachineAndCoordinatorTest {
             "conn-456",
             logoutEffects.filterIsInstance<ConnectionEffect.CloseSocket>().single().sendInactiveConnectionId,
         )
+    }
+
+    /** A server in trouble accepts each connection and drops it a second later, for ten minutes. */
+    @Test
+    fun stateMachine_waitsLongerForConnectionsThatDoNotLast() {
+        val machine = ConnectStateMachine()
+        val hosts = ArrayList<String>()
+        var now = 0L
+        while (now < 600_000L) {
+            hosts += machine.evaluate(enabled = true, token = "tok", nowMs = now).filterIsInstance<ConnectionEffect.OpenSocket>().single().host
+            machine.onConnectionAssigned("conn-${hosts.size}", nowMs = now)
+            now += 1_000L
+            now += machine.onSocketClosed("dropped", nowMs = now, enabled = true).filterIsInstance<ConnectionEffect.ScheduleRetry>().single().delayMs
+        }
+        println("connections in 10 minutes of an outage: ${hosts.size}")
+        assertTrue("${hosts.size} connections", hosts.size <= 8)
+        assertEquals("the same server first, then the other one", listOf(hosts[0], hosts[0]), hosts.take(2))
+        assertEquals(2, hosts.toSet().size)
+
+        // A connection that lasted starts the waits over.
+        machine.evaluate(enabled = true, token = "tok", nowMs = now)
+        machine.onConnectionAssigned("conn-last", nowMs = now)
+        now += ConnectStateMachine.LASTING_MS
+        val retry = machine.onSocketClosed("dropped", nowMs = now, enabled = true).filterIsInstance<ConnectionEffect.ScheduleRetry>().single()
+        assertEquals(6_000L, retry.delayMs)
+    }
+
+    /** Without a token because the sign-in service fails, the phone asks again by itself. */
+    @Test
+    fun coordinator_asksForATokenAgainWhileTheSignInServiceFails() {
+        val rig = ConnectTestRig()
+        try {
+            rig.signedIn = false
+            rig.signInFails = true
+            repeat(3) {
+                rig.coordinator.onAuthenticationOrModeChanged()
+                rig.drain()
+            }
+            val waits = rig.coordinator.logsSnapshot().mapNotNull { Regex("scheduled retry in (\\d+)ms").find(it)?.groupValues?.get(1)?.toLong() }
+            assertEquals(listOf(6_000L, 12_000L, 24_000L), waits)
+
+            // Signed out: nothing is asked again until somebody signs in.
+            rig.signInFails = false
+            rig.coordinator.onAuthenticationOrModeChanged()
+            rig.drain()
+            assertEquals(3, rig.coordinator.logsSnapshot().count { "scheduled retry" in it })
+        } finally {
+            rig.close()
+        }
     }
 
     @Test
@@ -190,7 +238,7 @@ class ConnectStateMachineAndCoordinatorTest {
             executor = executor,
         )
 
-        coordinator.initialize(control, initialScreenInteractive = true) { statuses.add(it) }
+        coordinator.initialize(control) { statuses.add(it) }
         executor.submit {}.get()
 
         // Simulate dealer greeting
@@ -311,7 +359,7 @@ class ConnectStateMachineAndCoordinatorTest {
             executor = executor,
         )
 
-        coordinator.initialize(null, initialScreenInteractive = true)
+        coordinator.initialize(null)
         executor.submit {}.get()
         socketListener?.onMessage(
             fakeSocket,

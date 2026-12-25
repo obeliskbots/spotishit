@@ -31,7 +31,7 @@ public final class DownloadRequest {
             // Direct saves only the track it is playing, as the shipped route does. With download
             // sources installed it saves at its own place in the Downloads order instead
             // (DirectProvider.downloadClaimed), so the sources ahead of it are asked first.
-            if (playingThis && source.equals("Direct") && !PluginRoutes.INSTANCE.downloadRouted()) {
+            if (playingThis && source.equals("Direct") && !PluginRoutes.INSTANCE.downloadRouted(DownloadReuse.text(song, "getUrl"))) {
                 Log.i("SpotishitDownloads", "Direct playback save runs the full-length Spotify download engine");
                 // Direct saves a decoded copy of the playing stream, which is not a lossless source.
                 Object recorded = com.music.spotui.downloads.DownloadSources.recordingCallback(context,
@@ -44,7 +44,7 @@ public final class DownloadRequest {
             }
             if (playingThis && (source.equals("Spotify") || source.equals("Firefox"))) {
                 new Handler(Looper.getMainLooper()).post(() -> Lang.toast(context,
-                        "Spotify playback cannot export a music file. Choose a download source.", Toast.LENGTH_LONG).show());
+                        "Choose a download source", Toast.LENGTH_LONG).show());
             }
             NbStream.legacy("markDownloading", new Class[]{Object.class, boolean.class, String.class}, song, false, "Open Spotishit to choose a download source.");
             DownloadReuse.complete(callback, false);

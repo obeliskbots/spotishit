@@ -10,7 +10,6 @@
  */
 package com.music.spotui.ui.plugins
 
-import com.music.spotui.plugin.host.discovery.DiscoveredPlugin
 import com.music.spotui.plugin.host.discovery.PluginCatalog
 import com.music.spotui.plugin.host.trust.PluginApprovalState
 import com.music.spotui.plugin.host.trust.PluginTrustStore
@@ -172,7 +171,4 @@ class DangerousModeStateHolder(
         load(plugin.pluginId)
         return true
     }
-
-    /** Returns the installed descriptor currently shown by the screen. */
-    fun plugin(): DiscoveredPlugin? = catalog.findById(_state.value.pluginId)
 }

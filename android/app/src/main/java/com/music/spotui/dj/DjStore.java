@@ -29,8 +29,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 final class DjStore {
+    /** How long a stored list of recommendations is used at most. */
+    static final long LISTS_USED_MS = 14L * 24 * 60 * 60 * 1000;
+
+    /** The files with the recommendations for a song or an artist and the songs of a playlist. */
+    private static final Pattern LIST = Pattern.compile("(radio|artist|playlist)_.+\\.tsv");
+
     final File dir;
     final File history;
 
@@ -43,6 +50,20 @@ final class DjStore {
 
     File file(String name) {
         return new File(dir, name);
+    }
+
+    /** Removes the stored lists that are too old to be used again. */
+    void removeOldLists() {
+        File[] files = dir.listFiles((folder, name) -> LIST.matcher(name).matches());
+        if (files == null) {
+            return;
+        }
+        long oldest = System.currentTimeMillis() - LISTS_USED_MS;
+        for (File file : files) {
+            if (file.lastModified() < oldest) {
+                file.delete();
+            }
+        }
     }
 
     static List<String> read(File file) {

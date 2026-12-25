@@ -32,6 +32,8 @@ import com.music.spotui.plugin.host.PluginHostResult
 import com.music.spotui.plugin.host.media.HeaderInjectingHttpDataSourceFactory
 import com.music.spotui.plugin.host.registry.ProviderDefaults
 import com.music.spotui.stream.PluginRoutes
+import com.music.spotui.threads.Workers
+import java.io.IOException
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -87,9 +89,7 @@ object PhoneStreamRelay {
     private val sessions = ConcurrentHashMap<String, Session>()
 
     // Loads the start of a newly resolved stream into the phone's cache, one at a time.
-    private val warmer = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "Spotishit-relay-warm").apply { isDaemon = true }
-    }
+    private val warmer = Workers.single("Spotishit-relay-warm")
     private const val WARM_BYTES = 1L shl 20
 
     // Drops written bytes; used when only the cache should be filled (works on every API level).
@@ -163,11 +163,13 @@ object PhoneStreamRelay {
     }
 
     private fun sessionFor(context: Context, trackId: String, query: Map<String, String>, outcome: Outcome): Session? {
+        // Addresses of sources are valid for a limited time, so one that was not used for a while is asked for again.
+        trim()
         sessions[trackId]?.let { return it }
         val lock = locks.getOrPut(trackId) { Any() }
         synchronized(lock) {
             sessions[trackId]?.let { return it }
-            trim()
+            makeRoom()
             val started = SystemClock.elapsedRealtime()
             val created = runCatching { resolve(context, trackId, query, outcome) }
                 .onFailure { Log.w(TAG, "relay $trackId failed: ${it.javaClass.simpleName} ${it.message}") }
@@ -183,14 +185,27 @@ object PhoneStreamRelay {
         }
     }
 
+    /** Drops [session]; the next request for its song asks the sources again. */
+    private fun drop(session: Session) {
+        if (sessions.remove(session.trackId, session)) runCatching { session.release?.invoke() }
+    }
+
+    /** Reads from the source of [session], which stays in use meanwhile and is dropped when the source refuses or breaks off. */
+    private inline fun <T> reading(session: Session, read: () -> T): T = try {
+        session.usedAtMs = SystemClock.elapsedRealtime()
+        read()
+    } catch (e: IOException) {
+        Log.i(TAG, "relay ${session.trackId}: ${session.label} ended with ${e.javaClass.simpleName}")
+        drop(session)
+        throw e
+    }
+
     private fun trim() {
         val now = SystemClock.elapsedRealtime()
-        for ((id, session) in sessions) {
-            if (now - session.usedAtMs > SESSION_IDLE_MS) {
-                sessions.remove(id, session)
-                runCatching { session.release?.invoke() }
-            }
-        }
+        for (session in sessions.values) if (now - session.usedAtMs > SESSION_IDLE_MS) drop(session)
+    }
+
+    private fun makeRoom() {
         while (sessions.size >= MAX_SESSIONS) {
             val oldest = sessions.values.minByOrNull { it.usedAtMs } ?: break
             sessions.remove(oldest.trackId, oldest)
@@ -364,12 +379,7 @@ object PhoneStreamRelay {
         val orpheon = OrpheonRuntime.streamProvider(providerId)
         if (orpheon != null) {
             val stream = runCatching { runBlocking { orpheon.warmStream(descriptor) } }.getOrNull() ?: return null
-            val url = stream.streamUrl?.takeIf { it.isNotBlank() } ?: return null
-            return com.music.spotui.cache.DeferredStreamDataSource.Resolved(
-                url = url,
-                headers = stream.headers,
-                contentLength = stream.audio?.contentLengthBytes ?: -1L,
-            )
+            return com.music.spotui.cache.DeferredStreamDataSource.Resolved.of(stream)
         }
         val host = PluginRoutes.host() ?: return null
         val resolved = runBlocking {
@@ -382,14 +392,9 @@ object PhoneStreamRelay {
         } as? PluginHostResult.Success ?: return null
         val stream = resolved.value.streamResult ?: return null
         if (stream.transportType == PluginContract.TransportType.URL) {
-            val url = stream.streamUrl?.takeIf { it.isNotBlank() } ?: return null
             runCatching { stream.streamFd?.close() }
             runCatching { stream.introPrefixFd?.close() }
-            return com.music.spotui.cache.DeferredStreamDataSource.Resolved(
-                url = url,
-                headers = stream.headers,
-                contentLength = stream.audio?.contentLengthBytes ?: -1L,
-            )
+            return com.music.spotui.cache.DeferredStreamDataSource.Resolved.of(stream)
         }
         val bridged = host.streamBridge.bridge(
             pluginId = providerId,
@@ -476,11 +481,11 @@ object PhoneStreamRelay {
             .setLength(length)
             .build()
         try {
-            source.open(spec)
+            reading(session) { source.open(spec) }
             val buffer = ByteArray(64 * 1024)
             var remaining = length
             while (remaining > 0L) {
-                val n = source.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                val n = reading(session) { source.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt()) }
                 if (n == C.RESULT_END_OF_INPUT || n < 0) break
                 sink.write(buffer, 0, n)
                 remaining -= n
@@ -499,7 +504,7 @@ object PhoneStreamRelay {
         val source = source(context, session)
         try {
             val spec = DataSpec.Builder().setUri(session.uri).setKey(session.key).setPosition(0L).build()
-            val opened = source.open(spec)
+            val opened = reading(session) { source.open(spec) }
             if (opened > 0L && opened != C.LENGTH_UNSET.toLong()) session.length = opened
             val head = StringBuilder()
                 .append("HTTP/1.1 200 OK\r\n")
@@ -515,7 +520,7 @@ object PhoneStreamRelay {
             }
             val buffer = ByteArray(64 * 1024)
             while (true) {
-                val n = source.read(buffer, 0, buffer.size)
+                val n = reading(session) { source.read(buffer, 0, buffer.size) }
                 if (n == C.RESULT_END_OF_INPUT || n < 0) break
                 output.write(buffer, 0, n)
             }

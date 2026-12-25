@@ -72,13 +72,19 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.DateText
+import com.music.spotui.ui.nowplaying.NowPlayingPane
+import com.music.spotui.ui.components.redrawnAlone
+import com.music.spotui.vibes.PageStyles
+import com.music.spotui.vibes.outline
 import com.music.spotui.ui.components.DrawInvalidationSignal
 import com.music.spotui.ui.components.PlaybackTransportGlyph
 import com.music.spotui.ui.components.ResilientArtworkImage
+import com.music.spotui.ui.components.alongText
 import com.music.spotui.ui.components.drawBehindOptionalSignal
 import com.music.spotui.ui.components.rememberSyncedProgressClock
-import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
+import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.GridBackground
 import com.music.spotui.ui.theme.ZiroTextPrimary
@@ -130,12 +136,13 @@ internal fun NewReleasesRow(navController: NavController, albums: List<AlbumsMod
         navController.navigate(com.music.spotui.releases.NEW_RELEASES_ROUTE) { launchSingleTop = true }
     }
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
+        flingBehavior = com.music.spotui.vibes.rememberStageFling(),
     ) {
         items(albums.take(12), key = { "nr:" + it.id }) { album ->
-            ReleaseTile(album, width = 136.dp) {
-                navController.navigate(albumRoute(album.name, album.artists, album.time))
+            ReleaseTile(album, width = homeCard().width - 14.dp) {
+                navController.navigate(albumRoute(album.name, album.artists, album.time, album.spotifyId))
             }
         }
     }
@@ -154,13 +161,13 @@ internal fun ReleaseTile(album: AlbumsModel, width: Dp, onClick: () -> Unit) {
     ) {
         GlideImage(
             model = album.coverUri,
-            contentDescription = album.name,
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
-            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(GridBackground),
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(PageStyles.current.homeCovers.outline(8f)).background(GridBackground),
         )
         Text(
-            album.name,
+            Lang.name(album.name),
             color = ZiroTextPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
@@ -169,7 +176,7 @@ internal fun ReleaseTile(album: AlbumsModel, width: Dp, onClick: () -> Unit) {
             modifier = Modifier.padding(top = 6.dp),
         )
         Text(
-            listOfNotNull(releaseKind(album.type), album.artists.takeIf { it.isNotBlank() }, releaseWhen(album.time))
+            listOfNotNull(releaseKind(album.type), Lang.name(album.artists).takeIf { it.isNotBlank() }, releaseWhen(album.time))
                 .joinToString(" · "),
             color = ZiroTextSecondary,
             fontSize = 12.sp,
@@ -201,9 +208,9 @@ internal fun releaseWhen(isoDate: String, today: LocalDate = LocalDate.now()): S
         days < 0 -> null
         days == 0L -> Lang.t("Today")
         days == 1L -> Lang.t("Yesterday")
-        days < 7 -> Lang.t("{} days ago").replace("{}", days.toString())
+        days < 7 -> Lang.format("{} days ago", days)
         else -> runCatching {
-            LocalDate.parse(isoDate.take(10)).format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.getDefault()))
+            DateText.of(LocalDate.parse(isoDate.take(10)), "MMMd")
         }.getOrNull()
     }
 }
@@ -232,7 +239,7 @@ internal fun NowPlayingCard(navController: NavController) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(GridBackground.copy(alpha = 0.92f))
-            .clickable(role = Role.Button) { navController.navigate(Routes.Player.route) },
+            .clickable(role = Role.Button) { NowPlayingPane.show(navController) },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(10.dp)) {
             ResilientArtworkImage(
@@ -242,8 +249,8 @@ internal fun NowPlayingCard(navController: NavController) {
             )
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(Lang.t("Now playing"), color = AppPalette, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                Text(title, color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(player.currentSongSinger.value, color = ZiroTextSecondary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Lang.name(title), color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Lang.name(player.currentSongSinger.value), color = ZiroTextSecondary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Transport(
                 playing = playing,
@@ -275,7 +282,7 @@ internal fun PlayedProgressLine(
         modifier
             .fillMaxWidth()
             .height(2.dp)
-            .graphicsLayer()
+            .redrawnAlone()
             .drawBehindOptionalSignal(drawSignal) {
                 onWidthPx?.invoke(size.width)
                 drawRect(trackColor)
@@ -308,7 +315,7 @@ private fun Transport(
                 .semantics { contentDescription = Lang.t(if (playing) "Pause" else "Play") }
                 .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle),
         ) {
-            PlaybackTransportGlyph(loading = false, playing = playing, tint = Color.Black, size = size * 0.42f, stroke = 2.dp)
+            PlaybackTransportGlyph(loading = false, playing = playing, tint = if (big) Color.Black else AppBackground, size = size * 0.42f, stroke = 2.dp)
         }
         RoundButton(Lang.t("Next"), size * 0.8f, onNext) { drawSkip(ZiroTextPrimary, forward = true) }
     }
@@ -364,14 +371,14 @@ internal fun MinimalPlayer(navController: NavController, modifier: Modifier = Mo
                     modifier = Modifier
                         .size(coverSide)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button) { navController.navigate(Routes.Player.route) },
+                        .clickable(role = Role.Button) { NowPlayingPane.show(navController) },
                 )
                 Spacer(Modifier.height(16.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f).clickable { navController.navigate(Routes.Player.route) }) {
-                    Text(title, color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(player.currentSongSinger.value, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f).clickable { NowPlayingPane.show(navController) }) {
+                    Text(Lang.name(title), color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Lang.name(player.currentSongSinger.value), color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -412,7 +419,7 @@ internal fun SeekLine(
         Modifier
             .fillMaxWidth()
             .height(24.dp)
-            .graphicsLayer()
+            .redrawnAlone(room = 8.dp)
             .semantics { contentDescription = Lang.t("Seek") }
             .pointerInput(Unit) {
                 detectTapGestures { offset -> onSeek((offset.x / size.width).coerceIn(0f, 1f)) }
@@ -470,7 +477,7 @@ internal fun DrawScope.drawChevron(color: Color, right: Boolean = true) {
         if (right) { moveTo(w * 0.3f, h * 0.12f); lineTo(w * 0.72f, h * 0.5f); lineTo(w * 0.3f, h * 0.88f) }
         else { moveTo(w * 0.7f, h * 0.12f); lineTo(w * 0.28f, h * 0.5f); lineTo(w * 0.7f, h * 0.88f) }
     }
-    drawPath(path, color, style = Stroke(width = w * 0.16f, cap = StrokeCap.Round))
+    alongText { drawPath(path, color, style = Stroke(width = w * 0.16f, cap = StrokeCap.Round)) }
 }
 
 private fun DrawScope.drawSkip(color: Color, forward: Boolean) {

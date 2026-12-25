@@ -21,7 +21,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.media3.common.C
-import com.music.spotui.browser.BrowserApiProxy
 import com.music.spotui.data.preferences.CROSSFADE_MAX_MS
 import com.music.spotui.data.preferences.getCrossfadeMs
 import com.music.spotui.data.preferences.isSpotifyPlaybackCacheEnabled
@@ -305,6 +304,9 @@ object SpotifyWebPlayer {
 
     @Volatile
     private var activeGeckoMediaSession: MediaSession? = null
+
+    /** The page's media session that plays, or null; read by the lyric clock. */
+    val activeMediaSession: MediaSession? get() = activeGeckoMediaSession
 
     @Volatile
     private var staleGeckoMediaSession: MediaSession? = null
@@ -1069,7 +1071,11 @@ object SpotifyWebPlayer {
         }
     }
 
-    private fun nativeMetadataMatchesExpected(): Boolean {
+    /** The position of the clock that runs between the page's reports, in milliseconds. */
+    fun verifiedPositionMs(): Long = verifiedProgressClock.snapshot(SystemClock.elapsedRealtime()).positionMs
+
+    /** Whether the song the page reports is the one asked for. */
+    fun nativeMetadataMatchesExpected(): Boolean {
         if (FirefoxEngineRuntime.mediaEvidenceMatches()) return true
         return SpotifyPlaybackGuard.metadataMatchesExpected(
             expectedMediaTitle,
@@ -3385,12 +3391,22 @@ object SpotifyWebPlayer {
         }
         val delay = initialDelayMs.coerceAtLeast(0L) + (attempt - 1) * PLAYBACK_START_RETRY_MS / 2
         Log.w(TAG, "Spotify unexpected stop reason=" + reason + " attempt=" + attempt + " delayMs=" + delay)
-        val runnable = Runnable {
-            unexpectedStopRecovery = null
-            if (!ownsPlaybackState || !playbackRequestedState) return@Runnable
-            if (lastRequestedKind == null || lastRequestedTrack == null) return@Runnable
-            lastUnexpectedStopRecoveryAt = SystemClock.elapsedRealtime()
-            recoverRequestedPlayback(reason, false)
+        // A page that paused by itself lost the sound, for example to a call over the internet.
+        val lostSound = reason == "media-session-pause" && exactItemWasAudible
+        val runnable = object : Runnable {
+            override fun run() {
+                if (ownsPlaybackState && playbackRequestedState &&
+                    SongPlayer.appCtx?.let { PhoneCall.holdsNow(it, lostSound) } == true
+                ) {
+                    mainHandler.postDelayed(this, PhoneCall.CHECK_MS)
+                    return
+                }
+                unexpectedStopRecovery = null
+                if (!ownsPlaybackState || !playbackRequestedState) return
+                if (lastRequestedKind == null || lastRequestedTrack == null) return
+                lastUnexpectedStopRecoveryAt = SystemClock.elapsedRealtime()
+                recoverRequestedPlayback(reason, false)
+            }
         }
         mainHandler.postDelayed(runnable, delay)
         unexpectedStopRecovery = runnable
@@ -3646,34 +3662,6 @@ object SpotifyWebPlayer {
         }
         setStatus("Opening secure Spotify sign-in in WebView")
         hostActivityState?.let { showToastOnce(it, "Spotify sign-in stays in WebView") }
-    }
-
-    fun showSpotifyPlayer() {
-        if (FirefoxEngineRuntime.openNativePlayer()) return
-        ProtectedBrowser.open()
-        FirefoxEngineRuntime.wake()
-        if (requiresLogin) {
-            showSpotifyLogin()
-            return
-        }
-        val session = geckoSession
-        if (session == null) {
-            setStatus("WebView engine unavailable", "Open the app once before opening Spotify")
-            return
-        }
-        browserShownForLogin = false
-        allowBackgroundMedia(session)
-        useDesktopPlayerViewport(session)
-        showBrowserSurface()
-        val restored = restoreParkedSession(session, SPOTIFY_HOME, true)
-        ResourceBrowser.setActive(session, true)
-        session.setFocused(true)
-        if (!restored && documentErrored) {
-            pageErrorRecoveryAttempts = 0
-            lastPageErrorRecoveryAt = 0L
-            session.reload()
-        }
-        setStatus("WebView Spotify player open")
     }
 
     private fun showBrowserSurface() {
@@ -4290,7 +4278,6 @@ object SpotifyWebPlayer {
 
     private fun handleBridgeJson(json: JSONObject): GeckoResult<Any?>? {
         if (SpicyStreamClock.consume(json)) return GeckoResult.fromValue(null)
-        BrowserApiProxy.completeFromBridge(json)
         DrmareBrowser.accept(json)
         return when (json.optString("type")) {
             "tab-mute-state" -> handleTabMuteState(json)

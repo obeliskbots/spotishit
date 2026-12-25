@@ -10,7 +10,7 @@
  */
 package com.music.spotui.connect.protocol
 
-import java.math.BigInteger
+import com.metrolist.spotify.SpotifyIds
 import java.util.Base64
 
 /**
@@ -22,6 +22,7 @@ import java.util.Base64
  * played last (GitHub issue 4). Only the parts this player uses are read.
  */
 data class TransferState(
+    /** The item id ([TrackUri.itemId]) of the song or episode. */
     val trackId: String?,
     val positionMs: Long,
     val paused: Boolean,
@@ -29,11 +30,14 @@ data class TransferState(
     val shuffle: Boolean,
     val repeatContext: Boolean,
     val repeatTrack: Boolean,
+    /** The songs of the list being handed over, as far as the command names them. */
+    val contextTracks: List<String> = emptyList(),
 ) {
     companion object {
         // TransferState: 1 options, 2 playback, 3 current_session.
         // Playback: 1 timestamp (epoch ms), 2 position_as_of_timestamp, 4 is_paused, 5 current_track.
-        // ContextTrack: 1 uri, 3 gid. Session: 2 context (1 uri). Options: 1 shuffle, 2 repeat context, 3 repeat track.
+        // ContextTrack: 1 uri, 3 gid. Session: 2 context (1 uri, 5 pages; a page: 4 tracks).
+        // Options: 1 shuffle, 2 repeat context, 3 repeat track.
 
         /** Decodes the base64 `data` of a transfer command; null when it holds no playback. */
         fun decode(base64: String?, nowMs: Long): TransferState? {
@@ -59,10 +63,13 @@ data class TransferState(
             // A playing track has moved on since the state was taken.
             val elapsed = if (!paused && timestamp > 0L) (nowMs - timestamp).coerceIn(0L, 60_000L) else 0L
 
-            val contextUri = session
-                ?.let { ProtoReader.findBytes(it, 2) }
+            val context = session?.let { ProtoReader.findBytes(it, 2) }
+            val contextUri = context
                 ?.let { ProtoReader.findString(it, 1) }
                 ?.takeIf { it.isNotBlank() }
+            val contextTracks = messages(context, 5)
+                .flatMap { page -> messages(page, 4) }
+                .mapNotNull { TrackUri.itemUri(trackIdOf(it)) }
 
             val optionFields = ProtoReader.decodeFields(options)
             return TransferState(
@@ -73,30 +80,21 @@ data class TransferState(
                 shuffle = (varintOf(optionFields, 1) ?: 0L) != 0L,
                 repeatContext = (varintOf(optionFields, 2) ?: 0L) != 0L,
                 repeatTrack = (varintOf(optionFields, 3) ?: 0L) != 0L,
+                contextTracks = contextTracks,
             )
         }
 
         private fun trackIdOf(contextTrack: ByteArray): String? {
             val fields = ProtoReader.decodeFields(contextTrack)
             val uri = (fields.firstOrNull { it.number == 1 } as? WireField.Bytes)?.utf8()
-            TrackUri.extractTrackId(uri)?.let { return it }
+            TrackUri.itemId(uri)?.let { return it }
+            // The bare id does not say what it names; only a track is sent without its address.
             val gid = (fields.firstOrNull { it.number == 3 } as? WireField.Bytes)?.value
-            return gid?.takeIf { it.size == 16 }?.let(::base62)
+            return SpotifyIds.fromGid(gid)
         }
 
-        /** A 16-byte catalog id written as the 22-character id used in URIs. */
-        internal fun base62(gid: ByteArray): String {
-            val alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            var value = BigInteger(1, gid)
-            val sixtyTwo = BigInteger.valueOf(62)
-            val out = CharArray(22)
-            for (i in 21 downTo 0) {
-                val (q, r) = value.divideAndRemainder(sixtyTwo)
-                out[i] = alphabet[r.toInt()]
-                value = q
-            }
-            return String(out)
-        }
+        private fun messages(message: ByteArray?, number: Int): List<ByteArray> =
+            ProtoReader.decodeFields(message).filterIsInstance<WireField.Bytes>().filter { it.number == number }.map { it.value }
 
         private fun bytesOf(fields: List<WireField>, number: Int): ByteArray? =
             (fields.firstOrNull { it.number == number && it is WireField.Bytes } as? WireField.Bytes)?.value

@@ -104,6 +104,7 @@ object SpectrumCheck {
         private val absolute = DoubleArray(size / 2 + 1)
         private val re = DoubleArray(size)
         private val im = DoubleArray(size)
+        private val spectrum = DoubleArray(size / 2 + 1)
         private val fft = Fft(size)
         private val scale = 1.0 / (1L shl (bitsPerSample - 1)).toDouble()
         private var bitsOr = 0
@@ -155,7 +156,6 @@ object SpectrumCheck {
             fft.transform(re, im)
             val half = size / 2
             var total = 0.0
-            val spectrum = DoubleArray(half + 1)
             for (k in 0..half) {
                 val j = (size - k) % size
                 val lr = (re[k] + re[j]) * 0.5

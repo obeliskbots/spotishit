@@ -48,9 +48,9 @@ object CarVoice {
     private const val FOCUS_ARTIST = "vnd.android.cursor.item/artist"
     private const val FOCUS_SONG = "vnd.android.cursor.item/audio"
 
-    private val LEADING = Regex("^(please\\s+)?(play|put on|listen to|start|start playing)\\s+", RegexOption.IGNORE_CASE)
+    private val LEADING = Regex("^(please\\s+)?(play|put on|listen to|start playing|start)\\s+", RegexOption.IGNORE_CASE)
     private val APP_NAME = Regex("\\s+(on|in|from|using|with)\\s+(the\\s+)?spotishit(\\s+app)?$", RegexOption.IGNORE_CASE)
-    private val SHUFFLE_LEADING = Regex("^(shuffle|shuffle play)\\s+", RegexOption.IGNORE_CASE)
+    private val SHUFFLE_LEADING = Regex("^(shuffle play|shuffle)\\s+", RegexOption.IGNORE_CASE)
     private val SHUFFLE_TRAILING = Regex(
         "\\s+(on shuffle|in shuffle|on shuffle mode|in shuffle mode|shuffled|randomly|in random order)$",
         RegexOption.IGNORE_CASE,
@@ -167,17 +167,19 @@ object CarVoice {
 
     /**
      * How well [name] answers the spoken [query], from 0 (unrelated) to 100 (the same words).
-     * Equal names score 100; a name that starts with the query (or the reverse) at a word
-     * boundary 90; a name that contains the query as whole words 80; a name holding every word
-     * of the query 70; otherwise up to 50 by the share of query words it holds.
+     * Equal names score 100; a name that starts with the query at a word boundary 90; a name that
+     * contains the query as whole words 80; a query that starts with the name 75, because it can
+     * name something else as well ("Love Me Like You Do" beside a playlist "Love"); a name holding
+     * every word of the query 70; otherwise up to 50 by the share of query words it holds.
      */
     fun score(query: String, name: String): Int {
         val q = normalize(query)
         val n = normalize(name)
         if (q.isEmpty() || n.isEmpty()) return 0
         if (q == n) return 100
-        if (n.startsWith("$q ") || q.startsWith("$n ")) return 90
+        if (n.startsWith("$q ")) return 90
         if (" $n ".contains(" $q ")) return 80
+        if (q.startsWith("$n ")) return 75
         val queryWords = q.split(' ').toSet()
         val nameWords = n.split(' ').toSet()
         val held = queryWords.count { it in nameWords }

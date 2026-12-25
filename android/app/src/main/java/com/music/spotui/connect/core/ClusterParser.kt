@@ -27,7 +27,54 @@ data class ClusterDelta(
     val activeDeviceId: String?,
     val changedDeviceIds: List<String>,
     val deviceNames: Map<String, String>,
-)
+    /** The kind of each device ("Computer", "Speaker"), for the devices that name one. */
+    val deviceTypes: Map<String, String> = emptyMap(),
+    /** What the active device plays; null when the update does not say. */
+    val player: ClusterPlayer? = null,
+    /** The service's time of this state (epoch time), or 0. */
+    val serverTimeMs: Long = 0L,
+) {
+    /**
+     * Whether this is the update [other] in its second form: the service sends each one twice, as a
+     * protobuf message and as JSON. Lists and names are left out, since the forms can write them
+     * differently.
+     */
+    fun isSameUpdate(other: ClusterDelta): Boolean = serverTimeMs > 0L &&
+        serverTimeMs == other.serverTimeMs && activeDeviceId == other.activeDeviceId &&
+        changedDeviceIds == other.changedDeviceIds && player?.trackUri == other.player?.trackUri &&
+        player?.playing == other.player?.playing && player?.positionMs == other.player?.positionMs
+}
+
+/**
+ * What the account's active device plays, as the Connect cluster describes it: the song, the list
+ * it comes from, its neighbours in play order and where it was at [timestampMs] (epoch time).
+ */
+data class ClusterPlayer(
+    val trackUri: String?,
+    val contextUri: String?,
+    val playing: Boolean,
+    val positionMs: Long,
+    val timestampMs: Long,
+    val durationMs: Long,
+    val shuffle: Boolean = false,
+    val previous: List<String> = emptyList(),
+    val next: List<String> = emptyList(),
+) {
+    /**
+     * The same playback with its time in this phone's clock. [serverNowMs] is the service's time of
+     * the message (0 when it names none) and [nowEpochMs] this phone's time of its arrival; a phone
+     * whose clock is off would otherwise show a wrong position.
+     */
+    fun inLocalTime(serverNowMs: Long, nowEpochMs: Long): ClusterPlayer =
+        if (timestampMs <= 0L || serverNowMs < timestampMs) this else copy(timestampMs = nowEpochMs - (serverNowMs - timestampMs))
+
+    /** The position at [nowEpochMs]; a paused song stays where it is. */
+    fun positionAt(nowEpochMs: Long): Long {
+        val moved = if (playing && timestampMs > 0L) (nowEpochMs - timestampMs).coerceAtLeast(0L) else 0L
+        val position = positionMs + moved
+        return if (durationMs > 0L) position.coerceAtMost(durationMs) else position
+    }
+}
 
 data class ClusterSnapshot(
     val activeDeviceId: String?,
@@ -36,10 +83,21 @@ data class ClusterSnapshot(
     val positionAsOfTimestampMs: Long,
     val timestampMs: Long,
     val devices: List<ConnectDevice>,
+    /** What the active device plays; null when the answer does not say. */
+    val player: ClusterPlayer? = null,
+    /** The service's time of this answer (epoch time), or 0. */
+    val serverTimeMs: Long = 0L,
 ) {
-    fun estimateTrackPositionMs(spotifyTrackId: String?, nowEpochMs: Long = System.currentTimeMillis()): Long {
-        if (spotifyTrackId.isNullOrEmpty() || activeTrackUri == null) return 0L
-        if ("${TrackUri.TRACK_PREFIX}$spotifyTrackId" != activeTrackUri) return 0L
+    /** The same state with its times in this phone's clock, as [ClusterPlayer.inLocalTime] does it. */
+    fun inLocalTime(nowEpochMs: Long): ClusterSnapshot {
+        val local = player?.inLocalTime(serverTimeMs, nowEpochMs) ?: return this
+        return copy(timestampMs = local.timestampMs, player = local, serverTimeMs = 0L)
+    }
+
+    /** Where the active device is in the song or episode [itemId] ([TrackUri.itemId]); 0 when it plays another one. */
+    fun estimateTrackPositionMs(itemId: String?, nowEpochMs: Long = System.currentTimeMillis()): Long {
+        val uri = TrackUri.itemUri(itemId) ?: return 0L
+        if (uri != activeTrackUri) return 0L
         if (!activePlaying || timestampMs <= 0L) return positionAsOfTimestampMs.coerceAtLeast(0L)
         val delta = (nowEpochMs - timestampMs).coerceAtLeast(0L)
         return (positionAsOfTimestampMs + delta).coerceAtLeast(0L)
@@ -48,7 +106,7 @@ data class ClusterSnapshot(
 
 /**
  * Decodes Connect cluster notifications (JSON, Base64/Gzip JSON, or protobuf `ClusterUpdate`)
- * and Web API `/v1/me/player` fallback payloads into [ClusterDelta], [ClusterSnapshot], and [ConnectDevice] lists.
+ * into [ClusterDelta], [ClusterSnapshot], and [ConnectDevice] lists.
  */
 object ClusterParser {
 
@@ -98,11 +156,13 @@ object ClusterParser {
             val clusterObj = jsonUpdate.optObject("cluster")
             val activeId = clusterObj?.optStringOrNull("active_device_id")?.takeIf { it.isNotEmpty() }
             val names = LinkedHashMap<String, String>()
-            val devicesMap = clusterObj?.optObject("device")
+            val types = LinkedHashMap<String, String>()
+            val devicesMap = clusterObj?.optObject("devices") ?: clusterObj?.optObject("device")
             if (devicesMap != null) {
                 for ((key, value) in devicesMap.fields) {
                     val info = value as? JsonValue.Obj ?: continue
                     names[key] = info.optString("name")
+                    info.optString("device_type").takeIf { it.isNotEmpty() }?.let { types[key] = normalizeDeviceType(it) }
                 }
             }
             return ClusterDelta(
@@ -110,6 +170,9 @@ object ClusterParser {
                 activeDeviceId = activeId,
                 changedDeviceIds = changedList,
                 deviceNames = names,
+                deviceTypes = types,
+                player = parsePlayer(clusterObj?.optObject("player_state")),
+                serverTimeMs = clusterObj?.optLong("server_timestamp_ms", 0L) ?: 0L,
             )
         }
 
@@ -173,49 +236,46 @@ object ClusterParser {
             positionAsOfTimestampMs = posMs,
             timestampMs = tsMs,
             devices = devicesOut,
+            player = parsePlayer(playerState),
+            serverTimeMs = root.optLong("server_timestamp_ms", 0L),
         )
     }
 
-    fun parseWebApiDevices(
-        root: JsonValue.Obj,
-        ownDeviceIds: Set<String> = emptySet(),
-    ): List<ConnectDevice> {
-        val arr = root.optArray("devices") ?: return emptyList()
-        val out = ArrayList<ConnectDevice>(arr.size)
-        for (i in 0 until arr.size) {
-            val item = arr.optObject(i) ?: continue
-            val id = item.optString("id")
-            val name = item.optString("name")
-            if (id.isEmpty() || name.isEmpty()) continue
-            if (id in ownDeviceIds || id.startsWith("hobs_")) continue
-            if (name.lowercase(Locale.ROOT).startsWith("spotishit")) continue
-            val volume = if (item.isNull("volume_percent")) -1 else item.optInt("volume_percent", -1)
-            out.add(
-                ConnectDevice(
-                    deviceId = id,
-                    name = name,
-                    deviceType = normalizeDeviceType(item.optString("type", "Speaker")),
-                    active = item.optBoolean("is_active", false),
-                    restricted = item.optBoolean("is_restricted", false),
-                    volumePercent = volume,
-                    supportsVolume = !item.isNull("volume_percent") && volume >= 0,
-                ),
-            )
-        }
-        return out
+    /**
+     * Reads the cluster that Spotify answers a device state with (a protobuf `Cluster`); null when
+     * the answer holds none.
+     */
+    fun parseStateAnswer(body: ByteArray?): ClusterDelta? {
+        if (body == null || body.isEmpty()) return null
+        return parseProtoCluster(body, reason = "", changed = emptyList())
     }
 
-    fun parseWebApiActiveDeviceId(root: JsonValue.Obj): String? {
-        val device = root.optObject("device") ?: return null
-        return device.optStringOrNull("id")?.takeIf { it.isNotEmpty() }
+    private fun parsePlayer(state: JsonValue.Obj?): ClusterPlayer? {
+        if (state == null) return null
+        val options = state.optObject("options")
+        return ClusterPlayer(
+            trackUri = state.optObject("track")?.optStringOrNull("uri")?.takeIf { it.isNotEmpty() },
+            contextUri = state.optStringOrNull("context_uri")?.takeIf { it.isNotEmpty() },
+            // is_playing stays true while the song is paused; is_paused tells the two apart.
+            playing = state.optBoolean("is_playing", false) && !state.optBoolean("is_paused", false),
+            positionMs = state.optLong("position_as_of_timestamp", 0L).coerceAtLeast(0L),
+            timestampMs = state.optLong("timestamp", 0L).coerceAtLeast(0L),
+            durationMs = state.optLong("duration", 0L).coerceAtLeast(0L),
+            shuffle = options?.optBoolean("shuffling_context", false) ?: false,
+            previous = trackUris(state.optArray("prev_tracks")),
+            next = trackUris(state.optArray("next_tracks")),
+        )
     }
+
+    private fun trackUris(tracks: JsonValue.Arr?): List<String> =
+        tracks?.items.orEmpty().mapNotNull { item ->
+            (item as? JsonValue.Obj)?.optStringOrNull("uri")?.takeIf { TrackUri.itemId(it) != null }
+        }
 
     private fun parseProtoClusterUpdate(proto: ByteArray): ClusterDelta {
         var reason = ""
-        var activeId: String? = null
         var clusterFieldBytes: ByteArray? = null
         val changed = ArrayList<String>()
-        val names = LinkedHashMap<String, String>()
 
         for (field in ProtoReader.decodeFields(proto)) {
             when (field) {
@@ -224,33 +284,44 @@ object ClusterParser {
                     4 -> changed.add(field.utf8())
                 }
                 is WireField.Varint -> if (field.number == 2) {
-                    reason = field.value.toString()
+                    reason = updateReasonName(field.value)
                 }
             }
         }
-        if (clusterFieldBytes != null) {
-            for (field in ProtoReader.decodeFields(clusterFieldBytes)) {
-                if (field !is WireField.Bytes) continue
-                when (field.number) {
-                    2 -> activeId = field.utf8().takeIf { it.isNotEmpty() }
-                    4 -> {
-                        var deviceKey: String? = null
-                        var deviceName = ""
-                        for (entry in ProtoReader.decodeFields(field.value)) {
-                            if (entry !is WireField.Bytes) continue
-                            if (entry.number == 1) {
-                                deviceKey = entry.utf8()
-                            } else if (entry.number == 2) {
-                                for (info in ProtoReader.decodeFields(entry.value)) {
-                                    if (info is WireField.Bytes && info.number == 3) {
-                                        deviceName = info.utf8()
-                                    }
-                                }
+        return parseProtoCluster(clusterFieldBytes, reason, changed)
+    }
+
+    /** `Cluster`: 2 active_device_id, 3 player_state, 4 devices (id to device info), 9 server_timestamp_ms. */
+    private fun parseProtoCluster(cluster: ByteArray?, reason: String, changed: List<String>): ClusterDelta {
+        var activeId: String? = null
+        var player: ClusterPlayer? = null
+        val names = LinkedHashMap<String, String>()
+        val types = LinkedHashMap<String, String>()
+        var serverTime = 0L
+        for (field in ProtoReader.decodeFields(cluster)) {
+            if (field is WireField.Varint && field.number == 9) serverTime = field.value
+            if (field !is WireField.Bytes) continue
+            when (field.number) {
+                2 -> activeId = field.utf8().takeIf { it.isNotEmpty() }
+                3 -> player = parseProtoPlayer(field.value)
+                4 -> {
+                    var deviceKey: String? = null
+                    var deviceName = ""
+                    var deviceType = ""
+                    for (entry in ProtoReader.decodeFields(field.value)) {
+                        if (entry !is WireField.Bytes) continue
+                        if (entry.number == 1) {
+                            deviceKey = entry.utf8()
+                        } else if (entry.number == 2) {
+                            for (info in ProtoReader.decodeFields(entry.value)) {
+                                if (info is WireField.Bytes && info.number == 3) deviceName = info.utf8()
+                                if (info is WireField.Varint && info.number == 7) deviceType = deviceTypeName(info.value)
                             }
                         }
-                        if (deviceKey != null) {
-                            names[deviceKey] = deviceName
-                        }
+                    }
+                    if (deviceKey != null) {
+                        names[deviceKey] = deviceName
+                        if (deviceType.isNotEmpty()) types[deviceKey] = deviceType
                     }
                 }
             }
@@ -260,7 +331,52 @@ object ClusterParser {
             activeDeviceId = activeId,
             changedDeviceIds = changed,
             deviceNames = names,
+            deviceTypes = types,
+            player = player,
+            serverTimeMs = serverTime,
         )
+    }
+
+    /**
+     * `PlayerState`: 1 timestamp, 2 context_uri, 7 track, 10 position_as_of_timestamp, 11 duration,
+     * 12 is_playing, 13 is_paused, 16 options (1 shuffle), 19 prev_tracks, 20 next_tracks. A track
+     * names its URI in field 1.
+     */
+    private fun parseProtoPlayer(state: ByteArray): ClusterPlayer {
+        val fields = ProtoReader.decodeFields(state)
+        fun number(n: Int): Long = (fields.firstOrNull { it.number == n && it is WireField.Varint } as? WireField.Varint)?.value ?: 0L
+        fun bytes(n: Int): ByteArray? = (fields.firstOrNull { it.number == n && it is WireField.Bytes } as? WireField.Bytes)?.value
+        fun uris(n: Int): List<String> = fields.filterIsInstance<WireField.Bytes>().filter { it.number == n }
+            .mapNotNull { ProtoReader.findString(it.value, 1)?.takeIf { uri -> TrackUri.itemId(uri) != null } }
+        val shuffle = ProtoReader.decodeFields(bytes(16)).any { it is WireField.Varint && it.number == 1 && it.value != 0L }
+        return ClusterPlayer(
+            trackUri = ProtoReader.findString(bytes(7), 1)?.takeIf { it.isNotEmpty() },
+            contextUri = bytes(2)?.let { String(it, StandardCharsets.UTF_8) }?.takeIf { it.isNotEmpty() },
+            playing = number(12) != 0L && number(13) == 0L,
+            positionMs = number(10).coerceAtLeast(0L),
+            timestampMs = number(1).coerceAtLeast(0L),
+            durationMs = number(11).coerceAtLeast(0L),
+            shuffle = shuffle,
+            previous = uris(19),
+            next = uris(20),
+        )
+    }
+
+    /** The JSON form's name of an update reason number; the number itself for reasons not seen yet. */
+    private fun updateReasonName(value: Long): String = when (value) {
+        2L -> "DEVICE_STATE_CHANGED"
+        3L -> "NEW_DEVICE_APPEARED"
+        else -> value.toString()
+    }
+
+    /** The name of a device kind number; empty for kinds this player shows as a speaker. */
+    private fun deviceTypeName(value: Long): String = when (value) {
+        1L -> "Computer"
+        2L -> "Tablet"
+        3L -> "Smartphone"
+        4L -> "Speaker"
+        5L -> "Tv"
+        else -> ""
     }
 
     private fun isOwnOrHiddenDevice(

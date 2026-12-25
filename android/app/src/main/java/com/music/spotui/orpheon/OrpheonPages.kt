@@ -22,9 +22,11 @@ import android.os.Looper
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -35,6 +37,9 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import com.music.spotui.lyrics.ResourceWeb
+import com.music.spotui.stream.Lang
+import com.music.spotui.threads.Workers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -42,7 +47,6 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.lang.ref.WeakReference
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -68,10 +72,6 @@ object OrpheonPages {
 
     @Volatile
     private var open: WeakReference<OrpheonPageActivity> = WeakReference(null)
-
-    /** True when [extensionId]'s manifest declares a page. */
-    fun hasPage(extensionId: String): Boolean =
-        OrpheonRuntime.packageForId(extensionId)?.manifest?.hasAction("webview.page") == true
 
     /** Opens [extensionId]'s page. */
     fun open(context: Context, extensionId: String) {
@@ -160,9 +160,14 @@ class OrpheonPageActivity : Activity() {
     private var titleView: TextView? = null
     private var spinner: ProgressBar? = null
     private var manifest: OrpheonManifest? = null
-    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "orpheon-page").apply { isDaemon = true } }
+    private val worker = Workers.single("orpheon-page")
 
-    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Lang.layOut(this, base)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface", "RestrictedApi")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         extensionId = intent.getStringExtra(OrpheonPages.EXTRA_ID).orEmpty()
@@ -186,7 +191,7 @@ class OrpheonPageActivity : Activity() {
             setPadding(dp(4), dp(6), dp(16), dp(6))
         }
         header.addView(TextView(this).apply {
-            text = "←"
+            text = if (resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) "→" else "←"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             setPadding(dp(14), dp(8), dp(14), dp(8))
@@ -206,6 +211,7 @@ class OrpheonPageActivity : Activity() {
         root.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val view = WebView(this)
+        ResourceWeb.foreign(view)
         view.setBackgroundColor(Color.parseColor("#121212"))
         view.settings.apply {
             javaScriptEnabled = true
@@ -228,6 +234,12 @@ class OrpheonPageActivity : Activity() {
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 fetch(request)
+
+            // Android ends the app with the page's renderer unless the page handles its loss.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                finish()
+                return true
+            }
         }
         root.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         webView = view
@@ -322,6 +334,7 @@ class OrpheonPageActivity : Activity() {
         OrpheonPages.closed(this)
         webView?.let {
             (it.parent as? ViewGroup)?.removeView(it)
+            ResourceWeb.released(it)
             it.destroy()
         }
         webView = null

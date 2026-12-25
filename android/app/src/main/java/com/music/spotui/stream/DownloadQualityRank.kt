@@ -30,7 +30,9 @@ import java.io.RandomAccessFile
  * - a file that the check finds was made from a lossy file ranks with compressed files;
  * - an upsampled file ranks at 44.1 kHz and a padded 24-bit file at 16 bits;
  * - only a 24-bit file at 176.4 kHz or more that the check confirms as high-resolution lossless
- *   is the best any source can deliver, which ends the search.
+ *   is the best any source can deliver, which ends the search;
+ * - with a lossless file the search does not wait for a source that takes no requests at the moment,
+ *   and stops the transfer of a file that is too small for a higher format ([outweighed]).
  */
 object DownloadQualityRank {
     private const val TAG = "SpotishitDownloads"
@@ -51,7 +53,7 @@ object DownloadQualityRank {
         val bits = if (facts.verdict == LosslessVerdict.Kind.PADDED) minOf(facts.bitDepth, 16) else facts.bitDepth
         val rate = if (facts.verdict == LosslessVerdict.Kind.UPSAMPLED) minOf(facts.sampleRateHz, 44_100) else facts.sampleRateHz
         val best = facts.verdict == LosslessVerdict.Kind.HIRES_VERIFIED && AudioQualityRank.isTop(true, bits, rate)
-        return DownloadRank(AudioQualityRank.score(true, bits, rate), best)
+        return DownloadRank(AudioQualityRank.score(true, bits, rate), best, enough = true)
     }
 
     /**
@@ -74,7 +76,7 @@ object DownloadQualityRank {
     fun read(context: Context, outcome: DownloadOutcome): DownloadRank? {
         val file = outcome.stagingFile?.takeIf { it.isFile } ?: return null
         val facts = facts(context, file, outcome)
-        val rank = judge(facts)
+        val rank = judge(facts).copy(outweighsBytes = outweighed(facts, file.length()))
         Log.i(
             TAG,
             "best-quality search: ${outcome.providerId} gave " +
@@ -83,6 +85,22 @@ object DownloadQualityRank {
         )
         return rank
     }
+
+    /**
+     * The size up to which no other lossless file of the song has a higher format than one with [facts]
+     * and [bytes]: 24 bits take about half as much again as 16, and the next higher sample rate nearly a
+     * tenth more. A file that holds less than its format says is larger than its audio, so its size tells
+     * nothing. The allowance covers the pictures and texts in the files.
+     */
+    internal fun outweighed(facts: Facts, bytes: Long): Long = when {
+        !facts.lossless || facts.verdict in UNLIKE_THEIR_SIZE -> 0L
+        facts.bitDepth <= 16 -> bytes * 115 / 100
+        else -> bytes * 102 / 100
+    }
+
+    private val UNLIKE_THEIR_SIZE = setOf(
+        LosslessVerdict.Kind.LOSSY_SOURCE, LosslessVerdict.Kind.PADDED, LosslessVerdict.Kind.UPSAMPLED,
+    )
 
     private fun facts(context: Context, file: File, outcome: DownloadOutcome): Facts {
         val metadata = outcome.metadata

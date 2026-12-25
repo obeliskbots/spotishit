@@ -127,9 +127,11 @@ public final class SpicyCatalog {
                 .put("providerVersion", LOOKUP_VERSION);
     }
 
+    /** Whether a stored response is to be asked for again. One from the future was stored under a wrong date. */
     static boolean expired(JSONObject data, long now) {
-        return data != null && data.optBoolean("catalogRemote")
-                && now - data.optLong("savedAt") >= CACHE_LIFETIME_MS;
+        if (data == null || !data.optBoolean("catalogRemote")) return false;
+        long age = now - data.optLong("savedAt");
+        return age < 0 || age >= CACHE_LIFETIME_MS;
     }
 
     public static int quality(JSONObject data) {
@@ -152,6 +154,21 @@ public final class SpicyCatalog {
         int rank = "Static".equals(mode) ? 100 : 200;
         if ("Syllable".equals(mode) && words) rank = 300;
         return rank + (data.optBoolean("catalog") ? 10 : 0) + (opposite ? 1 : 0) + (backing ? 1 : 0);
+    }
+
+    /** Whether [first] and [second] have the same lines at the same times. */
+    static boolean sameLines(JSONObject first, JSONObject second) {
+        JSONArray a = first == null ? null : first.optJSONArray("lines"), b = second == null ? null : second.optJSONArray("lines");
+        if (a == null || b == null || a.length() != b.length()) return a == b;
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject one = a.optJSONObject(i), other = b.optJSONObject(i);
+            if (one == null || other == null) {
+                if (one != other) return false;
+                continue;
+            }
+            if (one.optLong("start") != other.optLong("start") || !one.optString("text").equals(other.optString("text"))) return false;
+        }
+        return true;
     }
 
     public static boolean needsLookup(JSONObject data, long now, long forceAfter) {
@@ -254,6 +271,33 @@ public final class SpicyCatalog {
                 .put("lines", lines);
     }
 
+    /**
+     * Whether a space belongs between the Latin forms of [before] and [after]. Japanese and
+     * Chinese are written without spaces, so their parts count as one word, and their Latin
+     * letters would otherwise run together along the whole line. In Japanese a word mostly begins
+     * where hiragana ends; in Chinese every character is a syllable of its own.
+     */
+    static boolean separateInLatin(String before, String after, boolean japanese) {
+        if (before.isEmpty() || after.isEmpty()) return false;
+        Character.UnicodeScript last = Character.UnicodeScript.of(before.codePointBefore(before.length()));
+        Character.UnicodeScript first = Character.UnicodeScript.of(after.codePointAt(0));
+        if (!japanese) return last == Character.UnicodeScript.HAN && first == Character.UnicodeScript.HAN;
+        return last == Character.UnicodeScript.HIRAGANA && first == Character.UnicodeScript.KATAKANA
+                || kana(last) && first == Character.UnicodeScript.HAN;
+    }
+
+    private static boolean kana(Character.UnicodeScript script) {
+        return script == Character.UnicodeScript.HIRAGANA || script == Character.UnicodeScript.KATAKANA;
+    }
+
+    private static boolean hasKana(JSONArray syllables) {
+        for (int i = 0; i < syllables.length(); i++) {
+            JSONObject syllable = syllables.optJSONObject(i);
+            if (syllable != null && syllable.optString("Text").codePoints().anyMatch(letter -> kana(Character.UnicodeScript.of(letter)))) return true;
+        }
+        return false;
+    }
+
     private static JSONObject group(JSONObject raw, String mode) throws JSONException {
         JSONArray syllables = raw.optJSONArray("Syllables");
         JSONArray words = new JSONArray();
@@ -263,6 +307,7 @@ public final class SpicyCatalog {
             text.append(raw.optString("Text"));
             roman.append(raw.optString("TransliteratedText", text.toString()));
         } else {
+            boolean japanese = hasKana(syllables);
             for (int i = 0; i < syllables.length(); i++) {
                 JSONObject syllable = syllables.getJSONObject(i);
                 String part = syllable.optString("Text");
@@ -274,8 +319,12 @@ public final class SpicyCatalog {
                 words.put(new JSONObject().put("from", from).put("to", text.length())
                         .put("romanFrom", romanFrom).put("romanTo", roman.length())
                         .put("start", millis(syllable, "StartTime")).put("end", millis(syllable, "EndTime")));
-                if (!syllable.optBoolean("IsPartOfWord") && i + 1 < syllables.length()) {
+                if (i + 1 >= syllables.length()) continue;
+                if (!syllable.optBoolean("IsPartOfWord")) {
                     text.append(' ');
+                    roman.append(' ');
+                } else if (syllable.has("TransliteratedText")
+                        && separateInLatin(part, syllables.getJSONObject(i + 1).optString("Text"), japanese)) {
                     roman.append(' ');
                 }
             }

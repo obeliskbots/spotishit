@@ -48,7 +48,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -77,6 +76,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -87,7 +88,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.components.ResilientArtworkImage
+import com.music.spotui.ui.components.choice
 import com.music.spotui.ui.components.horizontalFadingEdges
+import com.music.spotui.ui.components.partOfRow
+import com.music.spotui.ui.components.shrinkingFrom
 import com.music.spotui.ui.onboarding.BrandFaint
 import com.music.spotui.ui.onboarding.BrandMuted
 import com.music.spotui.ui.onboarding.BrandNight
@@ -97,7 +101,9 @@ import com.music.spotui.ui.onboarding.BrandRedHot
 import com.music.spotui.ui.onboarding.BrandSurface
 import com.music.spotui.ui.onboarding.GhostButton
 import com.music.spotui.ui.onboarding.GlowButton
+import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppTitle
+import com.music.spotui.ui.window.insidePage
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -242,6 +248,7 @@ private fun DjHomeScreen(activity: Activity, engine: DjEngine, close: () -> Unit
                 Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
+                    .insidePage()
                     .padding(horizontal = 20.dp),
             ) {
                 // Hero: the logo is the main control.
@@ -273,8 +280,13 @@ private fun DjHomeScreen(activity: Activity, engine: DjEngine, close: () -> Unit
                             },
                         ),
                         maxLines = 1,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 30.sp, stepSize = 1.sp),
-                        style = TextStyle(color = Color.White, fontFamily = AppTitle, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center),
+                        autoSize = shrinkingFrom(30.sp, 18.sp, step = 1.sp),
+                        style = TextStyle(
+                            color = Color.White,
+                            fontFamily = AppTitle,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     val headline = when {
@@ -398,7 +410,7 @@ private fun DjHomeScreen(activity: Activity, engine: DjEngine, close: () -> Unit
                             value = ask,
                             onValueChange = { ask = it },
                             singleLine = true,
-                            textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                            textStyle = TextStyle(color = Color.White, fontFamily = AppSans, fontSize = 15.sp),
                             cursorBrush = SolidColor(BrandRedHot),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = { send(ask) }),
@@ -413,12 +425,20 @@ private fun DjHomeScreen(activity: Activity, engine: DjEngine, close: () -> Unit
                             .background(if (ask.isNotBlank()) BrandRed else Color.White.copy(alpha = 0.08f))
                             .clickable { send(ask) },
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = Lang.t("Send to DJ"), tint = Color.White, modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = Lang.t("Send to DJ"),
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 val askScroll = rememberScrollState()
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().horizontalFadingEdges(askScroll).horizontalScroll(askScroll)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalFadingEdges(askScroll).horizontalScroll(askScroll),
+                ) {
                     DjHome.asks().forEach { item -> VibeChip(Lang.t(item), selected = false) { send(item) } }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -440,7 +460,12 @@ private fun DjHomeScreen(activity: Activity, engine: DjEngine, close: () -> Unit
                     }
                     items.forEachIndexed { index, planned ->
                         if (index > 0) Spacer(Modifier.height(12.dp))
-                        TrackRow(planned.pick.track.cover, planned.pick.track.title, planned.pick.track.leadDisplay() + "  ·  " + planned.pick.reason, 46.dp)
+                        TrackRow(
+                            planned.pick.track.cover,
+                            planned.pick.track.title,
+                            Lang.name(planned.pick.track.leadDisplay() + "  ·  " + Lang.view(planned.pick.reason)),
+                            46.dp,
+                        )
                     }
                 }
 
@@ -459,6 +484,7 @@ private fun DjHomeScreen(activity: Activity, engine: DjEngine, close: () -> Unit
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, BrandNight.copy(alpha = 0.92f))))
                     .navigationBarsPadding()
+                    .insidePage()
                     .padding(horizontal = 20.dp, vertical = 10.dp),
             ) {
                 val label = when {
@@ -498,14 +524,20 @@ private fun NowCard(engine: DjEngine, now: DjEngine.Planned) {
         DjCard {
             TrackRow(now.pick.track.cover, now.pick.track.title, now.pick.track.artist, 64.dp, bold = true)
             if (now.pick.reason.isNotEmpty()) {
-                Text(now.pick.reason, color = Color(0xFFFF8A96), fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 12.dp))
+                Text(
+                    Lang.view(now.pick.reason),
+                    color = Color(0xFFFF8A96),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
             }
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 FeedbackButton(Lang.t("Less like this"), on = thumb < 0, size = 52.dp, onClick = { engine.thumb(false) }) {
                     Icon(Icons.Rounded.ThumbUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp).rotate(180f))
                 }
-                FeedbackButton(Lang.t("Switch it up"), on = false, size = 60.dp, onClick = { engine.switchItUp() }) {
+                FeedbackButton(Lang.t("Switch it up"), on = null, size = 60.dp, onClick = { engine.switchItUp() }) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
                 }
                 FeedbackButton(Lang.t("More like this"), on = thumb > 0, size = 52.dp, onClick = { engine.thumb(true) }) {
@@ -517,8 +549,8 @@ private fun NowCard(engine: DjEngine, now: DjEngine.Planned) {
 }
 
 @Composable
-private fun FeedbackButton(label: String, on: Boolean, size: Dp, onClick: () -> Unit, icon: @Composable () -> Unit) {
-    val light by animateFloatAsState(if (on) 1f else 0f, tween(200), label = "feedback")
+private fun FeedbackButton(label: String, on: Boolean?, size: Dp, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    val light by animateFloatAsState(if (on == true) 1f else 0f, tween(200), label = "feedback")
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             contentAlignment = Alignment.Center,
@@ -527,9 +559,11 @@ private fun FeedbackButton(label: String, on: Boolean, size: Dp, onClick: () -> 
                 .clip(CircleShape)
                 .background(androidx.compose.ui.graphics.lerp(Color.White.copy(alpha = 0.08f), BrandRed, light))
                 .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                .then(if (on == null) Modifier else Modifier.choice(on))
+                .semantics { contentDescription = label }
                 .clickable(onClick = onClick),
         ) { icon() }
-        Text(label, color = BrandMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+        Text(label, color = BrandMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp).partOfRow())
     }
 }
 
@@ -541,7 +575,14 @@ private fun TrackRow(cover: String, title: String, sub: String, art: Dp, bold: B
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = if (bold) 16.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                Lang.name(title),
+                color = Color.White,
+                fontSize = if (bold) 16.sp else 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(sub, color = BrandMuted, fontSize = if (bold) 13.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -560,6 +601,7 @@ private fun VibeChip(text: String, selected: Boolean, onClick: () -> Unit) {
             .clip(shape)
             .background(if (selected) Color.White else Color.White.copy(alpha = 0.08f))
             .border(1.dp, if (selected) Color.White else Color.White.copy(alpha = 0.14f), shape)
+            .choice(selected)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     )
@@ -593,6 +635,7 @@ private fun MixSlider(name: String, left: String, right: String, value: Float, v
             value = shown,
             onValueChange = { shown = it },
             onValueChangeFinished = { onChange(shown) },
+            modifier = Modifier.semantics { contentDescription = name },
             colors = SliderDefaults.colors(
                 thumbColor = Color.White,
                 activeTrackColor = BrandRedHot,
@@ -640,7 +683,7 @@ private fun SoundPart(engine: DjEngine) {
                 TrackRow(
                     track?.cover.orEmpty(),
                     track?.title ?: stat.display,
-                    (if (track != null) track.leadDisplay() + "  ·  " else "") + stat.recentCompletes + " " + Lang.t("full plays in 2 weeks"),
+                    (if (track != null) track.leadDisplay() + "  ·  " else "") + Lang.format("{} full plays in 2 weeks", stat.recentCompletes),
                     40.dp,
                 )
             }
@@ -653,24 +696,38 @@ private fun SoundPart(engine: DjEngine) {
             Meter(Lang.t("Danceability"), sound.v[DjFeatures.DANCE], Lang.t("low"), Lang.t("high"))
             val tags = taste.topTags(6)
             if (tags.isNotEmpty()) {
-                Text(Lang.t("Styles") + ": " + tags.joinToString(", "), color = BrandMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                Text(
+                    Lang.t("Styles") + ": " + tags.joinToString(", "),
+                    color = BrandMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
             }
         }
         SubTitle(Lang.t("Habits"))
         Text(
-            "You listen most in the " + DjTaste.PART_NAMES[taste.activePart()] + ". You explore new artists " +
-                (if (taste.exploreRate > 0.35) "a lot" else if (taste.exploreRate > 0.15) "sometimes" else "rarely") + ".",
+            Lang.format("You listen most in the {}.", Lang.t(DjTaste.PART_NAMES[taste.activePart()])) + " " +
+                when {
+                    taste.exploreRate > 0.35 -> Lang.t("You explore new artists a lot.")
+                    taste.exploreRate > 0.15 -> Lang.t("You explore new artists sometimes.")
+                    else -> Lang.t("You rarely explore new artists.")
+                },
             color = Color.White,
             fontSize = 13.sp,
             lineHeight = 18.sp,
         )
         val skipped = taste.skipProne(4)
         if (skipped.isNotEmpty()) {
-            Text("You usually skip " + DjTaste.names(skipped) + ".", color = BrandMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(
+                Lang.format("You usually skip {}.", DjTaste.names(skipped)),
+                color = BrandMuted,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
         if (taste.loved.isNotEmpty() || taste.banned.isNotEmpty()) {
             Text(
-                "${taste.loved.size} " + Lang.t("thumbs up") + " · ${taste.banned.size} " + Lang.t("thumbs down"),
+                Lang.format("{} thumbs up", taste.loved.size) + " · " + Lang.format("{} thumbs down", taste.banned.size),
                 color = BrandMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 6.dp),

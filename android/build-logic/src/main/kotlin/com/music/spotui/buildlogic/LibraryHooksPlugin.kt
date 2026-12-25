@@ -21,10 +21,11 @@ import org.gradle.api.Project
  * Applies the framework hooks that the shipped build carries inside AndroidX and Glide
  * classes.
  *
- * The shipped application ships its own copies of four library classes in which calls to
+ * The shipped application ships its own copies of library classes in which calls to
  * framework helpers were added. This build compiles against the unmodified libraries from
  * Maven, so the same calls are added to the compiled bytecode here. [LibraryHooksClassVisitor]
- * lists the affected classes, methods and call sites; nothing else is transformed, which
+ * lists the affected classes, methods and call sites. [KotlinSignaturesClassVisitorFactory]
+ * leaves data that nobody reads out of the Kotlin library. Nothing else is transformed, which
  * keeps the frozen Direct classes and every other dependency untouched.
  */
 class LibraryHooksPlugin : Plugin<Project> {
@@ -34,7 +35,11 @@ class LibraryHooksPlugin : Plugin<Project> {
         components.onVariants(components.selector().all()) { variant ->
             variant.instrumentation.transformClassesWith(
                 LibraryHooksClassVisitorFactory::class.java,
-                // Dependencies are transformed as well: the four classes come from AndroidX and Glide.
+                // Dependencies are transformed as well: the classes come from AndroidX, Glide and Rhino.
+                InstrumentationScope.ALL,
+            ) { }
+            variant.instrumentation.transformClassesWith(
+                KotlinSignaturesClassVisitorFactory::class.java,
                 InstrumentationScope.ALL,
             ) { }
 

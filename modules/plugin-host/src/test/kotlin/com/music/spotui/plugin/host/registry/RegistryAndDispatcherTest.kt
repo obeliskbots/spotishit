@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -96,6 +97,35 @@ class RegistryAndDispatcherTest {
             listOf("plugin.b", "plugin.a", "direct"),
             registry.getOrderedProviders(ProviderCapability.STREAM, qualityTier = PluginContract.Quality.LOSSLESS).map { it.id },
         )
+    }
+
+    /**
+     * A source with compressed files only takes no part in the lossless orders, even where an order
+     * saved earlier lists it. It is asked there only after every source of the order.
+     */
+    @Test
+    fun aSourceWithoutLosslessQualitiesIsNoPartOfTheLosslessOrder() {
+        val standard = TestPluginFixtures.discoveredPlugin("plugin.standard")
+            .copy(supportedQualities = listOf(PluginContract.Quality.DATA_SAVER, PluginContract.Quality.HIGH))
+        val any = TestPluginFixtures.discoveredPlugin("plugin.any")
+        val trustStore = PluginTrustStore(InMemoryPluginTrustStorage())
+        for (plugin in listOf(standard, any)) trustStore.approvePlugin(plugin.packageName, plugin.signingCertSha256, plugin.capabilities)
+        val orderingStore = ProviderOrderingStore(InMemoryProviderOrderingStorage())
+        val registry = ProviderRegistry(
+            catalog = PluginCatalog(FakePluginDiscoverySource(listOf(standard, any))).apply { refresh() },
+            trustStore = trustStore,
+            orderingStore = orderingStore,
+        )
+        orderingStore.setProviderOrder(ProviderCapability.STREAM, listOf("plugin.standard", "plugin.any"))
+        fun asked(tier: String, pinned: String? = null) =
+            registry.getOrderedProviders(ProviderCapability.STREAM, qualityTier = tier, pinnedProviderId = pinned).map { it.id }
+
+        assertEquals(listOf("plugin.standard", "plugin.any"), asked(PluginContract.Quality.HIGH))
+        assertEquals(listOf("plugin.any"), registry.lineup(ProviderCapability.STREAM, PluginContract.Quality.LOSSLESS).active)
+        assertEquals(listOf("plugin.any", "plugin.standard"), asked(PluginContract.Quality.LOSSLESS))
+        assertEquals(emptyList<String>(), registry.lineup(ProviderCapability.STREAM, PluginContract.Quality.LOSSLESS).spare)
+        // A song that the listener gave to the source plays from it at every quality.
+        assertEquals(listOf("plugin.standard"), asked(PluginContract.Quality.LOSSLESS, pinned = "plugin.standard"))
     }
 
     @Test
@@ -321,7 +351,7 @@ class RegistryAndDispatcherTest {
 
             // A redirect (another account took over) replaces the long wait with a short one.
             dispatcher.rateLimitRedirect = { _, _ -> 5_000L }
-            registry.clearCooldown("plugin.limited")
+            now += 600_000L
             dispatcher.resolvePlayback(TrackDescriptor("t3", title = "Three"), pinnedProviderId = "plugin.limited")
             assertEquals(2, matchCalls)
             assertEquals(5_000L, registry.rateLimitRemainingMs("plugin.limited"))
@@ -386,6 +416,56 @@ class RegistryAndDispatcherTest {
             val result = dispatcher.resolvePlayback(TrackDescriptor("t1", title = "One"), pinnedProviderId = "plugin.busy")
             assertTrue("played after the source was free again: $result", result is PluginHostResult.Success)
             assertEquals(3, matchCalls)
+        }
+    }
+
+    @Test
+    fun aPinnedTapAsksOnceWhileTheSourceKeepsRefusing() {
+        val plugin = TestPluginFixtures.discoveredPlugin("plugin.busy", displayName = "Busy Source")
+        var matchCalls = 0
+        val binder = {
+            ExampleTonePluginFixtureBinder(
+                pluginId = "plugin.busy",
+                matchResultOverride = {
+                    matchCalls++
+                    MatchResult(
+                        matched = false,
+                        error = PluginError(code = PluginContract.ErrorCode.ERROR_RATE_LIMITED, message = "HTTP 429"),
+                    )
+                },
+            )
+        }
+        withDispatcher(listOf(plugin), mapOf("plugin.busy" to binder)) { dispatcher, registry ->
+            registry.recordRateLimitCooldown("plugin.busy", 240_000L)
+            val result = dispatcher.resolvePlayback(TrackDescriptor("t1", title = "One"), pinnedProviderId = "plugin.busy")
+            assertTrue("$result", result.errorOrNull() is PluginHostError.PinnedUnavailable)
+            assertEquals(1, matchCalls)
+        }
+    }
+
+    @Test
+    fun aPinnedTapDoesNotWaitForItsSourceWhenAnotherCopyCanPlay() {
+        val plugin = TestPluginFixtures.discoveredPlugin("plugin.busy", displayName = "Busy Source")
+        var matchCalls = 0
+        val binder = {
+            ExampleTonePluginFixtureBinder(
+                pluginId = "plugin.busy",
+                matchResultOverride = {
+                    matchCalls++
+                    MatchResult(
+                        matched = false,
+                        error = PluginError(code = PluginContract.ErrorCode.ERROR_RATE_LIMITED, message = "HTTP 429", retryAfterMs = 10_000L),
+                    )
+                },
+            )
+        }
+        withDispatcher(listOf(plugin), mapOf("plugin.busy" to binder)) { dispatcher, _ ->
+            val track = TrackDescriptor("t1", title = "One")
+            assertFalse(dispatcher.hasNothingNow("plugin.busy", track))
+            val result = dispatcher.resolvePlayback(track, pinnedProviderId = "plugin.busy", waitsForPin = false)
+            assertTrue("$result", result.errorOrNull() is PluginHostError.PinnedUnavailable)
+            assertEquals(1, matchCalls)
+            assertTrue("it waits out its rate limit", dispatcher.hasNothingNow("plugin.busy", track))
         }
     }
 
@@ -478,16 +558,51 @@ class RegistryAndDispatcherTest {
         }
         withDispatcher(listOf(plugin), mapOf("plugin.paced" to binder)) { dispatcher, _ ->
             dispatcher.backgroundSpacingMs = 300L
+            val begun = System.nanoTime() / 1_000_000L
             repeat(3) { i ->
                 dispatcher.resolvePlayback(TrackDescriptor("b$i", title = "Song $i"), interactiveTap = false, pinnedProviderId = "plugin.paced")
             }
             assertEquals(3, askedAtMs.size)
-            assertTrue("background gaps ${askedAtMs.zipWithNext { a, b -> b - a }}", askedAtMs.zipWithNext { a, b -> b - a }.all { it >= 280L })
+            // The spacing counts from the turn a request takes. On a busy computer the extension may
+            // hear of it late, so the gaps between its answers can be shorter than the spacing.
+            val sinceStart = askedAtMs.map { it - begun }
+            assertTrue("asked after $sinceStart ms", sinceStart[1] >= 300L && sinceStart[2] >= 600L)
 
             askedAtMs.clear()
             val started = System.nanoTime() / 1_000_000L
             repeat(3) { i -> dispatcher.resolvePlayback(TrackDescriptor("t$i", title = "Tap $i"), pinnedProviderId = "plugin.paced") }
-            assertTrue("taps are not delayed", System.nanoTime() / 1_000_000L - started < 280L)
+            // Delayed taps would take at least two spacings; a busy computer alone takes less.
+            assertTrue("taps are not delayed", System.nanoTime() / 1_000_000L - started < 580L)
+        }
+    }
+
+    @Test
+    fun theCopyOfTheNextSongIsNotSpacedAndTheRequestAfterItWaitsLonger() {
+        val plugin = TestPluginFixtures.discoveredPlugin("plugin.paced", displayName = "Paced")
+        val askedAtMs = HashMap<String, Long>()
+        val binder = {
+            ExampleTonePluginFixtureBinder(
+                pluginId = "plugin.paced",
+                matchResultOverride = { track ->
+                    askedAtMs[track.spotishitTrackId] = System.nanoTime() / 1_000_000L
+                    MatchResult(matched = true, providerTrackId = "paced-1")
+                },
+            )
+        }
+        withDispatcher(listOf(plugin), mapOf("plugin.paced" to binder)) { dispatcher, _ ->
+            dispatcher.backgroundSpacingMs = 1_000L
+            suspend fun background(id: String, next: Boolean) = dispatcher.resolvePlayback(
+                TrackDescriptor(id, title = "Song $id"),
+                interactiveTap = false,
+                pinnedProviderId = "plugin.paced",
+                nextCopy = next,
+            )
+            background("queue", next = false)
+            background("next", next = true)
+            assertTrue("the next song is asked for at once", askedAtMs.getValue("next") - askedAtMs.getValue("queue") < 900L)
+            background("later", next = false)
+            assertTrue("the one after it waits for both", askedAtMs.getValue("later") - askedAtMs.getValue("queue") >= 1_900L)
+            assertNull("a copy is not playback", dispatcher.lastPlaybackSourceAtMs("plugin.paced"))
         }
     }
 

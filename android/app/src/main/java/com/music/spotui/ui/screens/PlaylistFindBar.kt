@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
+import com.music.spotui.ui.components.choice
+import com.music.spotui.ui.theme.AppSans
 import kotlin.math.roundToInt
 import androidx.compose.animation.core.tween
 import com.music.spotui.di.CoverPaletteColors
@@ -40,6 +42,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -84,6 +87,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.stream.PlaybackPlaylistUi
 import com.music.spotui.ui.components.horizontalFadingEdges
+import com.music.spotui.ui.window.acrossPage
+import com.music.spotui.ui.window.insidePage
 
 /**
  * Whether a playlist find bar is in use: focused or holding a filter. The playlist's sticky bar
@@ -222,8 +227,10 @@ internal fun LazyListScope.playlistFindBarItem(
     item(key = "playlist-search") {
         val density = LocalDensity.current
         val statusTop = WindowInsets.statusBars.getTop(density)
-        val full = statusTop + with(density) { (FIND_FIELD_TOP + FIND_FIELD_HEIGHT - FIND_FIELD_OVERHANG).toPx() }
-        SideEffect { reveal.full = full }
+        // Whole pixels: a row that ended inside one would let the page behind it show through as a
+        // thin line above the header.
+        val full = statusTop + with(density) { (FIND_FIELD_TOP + FIND_FIELD_HEIGHT - FIND_FIELD_OVERHANG).roundToPx() }
+        SideEffect { reveal.full = full.toFloat() }
         val overhang = with(density) { FIND_FIELD_OVERHANG.roundToPx() }
         val typingGap = with(density) { 6.dp.roundToPx() }
         val query = queryState.value
@@ -231,6 +238,7 @@ internal fun LazyListScope.playlistFindBarItem(
         Box(
             Modifier
                 .zIndex(1f)
+                .acrossPage()
                 .fillMaxWidth()
                 .layout { measurable, constraints ->
                     val open = reveal.shown.coerceIn(0f, reveal.full).roundToInt()
@@ -249,12 +257,12 @@ internal fun LazyListScope.playlistFindBarItem(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(with(density) { full.toDp() } + FIND_FIELD_OVERHANG)
+                    .height(with(density) { (full + overhang).toDp() })
                     .drawBehind {
                         // The row's own part takes the header's top colour. While the field is in
                         // use no header lies under it, so the overhang and the margin under the
                         // field take it too, down to where the matching songs start.
-                        val filled = if (reveal.held()) size.height + typingGap else full
+                        val filled = if (reveal.held()) size.height + typingGap else full.toFloat()
                         drawRect(fill, size = Size(size.width, filled))
                     },
             )
@@ -264,6 +272,7 @@ internal fun LazyListScope.playlistFindBarItem(
                 sort = PlaylistSort(PlaylistSortField.CUSTOM),
                 onSortChange = {},
                 modifier = Modifier
+                    .insidePage()
                     .statusBarsPadding()
                     .padding(start = 16.dp, top = FIND_FIELD_TOP, end = 16.dp)
                     .graphicsLayer {
@@ -289,7 +298,7 @@ internal fun LazyListScope.playlistFindBarItem(
  * or [playlistTopColor].
  *
  * While the field is in use a Done button clears the filter and closes the keyboard. The field
- * reports its focus to [PlaybackPlaylistUi], which shortens the header while the listener types,
+ * reports its focus to [PlaybackPlaylistUi], which hides the header while the listener types,
  * and whether it is in use to [onEditingChange] and [PlaylistFindState].
  */
 @Composable
@@ -305,10 +314,7 @@ fun PlaylistFindBar(
 ) {
     var focused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
-    // PlaybackPlaylistUi.sort runs the given action only while nothing is being edited; while the
-    // field is in use it clears the filter and closes the keyboard, which is what Done does.
-    @Suppress("UNCHECKED_CAST")
-    val done = PlaybackPlaylistUi.sort({ }) as () -> Unit
+    val done = PlaybackPlaylistUi.finishEditing()
     val editing = focused || query.isNotEmpty()
     LaunchedEffect(editing) {
         PlaylistFindState.set(editing)
@@ -338,11 +344,11 @@ fun PlaylistFindBar(
                         value = query,
                         onValueChange = onQueryChange,
                         singleLine = true,
-                        textStyle = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        textStyle = TextStyle(color = Color.White, fontFamily = AppSans, fontSize = 13.sp, fontWeight = FontWeight.Bold),
                         cursorBrush = SolidColor(Color.White),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                        modifier = (PlaybackPlaylistUi.focusTracked(Modifier.fillMaxWidth()) as Modifier)
+                        modifier = PlaybackPlaylistUi.focusTracked(Modifier.fillMaxWidth())
                             .onFocusChanged { focused = it.isFocused },
                     )
                 }
@@ -374,7 +380,7 @@ fun PlaylistFindBar(
                         }
                         .padding(horizontal = 10.dp),
                 ) {
-                    Text("Done", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("Done", color = Color.White, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -424,9 +430,10 @@ private fun SortChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(if (selected) Color.White else Color.White.copy(alpha = 0.12f))
+            .choice(selected)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

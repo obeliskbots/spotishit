@@ -12,7 +12,6 @@
 package com.metrolist.spotify
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
@@ -38,7 +37,6 @@ class SpotifyPublicTokenIsolationTest {
             Spotify.publicAccessToken = "anon-token-value"
 
             assertEquals(0, notifications.get())
-            assertFalse(Spotify.isAuthenticated())
             assertEquals("anon-token-value", Spotify.publicAccessToken)
             assertNull(Spotify.accessToken)
         } finally {

@@ -11,6 +11,7 @@
 
 package com.music.spotui.ui.components
 
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.navigation.bottomChromeInset
 import android.annotation.SuppressLint
 import android.content.Context
@@ -71,7 +72,7 @@ import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.play.LikeBus
 import com.music.spotui.stream.LookUi
-import com.music.spotui.stream.PlaybackArtists
+import com.music.spotui.ui.screens.songCount
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.viewmodel.AlbumViewModel
@@ -120,7 +121,7 @@ fun LikedSongsScreen(
                             navController.navigateUp()
                         },
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "",
+                        contentDescription = "Back",
                         tint = Color.White)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -135,15 +136,10 @@ fun LikedSongsScreen(
     ){
 
 
-        Column(modifier = LookUi.bgd(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()).padding(bottom = bottomChromeInset()),
-            Color(AppBackground.toArgb()).value.toLong(),
-            null,
-            2,
-            null,
-        ) as Modifier
+        Column(modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()).padding(bottom = bottomChromeInset())
+            .themedBackground(AppBackground)
         ) {
 
             Column(
@@ -199,7 +195,7 @@ fun LikedSongsScreen(
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold)
                         Text(modifier = Modifier,
-                            text = " ${likedSongs.size} songs",
+                            text = Lang.name(" " + songCount(likedSongs.size)),
                             color = Color.Gray,
                             letterSpacing = 0.sp,
                             fontSize = 12.sp,
@@ -210,20 +206,16 @@ fun LikedSongsScreen(
                     if(!albumViewModel.currentSongPlayingState.value && likedSongs.isNotEmpty()){
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = (LookUi.bgd(
-                                Modifier
-                                    .size(52.dp)
-                                    .clip(LookUi.round(100f)),
-                                Color.White.value.toLong(),
-                                null,
-                                2,
-                                null,
-                            ) as Modifier).clickable(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(LookUi.round(100f))
+                                .themedBackground(Color.White)
+                                .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
                                 ) {
                                     albumViewModel.updateQueue(likedSongs)
-                                    SongPlayer.playSong(likedSongs[0].url, context)
+                                    SongPlayer.playChosen(likedSongs[0].url, context)
                                     albumViewModel.updateSongState(
                                         likedSongs[0].coverUri,
                                         likedSongs[0].title,
@@ -274,7 +266,7 @@ fun LikedSongsScreen(
                                 indication = null
                             ) {
                                 albumViewModel.updateQueue(likedSongs)
-                                SongPlayer.playSong(likedSongs[song].url, context)
+                                SongPlayer.playChosen(likedSongs[song].url, context)
                                 albumViewModel.updateSongState(
                                     likedSongs[song].coverUri,
                                     likedSongs[song].title,
@@ -303,20 +295,17 @@ fun LikedSongsScreen(
                             )
                             Column {
                                 Text(
-                                    text = likedSongs[song].title,
+                                    text = Lang.name(likedSongs[song].title),
                                     color = currentPlayingIndicatorColor,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = likedSongs[song].singer,
+                                    text = Lang.name(likedSongs[song].singer),
                                     color = Color.Gray,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    modifier = PlaybackArtists.singer(
-                                        likedSongs[song],
-                                        Modifier,
-                                    ) as Modifier,
+                                    modifier = Modifier.opensArtistsOf(likedSongs[song]),
                                 )
                             }
                         }
@@ -330,7 +319,7 @@ fun LikedSongsScreen(
                                 ) {
                                     // The heart changes only after Spotify confirms the change.
                                     val target = LikeToggle.target(isLiked)
-                                    SpotifySync.setLiked(context, songId, likedSongs[song].spotifyTrackId, target) { ok ->
+                                    SpotifySync.setLiked(context, songId, likedSongs[song].spotifyTrackId, target, likedSongs[song]) { ok ->
                                         if (ok) albumViewModel.updateLikeState(!albumViewModel.likeState.value)
                                     }
 

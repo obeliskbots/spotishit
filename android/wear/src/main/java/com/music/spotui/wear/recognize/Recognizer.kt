@@ -20,6 +20,7 @@ import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.music.spotui.wear.PhoneLink
+import com.music.spotui.wear.R
 import com.music.spotui.wear.shared.RecognitionSignature
 import com.music.spotui.wear.shared.WearProtocol
 import kotlin.math.abs
@@ -67,19 +68,18 @@ object Recognizer {
      */
     @SuppressLint("MissingPermission")
     suspend fun recognize(context: Context, level: (Float) -> Unit, phase: (String) -> Unit): Outcome = withContext(Dispatchers.IO) {
-        if (!hasPermission(context)) return@withContext Outcome.Failed("The microphone is not allowed")
+        if (!hasPermission(context)) return@withContext Outcome.Failed(context.getString(R.string.microphone_not_allowed))
         val rate = RecognitionSignature.SAMPLE_RATE
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        if (minBuffer <= 0) return@withContext Outcome.Failed("The microphone is not available")
+        if (minBuffer <= 0) return@withContext Outcome.Failed(context.getString(R.string.microphone_not_available))
         val record = runCatching {
             AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, rate))
         }.getOrNull()
         if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
             record?.release()
-            return@withContext Outcome.Failed("The microphone is not available")
+            return@withContext Outcome.Failed(context.getString(R.string.microphone_not_available))
         }
-        val samples = ShortArray(rate * (ATTEMPTS_MS.last() / 1000 + 1))
-        var count = 0
+        val heard = RecognitionSignature.Listening()
         var attempt = 0
         var lastFailure: Outcome = Outcome.NoMatch
         try {
@@ -88,18 +88,18 @@ object Recognizer {
             val chunk = ShortArray(rate / 20)
             while (currentCoroutineContext().isActive && attempt < ATTEMPTS_MS.size) {
                 val n = record.read(chunk, 0, chunk.size)
-                if (n <= 0) continue
-                val room = minOf(n, samples.size - count)
-                System.arraycopy(chunk, 0, samples, count, room)
-                count += room
+                // Another app took the microphone, or its service ended: no sound will come any more.
+                if (n < 0) return@withContext Outcome.Failed(context.getString(R.string.microphone_not_available))
+                heard.add(chunk, n)
                 var peak = 0
                 for (i in 0 until n) peak = maxOf(peak, abs(chunk[i].toInt()))
                 level(peak / 32768f)
-                if (count * 1000L / rate >= ATTEMPTS_MS[attempt]) {
+                if (heard.durationMs >= ATTEMPTS_MS[attempt]) {
                     attempt++
+                    // Nothing is asked after the last attempt, so the microphone has heard enough.
+                    if (attempt == ATTEMPTS_MS.size) record.stop()
                     phase("searching")
-                    val signature = RecognitionSignature.of(samples, count)
-                    val outcome = ask(context, signature)
+                    val outcome = ask(context, heard.signature())
                     if (outcome is Outcome.Match) return@withContext outcome
                     lastFailure = outcome
                     if (outcome is Outcome.Failed) return@withContext outcome
@@ -118,7 +118,7 @@ object Recognizer {
             .put("kind", WearProtocol.Request.RECOGNIZE)
             .put("uri", signature.uri())
             .put("samplems", signature.durationMs)
-        val reply = PhoneLink.request(context, request) ?: return Outcome.Failed("The phone did not answer")
+        val reply = PhoneLink.request(context, request) ?: return Outcome.Failed(context.getString(R.string.phone_no_answer))
         Log.i(TAG, "Recognition reply: match=${reply.optBoolean("match")} error=${reply.optString("error")}")
         reply.optString("error").takeIf { it.isNotEmpty() }?.let { return Outcome.Failed(it) }
         if (!reply.optBoolean("match")) return Outcome.NoMatch

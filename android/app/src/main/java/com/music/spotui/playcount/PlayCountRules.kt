@@ -24,7 +24,7 @@ object PlayCountRules {
     /** Two alignments of the page are at least this far apart. */
     const val ALIGN_INTERVAL_MS = 10_000L
 
-    /** Answers to a command sent to the page are expected within this time. */
+    /** The page's position is not compared again until this long after a change of its playback. */
     const val ECHO_MS = 2_500L
 
     /** A start of a track on the page is expected to show in its state within this time. */
@@ -96,9 +96,16 @@ object PlayCountRules {
     fun catchable(reason: String): Boolean =
         reason == REASON_OFFLINE || reason == REASON_DATA_SAVER || reason.startsWith(REASON_SPEED_PREFIX)
 
-    /** The same track started again from the beginning (repeat one, or a replay at its end). */
-    fun restarted(previousPositionMs: Long, durationMs: Long, positionMs: Long): Boolean =
-        durationMs > 0L && previousPositionMs >= durationMs - 5_000L && positionMs < 3_000L
+    /**
+     * The same track started again from the beginning (repeat one, or a replay at its end). It stood
+     * at [previousPositionMs] at the last sample and may have played [playedMs] since; [endMs] is
+     * where the recording that plays here ends, which can be seconds from Spotify's length. A song
+     * that stands in the queue twice in a row is started again when the [nextRow] begins, which a
+     * crossfade or a skip does before the end.
+     */
+    fun restarted(previousPositionMs: Long, endMs: Long, positionMs: Long, playedMs: Long = 0L, nextRow: Boolean = false): Boolean =
+        (nextRow || (endMs > 0L && previousPositionMs + playedMs >= endMs - 5_000L)) &&
+            positionMs < maxOf(3_000L, playedMs) && positionMs < previousPositionMs
 
     /** Whether the page should be moved to [localMs] now. */
     fun shouldAlign(pageMs: Long, localMs: Long, sinceLastAlignMs: Long): Boolean =
@@ -111,6 +118,115 @@ object PlayCountRules {
      */
     fun wentOnByItself(pageUri: String?, wantUri: String, ad: Boolean, paused: Boolean, inGrace: Boolean): Boolean =
         !inGrace && !ad && !paused && pageUri != null && pageUri.startsWith("spotify:track:") && pageUri != wantUri
+
+    /**
+     * The page went on to the song Spotishit plays next, a little before Spotishit did: both hold
+     * the same list, and their ends of a song are not at the same moment. The page is then left
+     * playing, and Spotishit arrives at that song within [AHEAD_MS].
+     */
+    fun aheadOfLocal(pageUri: String?, nextUri: String?, remainingMs: Long): Boolean =
+        pageUri != null && pageUri == nextUri && remainingMs <= AHEAD_MS
+
+    /** See [aheadOfLocal]. */
+    const val AHEAD_MS = 8_000L
+
+    /**
+     * Whether the page is stopped just before its song ends. Its player would go on by itself, to
+     * [pageNext] (null when that is Spotify's choice: its own shuffle order, or related songs after
+     * a single one), and that song would be added to the account's history although nobody heard it.
+     * The page plays on when [pageNext] is also what Spotishit plays next, and when it repeats its song.
+     */
+    fun stopsAtEnd(pageNext: String?, localNext: String?, repeatsSong: Boolean): Boolean =
+        !repeatsSong && (pageNext == null || pageNext != localNext)
+
+    /** See [stopsAtEnd]. */
+    const val STOP_BEFORE_END_MS = 1_200L
+
+    /** How long until a page at [positionMs] of a song of [durationMs] reaches the place where it stops, at [rate]. */
+    fun untilStop(positionMs: Long, durationMs: Long, rate: Float): Long =
+        ((durationMs - STOP_BEFORE_END_MS - positionMs).coerceAtLeast(0L) / rate.coerceAtLeast(0.25f)).toLong()
+
+    /** Whether a page that stopped at the end of its song plays on, because Spotishit went back in that song. */
+    fun playsOnAfterStop(localMs: Long, durationMs: Long): Boolean = durationMs - localMs >= AGAIN_LEFT_MS
+
+    /**
+     * Whether what the page plays is paused before a song is started there. A start takes a moment,
+     * and longer when Spotify refuses it; until then the page would play on. On the [first] try the
+     * song that Spotishit just left ([left]) may play until the new one takes its place.
+     */
+    fun stopsBeforeStart(pageUri: String?, wantUri: String, left: String?, ad: Boolean, paused: Boolean, first: Boolean): Boolean =
+        wentOnByItself(pageUri, wantUri, ad, paused, inGrace = false) && !(first && pageUri == left)
+
+    /** A page that shows another song than the one being started is given this long to change. */
+    const val WRONG_START_MS = 1_000L
+
+    /**
+     * Whether a song that is loading on Spotishit still counts as playing for the page. A seek, a
+     * skip or a slow connection keeps Spotishit loading for a moment; pausing the page each time
+     * would show as a pause on the listener's other devices.
+     */
+    fun loadingCounts(loadingSinceMs: Long, now: Long): Boolean = loadingSinceMs > 0L && now - loadingSinceMs < LOADING_HOLD_MS
+
+    /** See [loadingCounts]. */
+    const val LOADING_HOLD_MS = 5_000L
+
+    /** A song that starts over on the page stands within this time of its beginning. */
+    const val FRESH_MS = 10_000L
+
+    /**
+     * Whether the page has been loading its song for so long, while the song plays on Spotishit,
+     * that it is started there again. Moving the page's position does not end such a wait.
+     */
+    fun stalled(loadingSinceMs: Long, now: Long): Boolean = loadingSinceMs > 0L && now - loadingSinceMs >= STALL_MS
+
+    /** See [stalled]. */
+    const val STALL_MS = 12_000L
+
+    /**
+     * A page that lost Spotishit's song gets it again at most this often, and only while at least
+     * [AGAIN_LEFT_MS] of the song is left.
+     */
+    const val AGAIN_GAP_MS = 30_000L
+    const val AGAIN_LEFT_MS = 15_000L
+
+    /** A song picked again on another device shows on the page within this time, this near its beginning. */
+    const val REPLAY_MS = 4_000L
+    const val REPLAY_START_MS = 2_500L
+
+    /** A song that has played for less than this is not started again for it. */
+    const val REPLAY_MIN_MS = 1_500L
+
+    /** How long a request to play a song stands for the page's own report of it. */
+    const val ASKED_MS = 5_000L
+
+    /**
+     * While Spotishit plays a song that had begun on the page, no device plays anything on the
+     * account for this long: the song is started on the page again. The page had shown what another
+     * device of the phone played, for example after the connection came back.
+     */
+    const val IDLE_PAGE_MS = 5_000L
+
+    /** A page that stopped although nothing asked for it is resumed after this long, at most every [STOPPED_GAP_MS]. */
+    const val STOPPED_MS = 2_500L
+    const val STOPPED_GAP_MS = 15_000L
+
+    /**
+     * Whether a pause, resume or seek may be sent to the page. The page's player controls act on the
+     * account's active device, so while another device is the active one they would change that
+     * device's playback. [pageActive] is the page's last word on it (null: not known yet), and
+     * [playsElsewhere] what Spotishit's own Connect device was told, which can be earlier.
+     */
+    fun mayControl(pageActive: Boolean?, playsElsewhere: Boolean): Boolean = pageActive != false && !playsElsewhere
+
+    /**
+     * Whether an answer with [status] to the request [url] of the page means that Spotify gives this
+     * phone no licence for a song. The page then plays nothing of it and goes on to the next song.
+     */
+    fun licenceRefused(url: String, status: Int): Boolean =
+        status == 403 && url.contains("/widevine-license/") && url.substringBefore('?').endsWith("/license")
+
+    /** After this many songs in a row that got no licence, the next one is started on the page once instead of twice. */
+    const val REFUSED_SONGS = 2
 
     /** A start waits at most this long for an advertisement item on the page to end. */
     const val AD_WAIT_MS = 120_000L

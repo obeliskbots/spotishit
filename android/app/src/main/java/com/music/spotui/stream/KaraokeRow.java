@@ -24,6 +24,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.music.spotui.karaoke.Karaoke;
+import com.music.spotui.ui.components.Haptics;
 
 /**
  * The AI karaoke controls in the Speed and pitch card of Now Playing: a switch that takes the vocal
@@ -32,7 +33,7 @@ import com.music.spotui.karaoke.Karaoke;
  * also shows the model download and the simpler reduction that is used until the model is ready.
  */
 final class KaraokeRow extends LinearLayout {
-    private static final int WHITE = SpeedCard.WHITE, DIM = SpeedCard.DIM, CHIP = SpeedCard.CHIP, INK = 0xff101418;
+    private static final int WHITE = CardStyle.WHITE, DIM = CardStyle.DIM, CHIP = CardStyle.CHIP, INK = CardStyle.INK;
 
     private final Context c;
     private final TextView detail, toggle, levelText;
@@ -50,13 +51,13 @@ final class KaraokeRow extends LinearLayout {
 
         LinearLayout head = new LinearLayout(c);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setMinimumHeight(SpeedCard.dp(c, 48));
+        head.setMinimumHeight(CardStyle.dp(c, 48));
         ImageView mark = new ImageView(c);
-        mark.setImageDrawable(new SoundIcons(SoundIcons.MIC, WHITE, SpeedCard.dp(c, 22)));
+        mark.setImageDrawable(new SoundIcons(SoundIcons.MIC, WHITE, CardStyle.dp(c, 22)));
         mark.setScaleType(ImageView.ScaleType.CENTER);
         mark.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(SpeedCard.dp(c, 28), SpeedCard.dp(c, 28));
-        mp.rightMargin = SpeedCard.dp(c, 12);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(CardStyle.dp(c, 28), CardStyle.dp(c, 28));
+        mp.setMarginEnd(CardStyle.dp(c, 12));
         head.addView(mark, mp);
 
         LinearLayout titles = new LinearLayout(c);
@@ -64,22 +65,22 @@ final class KaraokeRow extends LinearLayout {
         titles.addView(PlaybackSettingsUi.text(c, "AI karaoke", 15, 2, WHITE));
         detail = PlaybackSettingsUi.text(c, "", 13, 0, DIM);
         LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(-1, -2);
-        dp.topMargin = SpeedCard.dp(c, 2);
+        dp.topMargin = CardStyle.dp(c, 2);
         titles.addView(detail, dp);
         head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
 
         toggle = PlaybackSettingsUi.text(c, "Off", 14, 1, WHITE);
         toggle.setGravity(Gravity.CENTER);
-        toggle.setMinHeight(SpeedCard.dp(c, 38));
-        toggle.setMinWidth(SpeedCard.dp(c, 64));
-        toggle.setPadding(SpeedCard.dp(c, 14), 0, SpeedCard.dp(c, 14), 0);
+        toggle.setMinHeight(CardStyle.dp(c, 38));
+        toggle.setMinWidth(CardStyle.dp(c, 64));
+        toggle.setPadding(CardStyle.dp(c, 14), 0, CardStyle.dp(c, 14), 0);
         toggle.setFocusable(true);
         toggle.setClickable(true);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, -2);
-        tp.leftMargin = SpeedCard.dp(c, 12);
+        tp.setMarginStart(CardStyle.dp(c, 12));
         head.addView(toggle, tp);
         LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
-        hp.topMargin = SpeedCard.dp(c, 14);
+        hp.topMargin = CardStyle.dp(c, 14);
         addView(head, hp);
 
         download = new ProgressBar(c, null, android.R.attr.progressBarStyleHorizontal);
@@ -87,8 +88,8 @@ final class KaraokeRow extends LinearLayout {
         download.setProgressTintList(ColorStateList.valueOf(WHITE));
         download.setProgressBackgroundTintList(ColorStateList.valueOf(0x4dffffff));
         download.setVisibility(GONE);
-        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, SpeedCard.dp(c, 4));
-        pp.topMargin = SpeedCard.dp(c, 8);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, CardStyle.dp(c, 4));
+        pp.topMargin = CardStyle.dp(c, 8);
         addView(download, pp);
 
         levelRow = new LinearLayout(c);
@@ -100,25 +101,25 @@ final class KaraokeRow extends LinearLayout {
         level.setProgressTintList(ColorStateList.valueOf(WHITE));
         level.setThumbTintList(ColorStateList.valueOf(WHITE));
         level.setProgressBackgroundTintList(ColorStateList.valueOf(0x4dffffff));
-        levelRow.addView(level, new LinearLayout.LayoutParams(0, SpeedCard.dp(c, 44), 1));
+        levelRow.addView(level, new LinearLayout.LayoutParams(0, CardStyle.dp(c, 44), 1));
         levelText = PlaybackSettingsUi.text(c, "", 13, 1, WHITE);
-        levelText.setMinWidth(SpeedCard.dp(c, 44));
+        levelText.setMinWidth(CardStyle.dp(c, 44));
         levelText.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         levelRow.addView(levelText);
         levelRow.setVisibility(GONE);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = SpeedCard.dp(c, 4);
+        lp.topMargin = CardStyle.dp(c, 4);
         addView(levelRow, lp);
 
         toggle.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            Haptics.play(v, HapticFeedbackConstants.CLOCK_TICK);
             Karaoke.INSTANCE.toggle(c);
         });
         head.setOnClickListener(v -> toggle.performClick());
         level.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int v, boolean user) {
                 if (syncing || !user) return;
-                if (v == 0 || v == 20) s.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                if (v == 0 || v == 20) Haptics.play(s, HapticFeedbackConstants.CLOCK_TICK);
                 Karaoke.INSTANCE.setLevel(v / 20f);
             }
             public void onStartTrackingTouch(SeekBar s) { }
@@ -154,7 +155,7 @@ final class KaraokeRow extends LinearLayout {
 
         Lang.setText(toggle, on ? "On" : "Off");
         toggle.setTextColor(on ? INK : WHITE);
-        GradientDrawable pill = SpeedCard.round(on ? WHITE : CHIP, SpeedCard.dp(c, 19));
+        GradientDrawable pill = CardStyle.round(on ? WHITE : CHIP, CardStyle.dp(c, 19));
         toggle.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff), pill, null));
         Lang.describe(toggle, on ? "AI karaoke, on" : "AI karaoke, off");
 
@@ -165,7 +166,7 @@ final class KaraokeRow extends LinearLayout {
         levelRow.setVisibility(on ? VISIBLE : GONE);
         level.setProgress(Math.round(state.getLevel() * 20));
         Lang.setText(levelText, percent + " %");
-        androidx.core.view.ViewCompat.setStateDescription(level, percent + " percent");
+        androidx.core.view.ViewCompat.setStateDescription(level, percent + "%");
         syncing = false;
     }
 }

@@ -23,6 +23,7 @@ import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import com.music.spotui.threads.Workers;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -30,7 +31,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Writes the complete playback-cache copy of a Direct track as soon as its licence is installed.
@@ -55,12 +55,7 @@ public final class DirectEagerCache {
     private static final long MAX_ASSET_BYTES = 64L * 1024L * 1024L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "spotishit-direct-eager-cache");
-        thread.setDaemon(true);
-        thread.setPriority(Thread.NORM_PRIORITY - 1);
-        return thread;
-    });
+    private static final ExecutorService WORKER = Workers.single("spotishit-direct-eager-cache", Thread.NORM_PRIORITY - 1);
 
     /** Track ids with a copy being written, so one track is never written twice at once. */
     private static final Set<String> IN_FLIGHT = Collections.synchronizedSet(new HashSet<>());

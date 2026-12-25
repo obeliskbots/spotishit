@@ -11,6 +11,7 @@
 
 package com.music.spotui.net
 
+import com.metrolist.innertube.InnerTubeStatusException
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.YouTubeLocale
 import java.util.Locale
@@ -38,19 +39,21 @@ object YouTubeSession {
     @Volatile
     private var visitorRequest: Deferred<Unit>? = null
 
+    /** Asks YouTube for a visitor id; tests replace it. */
+    @Volatile
+    internal var newVisitorId: suspend () -> String? = { YouTube.visitorData().getOrNull() }
+
     /**
-     * Applies the device locale and anonymous mode before the first request, then starts the
-     * visitor data request in the background so it runs alongside the search that follows.
+     * Applies the locale and anonymous mode before the first request, then starts the visitor data
+     * request in the background so it runs alongside the search that follows. The country is the
+     * phone's. The language is always English, because in other languages YouTube translates the
+     * names of artists, which are compared with the names in Spotify's catalog.
      */
     fun prepare() {
         if (!configured) {
             synchronized(this) {
                 if (!configured) {
-                    val locale = Locale.getDefault()
-                    YouTube.locale = YouTubeLocale(
-                        gl = locale.country.takeIf { it.isNotBlank() } ?: "US",
-                        hl = locale.language.takeIf { it.isNotBlank() } ?: "en",
-                    )
+                    YouTube.locale = YouTubeLocale(gl = Locale.getDefault().country.ifBlank { "US" }, hl = "en")
                     // YouTube playback runs anonymously; age-gated official audio falls back to
                     // matching normal YouTube uploads instead of requiring sign-in.
                     YouTube.cookie = null
@@ -89,6 +92,26 @@ object YouTubeSession {
         }
     }
 
+    /**
+     * Runs [ask], a request to the player service, and repeats it with a new visitor id after an
+     * answer with HTTP 400. YouTube gives that answer for about one of eight ids it issues, whatever
+     * the video is and for as long as the id is used, so nothing would play until the next app start.
+     */
+    suspend fun <T> withAcceptedVisitor(ask: suspend () -> Result<T>): Result<T> {
+        repeat(MAX_NEW_VISITORS) {
+            val visitor = YouTube.visitorData
+            val answer = ask()
+            if (visitor == null || (answer.exceptionOrNull() as? InnerTubeStatusException)?.code != 400) return answer
+            // Another lookup may have replaced it already.
+            synchronized(this) { if (YouTube.visitorData == visitor) YouTube.visitorData = null }
+            awaitVisitorData()
+            if (YouTube.visitorData == null) return answer
+        }
+        return ask()
+    }
+
+    private const val MAX_NEW_VISITORS = 2
+
     /** How long a playback lookup waits for the visitor data before it continues without it. */
     private const val VISITOR_WAIT_MS = 5_000L
 
@@ -98,7 +121,7 @@ object YouTubeSession {
             val running = visitorRequest
             if (running != null && (running.isActive || YouTube.visitorData != null)) return
             visitorRequest = scope.async {
-                YouTube.visitorData().getOrNull()?.let { YouTube.visitorData = it }
+                newVisitorId()?.let { YouTube.visitorData = it }
                 Unit
             }
         }

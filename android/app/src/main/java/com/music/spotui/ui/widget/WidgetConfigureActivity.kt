@@ -13,10 +13,12 @@ package com.music.spotui.ui.widget
 
 import android.app.Activity
 import android.appwidget.AppWidgetManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.core.view.WindowCompat
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.WidgetStudio
 
 /**
@@ -26,6 +28,11 @@ import com.music.spotui.stream.WidgetStudio
  * restyles it.
  */
 class WidgetConfigureActivity : Activity() {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Lang.layOut(this, base)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val widgetId = intent?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)

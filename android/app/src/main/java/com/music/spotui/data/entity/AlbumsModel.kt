@@ -18,7 +18,7 @@ import kotlinx.serialization.Serializable
  * playlist details; cached entries written before they existed decode with their defaults.
  */
 @Serializable
-data class AlbumsModel(
+data class AlbumsModel @JvmOverloads constructor(
     val id: Int,
     val artists: String,
     val coverUri: String,
@@ -34,6 +34,10 @@ data class AlbumsModel(
     val collaborative: Boolean = false,
     // Playlist description as HTML from the provider. Empty when unknown.
     val descriptionHtml: String = "",
+    // Catalog id of an album. Empty for playlists and when unknown.
+    val spotifyId: String = "",
+    // What the listener may change on a playlist, as the name of a PlaylistRole. Empty when unknown.
+    val role: String = "",
 ) {
     constructor() : this(-1, "", "", "", "")
 }

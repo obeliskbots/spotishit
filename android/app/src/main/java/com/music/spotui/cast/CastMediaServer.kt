@@ -13,7 +13,11 @@ package com.music.spotui.cast
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.music.spotui.audiobook.FreeAudiobooks
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.local.PlaylistFiles
+import com.music.spotui.podcast.Podcasts
+import com.music.spotui.podcast.npv.EpisodeNow
 import com.music.spotui.queue.QueueTools
 import com.music.spotui.tvsync.PhoneCacheCatalog
 import com.music.spotui.tvsync.PhoneStreamRelay
@@ -24,7 +28,6 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -33,9 +36,9 @@ import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 
 /**
  * Serves the songs that a Cast receiver plays over the local network.
@@ -45,7 +48,8 @@ import java.util.concurrent.TimeUnit
  * of these that has it: a file on the phone, a saved download, a complete copy in the playback
  * cache (Direct plays only from such a copy), and the stream sources in the Playback order through
  * [PhoneStreamRelay], which keeps a copy in the playback cache as it reads. Range requests are
- * answered, so the receiver can seek.
+ * answered, so the receiver can seek. A podcast episode or a chapter of a free audiobook that is not
+ * on the phone is read by the receiver from its publisher's public address.
  */
 object CastMediaServer {
 
@@ -113,6 +117,7 @@ object CastMediaServer {
             .onFailure { Log.w(TAG, "describe failed: ${it.javaClass.simpleName} ${it.message}") }
         val response = parseHead(head.toByteArray())
         if (response == null || response.first !in 200..299) {
+            publicFile(app, song)?.let { (url, type) -> return Description(mediaInfo(song, url, type), null) }
             val next = response?.second?.get(PhoneStreamRelay.HEADER_NEXT.lowercase(Locale.ROOT)).orEmpty()
             val refusal = if (next.contains("direct", ignoreCase = true)) Refusal.DIRECT_ONLY else Refusal.NOT_AVAILABLE
             return Description(null, refusal)
@@ -122,18 +127,42 @@ object CastMediaServer {
                 ?: response.second["content-type"].orEmpty(),
         )
         val url = "http://$host:${socket.localPort}/cast/$token/$key"
-        return Description(
-            CastMediaInfo(
-                url = url,
-                contentType = type,
-                title = song.title,
-                artist = song.singer,
-                album = song.album,
-                imageUrl = song.coverUri,
-                durationMs = song.durationMs.toLong().coerceAtLeast(0L),
-            ),
-            null,
-        )
+        return Description(mediaInfo(song, url, type), null)
+    }
+
+    private fun mediaInfo(song: SongsModel, url: String, type: String) = CastMediaInfo(
+        url = url,
+        contentType = type,
+        title = song.title,
+        artist = song.singer,
+        album = song.album,
+        imageUrl = song.coverUri,
+        durationMs = song.durationMs.toLong().coerceAtLeast(0L),
+    )
+
+    /**
+     * The address and content type of audio that its publisher offers to everybody: the file of a
+     * podcast episode, or a chapter of a free audiobook. The receiver reads it from there itself.
+     */
+    internal fun publicFile(app: Context, song: SongsModel): Pair<String, String>? = runCatching {
+        val episode = EpisodeNow.episodeId(song.url)
+        runBlocking {
+            when {
+                episode != null -> Podcasts.audioUrl(app, episode)
+                FreeAudiobooks.isChapter(song.url) -> FreeAudiobooks.chapterUrl(app, song.url)?.let { it to "MP3" }
+                else -> null
+            }
+        }?.let { (url, format) -> url to publicType(url, format) }
+    }.onFailure { Log.w(TAG, "no public address: ${it.javaClass.simpleName}") }.getOrNull()
+
+    /** The content type of a public file, from the catalog's name of its [format] or else its [url]. */
+    internal fun publicType(url: String, format: String): String {
+        val name = format.ifBlank { url.substringBefore('?').substringAfterLast('.', "") }.uppercase(Locale.ROOT)
+        return when {
+            name.startsWith("AAC") || name.startsWith("MP4") || name.startsWith("M4A") -> "audio/mp4"
+            name.startsWith("OGG") || name.startsWith("OPUS") -> "audio/ogg"
+            else -> "audio/mpeg"
+        }
     }
 
     private fun acceptLoop(socket: ServerSocket) {
@@ -177,23 +206,15 @@ object CastMediaServer {
     }
 
     private fun serveSong(app: Context, song: SongsModel, rangeHeader: String?, headOnly: Boolean, output: OutputStream) {
-        val url = song.url.trim()
-        if (url.startsWith("content://") || url.startsWith("file://") || url.startsWith("/")) {
+        val url = PlaylistFiles.address(app, song.url) ?: song.url.trim()
+        if (isFile(url)) {
             serveLocal(app, url, rangeHeader, headOnly, output)
             return
         }
         val trackId = QueueTools.trackIdOf(song).orEmpty()
-        TvSyncSnapshotBuilder.resolveDownloadedFile(app, trackId, url, song.title, song.singer)?.let { (file, meta) ->
-            TvLanHttp.writeFileResponse(
-                output = output,
-                file = file,
-                contentType = meta.mimeType,
-                rangeHeader = rangeHeader,
-                headOnly = headOnly,
-                extraHeaders = mapOf(TvLanHttp.HEADER_MIME to meta.mimeType),
-            )
-            return
-        }
+        TvSyncSnapshotBuilder.serveDownload(app, trackId, url, song.title, song.singer, output, rangeHeader, headOnly) {
+            mapOf(TvLanHttp.HEADER_MIME to it.mimeType)
+        }?.let { return }
         if (trackId.isEmpty()) {
             TvLanHttp.writeResponse(output, 404, contentType = "text/plain", body = "Not available".toByteArray())
             return
@@ -213,7 +234,11 @@ object CastMediaServer {
         PhoneStreamRelay.serve(app, query, rangeHeader, headOnly, output, receiverName)
     }
 
-    private fun serveLocal(app: Context, url: String, rangeHeader: String?, headOnly: Boolean, output: OutputStream) {
+    /** Whether [url] names a file on this phone. */
+    internal fun isFile(url: String): Boolean = url.startsWith("content://") || url.startsWith("file://") || url.startsWith("/")
+
+    /** Answers with the file on this phone that [url] names. */
+    internal fun serveLocal(app: Context, url: String, rangeHeader: String?, headOnly: Boolean, output: OutputStream) {
         if (!url.startsWith("content://")) {
             val file = File(Uri.parse(url).path ?: url)
             TvLanHttp.writeFileResponse(output, file, mimeForName(file.name), rangeHeader, headOnly)
@@ -228,19 +253,7 @@ object CastMediaServer {
             return
         }
         TvLanHttp.writeRangedResponse(output, length, type, rangeHeader, headOnly, mapOf(TvLanHttp.HEADER_MIME to type)) { start, count, sink ->
-            resolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                FileInputStream(pfd.fileDescriptor).use { stream ->
-                    stream.channel.position(start)
-                    val buffer = ByteArray(64 * 1024)
-                    var remaining = count
-                    while (remaining > 0L) {
-                        val n = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                        if (n <= 0) break
-                        sink.write(buffer, 0, n)
-                        remaining -= n
-                    }
-                }
-            }
+            resolver.openInputStream(uri)?.use { TvLanHttp.copyRange(it, start, count, sink) }
         }
     }
 

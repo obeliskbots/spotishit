@@ -12,7 +12,7 @@ word-synced lyrics and a sandboxed extension host, all in one open-source app.
 [![Download](https://img.shields.io/badge/Download-obeliskbots.us-e5484d?style=for-the-badge&logo=android&logoColor=white)](https://obeliskbots.us/spotishit)
 
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
-![Android 10+](https://img.shields.io/badge/Android-10%2B-3ddc84?logo=android&logoColor=white)
+![Android 8+](https://img.shields.io/badge/Android-8%2B-3ddc84?logo=android&logoColor=white)
 ![Android TV](https://img.shields.io/badge/Android%20TV-supported-3ddc84?logo=androidtv&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7f52ff?logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285f4?logo=jetpackcompose&logoColor=white)
@@ -70,9 +70,9 @@ The app checks obeliskbots.us for updates and offers new versions from Home.
 | Android TV, 64-bit (`arm64-v8a`) | Recent Android TV and Google TV devices |
 | Android TV, 32-bit (`armeabi-v7a`) | Most streaming sticks and smart TVs, such as Chromecast with Google TV and onn. boxes |
 
-Every build needs Android 10 or later. Phones from the last few years need the 64-bit build, and
-recent flagships run only 64-bit apps. Many TVs and streaming sticks run a 32-bit system even on a
-64-bit chip; if the 64-bit TV build does not install, use the 32-bit one.
+The phone and TV builds need Android 8.0 or later. Phones from the last few years need the 64-bit
+build, and recent flagships run only 64-bit apps. Many TVs and streaming sticks run a 32-bit system
+even on a 64-bit chip; if the 64-bit TV build does not install, use the 32-bit one.
 
 GitHub does not host release builds. To use your own build, see
 [Building from source](#building-from-source).
@@ -180,6 +180,7 @@ flowchart LR
 | [`android/app`](android/app) | The application. `mobile` and `tv` flavors with per-ABI splits. |
 | [`android/spotify`](android/spotify) | Catalog and metadata client. |
 | [`android/innertube`](android/innertube) | Metadata client for compatible services. |
+| [`android/http`](android/http) | The small JSON client that both metadata clients use, on top of OkHttp. |
 | [`android/build-logic`](android/build-logic) | Gradle convention plugins and build-time bytecode hooks. |
 | [`modules/plugin-host`](modules/plugin-host) | Plugin discovery, verification, consent, sandboxing and dispatch. |
 | [`android/libs/maven`](android/libs/maven) | The published Spotishit plugin API, so the project builds on its own. |

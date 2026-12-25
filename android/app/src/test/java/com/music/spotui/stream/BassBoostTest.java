@@ -127,7 +127,7 @@ public class BassBoostTest {
      */
     @Test
     public void bassBoostedIsClearlyHeardOnALoudMaster() {
-        float db = SoundFx.SCENE_VALUES[SoundFx.sceneIndex("Bass boosted")][SoundFx.BASS];
+        float db = SoundScenes.VALUES[SoundScenes.indexOf("Bass boosted")][SoundEffect.BASS];
         float[] mix = loudMix();
         double[] off = limited(mix, 0f), on = limited(mix, db);
         double sub = (on[0] - off[0]) - (on[2] - off[2]);
@@ -144,7 +144,7 @@ public class BassBoostTest {
      */
     @Test
     public void bassBoostedKeepsTheMusicNearItsLevel() {
-        float db = SoundFx.SCENE_VALUES[SoundFx.sceneIndex("Bass boosted")][SoundFx.BASS];
+        float db = SoundScenes.VALUES[SoundScenes.indexOf("Bass boosted")][SoundEffect.BASS];
         float[] mix = loudMix();
         double[] off = limited(mix, 0f), on = limited(mix, db);
         assertTrue("mids change " + (on[2] - off[2]) + " dB", on[2] - off[2] > -4.5);
@@ -169,7 +169,7 @@ public class BassBoostTest {
      */
     @Test
     public void bassBoostedIsHeardOnAPhoneSpeaker() {
-        float db = SoundFx.SCENE_VALUES[SoundFx.sceneIndex("Bass boosted")][SoundFx.BASS];
+        float db = SoundScenes.VALUES[SoundScenes.indexOf("Bass boosted")][SoundEffect.BASS];
         float[] mix = loudMix();
         double[] off = limited(mix, 0f, true), speaker = limited(mix, db, true), other = limited(mix, db, false);
         double plays = speakerBand(speaker) - speakerBand(off);
@@ -308,12 +308,12 @@ public class BassBoostTest {
 
     @Test
     public void bassPresetTurnsTheSliderOnAndLeavingItTurnsItBackOff() {
-        assertEquals(SoundFx.PRESET_BASS_DB, SoundFx.bassForPreset("Flat", "Bass boost", 0f), 0);
-        assertEquals("a larger boost the listener chose stays", 15f, SoundFx.bassForPreset("Flat", "Bass boost", 15f), 0);
-        assertEquals(0f, SoundFx.bassForPreset("Bass boost", "Rock", SoundFx.PRESET_BASS_DB), 0);
-        assertEquals("a changed boost stays", 7f, SoundFx.bassForPreset("Bass boost", "Rock", 7f), 0);
-        for (float old : SoundFx.OLD_PRESET_BASS_DB) assertEquals("a value the preset used to set", 0f, SoundFx.bassForPreset("Bass boost", "Rock", old), 0);
-        assertEquals(3f, SoundFx.bassForPreset("Rock", "Pop", 3f), 0);
+        assertEquals(EqualizerPresets.PRESET_BASS_DB, EqualizerPresets.bassForPreset("Flat", "Bass boost", 0f), 0);
+        assertEquals("a larger boost the listener chose stays", 15f, EqualizerPresets.bassForPreset("Flat", "Bass boost", 15f), 0);
+        assertEquals(0f, EqualizerPresets.bassForPreset("Bass boost", "Rock", EqualizerPresets.PRESET_BASS_DB), 0);
+        assertEquals("a changed boost stays", 7f, EqualizerPresets.bassForPreset("Bass boost", "Rock", 7f), 0);
+        for (float old : EqualizerPresets.OLD_PRESET_BASS_DB) assertEquals("a value the preset used to set", 0f, EqualizerPresets.bassForPreset("Bass boost", "Rock", old), 0);
+        assertEquals(3f, EqualizerPresets.bassForPreset("Rock", "Pop", 3f), 0);
     }
 
     @Test

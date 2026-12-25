@@ -20,21 +20,24 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import androidx.annotation.OptIn;
 import androidx.compose.foundation.CanvasKt;
 import androidx.compose.foundation.layout.SizeKt;
+import androidx.compose.material3.ExperimentalMaterial3Api;
+import androidx.compose.material3.SliderState;
 import androidx.compose.runtime.Composer;
 import androidx.compose.runtime.MutableFloatState;
 import androidx.compose.runtime.PrimitiveSnapshotStateKt;
 import androidx.compose.ui.Modifier;
-import androidx.compose.ui.graphics.AndroidCanvas_androidKt;
 import androidx.compose.ui.graphics.drawscope.DrawScope;
 import androidx.compose.ui.unit.LayoutDirection;
-import java.lang.reflect.Method;
+import com.music.spotui.ui.components.ComposeDraw;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function3;
 import org.json.JSONObject;
 
 /** Framework component for seek style. */
+@OptIn(markerClass = ExperimentalMaterial3Api.class)
 public final class SeekStyle {
     static final int MODE = 0, HEIGHT = 1, DENSITY = 2, OPACITY = 3, HANDLE = 4, SIZE = 5, COLOR = 6, END_COLOR = 7, END_DOT = 8;
     static final int LINE = 0, DOTS = 1, WIDE_DOTS = 2, SEGMENTS = 3, WAVE = 4;
@@ -50,7 +53,6 @@ public final class SeekStyle {
     static final Style WAVEFORM = preset("Waveform", WAVE, 20, 42, 36, PILL, 19, 4, 7, 0);
     static final Style[] PRESETS = {
         DEFAULT,
-        preset("Capsule", LINE, 14, 30, 34, PILL, 20, 0, 0, 0),
         preset("Dots", DOTS, 7, 28, 38, RING, 13, 0, 0, 0),
         preset("Wide dots", WIDE_DOTS, 11, 15, 38, DOT, 14, 2, 0, 0),
         preset("Segments", SEGMENTS, 8, 16, 40, DIAMOND, 12, 3, 0, 0),
@@ -61,7 +63,6 @@ public final class SeekStyle {
     };
     private static Style active = DEFAULT;
     private static MutableFloatState revision;
-    private static Method height, width, fraction, dragging;
     private static Painter live;
 
     private SeekStyle() { }
@@ -92,7 +93,12 @@ public final class SeekStyle {
 
     static Style preset(String name, int... values) { return new Style(name, values); }
 
+    /** A style read from storage. The former ready-made style "Capsule" is read as {@link #DEFAULT}. */
     static Style parse(JSONObject json) {
+        if ("Capsule".equals(json.optString("name")) && json.optInt("height") == 14 && json.optInt("handle") == PILL
+                && json.optString("skin", "").isEmpty()) {
+            return DEFAULT.copy(DEFAULT.name);
+        }
         Style style = DEFAULT.copy(json.optString("name", "Custom"));
         for (int i = 0; i < KEYS.length; i++) style.set(i, json.optInt(KEYS[i], style.v[i]));
         style.skin = SeekSkin.restore(json.optString("skin", ""));
@@ -122,38 +128,30 @@ public final class SeekStyle {
         }
     }
 
-    public static final Function3<Object, Composer, Integer, Unit> TRACK = (state, composer, changed) -> draw(false, state, composer);
-    public static final Function3<Object, Composer, Integer, Unit> THUMB = (state, composer, changed) -> draw(true, state, composer);
+    public static final Function3<SliderState, Composer, Integer, Unit> TRACK = (state, composer, changed) -> draw(false, state, composer);
+    public static final Function3<SliderState, Composer, Integer, Unit> THUMB = (state, composer, changed) -> draw(true, state, composer);
 
-    private static Unit draw(boolean thumb, Object state, Composer composer) {
-        try {
-            Style style = current();
-            if (height == null) height = SizeKt.class.getMethod("height-3ABfNKs", Modifier.class, float.class);
-            if (width == null) width = SizeKt.class.getMethod("width-3ABfNKs", Modifier.class, float.class);
-            if (fraction == null) fraction = state.getClass().getMethod("getCoercedValueAsFraction$material3_release");
-            if (style.skin != null && dragging == null) dragging = state.getClass().getMethod("isDragging$material3_release");
-            if (live == null) live = new Painter();
-            Modifier m = (Modifier) height.invoke(null, Modifier.Companion, 26f);
-            m = thumb ? (Modifier) width.invoke(null, m, style.skin == null ? 26f : 30f) : SizeKt.fillMaxWidth(m, 1f);
-            CanvasKt.Canvas(m, scope -> {
-                try {
-                    long size = LookUi.size(scope);
-                    float w = LookUi.width(size), h = LookUi.height(size);
-                    Canvas canvas = AndroidCanvas_androidKt.getNativeCanvas(scope.getDrawContext().getCanvas());
-                    if (thumb) live.thumb(canvas, style, w / 2, h / 2, LookUi.density,
-                            style.skin != null && (Boolean) dragging.invoke(state));
-                    else live.track(canvas, style, w, h / 2, (Float) fraction.invoke(state), LookUi.density,
-                            scope.getDrawContext().getLayoutDirection() == LayoutDirection.Rtl);
-                } catch (Exception ignored) { }
-                return Unit.INSTANCE;
-            }, composer, 0);
-        } catch (Exception failure) {
-            android.util.Log.w("SeekStyle", "Drawing unavailable", failure);
-        }
+    private static Unit draw(boolean thumb, SliderState state, Composer composer) {
+        Style style = current();
+        if (live == null) live = new Painter();
+        Modifier m = ComposeDraw.height(Modifier.Companion, 26f);
+        m = thumb ? ComposeDraw.width(m, style.skin == null ? 26f : 30f) : SizeKt.fillMaxWidth(m, 1f);
+        CanvasKt.Canvas(m, scope -> {
+            float w = ComposeDraw.width(scope), h = ComposeDraw.height(scope);
+            Canvas canvas = ComposeDraw.canvas(scope);
+            if (thumb) live.thumb(canvas, style, w / 2, h / 2, LookUi.density,
+                    style.skin != null && state.isDragging$material3_release());
+            else live.track(canvas, style, w, h / 2, state.getCoercedValueAsFraction$material3_release(), LookUi.density,
+                    scope.getDrawContext().getLayoutDirection() == LayoutDirection.Rtl);
+            return Unit.INSTANCE;
+        }, composer, 0);
         return Unit.INSTANCE;
     }
 
-    static int color(int choice) { return choice == 0 ? ThemeStore.map(ThemeStore.DEFAULT[6]) : PALETTE[choice]; }
+    /** The colour of a palette [choice]; the first one is the theme's accent, as Now Playing's dark page shows it. */
+    static int color(int choice) {
+        return choice == 0 ? com.music.spotui.ui.components.MiniSongColourKt.brightOnDark(ThemeStore.map(ThemeStore.DEFAULT[6])) : PALETTE[choice];
+    }
 
     static final class Painter {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

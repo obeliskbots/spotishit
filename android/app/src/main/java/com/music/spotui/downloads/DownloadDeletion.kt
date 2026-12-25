@@ -31,9 +31,12 @@ import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.bumpRecognitionRevision
 import com.music.spotui.data.preferences.removeDownload
 import com.music.spotui.data.preferences.savedPlaybackPath
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.DownloadFolder
 import com.music.spotui.stream.DownloadRecognition
+import com.music.spotui.stream.PublicFiles
+import com.music.spotui.threads.Workers
 import java.io.File
-import java.util.concurrent.Executors
 
 /**
  * Removes downloaded songs from the phone: the file, its entry in the download index, its source
@@ -48,9 +51,7 @@ object DownloadDeletion {
 
     private const val TAG = "SpotishitDownloads"
 
-    private val worker = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "spotishit-remove-downloads").apply { isDaemon = true }
-    }
+    private val worker = Workers.single("spotishit-remove-downloads")
     private val main = Handler(Looper.getMainLooper())
 
     /** One song to remove and the file that holds it. */
@@ -59,8 +60,8 @@ object DownloadDeletion {
     /**
      * The outcome of [delete]: how many songs were removed, and, when some files need the
      * listener's approval, the system request to show and the songs it covers. [failed] counts
-     * files that could not be removed and need no request (for example on Android 10, which has
-     * no request for several files at once).
+     * files that could not be removed and need no request (for example before Android 11, which
+     * has no request for several files at once).
      */
     class Outcome(val removed: Int, val approval: IntentSender?, val waiting: List<Target>, val failed: Int)
 
@@ -69,7 +70,7 @@ object DownloadDeletion {
         val app = context.applicationContext
         return songs.mapNotNull { song ->
             val path = runCatching { savedPlaybackPath(app, song, song.url) }.getOrNull()
-            path?.takeIf { it.isNotBlank() && !it.startsWith("content://") }?.let { Target(song, it) }
+            path?.takeIf { it.isNotBlank() && (!it.startsWith("content://") || DownloadFolder.isDocument(it)) }?.let { Target(song, it) }
         }
     }
 
@@ -82,6 +83,16 @@ object DownloadDeletion {
         val uris = ArrayList<Uri>()
         val gone = ArrayList<String>()
         for (target in targets) {
+            if (DownloadFolder.isDocument(target.path)) {
+                if (DownloadFolder.remove(app, target.path)) {
+                    forget(app, target)
+                    gone += target.path
+                    removed++
+                } else {
+                    failed++
+                }
+                continue
+            }
             val file = File(target.path)
             if (!file.exists() || runCatching { file.delete() }.getOrDefault(false) || !file.exists()) {
                 forget(app, target)
@@ -94,7 +105,9 @@ object DownloadDeletion {
                 failed++
                 continue
             }
-            val deleted = runCatching { app.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
+            // Android 8 and 9 have no request for one file; the storage permission covers all of them.
+            PublicFiles.allowed(app, true)
+            val deleted = runCatching { PublicFiles.delete(app, uri) > 0 }.getOrDefault(false)
             if (deleted || !file.exists()) {
                 forget(app, target)
                 gone += target.path
@@ -185,6 +198,13 @@ object DownloadDeletion {
         }
     }
 
+    /** Removes the saved file of [song] and calls [onRemoved] on the main thread once it is gone. */
+    fun remove(context: Context, song: SongsModel, onRemoved: () -> Unit) {
+        remove(context, { targetsFor(context, listOf(song)) }) { removed ->
+            if (removed > 0) onRemoved()
+        }
+    }
+
     /** The activity that [context] belongs to, or null when it belongs to none. */
     fun activityOf(context: Context): ComponentActivity? {
         var current: Context? = context
@@ -199,7 +219,12 @@ object DownloadDeletion {
     private fun forget(app: Context, target: Target) {
         runCatching { removeDownload(app, target.song.id.toString()) }
         DownloadSources.remove(app, target.song.url)
-        DownloadActivity.forget(target.song.url)
+        KeptDownloads.removed(app, target.song.url)
+        main.post {
+            // A new copy of the song that is still on its way would bring it back.
+            SongPlayer.cancelDownloads(listOf(target.song.url))
+            SongPlayer.downloadCalledOff(target.song.url)
+        }
         runCatching { MediaScannerConnection.scanFile(app, arrayOf(target.path), null, null) }
     }
 

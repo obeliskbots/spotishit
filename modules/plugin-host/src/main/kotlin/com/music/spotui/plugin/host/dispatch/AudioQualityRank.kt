@@ -44,6 +44,8 @@ object AudioQualityRank {
 /**
  * How the application judged one downloaded file in the best-quality search: a [score] (higher is
  * better, see [AudioQualityRank]) and whether the file is the [best] any source can deliver, which
- * ends the search.
+ * ends the search. With a file that is good [enough] the other sources are still asked, but none is
+ * waited for. No file of [outweighsBytes] or less can be better, so that its transfer is stopped as
+ * soon as its size is known.
  */
-data class DownloadRank(val score: Long, val best: Boolean)
+data class DownloadRank(val score: Long, val best: Boolean, val enough: Boolean = best, val outweighsBytes: Long = 0L)

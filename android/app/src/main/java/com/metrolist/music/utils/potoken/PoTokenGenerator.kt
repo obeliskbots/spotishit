@@ -55,11 +55,14 @@ class PoTokenGenerator {
         val (poTokenGenerator, streamingPot, hasBeenRecreated) =
             webPoTokenGenLock.withLock {
                 val shouldRecreate =
-                    forceRecreate || webPoTokenGenerator == null || webPoTokenGenerator!!.isExpired || webPoTokenSessionId != sessionId
+                    forceRecreate || webPoTokenStreamingPot == null || webPoTokenGenerator!!.isExpired || webPoTokenSessionId != sessionId
 
                 if (shouldRecreate) {
                     Timber.tag(TAG).d("Creating new PoTokenWebView (forceRecreate=$forceRecreate)")
                     webPoTokenSessionId = sessionId
+                    // Stays empty until the new page has answered, so that the next request creates
+                    // the page again when this one fails instead of asking a closed page.
+                    webPoTokenStreamingPot = null
 
                     withContext(Dispatchers.Main) {
                         webPoTokenGenerator?.close()

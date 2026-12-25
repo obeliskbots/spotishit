@@ -24,6 +24,7 @@ import java.text.Normalizer;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,6 +34,10 @@ public final class LyricsProviders {
     private static final long HIT_TTL = 6L * 60 * 60 * 1000;
     private static final long MISS_TTL = 2L * 60 * 1000;
     private static final long TOLERANCE = 2500;
+    /** How long line-timed lyrics are held back for sources that may have word timing. */
+    private static final long LINE_WAIT_MS = 1500;
+    /** How long {@link #fetch} waits for the sources; those still running then are asked for with {@link #later}. */
+    private static final long FIRST_WAIT_MS = 5000;
     /**
      * Recent lookups with every result found. Each entry holds the full lyrics of up to four
      * providers (several hundred JSON objects), and lyrics are saved to storage once chosen, so
@@ -101,6 +106,8 @@ public final class LyricsProviders {
         JSONObject best;
         int bestSource = Integer.MAX_VALUE;
         int pending = 4;
+        /** Whether a source could not be reached, so an empty result does not say that there are no lyrics. */
+        boolean unreachable;
         final java.util.List<JSONObject> found = new java.util.ArrayList<JSONObject>();
         Lookup(String id) { this.id = id; }
 
@@ -119,17 +126,27 @@ public final class LyricsProviders {
         synchronized void finish() {
             pending--;
             if (pending == 0) {
-                RESULTS.put(id, new Cached(best, started, new java.util.ArrayList<JSONObject>(found)));
-                synchronized (INFLIGHT) { if (INFLIGHT.get(id) == this) INFLIGHT.remove(id); }
+                synchronized (INFLIGHT) {
+                    // A lookup that was forgotten meanwhile (see forget) leaves nothing behind.
+                    if (INFLIGHT.get(id) == this) {
+                        if (best != null || !unreachable) RESULTS.put(id, new Cached(best, started, new java.util.ArrayList<JSONObject>(found)));
+                        INFLIGHT.remove(id);
+                    }
+                }
                 if (best != null) note(false, "Public lyrics track=" + id + " source=" + best.optString("source") + " mode=" + best.optString("mode") + " exact=" + exact(best) + " ms=" + (System.currentTimeMillis() - started));
             }
             notifyAll();
         }
 
-        synchronized JSONObject await() throws Exception {
-            long deadline = System.currentTimeMillis() + 9000;
+        /**
+         * The best lyrics found once every source answered, exact word timing was found, line
+         * timing was found and {@code lineMs} passed, or {@code waitMs} passed.
+         */
+        synchronized JSONObject await(long lineMs, long waitMs) throws Exception {
+            long asked = System.nanoTime() / 1_000_000L;
             while (pending > 0 && !(rank(best) >= 300 && exact(best))) {
-                long remaining = deadline - System.currentTimeMillis();
+                long limit = rank(best) >= 200 ? Math.min(lineMs, waitMs) : waitMs;
+                long remaining = asked + limit - System.nanoTime() / 1_000_000L;
                 if (remaining <= 0) break;
                 wait(remaining);
             }
@@ -170,7 +187,29 @@ public final class LyricsProviders {
         if (cached != null && System.currentTimeMillis() - cached.at < (cached.data == null ? MISS_TTL : HIT_TTL)) {
             return cached.data == null ? null : new JSONObject(cached.data.toString());
         }
-        return start(id, new Meta(title, artist, album, duration)).await();
+        return start(id, new Meta(title, artist, album, duration)).await(LINE_WAIT_MS, FIRST_WAIT_MS);
+    }
+
+    /** Forgets what the sources answered, also to lookups still running, so every song is asked for anew. */
+    static void forget() {
+        synchronized (INFLIGHT) {
+            INFLIGHT.clear();
+            RESULTS.clear();
+        }
+    }
+
+    /** Whether sources asked by {@link #fetch} for this track have not answered yet. */
+    public static boolean asking(String id) {
+        synchronized (INFLIGHT) { return INFLIGHT.containsKey(id); }
+    }
+
+    /** Waits up to {@code waitMs} for the sources still running for this track and returns the best lyrics found so far. */
+    public static JSONObject later(String id, long waitMs) throws Exception {
+        Lookup lookup;
+        synchronized (INFLIGHT) { lookup = INFLIGHT.get(id); }
+        if (lookup != null) return lookup.await(waitMs, waitMs);
+        Cached cached = RESULTS.get(id);
+        return cached == null || cached.data == null ? null : new JSONObject(cached.data.toString());
     }
 
     private static Lookup start(String id, Meta meta) {
@@ -211,7 +250,10 @@ public final class LyricsProviders {
     private static void attempt(Lookup lookup, int source, long duration, Original task) {
         JSONObject found = null;
         try { found = task.get(); }
-        catch (Throwable failure) { note(true, "source " + source + " unavailable " + failure.getClass().getSimpleName()); }
+        catch (Throwable failure) {
+            if (failure instanceof IOException) synchronized (lookup) { lookup.unreachable = true; }
+            note(true, "source " + source + " unavailable " + failure.getClass().getSimpleName());
+        }
         finally {
             try { lookup.offer(source, found, Math.max(0, duration)); }
             finally { lookup.finish(); }
@@ -475,12 +517,18 @@ public final class LyricsProviders {
         return label(new JSONObject().put("mode", words ? "Syllable" : "Line").put("lines", normalized), name, exact);
     }
 
+    private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
+    private static final Pattern BRACKETED_FEATURE = Pattern.compile("[(\\[](?:feat|ft|with)\\.?\\s[^)\\]]*[)\\]]");
+    private static final Pattern TRAILING_FEATURE = Pattern.compile("\\s-\\s(?:feat|ft)\\.?\\s.*$");
+    private static final Pattern AND = Pattern.compile("\\band\\b");
+    private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
+
     static String normalize(String value) {
         if (value == null) return "";
-        String text = Normalizer.normalize(value, Normalizer.Form.NFKD).replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT);
-        text = text.replaceAll("[(\\[](?:feat|ft|with)\\.?\\s[^)\\]]*[)\\]]", " ").replaceAll("\\s-\\s(?:feat|ft)\\.?\\s.*$", " ");
-        text = text.replace('&', ' ').replaceAll("\\band\\b", " ");
-        return text.replaceAll("[^\\p{L}\\p{N}]+", " ").trim().replaceAll("\\s+", " ");
+        String text = ACCENTS.matcher(Normalizer.normalize(value, Normalizer.Form.NFKD)).replaceAll("").toLowerCase(Locale.ROOT);
+        text = TRAILING_FEATURE.matcher(BRACKETED_FEATURE.matcher(text).replaceAll(" ")).replaceAll(" ");
+        text = AND.matcher(text.replace('&', ' ')).replaceAll(" ");
+        return NON_WORD.matcher(text).replaceAll(" ").trim();
     }
 
     static boolean sameTitle(String theirs, String ours) {
@@ -507,8 +555,9 @@ public final class LyricsProviders {
 
     static String get(String address) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
-        connection.setConnectTimeout(3000);
-        connection.setReadTimeout(4000);
+        // Long enough for a slow connection or VPN; await() does not hold back lyrics for it.
+        connection.setConnectTimeout(10_000);
+        connection.setReadTimeout(15_000);
         connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("User-Agent", "Spotishit/2.0 (https://github.com/obeliskbots/spotishit; obelisk.bots@gmail.com)");
         connection.setRequestProperty("Accept", "application/json, application/ttml+xml, text/plain");

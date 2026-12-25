@@ -11,15 +11,33 @@
 package com.music.spotui.orpheon
 
 import android.app.Application
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.PlaceholderDataSource
+import com.music.spotui.cache.DeferredStreamDataSource
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.ExtensionStreams
 import com.music.spotui.plugin.api.PluginContract
+import com.music.spotui.plugin.api.v1.StreamResult
 import com.music.spotui.plugin.api.v1.TrackDescriptor
 import com.music.spotui.plugin.host.PluginHostError
 import com.music.spotui.plugin.host.PluginHostResult
+import com.music.spotui.plugin.host.media.Media3StreamSource
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,12 +48,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 /**
  * Checks how an Orpheon provider treats a script that finds nothing after one of its servers did
  * not answer: the answer is a network failure rather than a catalog miss, so the song is not
  * skipped for days, and a song pinned to the extension is asked once more.
  */
+@OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class OrpheonUncertainMissTest {
@@ -79,6 +99,7 @@ class OrpheonUncertainMissTest {
 
     @After
     fun tearDown() {
+        ReflectionHelpers.setField(OrpheonRuntime, "providers", emptyMap<String, OrpheonProvider>())
         engines.forEach { runCatching { it.close() } }
         audioServer.close()
         folder.deleteRecursively()
@@ -112,12 +133,82 @@ class OrpheonUncertainMissTest {
         assertTrue(provider.isCatalogMiss(track))
     }
 
+    @Test
+    fun emptyAnswerAfterAServerFailedIsNotACatalogMiss() = runBlocking {
+        for (status in listOf(500, 503, 429)) {
+            val provider = provider(answerOnSecondCall = false).answering(status)
+            val track = track("u$status")
+            assertEquals("$status", PluginContract.ErrorCode.ERROR_NETWORK, codeOf(provider.resolveStream(track, null)))
+            assertFalse("$status: the song is not remembered as missing", provider.isCatalogMiss(track))
+        }
+        val provider = provider(answerOnSecondCall = false).answering(404)
+        assertEquals("a server that says there is none", PluginContract.ErrorCode.ERROR_NOT_FOUND, codeOf(provider.resolveStream(track("u404"), null)))
+    }
+
+    /** An extension that rests after failures says nothing about the songs it is not asked for. */
+    @Test
+    fun aRestingExtensionDoesNotCallASongMissing() = runBlocking {
+        val provider = provider(answerOnSecondCall = false, fails = true)
+        repeat(OrpheonProvider.CIRCUIT_BREAKER_THRESHOLD) { provider.resolveStream(track("r$it"), null) }
+        assertTrue("it rests", provider.isPaused())
+        val track = track("asked meanwhile")
+        assertEquals(PluginContract.ErrorCode.ERROR_NETWORK, codeOf(provider.resolveStream(track, null)))
+        assertFalse(provider.isCatalogMiss(track))
+
+        provider.retryNow()
+        assertFalse("the song that waits is asked for at once", provider.isPaused())
+        provider.resolveStream(track("r0"), null)
+        assertTrue("another failure lets it rest again", provider.isPaused())
+    }
+
+    /** The stored part of a stream has ended, and the extension is asked for the rest of it. */
+    @Test
+    fun theRestOfAStreamIsNotGivenUpWhileTheServerFails() {
+        assertFalse("an interruption", DeferredStreamDataSource.isSourceUnavailable(restOfAStream(status = 503)))
+        assertTrue("the extension has no stream", DeferredStreamDataSource.isSourceUnavailable(restOfAStream(status = 404)))
+    }
+
+    /** How reading on fails when the server of the extension answers with [status]. */
+    private fun restOfAStream(status: Int): Throwable? {
+        val song = SongsModel(status, "Song", "Album", "Artist", "", "spotify:track:rest$status", durationMs = 200_000)
+        val provider = provider(answerOnSecondCall = false, everyCall = true).answering(status)
+        ReflectionHelpers.setField(OrpheonRuntime, "providers", mapOf(provider.providerId to provider))
+        val stored = StreamResult(
+            transportType = PluginContract.TransportType.URL,
+            streamUrl = "https://${DeferredStreamDataSource.PLACEHOLDER_HOST}/song",
+            seekable = true,
+        )
+        val unread = Media3StreamSource(MediaItem.EMPTY, PlaceholderDataSource.FACTORY, null, null, 0L, seekable = true)
+        val rest = ExtensionStreams(CoroutineScope(Dispatchers.Default), songOf = { song }, isCurrentRequest = { _, _ -> true })
+            .pluginUpstream(app, song.url, song, provider.providerId, PluginContract.Quality.HIGH, stored, unread, cacheReliable = false)
+            .createDataSource()
+        return runCatching { rest.open(DataSpec(Uri.parse(stored.streamUrl), 65_536L, C.LENGTH_UNSET.toLong())) }.exceptionOrNull()
+    }
+
+    private fun codeOf(result: PluginHostResult<*>): Int =
+        ((result as PluginHostResult.Failure).error as PluginHostError.PluginReported).pluginError.code
+
+    /** Lets every request of the script be answered with [status]. */
+    private fun OrpheonProvider.answering(status: Int): OrpheonProvider = apply {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status).message("answer")
+                .body("{}".toResponseBody()).build()
+        }.build()
+        OrpheonEngine::class.java.getDeclaredField("httpClient").apply { isAccessible = true }.set(engines.last(), client)
+    }
+
     /**
      * A provider whose script first asks a host that cannot resolve (when [slowFirst]), as if its
      * server did not answer, and then answers nothing. With [answerOnSecondCall] its next call
-     * answers with the local audio server.
+     * answers with the local audio server. With [everyCall] each call asks the first host again and
+     * answers nothing. A script that [fails] ends every call with an error.
      */
-    private fun provider(answerOnSecondCall: Boolean, slowFirst: Boolean = true): OrpheonProvider {
+    private fun provider(
+        answerOnSecondCall: Boolean,
+        slowFirst: Boolean = true,
+        fails: Boolean = false,
+        everyCall: Boolean = false,
+    ): OrpheonProvider {
         val id = "test.uncertain.p${System.nanoTime()}"
         val directory = File(folder, id).apply { mkdirs() }
         val silent = "https://unanswered.invalid/probe.flac"
@@ -127,7 +218,8 @@ class OrpheonUncertainMissTest {
             var calls = 0;
             myspoti.provide('audio-source', function (input) {
               calls++;
-              if (calls === 1) {
+              if ($fails) throw new Error('the service failed');
+              if (calls === 1 || $everyCall) {
                 // Scripts may not reach local addresses, so the unanswered request goes to a
                 // reserved name that never resolves.
                 if ($slowFirst) {

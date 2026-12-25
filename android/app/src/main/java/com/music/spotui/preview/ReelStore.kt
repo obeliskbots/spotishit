@@ -98,7 +98,7 @@ class ReelStore(context: Context) {
             saved.model?.let { bytes -> runCatching { DataInputStream(bytes.inputStream()).use { engine.model.read(it) } } }
             engine.loadSeen(saved.seen)
             val queue = saved.queue ?: return emptyList()
-            if (now - queue.optLong("savedAt") > QUEUE_KEEP_MS) return emptyList()
+            if (now - queue.optLong("savedAt") !in 0..QUEUE_KEEP_MS) return emptyList()
             val items = queue.optJSONArray("items") ?: return emptyList()
             return (0 until items.length()).mapNotNull { ReelEngine.itemFrom(items.optJSONObject(it)) }
         }

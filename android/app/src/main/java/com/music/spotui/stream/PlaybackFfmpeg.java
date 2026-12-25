@@ -31,7 +31,7 @@ public final class PlaybackFfmpeg {
             // every player. The renderer answers formats that a platform decoder handles without
             // loading them, and reports every format as unsupported if the libraries are missing.
             // It is placed before the platform MediaCodec audio renderer so that it can take the
-            // lossless formats it decodes in this process (see FfmpegAudioRenderer); it declines
+            // formats it decodes in this process (see FfmpegAudioRenderer); it declines
             // every other format a platform decoder handles, so hardware decoding and audio
             // offload stay with the platform renderer, and FFmpeg remains the fallback for codecs
             // MediaCodec does not support.

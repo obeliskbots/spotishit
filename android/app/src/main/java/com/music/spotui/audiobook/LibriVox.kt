@@ -11,6 +11,7 @@
 package com.music.spotui.audiobook
 
 import android.util.Log
+import com.metrolist.spotify.HtmlEntities
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -210,10 +211,7 @@ object LibriVox {
 
     /** [html] as plain text: tags removed and common entities decoded. */
     internal fun plainText(html: String): String =
-        html.replace(Regex("(?i)<br\\s*/?>|</p>"), "\n")
-            .replace(Regex("<[^>]+>"), "")
-            .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
-            .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+        HtmlEntities.decode(html.replace(Regex("(?i)<br\\s*/?>|</p>"), "\n").replace(Regex("<[^>]+>"), ""))
             .replace(Regex("[ \t]+"), " ")
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()

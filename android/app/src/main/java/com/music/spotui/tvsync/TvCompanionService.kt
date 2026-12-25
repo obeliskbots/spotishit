@@ -11,6 +11,7 @@
 
 package com.music.spotui.tvsync
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -21,10 +22,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.music.spotui.MainActivity
 import com.music.spotui.R
+import com.music.spotui.stream.Lang
 
 /**
  * Optional low-priority foreground service on Spotishit Mobile that keeps [PhoneCompanionServer]
@@ -35,6 +38,8 @@ class TvCompanionService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // The type is named in the manifest, which this check does not find for a class in another folder.
+    @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP || TvMode.isTv(this)) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -52,14 +57,22 @@ class TvCompanionService : Service() {
 
         PhoneCompanionServer.ensureStarted(this)
         val notification = buildNotification(tvs.first().tvName, tvs.size)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (error: IllegalStateException) {
+            // Android 12 and later refuse this when the system restarts the service in the background after
+            // the process ended. The next sync with a TV starts it again.
+            Log.w(TAG, "companion service not restarted in the background", error)
+            stopSelf()
+            return START_NOT_STICKY
         }
         return START_STICKY
     }
@@ -72,10 +85,10 @@ class TvCompanionService : Service() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Spotishit TV Companion",
+            Lang.t("Spotishit TV Companion"),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Keeps local Wi-Fi sync and phone download streaming available for paired TVs."
+            description = Lang.t("Keeps local Wi-Fi sync and phone download streaming available for paired TVs.")
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
@@ -87,13 +100,13 @@ class TvCompanionService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val subtitle = if (tvCount == 1) {
-            "Ready to stream downloads to $primaryTvName"
+            Lang.format("Ready to stream downloads to {}", primaryTvName)
         } else {
-            "Ready to stream downloads to $tvCount paired TVs"
+            Lang.format("Ready to stream downloads to {} paired TVs", tvCount)
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_devices)
-            .setContentTitle("Spotishit TV Companion")
+            .setContentTitle(Lang.t("Spotishit TV Companion"))
             .setContentText(subtitle)
             .setOngoing(true)
             .setSilent(true)
@@ -102,6 +115,7 @@ class TvCompanionService : Service() {
     }
 
     companion object {
+        private const val TAG = "SpotishitTvCompanion"
         private const val CHANNEL_ID = "spotishit_tv_companion"
         private const val NOTIFICATION_ID = 0x5456
         private const val ACTION_STOP = "com.music.spotui.tvsync.STOP_COMPANION"

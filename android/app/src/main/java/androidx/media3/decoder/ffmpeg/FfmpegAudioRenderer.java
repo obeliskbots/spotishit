@@ -35,6 +35,10 @@ import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.AudioSink.SinkFormatSupport;
 import androidx.media3.exoplayer.audio.DecoderAudioRenderer;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
+import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /** Decodes and renders audio using FFmpeg. */
 @UnstableApi
@@ -51,7 +55,9 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   /** The default input buffer size. */
   private static final int DEFAULT_INPUT_BUFFER_SIZE = 960 * 6;
 
-  private final AudioSink audioSink;
+  private final Mp3DelaySink audioSink;
+
+  private volatile BooleanSupplier offloadAllowed = () -> true;
 
   private static int bufferCount() {
     try {
@@ -98,8 +104,24 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
       @Nullable Handler eventHandler,
       @Nullable AudioRendererEventListener eventListener,
       AudioSink audioSink) {
+    this(new Mp3DelaySink(audioSink), eventHandler, eventListener);
+  }
+
+  private FfmpegAudioRenderer(
+      Mp3DelaySink audioSink,
+      @Nullable Handler eventHandler,
+      @Nullable AudioRendererEventListener eventListener) {
     super(eventHandler, eventListener, audioSink);
     this.audioSink = audioSink;
+  }
+
+  /**
+   * Tells the renderer when its player may use hardware offload. While it may not, the renderer
+   * also decodes formats the platform could offload (see {@link #decodesInProcess}). The player
+   * asks its renderers again whenever its track selection parameters change.
+   */
+  public void setOffloadAllowed(BooleanSupplier allowed) {
+    offloadAllowed = allowed;
   }
 
   @Override
@@ -111,7 +133,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   protected @C.FormatSupport int supportsFormatInternal(Format format) {
     String mimeType = checkNotNull(format.sampleMimeType);
     // Spotishit: this renderer is placed before the platform decoder renderer, and it declines
-    // every format a platform decoder can handle, except the lossless formats described at
+    // every format a platform decoder can handle, except the formats described at
     // decodesInProcess. Answering before FFmpegLibrary.isAvailable() keeps the FFmpeg libraries
     // (several megabytes) out of memory until a format needs them.
     if (MimeTypes.isAudio(mimeType) && !decodesInProcess(format) && platformDecoderSupports(format)) {
@@ -131,67 +153,97 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   }
 
   /**
-   * Returns true for FLAC and ALAC audio that this renderer decodes in the app's own process
-   * although a platform decoder exists: no platform decoder for the format is hardware-accelerated,
-   * and the platform cannot play the format through hardware offload.
+   * Returns true for audio that this renderer decodes in the app's own process although a platform
+   * decoder exists: the format is one of {@link #suitsInProcess}, the platform would not use a
+   * hardware-accelerated decoder for it, and the player does not play it through hardware offload.
    *
    * <p>The platform's software decoders run in the shared media codec process, so every buffer
    * travels between processes twice. On a Pixel 7a playing 16-bit 44.1 kHz FLAC, decoding here
    * took about 21 ms of processor time per second of playback, against about 126 ms through the
-   * media codec process (the app's codec and playback threads plus that process). FFmpeg's FLAC
-   * and ALAC decoders are lossless, so the decoded samples are identical. Formats the platform can offload stay with the
-   * platform renderer, which uses offload whenever the player allows it.
+   * media codec process (the app's codec and playback threads plus that process). A format the
+   * platform can offload belongs to the platform renderer as long as the player allows offload; a
+   * song that is decoded anyway, for an effect or a transition, is decoded here.
    */
-  private boolean decodesInProcess(Format format) {
+  /* package */ boolean decodesInProcess(Format format) {
     return decodesInProcess(
-        format.sampleMimeType,
-        format.cryptoType != C.CRYPTO_TYPE_NONE,
+        suitsInProcess(format),
         () -> {
           try {
-            return audioSink.getFormatOffloadSupport(format).isFormatSupported;
+            return offloadAllowed.getAsBoolean()
+                && audioSink.getFormatOffloadSupport(format).isFormatSupported;
           } catch (Throwable ignored) {
             return true;
           }
         },
-        () -> platformDecoderSupports(format, /* hardwareOnly= */ true));
+        () -> platformUsesHardware(format));
   }
 
   /**
    * The decision behind {@link #decodesInProcess(Format)}. The platform is asked about offload
-   * and hardware decoders only for FLAC and ALAC audio that is not encrypted.
+   * and hardware decoders only for formats that suit this renderer.
    */
   /* package */ static boolean decodesInProcess(
-      @Nullable String mimeType,
-      boolean encrypted,
-      java.util.function.BooleanSupplier platformOffloads,
-      java.util.function.BooleanSupplier hardwareDecoderExists) {
-    if (!MimeTypes.AUDIO_FLAC.equals(mimeType) && !MimeTypes.AUDIO_ALAC.equals(mimeType)) {
-      return false;
-    }
-    return !encrypted && !platformOffloads.getAsBoolean() && !hardwareDecoderExists.getAsBoolean();
-  }
-
-  private static boolean platformDecoderSupports(Format format) {
-    return platformDecoderSupports(format, /* hardwareOnly= */ false);
+      boolean suitable,
+      BooleanSupplier platformOffloads,
+      BooleanSupplier platformUsesHardware) {
+    return suitable && !platformOffloads.getAsBoolean() && !platformUsesHardware.getAsBoolean();
   }
 
   /**
-   * Returns true when a platform (MediaCodec) decoder reports that it can decode {@code format};
-   * with {@code hardwareOnly}, only hardware-accelerated decoders count. Any error while querying
-   * the platform counts as false, which keeps FFmpeg as the fallback.
+   * Whether FFmpeg gives the same result as the platform's software decoder for {@code format}.
+   * That holds for unencrypted FLAC and ALAC, whose decoded samples are identical, for MP3 with
+   * its decoder delay left out ({@link Mp3DelaySink}), for Opus and Vorbis, and for the AAC of
+   * songs ({@link #isPlainAac}).
    */
-  private static boolean platformDecoderSupports(Format format, boolean hardwareOnly) {
+  /* package */ static boolean suitsInProcess(Format format) {
+    String mimeType = format.sampleMimeType;
+    if (mimeType == null || format.cryptoType != C.CRYPTO_TYPE_NONE) {
+      return false;
+    }
+    switch (mimeType) {
+      case MimeTypes.AUDIO_FLAC:
+      case MimeTypes.AUDIO_ALAC:
+      case MimeTypes.AUDIO_MPEG:
+        return true;
+      case MimeTypes.AUDIO_OPUS:
+      case MimeTypes.AUDIO_VORBIS:
+        return !format.initializationData.isEmpty();
+      case MimeTypes.AUDIO_AAC:
+        return isPlainAac(format);
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Whether {@code format} is AAC-LC in mono or stereo from an MP4 file. A loud song exceeds full
+   * scale once it is decoded; the native decoder turns it down around such peaks as Android's
+   * decoder does. Left to the platform are the extended AAC profiles, of which a low sample rate
+   * can be a sign, and streams outside MP4, where broadcasters may add loudness data that only
+   * Android's decoder follows.
+   */
+  private static boolean isPlainAac(Format format) {
+    return "mp4a.40.2".equals(format.codecs)
+        && (MimeTypes.AUDIO_MP4.equals(format.containerMimeType)
+            || MimeTypes.VIDEO_MP4.equals(format.containerMimeType))
+        && format.sampleRate >= 32_000
+        && format.sampleRate <= 48_000
+        && (format.channelCount == 1 || format.channelCount == 2)
+        && !format.initializationData.isEmpty();
+  }
+
+  /**
+   * Returns true when a platform (MediaCodec) decoder reports that it can decode {@code format}.
+   * Any error while querying the platform counts as false, which keeps FFmpeg as the fallback.
+   */
+  private static boolean platformDecoderSupports(Format format) {
     try {
       android.content.Context context = com.music.spotui.MyApplication.getInstance();
       if (context == null) {
         return false;
       }
-      for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo info :
-          androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(
-              checkNotNull(format.sampleMimeType),
-              /* secure= */ false,
-              /* tunneling= */ false)) {
-        if ((!hardwareOnly || info.hardwareAccelerated) && info.isFormatSupported(context, format)) {
+      for (MediaCodecInfo info : platformDecoders(format)) {
+        if (info.isFormatSupported(context, format)) {
           return true;
         }
       }
@@ -199,6 +251,35 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
       // Fall through to FFmpeg.
     }
     return false;
+  }
+
+  /** Whether the platform renderer would decode {@code format} with a hardware decoder. */
+  private static boolean platformUsesHardware(Format format) {
+    try {
+      android.content.Context context = com.music.spotui.MyApplication.getInstance();
+      return context != null && opensHardwareDecoder(context, platformDecoders(format), format);
+    } catch (Throwable ignored) {
+      return false;
+    }
+  }
+
+  /**
+   * Whether the platform renderer, given the {@code decoders} of a phone in their order, opens a
+   * hardware-accelerated one for {@code format}. It opens the first that can decode the format. Some
+   * phones list a decoder of their manufacturer behind Android's software decoder; that one is
+   * marked as hardware and never used.
+   */
+  /* package */ static boolean opensHardwareDecoder(
+      android.content.Context context, List<MediaCodecInfo> decoders, Format format) {
+    return !decoders.isEmpty()
+        && MediaCodecUtil.getDecoderInfosSortedByFormatSupport(context, decoders, format).get(0)
+            .hardwareAccelerated;
+  }
+
+  private static List<MediaCodecInfo> platformDecoders(Format format)
+      throws MediaCodecUtil.DecoderQueryException {
+    return MediaCodecUtil.getDecoderInfos(
+        checkNotNull(format.sampleMimeType), /* secure= */ false, /* tunneling= */ false);
   }
 
   @Override
@@ -210,6 +291,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   protected FfmpegAudioDecoder createDecoder(Format format, @Nullable CryptoConfig cryptoConfig)
       throws FfmpegDecoderException {
     TraceUtil.beginSection("createFfmpegAudioDecoder");
+    audioSink.setMp3(MimeTypes.AUDIO_MPEG.equals(format.sampleMimeType));
     int initialInputBufferSize =
         format.maxInputSize != Format.NO_VALUE ? format.maxInputSize : DEFAULT_INPUT_BUFFER_SIZE;
     int buffers = bufferCount();

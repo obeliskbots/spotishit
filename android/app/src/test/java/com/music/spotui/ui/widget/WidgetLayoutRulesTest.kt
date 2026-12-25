@@ -170,6 +170,13 @@ class WidgetLayoutRulesTest {
         assertEquals(380 to 120, WidgetLayoutRules.currentSize(0, 380, 120, 0, true, 1, 1))
     }
 
+    /** At text size 2.0 the lower half of the times was cut off by their row of 16 dp. */
+    @Test
+    fun timesStayInTheirRowWithLargeText() {
+        for (fontScale in listOf(0.85f, 1f, 1.14f, 1.3f)) assertEquals(10f, WidgetLayoutRules.timeSp(fontScale), 0f)
+        for (fontScale in listOf(1.5f, 2f, 2.28f)) assertEquals(13.5f, WidgetLayoutRules.timeSp(fontScale) * fontScale, 0.01f)
+    }
+
     @Test
     fun timeAndProgress() {
         assertEquals("0:00", WidgetLayoutRules.time(-5))
@@ -187,11 +194,5 @@ class WidgetLayoutRulesTest {
         assertEquals("Good afternoon", WidgetLayoutRules.greeting(12))
         assertEquals("Good evening", WidgetLayoutRules.greeting(21))
         assertEquals("Good night", WidgetLayoutRules.greeting(22))
-        for (hour in 0..23) {
-            val next = WidgetLayoutRules.nextGreetingHour(hour)
-            assertTrue(next > hour)
-            assertTrue(WidgetLayoutRules.greeting(hour) != WidgetLayoutRules.greeting(next % 24))
-            assertEquals(WidgetLayoutRules.greeting(hour), WidgetLayoutRules.greeting((next - 1) % 24))
-        }
     }
 }

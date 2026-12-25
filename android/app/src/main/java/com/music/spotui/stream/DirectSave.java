@@ -49,7 +49,7 @@ public final class DirectSave {
         if (context != null && obj != null && obj2 != null) {
             AtomicBoolean atomicBoolean = RUNNING;
             if (!atomicBoolean.compareAndSet(false, true)) {
-                toast(context, "A Spotify download is already running");
+                toast(context, "A download is already running");
                 return true;
             }
             final Context applicationContext = context.getApplicationContext();

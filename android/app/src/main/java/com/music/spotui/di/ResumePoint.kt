@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.podcast.PodcastProgress
 import com.music.spotui.replay.PlaybackObserver
 
 /**
@@ -156,6 +157,7 @@ object ResumePoint {
         }
         if (save(force = true)) {
             seekQuery = null
+            PodcastProgress.saveNow()
             return
         }
         if (seekRetries-- > 0) main.postDelayed(seekSave, SEEK_SETTLE_MS)

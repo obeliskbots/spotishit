@@ -12,7 +12,6 @@
 package com.music.spotui.ui.notification
 
 import com.music.spotui.stream.ProviderBridge
-import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
@@ -72,7 +71,7 @@ class WebMediaPlayer(
                 artworkProvider()?.let { bytes ->
                     setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                 }
-                currentSongState.album.value.takeIf { it.isNotBlank() }?.let(::setAlbumTitle)
+                currentSongState.songAlbum.value.takeIf { it.isNotBlank() }?.let(::setAlbumTitle)
             }
             .build()
 

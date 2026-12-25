@@ -144,7 +144,8 @@ public final class ProtectedWarmup implements Application.ActivityLifecycleCallb
                         });
                         return;
                     }
-                    if (!this.warming && jElapsedRealtime >= this.retryAfter && m51lambda$warm$5$commusicspotuistreamProtectedWarmup(strBearer) && ProtectedWebAuth.refreshNeeded(strBearer, jElapsedRealtime)) {
+                    if (!this.warming && jElapsedRealtime >= this.retryAfter && m51lambda$warm$5$commusicspotuistreamProtectedWarmup(strBearer) && ProtectedWebAuth.refreshNeeded(strBearer, jElapsedRealtime)
+                            && PluginRoutes.directExpected(this.context)) {
                         this.warming = true;
                         ProtectedAuthBootstrap.ensure(this.context, strBearer, new BooleanSupplier() {
                             @Override

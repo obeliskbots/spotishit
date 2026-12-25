@@ -25,6 +25,9 @@ import android.util.Log
  * this device for [RECHECK_MS]. A system update (a new build fingerprint) or one successful start
  * clears the verdict.
  *
+ * [declined] holds from the first refused track on. The app then offers another source beside Direct
+ * ([com.music.spotui.youtube.BuiltInYouTube]), so the songs that establish the verdict play as well.
+ *
  * The record is kept in the private `spotishit_direct_device` preferences. Rate limits (HTTP 429)
  * are not refusals and never count.
  */
@@ -34,7 +37,9 @@ object DirectDeviceVerdict {
     private const val KEY_BUILD = "build"
     private const val KEY_TRACKS = "refused_tracks"
     private const val KEY_UNTIL = "unavailable_until"
+    private const val KEY_DECLINED = "declined"
     private const val KEY_SUCCEEDED = "succeeded"
+    private const val KEY_STARTED_AT = "started_at"
 
     /** Distinct refused tracks, without any Direct start, that mark the device as refused. */
     internal const val REFUSED_TRACKS = 3
@@ -42,8 +47,18 @@ object DirectDeviceVerdict {
     /** How long the verdict holds before Direct is tried once more. */
     internal const val RECHECK_MS = 7L * 24L * 60L * 60L * 1000L
 
+    /** How long after its last start Direct counts as used ([usedLately]). */
+    internal const val USED_LATELY_MS = 3L * 24L * 60L * 60L * 1000L
+
+    /** The time of the last start is written again after this time. */
+    private const val STARTED_STEP_MS = 60L * 60L * 1000L
+
     @Volatile
     private var cachedUntil: Long = -1L
+
+    /** Called after a refusal or a first start was recorded, on the thread that reported it. */
+    @Volatile
+    var onChange: (() -> Unit)? = null
 
     /** True while Direct is considered unavailable on this device. */
     @JvmStatic
@@ -57,6 +72,13 @@ object DirectDeviceVerdict {
         return until > System.currentTimeMillis()
     }
 
+    /**
+     * True once a track was refused on this system build and Direct has not started a song on it.
+     * Unlike [unavailable] it does not end when the recheck is due.
+     */
+    fun declined(context: Context): Boolean =
+        unavailable(context) || prefs(context.applicationContext).getBoolean(KEY_DECLINED, false)
+
     /** Records a license refusal for [trackKey] with [reason]; HTTP 429 is ignored. */
     @JvmStatic
     fun noteRefusal(context: Context?, trackKey: String?, reason: String?) {
@@ -66,7 +88,7 @@ object DirectDeviceVerdict {
         if (prefs.getBoolean(KEY_SUCCEEDED, false)) return
         val tracks = prefs.getStringSet(KEY_TRACKS, emptySet()).orEmpty().toMutableSet()
         tracks += trackKey
-        val editor = prefs.edit().putStringSet(KEY_TRACKS, tracks)
+        val editor = prefs.edit().putStringSet(KEY_TRACKS, tracks).putBoolean(KEY_DECLINED, true)
         if (tracks.size >= REFUSED_TRACKS) {
             val until = System.currentTimeMillis() + RECHECK_MS
             editor.putLong(KEY_UNTIL, until).putStringSet(KEY_TRACKS, emptySet())
@@ -74,6 +96,13 @@ object DirectDeviceVerdict {
             Log.w(TAG, "License refused for ${tracks.size} tracks on this device; Direct is skipped until a recheck")
         }
         editor.apply()
+        onChange?.invoke()
+    }
+
+    /** Whether Direct started a song in the last [USED_LATELY_MS]. */
+    fun usedLately(context: Context): Boolean {
+        val since = System.currentTimeMillis() - prefs(context.applicationContext).getLong(KEY_STARTED_AT, 0L)
+        return since in 0L..USED_LATELY_MS
     }
 
     /** Records that Direct started audio, which clears any verdict for this build. */
@@ -81,10 +110,13 @@ object DirectDeviceVerdict {
     fun noteSuccess(context: Context?) {
         val app = context?.applicationContext ?: return
         val prefs = prefs(app)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong(KEY_STARTED_AT, 0L) !in 0L..STARTED_STEP_MS) prefs.edit().putLong(KEY_STARTED_AT, now).apply()
         if (prefs.getBoolean(KEY_SUCCEEDED, false) && cachedUntil <= 0L) return
-        prefs.edit().putBoolean(KEY_SUCCEEDED, true).putStringSet(KEY_TRACKS, emptySet())
-            .putLong(KEY_UNTIL, 0L).apply()
+        prefs.edit().putBoolean(KEY_SUCCEEDED, true).putBoolean(KEY_DECLINED, false)
+            .putStringSet(KEY_TRACKS, emptySet()).putLong(KEY_UNTIL, 0L).apply()
         cachedUntil = 0L
+        onChange?.invoke()
     }
 
     /** True when [reason] describes a license refusal rather than a rate limit. */
@@ -97,9 +129,10 @@ object DirectDeviceVerdict {
     private fun load(app: Context): Long {
         val prefs = prefs(app)
         val until = prefs.getLong(KEY_UNTIL, 0L)
-        if (until > 0L && until <= System.currentTimeMillis()) {
-            // The recheck is due: allow Direct again, but keep counting from zero.
-            prefs.edit().putLong(KEY_UNTIL, 0L).putStringSet(KEY_TRACKS, emptySet()).apply()
+        if (until > 0L && until - System.currentTimeMillis() !in 1..RECHECK_MS) {
+            // The recheck is due, or was set for years ahead while the device had a wrong date:
+            // allow Direct again, but keep counting from zero.
+            prefs.edit().putLong(KEY_UNTIL, 0L).putStringSet(KEY_TRACKS, emptySet()).putBoolean(KEY_DECLINED, true).apply()
             return 0L
         }
         return until

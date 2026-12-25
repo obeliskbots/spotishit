@@ -12,6 +12,7 @@
 package com.music.spotui.automix
 
 import android.content.Context
+import com.music.spotui.stream.CrossfadeTiming
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -69,7 +70,8 @@ data class TransitionFrame(
 /**
  * The timing of one blend after a style has been applied: it starts when the outgoing song
  * reaches [mixOutAtMs] and lasts [fadeMs]. The incoming song is heard from [incomingEntry] of the
- * blend on, at its position [incomingStartMs].
+ * blend on, at its position [incomingStartMs]. All of it is song time, which is not clock time
+ * while the listener has changed the speed.
  */
 data class TransitionTiming(
     val style: TransitionStyle,
@@ -96,6 +98,12 @@ data class TransitionTiming(
     /** True when the incoming player starts with the blend rather than at its entry. */
     val playsFromStart: Boolean
         get() = incomingEntry <= 0f || standbyStartMs != incomingStartMs
+
+    /** This timing, planned by the clock, in the song time of a song that plays at [speed]. */
+    fun inSongTime(speed: Float): TransitionTiming = copy(
+        mixOutAtMs = CrossfadeTiming.songTime(mixOutAtMs, speed),
+        fadeMs = CrossfadeTiming.songTime(fadeMs.toLong(), speed).toInt(),
+    )
 }
 
 /**
@@ -139,7 +147,8 @@ object Transitions {
 
     /**
      * What the next blend will be: the [chosen] style (Smart's choice when [style] is Smart),
-     * starting at [mixOutAtMs] of the current song, which is [durationMs] long.
+     * lasting [fadeMs] by the clock and starting at [mixOutAtMs] of the current song, which is
+     * [durationMs] long.
      */
     data class Upcoming(
         val style: TransitionStyle,
@@ -211,9 +220,21 @@ object Transitions {
     ): TransitionTiming {
         val chosen = if (style == TransitionStyle.SMART) smartStyle(plan, outgoing, incoming) else style
         // A tape stop needs a few seconds; a song that is about to end gets a fade instead.
-        if (chosen == TransitionStyle.BRAKE && durationMs < 10_000) return shape(TransitionStyle.FADE, (durationMs - fadeMs).coerceAtLeast(0), fadeMs, maxFadeMs, durationMs, incomingStartMs, 0.0, 1f)
-        val beatMs = plan?.beatMs?.takeIf { it > 0 } ?: outgoing?.takeIf { it.bpm > 0 && it.bpmConfidence >= AutomixPlanner.MIN_TEMPO_CONFIDENCE }
-            ?.let { 60_000.0 / it.bpm } ?: 0.0
+        if (chosen == TransitionStyle.BRAKE && durationMs < 10_000) {
+            return shape(
+                TransitionStyle.FADE,
+                (durationMs - fadeMs).coerceAtLeast(0),
+                fadeMs,
+                maxFadeMs,
+                durationMs,
+                incomingStartMs,
+                0.0,
+                1f,
+            )
+        }
+        val beatMs = plan?.beatMs?.takeIf { it > 0 }
+            ?: outgoing?.takeIf { it.bpm > 0 && it.bpmConfidence >= AutomixPlanner.MIN_TEMPO_CONFIDENCE }?.let { 60_000.0 / it.bpm }
+            ?: 0.0
         val start = plan?.mixOutAtMs ?: (durationMs - fadeMs).coerceAtLeast(0)
         val speed = plan?.incomingSpeed ?: 1f
         return shape(chosen, start, fadeMs, maxFadeMs, durationMs, incomingStartMs, beatMs, speed)
@@ -246,7 +267,15 @@ object Transitions {
             }
             TransitionStyle.BRAKE -> {
                 val fade = BRAKE_MS + 250
-                TransitionTiming(chosen, start.coerceAtMost((durationMs - fade - 200).coerceAtLeast(0)), fade, incomingStartMs, BRAKE_MS / fade.toFloat(), beatMs, 1f)
+                TransitionTiming(
+                    chosen,
+                    start.coerceAtMost((durationMs - fade - 200).coerceAtLeast(0)),
+                    fade,
+                    incomingStartMs,
+                    BRAKE_MS / fade.toFloat(),
+                    beatMs,
+                    1f,
+                )
             }
             TransitionStyle.CUT -> {
                 val fade = beats(2, 700).coerceIn(300, 1_600)
@@ -267,10 +296,11 @@ object Transitions {
         return if (fitted == timing.mixOutAtMs) timing else timing.copy(mixOutAtMs = fitted)
     }
 
-    /** Records the next blend of a song of [durationMs] for the Transitions page. */
+    /** Records the next blend of a song of [durationMs] that plays at [speed], for the Transitions page. */
     @JvmStatic
-    fun announce(timing: TransitionTiming, durationMs: Long) {
-        upcoming = Upcoming(style, timing.style, timing.fadeMs, timing.mixOutAtMs, durationMs, timing.incomingSpeed)
+    fun announce(timing: TransitionTiming, durationMs: Long, speed: Float) {
+        val fadeMs = CrossfadeTiming.clockTime(timing.fadeMs.toLong(), speed).toInt()
+        upcoming = Upcoming(style, timing.style, fadeMs, timing.mixOutAtMs, durationMs, timing.incomingSpeed)
     }
 
     /** Forgets the announced blend, for example when the song changes. */

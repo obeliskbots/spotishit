@@ -46,14 +46,16 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import com.music.spotui.dj.DjWidgetBridge
+import com.music.spotui.threads.Workers
+import com.music.spotui.ui.components.haptic
 import com.music.spotui.ui.widget.ColorSources
 import com.music.spotui.ui.widget.SpotishitWidgets
 import com.music.spotui.ui.widget.WidgetConfig
+import com.music.spotui.ui.widget.WidgetCovers
 import com.music.spotui.ui.widget.WidgetKind
 import com.music.spotui.ui.widget.WidgetPalette
 import com.music.spotui.ui.widget.WidgetStyle
 import java.io.File
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
@@ -70,7 +72,7 @@ import kotlin.math.min
 internal object WidgetStudio {
     private const val TAG = "WidgetStudio"
 
-    private val renderer = Executors.newSingleThreadExecutor { job -> Thread(job, "spotishit-widget-studio") }
+    private val renderer = Workers.single("spotishit-widget-studio")
     private val main = Handler(Looper.getMainLooper())
 
     private const val INK = 0xfff5f5f7.toInt()
@@ -84,7 +86,17 @@ internal object WidgetStudio {
             activity.finish()
             return
         }
-        Session(activity, widgetId, described.first, described.second, described.third).build()
+        val build = { Session(activity, widgetId, described.first, described.second, described.third).build() }
+        val app = activity.applicationContext
+        if (!WidgetCovers.lacksTrackArt(app)) {
+            build()
+            return
+        }
+        // The Looks show the cover of the current song, which is not stored yet for the first widget.
+        renderer.execute {
+            WidgetCovers.awaitTrackArt(app)
+            main.post { if (!activity.isDestroyed) build() }
+        }
     }
 
     private class Session(
@@ -113,7 +125,7 @@ internal object WidgetStudio {
         val tiles = ArrayList<Tile>()
         lateinit var opacity: SeekBar
 
-        fun dp(value: Float): Int = SoundSettings.dp(context, value)
+        fun dp(value: Float): Int = SettingsRows.dp(context, value)
 
         fun build() {
             val root = FrameLayout(context)
@@ -199,7 +211,7 @@ internal object WidgetStudio {
             for (look in WidgetConfig.LOOKS) {
                 val card = LookCard(context, look, sources, cover)
                 card.setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    it.haptic(HapticFeedbackConstants.KEYBOARD_TAP)
                     commit(look.apply(style))
                 }
                 lookCards += card
@@ -220,7 +232,7 @@ internal object WidgetStudio {
                 val dot = Dot(context, color)
                 dot.contentDescription = Lang.t(if (color == 0) "Colour from the cover" else "Accent colour")
                 dot.setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    it.haptic(HapticFeedbackConstants.KEYBOARD_TAP)
                     commit(style.copy(accent = color, look = WidgetConfig.LOOK_CUSTOM))
                 }
                 accentDots += dot
@@ -234,7 +246,7 @@ internal object WidgetStudio {
             WidgetConfig.ART_NAMES.forEachIndexed { index, name ->
                 val chip = ShapeChip(context, index, Lang.t(name))
                 chip.setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    it.haptic(HapticFeedbackConstants.KEYBOARD_TAP)
                     commit(style.copy(art = index, look = WidgetConfig.LOOK_CUSTOM))
                 }
                 shapeChips += chip
@@ -282,7 +294,7 @@ internal object WidgetStudio {
                 chunk.forEach { feature ->
                     val tile = Tile(context, feature)
                     tile.setOnClickListener {
-                        it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        it.haptic(HapticFeedbackConstants.KEYBOARD_TAP)
                         it.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).withEndAction {
                             it.animate().scaleX(1f).scaleY(1f).setInterpolator(OvershootInterpolator(3f)).setDuration(220).start()
                         }.start()
@@ -308,7 +320,7 @@ internal object WidgetStudio {
                 val placed = runCatching { SpotishitWidgets.placed(context, manager) }.getOrDefault(emptyList())
                 placed.forEach { (id, _) -> WidgetConfig.save(context, id, style) }
                 SpotishitWidgets.styleChanged(context)
-                SoundSettings.toast(context, Lang.t("Every Spotishit widget now has this look"))
+                SettingsRows.toast(context, Lang.t("Used on all widgets"))
             }
             row.addView(all, LinearLayout.LayoutParams(-2, dp(48f)))
             row.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
@@ -380,7 +392,7 @@ internal object WidgetStudio {
                 isFocusable = true
                 contentDescription = Lang.t(value)
                 setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    it.haptic(HapticFeedbackConstants.KEYBOARD_TAP)
                     click(it)
                 }
             }
@@ -783,7 +795,7 @@ internal object WidgetStudio {
             } else {
                 icon.setImageDrawable(SoundIcons(feature.icon, ink, (22 * density).toInt()))
             }
-            contentDescription = Lang.t(feature.name) + ", " + Lang.t(if (value) "on" else "off")
+            contentDescription = Lang.t(feature.name) + ", " + Lang.t(if (value) "On" else "Off")
         }
     }
 

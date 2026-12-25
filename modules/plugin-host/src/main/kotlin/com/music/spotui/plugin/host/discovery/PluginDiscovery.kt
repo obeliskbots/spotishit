@@ -163,32 +163,24 @@ class AndroidPluginDiscoverySource(
         )
     }
 
-    private fun queryPluginServices(intent: Intent): List<ResolveInfo> {
-        val flags = PackageManager.GET_META_DATA or PackageManager.MATCH_DISABLED_COMPONENTS
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.queryIntentServices(
-                intent,
-                PackageManager.ResolveInfoFlags.of(flags.toLong()),
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            packageManager.queryIntentServices(intent, flags)
-        }
-    }
+    // The forms with a number as flags work on every version. Android 13 added others, and a class
+    // that calls them is checked again at every start of an older version.
+    @Suppress("DEPRECATION")
+    private fun queryPluginServices(intent: Intent): List<ResolveInfo> =
+        packageManager.queryIntentServices(intent, PackageManager.GET_META_DATA or PackageManager.MATCH_DISABLED_COMPONENTS)
 
     private fun getPackageInfoWithSigning(packageName: String): PackageInfo? {
         if (packageName.isBlank()) return null
         return try {
-            val flags = PackageManager.GET_SIGNING_CERTIFICATES
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getPackageInfo(
-                    packageName,
-                    PackageManager.PackageInfoFlags.of(flags.toLong()),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(packageName, flags)
-            }
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(
+                packageName,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                } else {
+                    PackageManager.GET_SIGNATURES
+                },
+            )
         } catch (_: PackageManager.NameNotFoundException) {
             null
         }
@@ -201,7 +193,7 @@ class AndroidPluginDiscoverySource(
 
     private fun extractSigningDigests(packageInfo: PackageInfo?): SigningDigestSet {
         if (packageInfo == null) return SigningDigestSet("", emptySet())
-        val signingInfo = packageInfo.signingInfo
+        val signingInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) packageInfo.signingInfo else null
         if (signingInfo != null) {
             val active = signingInfo.apkContentsSigners.orEmpty().map { sha256Hex(it.toByteArray()) }
             val history = signingInfo.signingCertificateHistory.orEmpty().map { sha256Hex(it.toByteArray()) }

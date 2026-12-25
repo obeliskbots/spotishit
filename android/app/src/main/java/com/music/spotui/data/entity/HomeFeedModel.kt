@@ -32,15 +32,15 @@ data class HomeSection(
 )
 
 /**
- * One card in a [HomeSection]. Each subclass carries a serial name ("album", "artist" or
- * "playlist") that identifies it in polymorphic JSON.
+ * One card in a [HomeSection]. Each subclass carries a serial name ("album", "artist",
+ * "playlist" or "liked") that identifies it in polymorphic JSON.
  */
 @Serializable
 sealed class HomeItem {
     abstract val name: String
     abstract val imageUrl: String
 
-    /** An album card. [artists] is the credited artist line, empty when unknown. */
+    /** An album card. [artists] is the credited artist line and [id] the catalog id, both empty when unknown. */
     @Serializable
     @SerialName("album")
     data class Album(
@@ -48,6 +48,7 @@ sealed class HomeItem {
         override val imageUrl: String,
         val subtitle: String,
         val artists: String = "",
+        val id: String = "",
     ) : HomeItem()
 
     /** An artist card. [id] is the Spotify artist id, empty when unknown. */
@@ -68,4 +69,12 @@ sealed class HomeItem {
         val subtitle: String,
         val id: String = "",
     ) : HomeItem()
+
+    /** The listener's own Liked Songs. It has no picture address: each screen draws its heart cover. */
+    @Serializable
+    @SerialName("liked")
+    data object LikedSongs : HomeItem() {
+        override val name: String get() = "Liked Songs"
+        override val imageUrl: String get() = ""
+    }
 }

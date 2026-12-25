@@ -207,13 +207,15 @@ object TvLanDiscovery {
         return null
     }
 
-    /** Creates a reusable UDP socket bound to [DISCOVERY_PORT], or null if unavailable. */
+    /**
+     * Creates a reusable UDP socket bound to [DISCOVERY_PORT], or null if unavailable. Waiting on it
+     * has no time limit, because closing it ends the wait: a paired phone listens day and night.
+     */
     fun bindResponderSocket(): DatagramSocket? = runCatching {
         DatagramSocket(null).apply {
             reuseAddress = true
             broadcast = true
             bind(InetSocketAddress(DISCOVERY_PORT))
-            soTimeout = 500
         }
     }.getOrNull()
 

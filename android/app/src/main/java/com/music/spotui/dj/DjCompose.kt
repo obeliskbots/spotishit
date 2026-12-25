@@ -24,10 +24,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -58,12 +55,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -75,7 +73,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,12 +82,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -104,8 +98,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.CoversWindowsBelow
+import com.music.spotui.ui.components.PartialComposeView
+import com.music.spotui.ui.components.awaitFrameStep
+import com.music.spotui.ui.components.choice
+import com.music.spotui.ui.components.partOfRow
+import com.music.spotui.ui.components.redrawnAlone
+import com.music.spotui.ui.components.rememberStepClock
+import com.music.spotui.ui.components.shrinkingFrom
+import com.music.spotui.ui.components.sway
+import com.music.spotui.ui.components.switchRow
 import com.music.spotui.ui.onboarding.BrandFaint
 import com.music.spotui.ui.onboarding.BrandMuted
 import com.music.spotui.ui.onboarding.BrandOutline
@@ -116,7 +119,10 @@ import com.music.spotui.ui.onboarding.GhostButton
 import com.music.spotui.ui.onboarding.GlowButton
 import com.music.spotui.ui.onboarding.pressScale
 import com.music.spotui.ui.onboarding.riseIn
+import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppTitle
+import com.music.spotui.ui.theme.tightened
+import com.music.spotui.ui.window.drawBehindSystemBars
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
 
@@ -130,9 +136,13 @@ private val main = Handler(Looper.getMainLooper())
 internal object DjScreens {
     fun open(activity: Activity, onDismiss: (() -> Unit)? = null, content: @Composable (close: () -> Unit) -> Unit): ComponentDialog {
         val dialog = ComponentDialog(activity, android.R.style.Theme_DeviceDefault_NoActionBar)
-        val view = ComposeView(activity).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setContent { content { runCatching { dialog.dismiss() } } }
+        // Only the logo moves on these pages, so only its area is drawn again.
+        val view = PartialComposeView(activity) {
+            CoversWindowsBelow()
+            // These dialogs are outside the app's theme, so the interface font is named here.
+            ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = AppSans, letterSpacing = tightened((-0.2).sp))) {
+                content { runCatching { dialog.dismiss() } }
+            }
         }
         dialog.setContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dialog.setOnDismissListener { onDismiss?.invoke() }
@@ -140,11 +150,7 @@ internal object DjScreens {
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            @Suppress("DEPRECATION")
-            window.statusBarColor = android.graphics.Color.TRANSPARENT
-            @Suppress("DEPRECATION")
-            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            window.drawBehindSystemBars()
         }
         dialog.show()
         return dialog
@@ -182,7 +188,7 @@ internal fun DjLogo(
                 com.music.spotui.ui.components.awaitVisible()
                 continue
             }
-            withFrameNanos { now ->
+            awaitFrameStep { now ->
                 if (last != 0L) phase.floatValue = (phase.floatValue + (now - last) / 1_000_000_000f * speed) % period
                 last = now
             }
@@ -201,7 +207,7 @@ internal fun DjLogo(
                 contentDescription = label
             }
     }
-    Canvas(base.graphicsLayer()) {
+    Canvas(base.redrawnAlone()) {
         val half = this.size.minDimension / 2f
         val glow = shown.value
         drawCircle(
@@ -417,7 +423,14 @@ internal fun DjVoicePanel(engine: DjEngine, narrator: DjNarrator, previewLine: (
                                         DjOfflineVoice.NAMES[settings.localVoice()] + ").",
                                 )
                             } else {
-                                SupertonicPart(engine, previewing, showCredit = false, backup = true, onInstalled = { installed = true }, onVoice = { preview() })
+                                SupertonicPart(
+                                    engine,
+                                    previewing,
+                                    showCredit = false,
+                                    backup = true,
+                                    onInstalled = { installed = true },
+                                    onVoice = { preview() },
+                                )
                             }
                         }
                     }
@@ -855,7 +868,7 @@ internal fun Heading(title: String, subtitle: String?) {
     BasicText(
         title,
         maxLines = 1,
-        autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = 28.sp, stepSize = 1.sp),
+        autoSize = shrinkingFrom(28.sp, 16.sp, step = 1.sp),
         style = TextStyle(
             color = Color.White,
             fontFamily = AppTitle,
@@ -903,7 +916,8 @@ internal fun SpeechBubble(text: String, startDelayMs: Int) {
     ) {
         // The invisible full text reserves the bubble's final size.
         Text(text, color = Color.Transparent, fontSize = 16.sp, lineHeight = 23.sp)
-        Text(text.take(shown.intValue), color = Color.White, fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium)
+        // Only the full text has a translation, so the part shown so far is not looked up.
+        Text(Lang.name(text.take(shown.intValue)), color = Color.White, fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -945,6 +959,7 @@ internal fun ChoiceCard(
             .clip(shape)
             .background(lerp(BrandSurface.copy(alpha = 0.78f), Color(0xFF34101A), light))
             .border(1.5.dp, lerp(BrandOutline, BrandRedHot, light), shape)
+            .choice(selected)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
@@ -960,7 +975,15 @@ internal fun ChoiceCard(
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(
+                    title,
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
                 if (badge != null) {
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -1003,6 +1026,7 @@ internal fun VoiceChip(name: String, selected: Boolean, speaking: Boolean, onCli
             .clip(shape)
             .background(if (selected) Color.White else Color.White.copy(alpha = 0.08f))
             .border(1.dp, if (selected) Color.White else Color.White.copy(alpha = 0.14f), shape)
+            .choice(selected)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
     ) {
@@ -1027,6 +1051,7 @@ private fun ModelChip(id: String, selected: Boolean, onClick: () -> Unit) {
             .clip(shape)
             .background(if (selected) Color.White else Color.White.copy(alpha = 0.07f))
             .border(1.dp, if (selected) Color.White else Color.White.copy(alpha = 0.12f), shape)
+            .choice(selected)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
     )
@@ -1034,21 +1059,13 @@ private fun ModelChip(id: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 internal fun SpeakingBars(color: Color) {
-    val active = com.music.spotui.ui.components.rememberAnimationsActive()
-    val phaseState = if (active) {
-        rememberInfiniteTransition(label = "speaking").animateFloat(
-            0f,
-            1f,
-            infiniteRepeatable(tween(700), androidx.compose.animation.core.RepeatMode.Reverse),
-            label = "speaking-phase",
-        )
-    } else null
+    val clock = rememberStepClock()
     // Drawn in a single Canvas so speaking-bar motion runs in the Draw phase with zero recomposition.
-    Canvas(Modifier.size(width = 13.dp, height = 14.dp).graphicsLayer()) {
+    Canvas(Modifier.size(width = 13.dp, height = 14.dp).redrawnAlone(room = 1.dp)) {
         val barW = 3.dp.toPx()
         val gap = 2.dp.toPx()
         val corner = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
-        val phase = phaseState?.value
+        val phase = clock?.sway(700)
         for (i in 0 until 3) {
             val level = if (phase != null) 0.35f + 0.65f * ((phase + i * 0.33f) % 1f) else if (i == 1) 0.85f else 0.55f
             val h = size.height * level
@@ -1130,6 +1147,7 @@ internal fun ToggleRow(title: String, checked: Boolean, enabled: Boolean, detail
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .switchRow(checked)
             .clickable(enabled = enabled) { onChange(!checked) }
             .padding(vertical = 8.dp),
     ) {
@@ -1144,6 +1162,7 @@ internal fun ToggleRow(title: String, checked: Boolean, enabled: Boolean, detail
             checked = checked,
             onCheckedChange = onChange,
             enabled = enabled,
+            modifier = Modifier.partOfRow(),
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = BrandRed,
@@ -1226,7 +1245,7 @@ internal fun SecretField(value: String, hint: String, onChange: (String) -> Unit
             value = value,
             onValueChange = onChange,
             singleLine = true,
-            textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+            textStyle = TextStyle(color = Color.White, fontFamily = AppSans, fontSize = 15.sp),
             cursorBrush = SolidColor(BrandRedHot),
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -1243,9 +1262,9 @@ internal fun PlainField(value: String, hint: String, fallback: String, onChange:
             value = value,
             onValueChange = onChange,
             singleLine = true,
-            textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+            textStyle = TextStyle(color = Color.White, fontFamily = AppSans, fontSize = 14.sp),
             cursorBrush = SolidColor(BrandRedHot),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth(),
         )
     }

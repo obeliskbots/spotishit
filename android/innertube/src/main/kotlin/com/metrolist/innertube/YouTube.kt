@@ -11,6 +11,7 @@
 
 package com.metrolist.innertube
 
+import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YouTubeClient
 import com.metrolist.innertube.models.YouTubeClient.Companion.WEB_REMIX
 import com.metrolist.innertube.models.YouTubeLocale
@@ -20,8 +21,7 @@ import com.metrolist.innertube.models.response.PlayerResponse
 import com.metrolist.innertube.models.response.SearchResponse
 import com.metrolist.innertube.pages.SearchPage
 import com.metrolist.innertube.pages.SearchResult
-import io.ktor.client.call.body
-import io.ktor.client.statement.bodyAsText
+import com.metrolist.innertube.pages.VideoSearch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -77,7 +77,7 @@ object YouTube {
         }
 
     suspend fun search(query: String, filter: SearchFilter): Result<SearchResult> = runCatching {
-        val response = innerTube.search(WEB_REMIX, query, filter.value).body<SearchResponse>()
+        val response = InnerTube.json.decodeFromString<SearchResponse>(innerTube.search(WEB_REMIX, query, filter.value))
         val shelves = response.contents?.tabbedSearchResultsRenderer?.tabs?.firstOrNull()
             ?.tabRenderer?.content?.sectionListRenderer?.contents
             ?.mapNotNull { it.musicShelfRenderer }
@@ -91,24 +91,17 @@ object YouTube {
         )
     }
 
-    suspend fun searchContinuation(continuation: String): Result<SearchResult> = runCatching {
-        val response = innerTube.search(WEB_REMIX, continuation = continuation).body<SearchResponse>()
-        val items = response.continuationContents?.musicShelfContinuation?.contents
-            ?.mapNotNull {
-                SearchPage.toYTItem(it.musicResponsiveListItemRenderer)
-            } ?: emptyList()
-        SearchResult(
-            items = items,
-            continuation = if (items.isEmpty()) null else response.continuationContents?.musicShelfContinuation?.continuations?.getContinuation()
-        )
+    /** Spotishit: the videos of all of YouTube that match [query]. Live streams, which have no length, are left out. */
+    suspend fun searchVideos(query: String): Result<List<SongItem>> = runCatching {
+        VideoSearch.parse(innerTube.search(YouTubeClient.WEB, query, SearchFilter.ONLY_VIDEOS.value))
     }
 
     suspend fun player(videoId: String, playlistId: String? = null, client: YouTubeClient, signatureTimestamp: Int? = null, poToken: String? = null): Result<PlayerResponse> = runCatching {
-        innerTube.player(client, videoId, playlistId, signatureTimestamp, poToken).body<PlayerResponse>()
+        InnerTube.json.decodeFromString<PlayerResponse>(innerTube.player(client, videoId, playlistId, signatureTimestamp, poToken))
     }
 
     suspend fun visitorData(): Result<String> = runCatching {
-        Json.parseToJsonElement(innerTube.getSwJsData().bodyAsText().substring(5))
+        Json.parseToJsonElement(innerTube.getSwJsData().substring(5))
             .jsonArray[0]
             .jsonArray[2]
             .jsonArray.first {
@@ -123,6 +116,7 @@ object YouTube {
     value class SearchFilter(val value: String) {
         companion object {
             val FILTER_SONG = SearchFilter("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D")
+            internal val ONLY_VIDEOS = SearchFilter("EgIQAQ%3D%3D")
             val FILTER_VIDEO = SearchFilter("EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D")
         }
     }

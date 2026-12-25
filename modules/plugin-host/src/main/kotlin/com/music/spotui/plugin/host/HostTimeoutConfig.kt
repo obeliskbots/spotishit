@@ -24,10 +24,14 @@ data class HostTimeoutConfig(
     val resolveStreamTimeoutMs: Long = DEFAULT_RESOLVE_STREAM_MS,
     val downloadHandshakeTimeoutMs: Long = DEFAULT_DOWNLOAD_HANDSHAKE_MS,
     val downloadWatchdogTimeoutMs: Long = DEFAULT_DOWNLOAD_WATCHDOG_MS,
+    /** Time to accept a download that waits for its sources. */
+    val waitingDownloadHandshakeTimeoutMs: Long = DEFAULT_WAITING_DOWNLOAD_HANDSHAKE_MS,
     val fetchLyricsTimeoutMs: Long = DEFAULT_FETCH_LYRICS_MS,
     val connectOperationTimeoutMs: Long = DEFAULT_CONNECT_OP_MS,
     val settingsOperationTimeoutMs: Long = DEFAULT_SETTINGS_OP_MS,
     val idleUnbindTimeoutMs: Long = DEFAULT_IDLE_UNBIND_MS,
+    /** Time without a call after which an extension's process is asked to give back unused memory. */
+    val idleRestAfterMs: Long = DEFAULT_IDLE_REST_MS,
     val reconnectInitialBackoffMs: Long = DEFAULT_RECONNECT_INITIAL_BACKOFF_MS,
     val reconnectMaxBackoffMs: Long = DEFAULT_RECONNECT_MAX_BACKOFF_MS,
     val maxReconnectAttempts: Int = DEFAULT_MAX_RECONNECT_ATTEMPTS,
@@ -55,6 +59,16 @@ data class HostTimeoutConfig(
      * turns this off.
      */
     val coldHedgeDelayMs: Long = DEFAULT_COLD_HEDGE_DELAY_MS,
+    /**
+     * When an extension took at least this long to refuse the sign-in of one account, a tap asks the
+     * next source beside the extension's other account instead of after it.
+     */
+    val slowRefusalMs: Long = DEFAULT_SLOW_REFUSAL_MS,
+    /**
+     * When the last sign-in refusal of an extension took at least this long, the next tap asks the
+     * source after it at the same time. Refusals of a single song usually come sooner.
+     */
+    val longRefusalMs: Long = DEFAULT_LONG_REFUSAL_MS,
 ) {
     companion object {
         const val DEFAULT_BIND_CONNECT_MS: Long = 3_000L
@@ -66,10 +80,12 @@ data class HostTimeoutConfig(
         const val DEFAULT_RESOLVE_STREAM_MS: Long = 20_000L
         const val DEFAULT_DOWNLOAD_HANDSHAKE_MS: Long = 5_000L
         const val DEFAULT_DOWNLOAD_WATCHDOG_MS: Long = 60_000L
+        const val DEFAULT_WAITING_DOWNLOAD_HANDSHAKE_MS: Long = 15_000L
         const val DEFAULT_FETCH_LYRICS_MS: Long = 4_000L
         const val DEFAULT_CONNECT_OP_MS: Long = 5_000L
         const val DEFAULT_SETTINGS_OP_MS: Long = 1_500L
         const val DEFAULT_IDLE_UNBIND_MS: Long = 60_000L
+        const val DEFAULT_IDLE_REST_MS: Long = 10_000L
         const val DEFAULT_RECONNECT_INITIAL_BACKOFF_MS: Long = 500L
         const val DEFAULT_RECONNECT_MAX_BACKOFF_MS: Long = 15_000L
         const val DEFAULT_MAX_RECONNECT_ATTEMPTS: Int = 3
@@ -78,5 +94,7 @@ data class HostTimeoutConfig(
         const val DEFAULT_EXTENSION_DEATH_COOLDOWN_MS: Long = 0L
         const val DEFAULT_INSTANT_FALLBACK_GRACE_MS: Long = -1L
         const val DEFAULT_COLD_HEDGE_DELAY_MS: Long = 0L
+        const val DEFAULT_SLOW_REFUSAL_MS: Long = 3_000L
+        const val DEFAULT_LONG_REFUSAL_MS: Long = 6_000L
     }
 }

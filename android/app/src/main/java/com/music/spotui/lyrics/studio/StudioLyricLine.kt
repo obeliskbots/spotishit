@@ -108,6 +108,16 @@ class StudioLine(
         maxOf(endMs, settled, grown)
     }
 
+    /**
+     * The time to draw the line at for [positionMs]: the position itself while the line moves, and
+     * one fixed time each for before it starts and after it has settled, when it always looks the same.
+     */
+    fun drawnTime(positionMs: Long): Long = when {
+        positionMs < animatesFromMs -> animatesFromMs - 1
+        positionMs > animatesUntilMs -> animatesUntilMs + 1
+        else -> positionMs
+    }
+
     fun isLifted(positionMs: Long): Boolean {
         val first = words.firstOrNull() ?: return false
         if (positionMs <= first.startMs) return false
@@ -276,7 +286,10 @@ class GrowingWord internal constructor(val index: Int, word: StudioWord) {
 
     fun sampleInto(charIndex: Int, positionMs: Long, into: CharGrowth) {
         if (charIndex !in 0 until chars) {
-            into.scale = 1f; into.shift = 0f; into.rise = GROW_REST; into.bloom = 0f
+            into.scale = 1f
+            into.shift = 0f
+            into.rise = GROW_REST
+            into.bloom = 0f
             return
         }
         val span = (endMs - startMs).coerceAtLeast(1L).toFloat()
@@ -350,7 +363,14 @@ private fun StudioLine.splitTrailingBracket(): StudioLine {
     val backing = text.substring(open).trim()
     if (lead.isEmpty() || !backing.any { it.isLetterOrDigit() }) return this
     if (words.isEmpty()) {
-        return StudioLine(timeMs, lead, emptyList(), null, sungUntilMs, StudioLine(timeMs, backing, sungUntilMs = sungUntilMs, alignEnd = alignEnd), alignEnd, translation)
+        return StudioLine(
+            timeMs,
+            lead,
+            sungUntilMs = sungUntilMs,
+            background = StudioLine(timeMs, backing, sungUntilMs = sungUntilMs, alignEnd = alignEnd),
+            alignEnd = alignEnd,
+            translation = translation,
+        )
     }
     val split = wordSpans.indexOfFirst { it.first >= open }
     if (split <= 0) return this
@@ -536,7 +556,10 @@ private fun parseLine(line: JSONObject, romanized: Boolean, static: Boolean, ali
         if (group.isEmpty()) return
         val first = pieces[group.first()][0] - lead
         val last = pieces[group.last()][1] - lead
-        if (first < 0 || last > shown.length || last <= first) { group = ArrayList(); return }
+        if (first < 0 || last > shown.length || last <= first) {
+            group = ArrayList()
+            return
+        }
         val wordText = shown.substring(first, last)
         val syllables = if (group.size < 2) emptyList() else normalizedSyllables(
             group.map { StudioSyllable(times[it][0], times[it][1], pieces[it][0] - lead - first, pieces[it][1] - lead - first) },

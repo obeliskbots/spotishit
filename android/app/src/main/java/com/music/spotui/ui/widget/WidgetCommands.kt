@@ -47,7 +47,6 @@ internal object WidgetCommands {
     const val EXTRA_ARTIST = "wgt_artist"
     const val EXTRA_INDEX = "wgt_index"
     const val EXTRA_IDS = "wgt_ids"
-    const val EXTRA_PRESET = "wgt_preset"
 
     /** Play or pause; with nothing to resume it starts the picks for this time of day. */
     const val TOGGLE = "toggle"
@@ -66,7 +65,7 @@ internal object WidgetCommands {
     /** Plays the queued row that [EXTRA_ID] names (see [WidgetUpNext.resolve]). */
     const val SKIP_TO = "skip_to"
 
-    /** Starts the DJ with [EXTRA_PRESET], or stops it when it is playing. */
+    /** Starts the DJ with the vibe for the time of the tap, or stops it when it is playing. */
     const val DJ = "dj"
 
     /** Ends what the DJ is saying now; the song it introduced plays on. */
@@ -180,8 +179,9 @@ internal object WidgetCommands {
  */
 class WidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == SpotishitWidgets.ACTION_REFRESH) {
+        if (intent.action == WidgetRefreshPlan.ACTION_REFRESH) {
             val pending = goAsync()
+            if (WidgetRefreshPlan.showsHome(context)) com.music.spotui.MyApplication.instance.loadHome()
             SpotishitWidgets.refresh(context) { runCatching { pending.finish() } }
             return
         }

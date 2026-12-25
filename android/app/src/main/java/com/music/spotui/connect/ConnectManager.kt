@@ -10,7 +10,6 @@
  */
 package com.music.spotui.connect
 
-import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -19,8 +18,10 @@ import com.music.spotui.BuildConfig
 import com.music.spotui.connect.auth.ClientTokenClient
 import com.music.spotui.connect.auth.CoreSpotifyTokenProvider
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.playcount.MirrorList
+import com.music.spotui.playcount.PageOptions
 import com.music.spotui.stream.PlaybackQueue
-import java.util.concurrent.Executors
+import com.music.spotui.threads.Workers
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
@@ -50,9 +51,7 @@ object ConnectManager {
 
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
-        Thread(runnable, "SpotishitConnectTick").apply { isDaemon = true }
-    }
+    private val scheduler = Workers.timer("SpotishitConnectTick")
 
     @Volatile
     private var appContext: Context? = null
@@ -130,10 +129,12 @@ object ConnectManager {
                 isModeEnabled = { SpotifyMode.enabled(app) && !com.music.spotui.net.DataMode.offlineNow() },
                 mirrorHolds = { com.music.spotui.playcount.PlayCountMirror.holds },
                 mirrorDeviceIds = { com.music.spotui.playcount.PlayCountMirror.deviceIds },
+                onRemotePlayback = RemoteFollow::onRemotePlayback,
+                pausedReleaseMs = { com.music.spotui.playcount.PlayCountMirror.pausedUnloadDelay() },
             )
             coordinator = coord
             com.music.spotui.net.DataMode.addListener { coord.reevaluate() }
-            com.music.spotui.data.api.Api.HomeCache.addRetireListener(forgetAccountDevices)
+            com.music.spotui.data.api.HomeCache.addRetireListener(forgetAccountDevices)
             ConnectState.init(app)
             PlaybackQueue.listen(queueListener, true)
             coord.initialize(control = bridge) {
@@ -150,6 +151,16 @@ object ConnectManager {
         coordinator?.onMirrorChanged()
     }
 
+    /** See [ConnectSessionCoordinator.playsElsewhere]. */
+    @JvmStatic
+    fun playsElsewhere(): Boolean = coordinator?.playsElsewhere() == true
+
+    /** See [ConnectSessionCoordinator.onAppHidden]. */
+    @JvmStatic
+    fun onAppHidden() {
+        coordinator?.onAppHidden()
+    }
+
     /** See [ConnectSessionCoordinator.onMirrorCommand]. */
     @JvmStatic
     fun onMirrorCommand(dealerText: String, ignoreTrackId: String?) {
@@ -164,8 +175,14 @@ object ConnectManager {
 
     /** See [ConnectSessionCoordinator.playOnMirrorDevice]. Call off the main thread. */
     @JvmStatic
-    fun playOnMirrorDevice(pageDeviceId: String, trackId: String, positionMs: Long): ConnectResult =
-        coordinator?.playOnMirrorDevice(pageDeviceId, trackId, positionMs)
+    fun playOnMirrorDevice(
+        pageDeviceId: String,
+        trackId: String,
+        positionMs: Long,
+        list: MirrorList? = null,
+        options: PageOptions? = null,
+    ): ConnectResult =
+        coordinator?.playOnMirrorDevice(pageDeviceId, trackId, positionMs, list, options)
             ?: ConnectResult.failure("Connect is not initialized")
 
     /** The current playback snapshot as Connect sees it, or null before [init]. Main thread. */
@@ -187,11 +204,6 @@ object ConnectManager {
     @JvmStatic
     fun onTokenAvailable() {
         coordinator?.onAuthenticationOrModeChanged()
-    }
-
-    @JvmStatic
-    fun onScreenStateChanged(interactive: Boolean) {
-        coordinator?.onScreenStateChanged(interactive)
     }
 
     @JvmStatic
@@ -240,11 +252,6 @@ object ConnectManager {
         coordinator?.queryRemoteTrackPosition(spotifyTrackId) ?: 0L
 
     @JvmStatic
-    fun showDevices(activity: Activity) {
-        ConnectSheet.show(activity)
-    }
-
-    @JvmStatic
     fun onPlayerPlayingChanged(playing: Boolean, pauseReason: Int = ConnectPauseReason.NONE) {
         playerBridge?.recordPauseReason(pauseReason)
         notifyPlaybackChanged()
@@ -255,6 +262,7 @@ object ConnectManager {
         coordinator?.onPositionDiscontinuity(positionMs, durationMs)
         // A seek can move the song close to its end, which the steady interval would see late.
         wakeSamples()
+        com.music.spotui.wear.WearHook.playbackChanged()
     }
 
     @JvmStatic
@@ -319,15 +327,22 @@ object ConnectManager {
         mainHandler.post {
             val state = SongPlayer.currentState()
             if (state != null) {
-                ConnectState.updateNowPlaying(state.title.value, state.singer.value)
+                ConnectState.updateNowPlaying(state.title.value, state.singer.value, SongPlayer.isPlaying(), SongPlayer.currentQuality)
             }
             val snap = bridge.currentSnapshot()
             noteSnapshot(snap)
             // The play count page is told first, so a hold it takes is seen by the coordinator.
             com.music.spotui.playcount.PlayCountMirror.onLocal(snap)
             coord.onPlaybackSnapshot(snap)
+            RemoteFollow.refresh()
         }
     }
+
+    /** See [ConnectSessionCoordinator.controlRemote]. Call off the main thread. */
+    @JvmStatic
+    fun controlRemote(deviceId: String, endpoint: String, arguments: Map<String, Any?>): ConnectResult =
+        coordinator?.controlRemote(deviceId, endpoint, arguments)
+            ?: ConnectResult.failure("Connect is not initialized")
 
     @JvmStatic
     fun logsSnapshot(): List<String> = coordinator?.logsSnapshot().orEmpty()

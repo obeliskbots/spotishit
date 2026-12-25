@@ -10,23 +10,17 @@
  */
 package com.music.spotui.connect
 
-import android.app.Activity
 import android.content.Context
 import android.view.View
 
 /**
- * Core UI entry points for the mini-player Connect glyph and device picker.
+ * The Connect mark of the mini player, which opens the [ConnectSheet].
  */
 object ConnectUi {
     @JvmStatic
     @JvmOverloads
-    fun miniIcon(context: Context, idleColor: Int = 0xffecf4f7.toInt()): View =
+    fun miniIcon(context: Context, idleColor: Int = 0xffecf4f7.toInt(), activeColor: Int = 0xff1ed760.toInt()): View =
         ConnectIconView(context).apply {
-            bind(idleColor)
+            bind(idleColor, activeColor)
         }
-
-    @JvmStatic
-    fun showDevices(activity: Activity) {
-        ConnectSheet.show(activity)
-    }
 }

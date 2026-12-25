@@ -70,6 +70,9 @@ import androidx.compose.ui.window.Dialog
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.components.LineIcon
 import com.music.spotui.ui.components.AppModalBottomSheet
+import com.music.spotui.ui.components.haptic
+import com.music.spotui.ui.components.partOfRow
+import com.music.spotui.ui.components.switchRow
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.GridBackground
 import com.music.spotui.ui.theme.ZiroBackground
@@ -150,7 +153,7 @@ fun DataModeSheet(suggestions: List<DownloadSuggestion>, onDismiss: () -> Unit) 
     val metered = remember { DataMode.metered(context) }
     val choose: (Int) -> Unit = { value ->
         DataMode.set(context, value)
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        view.haptic(HapticFeedbackConstants.CLOCK_TICK)
     }
     AppModalBottomSheet(onDismissRequest = onDismiss, containerColor = ZiroSurface) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
@@ -187,6 +190,7 @@ fun DataModeSheet(suggestions: List<DownloadSuggestion>, onDismiss: () -> Unit) 
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(ZiroSurfaceRaised)
+                    .switchRow(startOffline)
                     .clickable(role = Role.Switch) {
                         startOffline = !startOffline
                         DataMode.setStartOffline(context, startOffline)
@@ -201,6 +205,7 @@ fun DataModeSheet(suggestions: List<DownloadSuggestion>, onDismiss: () -> Unit) 
                 Switch(
                     checked = startOffline,
                     onCheckedChange = { startOffline = it; DataMode.setStartOffline(context, it) },
+                    modifier = Modifier.partOfRow(),
                     colors = SwitchDefaults.colors(checkedTrackColor = AppPalette, checkedThumbColor = ZiroBackground),
                 )
             }
@@ -339,7 +344,7 @@ private fun DownloadTip(suggestions: List<DownloadSuggestion>, onOpened: () -> U
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             suggestions.take(4).forEach { item ->
                 Text(
-                    item.name,
+                    Lang.name(item.name),
                     color = ZiroTextPrimary,
                     fontSize = 13.sp,
                     maxLines = 1,

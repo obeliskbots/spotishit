@@ -16,12 +16,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.Executors
+import com.music.spotui.plugin.host.singleWorker
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Measures how each playback source answers on this device: how long it takes to return a
- * playable stream, and how often it has the song at all.
+ * playable stream, how often it has the song at all, and whether it is needed next to the others.
  *
  * The dispatcher records one sample for every lookup it asks a source for while choosing what to
  * play. Answers from a cache are not recorded, because they say nothing about the source's own
@@ -37,6 +37,8 @@ class SourceTimings(
     enum class Outcome {
         /** The source returned a playable stream. */
         SERVED,
+        /** The source returned a playable stream after the song had started from another one. */
+        UNUSED,
         /** The source answered that it does not have the song. */
         MISSING,
         /** The source failed, timed out or needed a sign-in. */
@@ -69,10 +71,11 @@ class SourceTimings(
     private val lock = Any()
     private var loaded = false
     private val samples = HashMap<String, ArrayDeque<Sample>>()
+
+    /** When a song was last prepared from a source because the ones before it could not serve it. */
+    private val neededAt = HashMap<String, Long>()
     private val saveQueued = AtomicBoolean(false)
-    private val writer = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "SourceTimings").apply { isDaemon = true }
-    }
+    private val writer = singleWorker("SourceTimings")
     private val _revision = MutableStateFlow(0)
 
     /** Increases after every recorded sample, so screens can read the summaries again. */
@@ -97,8 +100,7 @@ class SourceTimings(
             load()
             fresh(samples[key(providerId, lossless)].orEmpty())
         }
-        val served = list.filter { it.outcome == Outcome.SERVED }
-        val unserved = list.filter { it.outcome != Outcome.SERVED }
+        val (served, unserved) = list.partition { it.outcome in STREAMS }
         return Summary(
             providerId = providerId,
             lossless = lossless,
@@ -110,6 +112,53 @@ class SourceTimings(
             medianServedMs = median(served.map { it.ms }),
             medianUnservedMs = median(unserved.map { it.ms }),
         )
+    }
+
+    /**
+     * True when [providerId] had none of the songs it was asked for lately: at least
+     * [SILENT_LOOKUPS] of its kept lookups ended with "not found" and none with a stream. Failures
+     * do not count, because a lost connection says nothing about the songs a source has.
+     */
+    fun servesNothing(providerId: String, lossless: Boolean): Boolean {
+        val outcomes = synchronized(lock) {
+            load()
+            fresh(samples[key(providerId, lossless)].orEmpty()).map { it.outcome }
+        }
+        return outcomes.none { it in STREAMS } && outcomes.count { it == Outcome.MISSING } >= SILENT_LOOKUPS
+    }
+
+    /**
+     * True when the other sources served at least [PASSED_OVER_SONGS] songs since [providerId] last
+     * served one or was needed for one ([noteNeeded]). For a source that is not the first in the
+     * order this means that it is not needed: what it prepares ahead of time is never played.
+     */
+    fun isPassedOver(providerId: String, lossless: Boolean): Boolean = synchronized(lock) {
+        load()
+        val own = key(providerId, lossless)
+        val served = samples.filterKeys { it.endsWith(tierSuffix(lossless)) }
+            .mapValues { (_, list) -> fresh(list).filter { it.outcome == Outcome.SERVED }.map { it.atMs } }
+        val since = maxOf(served[own]?.maxOrNull() ?: 0L, neededAt[own] ?: 0L)
+        served.filterKeys { it != own }.values.sumOf { times -> times.count { it > since } } >= PASSED_OVER_SONGS
+    }
+
+    /**
+     * Notes that a song was prepared from [providerId] because the sources before it could not serve
+     * it. Lookups that go through [record] need no such note.
+     */
+    fun noteNeeded(providerId: String, lossless: Boolean) {
+        synchronized(lock) { neededAt[key(providerId, lossless)] = clock() }
+    }
+
+    /** Removes the lookups of [providerId] that ended with "not found"; the others stay. */
+    fun forgetRefusals(providerId: String) {
+        synchronized(lock) {
+            load()
+            for (lossless in listOf(true, false)) {
+                samples[key(providerId, lossless)]?.removeAll { it.outcome == Outcome.MISSING }
+            }
+        }
+        _revision.value = _revision.value + 1
+        scheduleSave()
     }
 
     /** Removes every sample, for example after the listener resets the recommendations. */
@@ -127,7 +176,9 @@ class SourceTimings(
         return list.filter { now - it.atMs in 0..MAX_AGE_MS }
     }
 
-    private fun key(providerId: String, lossless: Boolean) = providerId + if (lossless) "|L" else "|S"
+    private fun key(providerId: String, lossless: Boolean) = providerId + tierSuffix(lossless)
+
+    private fun tierSuffix(lossless: Boolean) = if (lossless) "|L" else "|S"
 
     private fun load() {
         if (loaded) return
@@ -175,8 +226,17 @@ class SourceTimings(
     }
 
     companion object {
+        /** The outcomes with a playable stream. */
+        private val STREAMS = setOf(Outcome.SERVED, Outcome.UNUSED)
+
         /** Samples kept per source and tier class. */
         const val MAX_SAMPLES: Int = 40
+
+        /** Songs a source did not have, without one it had, after which it counts as serving nothing. */
+        const val SILENT_LOOKUPS: Int = 30
+
+        /** Songs served by other sources, without one of its own, after which a source counts as not needed. */
+        const val PASSED_OVER_SONGS: Int = 30
 
         /** Samples older than this are no longer used: 30 days. */
         const val MAX_AGE_MS: Long = 30L * 24 * 60 * 60 * 1000

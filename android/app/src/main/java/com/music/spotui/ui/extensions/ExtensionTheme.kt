@@ -60,6 +60,7 @@ import com.music.spotui.extensions.ExtensionListing
 import com.music.spotui.extensions.ExtensionPhase
 import com.music.spotui.extensions.ExtensionPublisherKind
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.haptic
 import com.music.spotui.ui.extensions.StorePalette.Accent as AppPalette
 import com.music.spotui.ui.extensions.StorePalette.Background as ZiroBackground
 import com.music.spotui.ui.extensions.StorePalette.Outline as ZiroOutline
@@ -69,17 +70,21 @@ import com.music.spotui.ui.extensions.StorePalette.Raised as ZiroSurfaceRaised
 import com.music.spotui.ui.extensions.StorePalette.TextPrimary as ZiroTextPrimary
 import com.music.spotui.ui.extensions.StorePalette.TextSecondary as ZiroTextSecondary
 
+/** The handle at the top of the store's sheets, in the store's own colours. */
+@Composable
+internal fun StoreSheetHandle() {
+    Box(
+        modifier = Modifier
+            .padding(top = 10.dp, bottom = 8.dp)
+            .width(40.dp)
+            .height(4.dp)
+            .clip(CircleShape)
+            .background(ZiroOutline),
+    )
+}
+
 /** Warning tone of the store (amber). */
 internal fun extensionWarningColor(): Color = StorePalette.Warning
-
-/** Translates [key] via [Lang.t] and substitutes `{}` placeholders in order. */
-internal fun langFormat(key: String, vararg args: Any): String {
-    var result = Lang.t(key)
-    for (arg in args) {
-        result = result.replaceFirst("{}", arg.toString())
-    }
-    return result
-}
 
 /** Formats a byte count into a short size label (for example "4.2 MB"). */
 internal fun formatExtensionSize(bytes: Long?): String? {
@@ -382,7 +387,7 @@ internal fun Modifier.quietClick(
 
 /** A light haptic tick for a tap in the extension screens. */
 internal fun storeTick(view: android.view.View) {
-    view.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+    view.haptic(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
 }
 
 /** A firmer haptic for a main action such as Install, Save key or Sign in. */
@@ -392,7 +397,7 @@ internal fun storeConfirm(view: android.view.View) {
     } else {
         android.view.HapticFeedbackConstants.VIRTUAL_KEY
     }
-    view.performHapticFeedback(constant)
+    view.haptic(constant)
 }
 
 /** Themed enable switch using [AppPalette] and [ZiroSurfaceRaised]. */
@@ -408,7 +413,7 @@ internal fun ExtensionSwitch(
         checked = checked,
         onCheckedChange = { on ->
             if (android.os.Build.VERSION.SDK_INT >= 34) {
-                view.performHapticFeedback(if (on) android.view.HapticFeedbackConstants.TOGGLE_ON else android.view.HapticFeedbackConstants.TOGGLE_OFF)
+                view.haptic(if (on) android.view.HapticFeedbackConstants.TOGGLE_ON else android.view.HapticFeedbackConstants.TOGGLE_OFF)
             } else {
                 storeTick(view)
             }

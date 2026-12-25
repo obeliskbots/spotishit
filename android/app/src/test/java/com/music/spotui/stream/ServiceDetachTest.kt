@@ -30,8 +30,8 @@ class ServiceDetachTest {
 
     @Test
     fun destroyedServiceIsForgottenOnlyByItself() {
-        val first = Any()
-        val second = Any()
+        val first = Service()
+        val second = Service()
         LikeBus.attach(first)
         Tune.service(first)
         // A new service can attach before the old one has finished its teardown.
@@ -47,6 +47,14 @@ class ServiceDetachTest {
         Tune.detachService(second)
         assertNull(likeBusService())
         assertNull(Tune.service())
+    }
+
+    private class Service : PlaybackCommands {
+        override fun skip(forward: Boolean) = Unit
+        override fun previousSong() = Unit
+        override fun handleSystemLike() = Unit
+        override fun handleSystemShuffle(smart: Boolean) = Unit
+        override fun refreshSystemMediaButtons() = Unit
     }
 
     private fun likeBusService(): Any? =

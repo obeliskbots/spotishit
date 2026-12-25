@@ -23,9 +23,13 @@ import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import com.music.spotui.stream.LookUi
+import com.music.spotui.stream.Looks
+import com.music.spotui.stream.ThemeStore
 import com.music.spotui.ui.screens.HomeFacet
 import com.music.spotui.vibes.ChipStyle
 import com.music.spotui.vibes.VibeSettings
@@ -139,8 +143,47 @@ class FilterChipsTest {
         save(sheet(rows), File(out, "chip_styles.png"))
     }
 
+    @Test
+    fun anOutlinedChipIsDrawnAllTheWayRound() {
+        val context = RuntimeEnvironment.getApplication()
+        ThemeStore.init(context)
+        val palette = ChipColors(colors.background, Color(ThemeStore.map(ThemeStore.DEFAULT[3])), colors.text, colors.muted, colors.accent, colors.outline, colors.highlight)
+        try {
+            val drawn = listOf(0f, 1f, 2f).map { surfaces ->
+                Looks.save(context, Looks.preset(0).set(Looks.SURFACES, surfaces))
+                LookUi.init(context)
+                render(ChipStyle.CLASSIC, from = 0, to = 0, midwayMillis = null, palette)
+            }
+            val (solid, glass, outlined) = drawn
+            for ((name, bitmap) in listOf("glass" to glass, "outlined" to outlined)) {
+                val rim = rim(solid)
+                val missing = rim.count { (x, y) -> !near(bitmap, x, y) }
+                assertTrue("$name: $missing of ${rim.size} points of the chips' edge are not drawn", missing < rim.size / 50)
+            }
+        } finally {
+            Looks.prefs(context).edit().clear().commit()
+            LookUi.init(context)
+        }
+    }
+
+    /** The points of [solid] where a chip borders on the page, without the chosen chip and the faded end of the bar. */
+    private fun rim(solid: Bitmap): List<Pair<Int, Int>> {
+        fun page(x: Int, y: Int) = solid.getPixel(x, y) == colors.background.toArgb()
+        val middle = solid.height / 2
+        val afterFirst = (0 until WIDTH).first { !page(it, middle) }.let { start -> (start until WIDTH).first { page(it, middle) } }
+        return buildList {
+            for (y in 1 until solid.height - 1) for (x in afterFirst until WIDTH * 2 / 3) {
+                if (!page(x, y) && (page(x - 1, y) || page(x + 1, y) || page(x, y - 1) || page(x, y + 1))) add(x to y)
+            }
+        }
+    }
+
+    /** True when [bitmap] shows more than the page at ([x], [y]) or within two pixels of it. */
+    private fun near(bitmap: Bitmap, x: Int, y: Int): Boolean =
+        (-2..2).any { dy -> (-2..2).any { dx -> y + dy in 0 until bitmap.height && bitmap.getPixel(x + dx, y + dy) != colors.background.toArgb() } }
+
     /** Draws the bar in [style] with [from] chosen, then chooses [to] and draws it [midwayMillis] later (or settled). */
-    private fun render(style: ChipStyle, from: Int, to: Int, midwayMillis: Long?): Bitmap {
+    private fun render(style: ChipStyle, from: Int, to: Int, midwayMillis: Long?, colors: ChipColors = this.colors): Bitmap {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val view = ComposeView(activity)

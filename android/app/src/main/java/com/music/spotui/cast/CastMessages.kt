@@ -172,10 +172,6 @@ object CastMessages {
         )
     }
 
-    /** Whether a MEDIA_STATUS message reports no media session at all (the player was emptied). */
-    fun mediaStatusEmpty(json: JSONObject): Boolean =
-        json.optString("type") == "MEDIA_STATUS" && (json.optJSONArray("status")?.length() ?: 0) == 0
-
     private fun seconds(value: Double): Long =
         if (value.isNaN() || value.isInfinite() || value < 0.0) 0L else (value * 1000.0).toLong()
 }

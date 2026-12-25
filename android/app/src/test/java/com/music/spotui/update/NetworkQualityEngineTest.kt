@@ -72,6 +72,39 @@ class NetworkQualityEngineTest {
     }
 
     @Test
+    fun aConnectionHeldBackWhileTheAppWasClosedIsNotShown() {
+        val engine = NetworkQualityEngine()
+        engine.onScreen(false, 1_000L)
+        engine.updateConnectivity(offline, 60_000L)
+        assertEquals(NetworkState.ONLINE, engine.evaluate(60_000L).state)
+        assertEquals(NetworkState.ONLINE, engine.evaluate(90_000L).state)
+        engine.onScreen(true, 100_000L)
+        assertEquals(NetworkState.ONLINE, engine.evaluate(100_100L).state)
+        assertEquals(NetworkState.ONLINE, engine.evaluate(101_900L).state)
+        engine.updateConnectivity(fastOnline, 101_950L)
+        assertEquals("no message that the connection is back", NetworkState.ONLINE, engine.evaluate(101_950L).state)
+        assertEquals(NetworkState.ONLINE, engine.evaluate(104_000L).state)
+    }
+
+    @Test
+    fun aConnectionStillMissingAfterTheAppWasOpenedIsShown() {
+        val engine = NetworkQualityEngine()
+        engine.onScreen(false, 1_000L)
+        engine.updateConnectivity(offline, 60_000L)
+        engine.evaluate(60_000L)
+        engine.onScreen(true, 100_000L)
+        assertEquals(1_900L, engine.evaluate(100_100L).retryAfterMs)
+        assertEquals(NetworkState.OFFLINE, engine.evaluate(102_000L).state)
+        // A loss while the app is open is shown as quickly as ever.
+        engine.updateConnectivity(fastOnline, 200_000L)
+        engine.evaluate(200_000L)
+        assertEquals(NetworkState.ONLINE, engine.evaluate(201_500L).state)
+        engine.updateConnectivity(offline, 300_000L)
+        engine.evaluate(300_000L)
+        assertEquals(NetworkState.OFFLINE, engine.evaluate(300_800L).state)
+    }
+
+    @Test
     fun briefOfflineDropBeforeHysteresisDoesNotFlicker() {
         val engine = NetworkQualityEngine()
         engine.updateConnectivity(offline, 1_000L)

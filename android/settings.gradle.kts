@@ -6,7 +6,7 @@ pluginManagement {
         }
         dependencies {
             // The bundled dexer predates the Kotlin metadata emitted by Kotlin 2.3.
-            classpath("com.android.tools:r8:8.13.19")
+            classpath("com.android.tools:r8:9.6.3")
         }
     }
     repositories {
@@ -39,6 +39,8 @@ rootProject.name = "spotishit"
 include(":app")
 // Spotishit for Wear OS (watch app); it shares wear/shared with the phone app.
 include(":wear")
+// The HTTP client of :spotify and :innertube, a thin layer over OkHttp.
+include(":http")
 include(":spotify")
 include(":innertube")
 // Plugin discovery, trust, ordering and dispatch for the Phase 5 Plugins area.

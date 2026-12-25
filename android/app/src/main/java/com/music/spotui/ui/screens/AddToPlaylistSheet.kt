@@ -12,99 +12,128 @@
 package com.music.spotui.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.playlistedit.PlaylistPicker
+import com.music.spotui.library.FindText
+import com.music.spotui.library.LibraryFolders
+import com.music.spotui.playlistedit.onAccent
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.components.AppModalBottomSheet
-import com.music.spotui.ui.components.ResilientArtworkImage
+import com.music.spotui.ui.components.SheetPeek
+import com.music.spotui.ui.components.folderCountText
 import com.music.spotui.ui.create.CreateFlow
 import com.music.spotui.ui.create.NamePlaylistScreen
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
-import com.music.spotui.update.AppNotice
 
-/** The sheet's colours, sampled from the official app's: the sheet, the find field and Sort. */
-private val PickerSheet = Color(0xFF1F1F1F)
-private val PickerField = Color(0xFF292929)
-private val PickerSort = Color(0xFF3F3F3F)
+/** How the save sheet opens. */
+internal enum class SaveSheetStart {
+    /** Low, after a tap on a song's save button; it can be pulled up to the full sheet. */
+    LOW,
+
+    /** At its full height for one song, from "Add to playlist". */
+    FULL,
+
+    /** At its full height for songs chosen in a list; leaving it without Done changes nothing. */
+    CHOOSE,
+}
+
+/** The line under the saved places of the low sheet, and the tile of New playlist. */
+private val PickerLine = Color(0xFF3A3A3A)
 private val PickerTile = Color(0xFF333333)
 
+// How much of the space above moves away while the sheet is low.
+private val TopBarShift = 48.dp
+private val FindShift = 64.dp
+
+// The other playlists that show beneath the saved ones in the low sheet, about a row and a half.
+private val LowOthers = 111.dp
+private const val LOW_SAVED_ROWS = 4
+
+/** How visible the full sheet's controls are while the sheet is raised by [raised]. */
+private fun shown(raised: Float): Float = ((raised - 0.25f) / 0.6f).coerceIn(0f, 1f)
+
 /**
- * The Add to playlist sheet of Select mode and of a playlist's options, laid out like the official
- * app's. It opens over almost the whole screen with Cancel and Done at the top. "Saved in" lists
- * Liked Songs and the playlists that already hold every chosen song, each with a filled check;
- * New playlist creates one and adds the songs to it. Below, Find playlist filters the other
- * playlists, Sort changes their order, and each has an outline plus that turns into a check when
- * tapped. Done (at the top or the floating button) applies the choices: songs are added to the
- * newly checked playlists, removed from the unchecked ones and liked or unliked.
+ * The save sheet: where a song is saved, and the playlists it can be added to. It serves the save
+ * button of a song and "Add to playlist" ([com.music.spotui.ui.components.SaveSheet]), Select mode
+ * and a playlist's options, and follows the official app's sheet.
+ *
+ * "Saved in" lists Liked Songs and the playlists that already hold every chosen song, each with a
+ * filled check; New playlist creates one and adds the songs to it. Below, Find playlist filters
+ * the other playlists, Sort changes their order, a folder opens to its playlists, and each playlist
+ * has an outline plus that turns into a check when tapped. The playlists of others in the library
+ * stand together behind one row at the end. Leaving the sheet applies the choices:
+ * songs are added to the newly checked playlists, removed from the unchecked ones and liked or
+ * unliked. Cancel changes nothing.
+ *
+ * With [SaveSheetStart.LOW] the sheet opens low, with the saved places and the first other
+ * playlists, over the page as it is; pulling it up brings in Cancel and Done, the find field and
+ * the rest of the list as it rises. The list is laid out once at its full size and only moves, so
+ * the sheet follows the finger without laying out again.
  *
  * [songs] are the chosen songs. [fromId] is the playlist they were chosen in, shown under Saved
  * in when the listener can change it, and [fromRows] the rows its page shows, used to take a
@@ -112,7 +141,7 @@ private val PickerTile = Color(0xFF333333)
  * playlist's songs are offered to other playlists this way, so they cannot be taken out of it
  * by mistake.
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddToPlaylistSheet(
     songs: List<SongsModel>,
@@ -120,392 +149,302 @@ internal fun AddToPlaylistSheet(
     fromRows: List<SongsModel>,
     onDismiss: () -> Unit,
     excludeId: String? = null,
+    start: SaveSheetStart = SaveSheetStart.CHOOSE,
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
-    val trackIds = remember(songs) { songs.map { it.spotifyTrackId }.filter { it.isNotBlank() }.toSet() }
-    var order by remember { mutableStateOf(PlaylistPicker.Order.RECENTS) }
-    var choices by remember { mutableStateOf(PlaylistPicker.held(order)?.filter { it.id != excludeId }) }
-    var failed by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val save = remember { SaveChoices(context, songs, fromId, excludeId, start) }
+    save.fromRows = fromRows
     var sortOpen by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
-    val likedAtStart = remember(songs) { PlaylistPicker.allLiked(context, songs) }
-    var liked by remember { mutableStateOf(likedAtStart) }
-    // The playlists that held the songs when the list first arrived; they stay under Saved in
-    // even when unchecked, as in the official app.
-    var savedAtStart by remember { mutableStateOf<Set<String>?>(null) }
-    val checked = remember { mutableStateMapOf<String, Boolean>() }
-
-    LaunchedEffect(order) {
-        failed = false
-        val answer = PlaylistPicker.read(context, order)
-        answer.onSuccess { read -> choices = read.filter { it.id != excludeId } }
-        if (answer.isFailure) {
-            if (choices == null) failed = true
-            if (order == PlaylistPicker.Order.RECENTLY_ADDED) {
-                AppNotice.error(Lang.t("Couldn't sort your playlists by Recently added"))
-                order = PlaylistPicker.Order.RECENTS
-            }
-        }
-    }
-    val list = choices
-    // The library list carries no song counts: each row shows its count once it has been read.
-    val counts = remember { mutableStateMapOf<String, Int>() }
-    LaunchedEffect(list) {
-        if (list != null) counts.putAll(PlaylistPicker.readCounts(list))
-    }
-    if (list != null && savedAtStart == null) {
-        savedAtStart = PlaylistPicker.holding(trackIds, list) + listOfNotNull(fromId?.takeIf { id -> list.any { it.id == id } })
-    }
-    val saved = savedAtStart.orEmpty()
-    fun isChecked(id: String) = checked[id] ?: (id in saved)
-    val changed = liked != likedAtStart || checked.any { (id, value) -> value != (id in saved) }
+    ReadChoices(save)
 
     fun done() {
-        val all = choices.orEmpty()
-        val addTo = all.filter { isChecked(it.id) && it.id !in saved }
-        val removeFrom = all.filter { !isChecked(it.id) && it.id in saved }
-        onDismiss()
-        PlaylistPicker.apply(
-            context,
-            songs,
-            addTo,
-            removeFrom,
-            like = if (liked != likedAtStart) liked else null,
-            shown = fromId?.let { mapOf(it to fromRows) }.orEmpty(),
-        )
+        focus.clearFocus()
+        save.apply()
+        save.peek.close(onDismiss)
     }
 
-    val windowHeight = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    // The sheet reaches to just under the status bar; the handle above the content takes 32 dp.
-    val contentHeight = (windowHeight - statusTop - 8.dp - 32.dp).coerceAtLeast(320.dp)
+    fun cancel() {
+        focus.clearFocus()
+        save.drop()
+        save.peek.close(onDismiss)
+    }
 
-    AppModalBottomSheet(onDismissRequest = onDismiss, containerColor = PickerSheet, shape = PlaylistSheetShape, dragHandle = { PlaylistSheetHandle() }) {
-        Box(Modifier.fillMaxWidth().height(contentHeight)) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        Lang.t("Cancel"),
-                        color = ZiroTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable(role = Role.Button, onClick = onDismiss).padding(vertical = 8.dp),
-                    )
-                    Text(
-                        Lang.t("Done"),
-                        color = ZiroTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable(role = Role.Button) { done() }.padding(vertical = 8.dp),
-                    )
-                }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 96.dp)) {
-                    item(key = "saved-head") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(Lang.t("Saved in"), color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            Text(
-                                Lang.t("New playlist"),
-                                color = ZiroRed,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable(role = Role.Button) { naming = true }.padding(vertical = 6.dp),
-                            )
-                        }
-                    }
-                    if (likedAtStart) {
-                        item(key = "liked") { LikedRow(liked) { liked = !liked } }
-                    }
-                    if (list != null) {
-                        items(list.filter { it.id in saved }, key = { "saved:" + it.id }) { choice ->
-                            ChoiceRow(choice, counts[choice.id] ?: PlaylistPicker.knownSongs(choice), isChecked(choice.id)) { checked[choice.id] = !isChecked(choice.id) }
-                        }
-                    }
-                    item(key = "find") {
-                        FindAndSort(query, { query = it }) { sortOpen = true }
-                    }
-                    if (!likedAtStart && (query.isBlank() || Lang.t("Liked Songs").contains(query.trim(), ignoreCase = true))) {
-                        item(key = "liked-other") { LikedRow(liked) { liked = !liked } }
-                    }
-                    when {
-                        list == null && failed -> item(key = "failed") {
-                            Text(
-                                Lang.t("Couldn't load your playlists."),
-                                color = ZiroTextSecondary,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(20.dp),
-                            )
-                        }
-                        list == null -> item(key = "loading") {
-                            Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = ZiroTextPrimary, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
-                            }
-                        }
-                        else -> {
-                            val needle = query.trim()
-                            val others = list.filter { it.id !in saved && (needle.isEmpty() || it.name.contains(needle, ignoreCase = true)) }
-                            items(others, key = { it.id }) { choice ->
-                                ChoiceRow(choice, counts[choice.id] ?: PlaylistPicker.knownSongs(choice), isChecked(choice.id)) { checked[choice.id] = !isChecked(choice.id) }
-                            }
-                        }
-                    }
-                    item(key = "new") {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable(role = Role.Button) { naming = true }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.size(48.dp).clip(RoundedCornerShape(3.dp)).background(PickerTile), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.Add, contentDescription = null, tint = ZiroTextSecondary, modifier = Modifier.size(26.dp))
-                            }
-                            Text(Lang.t("New playlist"), color = ZiroTextPrimary, fontSize = 16.sp, modifier = Modifier.padding(start = 12.dp))
-                        }
-                    }
-                }
-            }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = changed,
-                enter = fadeIn(tween(140)) + slideInVertically(tween(200)) { it / 2 },
-                exit = fadeOut(tween(110)) + slideOutVertically(tween(150)) { it / 2 },
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
-            ) {
-                Box(
-                    Modifier
-                        .height(48.dp)
-                        .width(82.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(ZiroRed)
-                        .clickable(role = Role.Button) { done() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(Lang.t("Done"), color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                }
-            }
+    val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navigation = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // The full sheet reaches to just under the status bar.
+    val contentHeight = (windowHeight - statusTop - 2.dp - SaveHandleHeight - navigation).coerceAtLeast(320.dp)
+    if (start == SaveSheetStart.LOW) OpenLow(save, windowHeight, navigation)
+    val dismissed by rememberUpdatedState(onDismiss)
+    // The full sheet's own controls are left out for touch and accessibility while the sheet is low.
+    val risen by remember { derivedStateOf { save.peek.raised > 0.05f } }
+
+    AppModalBottomSheet(
+        onDismissRequest = {
+            if (save.single) save.apply()
+            dismissed()
+        },
+        containerColor = PickerSheet,
+        shape = PlaylistSheetShape,
+        scrimColor = if (start == SaveSheetStart.LOW) Color.Transparent else BottomSheetDefaults.ScrimColor,
+        dragHandle = { SaveSheetHandle() },
+        peek = save.peek,
+    ) {
+        Box(Modifier.fillMaxWidth().height(contentHeight).clipToBounds()) {
+            SaveSheetBar(save.peek, risen, onCancel = ::cancel, onDone = ::done)
+            SaveList(save, risen, onSort = { sortOpen = true }, onNew = { naming = true })
+            DoneButton(save, risen, onDone = ::done)
             if (sortOpen) {
-                SortChooser(order, onPick = { order = it; sortOpen = false }, onDismiss = { sortOpen = false })
+                SortChooser(save.order, onPick = { save.order = it; sortOpen = false }, onDismiss = { sortOpen = false })
             }
+        }
+        if (save.openFolder != null && save.query.isBlank()) {
+            BackHandler { save.openFolder = LibraryFolders.tree.folder(save.openFolder)?.parent }
         }
     }
     if (naming) {
-        val names = choices.orEmpty().map { it.name }
+        val names = save.playlists.orEmpty().filterNot { it.kept }.map { it.name }
         NamePlaylistScreen(
             initial = remember(names) { CreateFlow.suggestedName(names) },
             onCreated = { id, name ->
                 naming = false
-                onDismiss()
-                PlaylistPicker.apply(context, songs, listOf(PlaylistPicker.Choice(id, name, "", 0)), emptyList(), null, emptyMap())
-                CreateFlow.revision++
+                save.fill(id, name)
+                save.peek.close(onDismiss)
             },
             onDismiss = { naming = false },
         )
     }
 }
 
-/** The find field and the Sort control above the list of other playlists. */
+/** Opens the sheet of [save] low: as high as the saved places and the first of the other playlists need. */
 @Composable
-private fun FindAndSort(query: String, onQuery: (String) -> Unit, onSort: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(4.dp)).background(PickerField).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.Search, contentDescription = null, tint = ZiroTextPrimary, modifier = Modifier.size(20.dp))
-            Box(Modifier.weight(1f).padding(start = 8.dp), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) {
-                    Text(Lang.t("Find playlist"), color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQuery,
-                    singleLine = true,
-                    textStyle = TextStyle(color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                    cursorBrush = SolidColor(ZiroRed),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = Lang.t("Find playlist") },
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Box(
-            Modifier
-                .height(34.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(PickerSort)
-                .clickable(role = Role.Button, onClick = onSort)
-                .padding(horizontal = 16.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(Lang.t("Sort"), color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        }
-    }
+private fun OpenLow(save: SaveChoices, windowHeight: Dp, navigation: Dp) {
+    val low = SaveHandleHeight + SaveTopBarHeight - TopBarShift + SaveHeadHeight + SaveRowHeight * save.savedRows.coerceIn(1, LOW_SAVED_ROWS) +
+        (SaveFindHeight - FindShift) + LowOthers + (navigation - 24.dp).coerceAtLeast(0.dp)
+    // The sheet grows softly when a playlist that holds the song is found after it opened.
+    val height = animateFloatAsState(with(LocalDensity.current) { low.coerceAtMost(windowHeight * 0.66f).toPx() }, tween(220), label = "save-sheet-height")
+    val peek = save.peek
+    if (peek.heightPx == 0f) peek.heightPx = height.value
+    LaunchedEffect(height) { snapshotFlow { height.value }.collect { peek.heightPx = it } }
 }
 
-/** The Liked Songs row: the gradient tile with a heart, and its check or plus. */
+/** Cancel and Done above the list of the full sheet. */
 @Composable
-private fun LikedRow(checked: Boolean, onToggle: () -> Unit) {
-    PickerRow(
-        title = Lang.t("Liked Songs"),
-        subtitle = null,
-        checked = checked,
-        onToggle = onToggle,
-        tile = {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF470CF3), Color(0xFF8A8FE0), Color(0xFFB8DBDB)))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-        },
-    )
-}
-
-/** One playlist row: its cover, name and song count, and its check or plus. */
-@Composable
-private fun ChoiceRow(choice: PlaylistPicker.Choice, songs: Int?, checked: Boolean, onToggle: () -> Unit) {
-    PickerRow(
-        title = choice.name,
-        subtitle = when (val songs = songs) {
-            null -> Lang.t("Playlist")
-            1 -> Lang.t("1 song")
-            else -> Lang.t("{} songs").replace("{}", songs.toString())
-        },
-        checked = checked,
-        onToggle = onToggle,
-        tile = {
-            ResilientArtworkImage(
-                url = choice.cover,
-                compact = true,
-                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(3.dp)),
-            )
-        },
-    )
-}
-
-@Composable
-private fun PickerRow(
-    title: String,
-    subtitle: String?,
-    checked: Boolean,
-    onToggle: () -> Unit,
-    tile: @Composable () -> Unit,
-) {
-    val state = Lang.t(if (checked) "Added" else "Not added")
+private fun SaveSheetBar(peek: SheetPeek, risen: Boolean, onCancel: () -> Unit, onDone: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Checkbox, onClick = onToggle)
-            .semantics { stateDescription = state }
-            .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            .height(SaveTopBarHeight)
+            .graphicsLayer { alpha = shown(peek.raised) }
+            .then(if (risen) Modifier else Modifier.clearAndSetSemantics { })
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        tile()
-        Column(Modifier.weight(1f).padding(start = 12.dp, end = 12.dp)) {
-            Text(title, color = ZiroTextPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) {
-                Text(subtitle, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        AddMark(checked)
+        Text(
+            Lang.t("Cancel"),
+            color = ZiroTextPrimary,
+            fontSize = 15.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.fillMaxHeight().clickable(enabled = risen, role = Role.Button) { onCancel() }.wrapContentHeight(),
+        )
+        Text(
+            Lang.t("Done"),
+            color = ZiroTextPrimary,
+            fontSize = 15.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.fillMaxHeight().clickable(enabled = risen, role = Role.Button) { onDone() }.wrapContentHeight(),
+        )
     }
 }
 
-/** A filled check in the accent colour when [checked], else a thin outline plus, 23 dp across. */
+/** The saved places, the find field and the playlists the songs can be added to. */
 @Composable
-private fun AddMark(checked: Boolean) {
-    Canvas(Modifier.size(23.dp)) {
-        val stroke = 1.6.dp.toPx()
-        val r = size.minDimension / 2f
-        if (checked) {
-            drawCircle(ZiroRed, r, center)
-            val w = size.width
-            drawLine(Color.Black, Offset(w * 0.29f, w * 0.52f), Offset(w * 0.44f, w * 0.66f), stroke * 1.3f, StrokeCap.Round)
-            drawLine(Color.Black, Offset(w * 0.44f, w * 0.66f), Offset(w * 0.72f, w * 0.37f), stroke * 1.3f, StrokeCap.Round)
-        } else {
-            drawCircle(ZiroTextSecondary, r - stroke / 2f, center, style = Stroke(stroke))
-            val arm = r * 0.5f
-            drawLine(ZiroTextSecondary, Offset(center.x - arm, center.y), Offset(center.x + arm, center.y), stroke, StrokeCap.Round)
-            drawLine(ZiroTextSecondary, Offset(center.x, center.y - arm), Offset(center.x, center.y + arm), stroke, StrokeCap.Round)
-        }
+private fun SaveList(save: SaveChoices, risen: Boolean, onSort: () -> Unit, onNew: () -> Unit) {
+    val peek = save.peek
+    val view = LocalView.current
+    val list = save.playlists
+    val listed = save.listed
+    val tree = LibraryFolders.tree
+    val needle = save.query.trim()
+    val folder = tree.folder(save.openFolder).takeIf { needle.isEmpty() }
+    val ofOthers = save.openFolder == OF_OTHERS && needle.isEmpty()
+    val saved = save.saved
+    // Without a search, playlists kept in folders are found in their folder.
+    val others = remember(list, listed, needle, tree, folder?.id, ofOthers) {
+        offered(list, listed, needle, tree, folder, ofOthers)
     }
-}
-
-/** The Sort by panel over the sheet: the three orders, the current one in the accent colour. */
-@Composable
-private fun SortChooser(current: PlaylistPicker.Order, onPick: (PlaylistPicker.Order) -> Unit, onDismiss: () -> Unit) {
-    BackHandler(onBack = onDismiss)
-    Box(
+    // Rows beneath the find field close up over it while the sheet is low.
+    val closedUp = Modifier.graphicsLayer { translationY = -FindShift.toPx() * (1f - peek.raised) }
+    LazyColumn(
         Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            .padding(top = SaveTopBarHeight)
+            .graphicsLayer { translationY = -TopBarShift.toPx() * (1f - peek.raised) },
+        contentPadding = PaddingValues(bottom = 96.dp),
     ) {
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                .background(Color(0xFF242424))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                .navigationBarsPadding()
-                .padding(bottom = 12.dp),
-        ) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 10.dp, bottom = 18.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(ZiroTextSecondary.copy(alpha = 0.55f)),
-            )
-            Text(
-                Lang.t("Sort by"),
-                color = ZiroTextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
-            )
-            PlaylistPicker.Order.entries.forEach { option ->
-                val selected = option == current
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clickable(role = Role.RadioButton) { onPick(option) }
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        Lang.t(option.label),
-                        color = if (selected) ZiroRed else ZiroTextPrimary,
-                        fontSize = 16.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (selected) {
-                        Canvas(Modifier.size(18.dp)) {
-                            val w = size.width
-                            val stroke = 2.dp.toPx()
-                            drawLine(ZiroRed, Offset(w * 0.1f, w * 0.55f), Offset(w * 0.38f, w * 0.82f), stroke, StrokeCap.Round)
-                            drawLine(ZiroRed, Offset(w * 0.38f, w * 0.82f), Offset(w * 0.92f, w * 0.2f), stroke, StrokeCap.Round)
-                        }
-                    }
+        item(key = "saved-head") { SavedHead(saved = saved.isNotEmpty() || save.likedAtStart, onNew) }
+        if (save.likedAtStart) {
+            item(key = "liked") { LikedRow(save.liked) { save.toggleLiked(view) } }
+        }
+        items(saved, key = { "saved:" + it.id }) { choice ->
+            ChoiceRow(choice, save.isChecked(choice.id), RowMotion) { save.toggle(choice.id, view) }
+        }
+        item(key = "find") {
+            Box(Modifier.fillMaxWidth().height(SaveFindHeight).animateItem(fadeInSpec = null, fadeOutSpec = null)) {
+                FindRow(save, risen, onSort)
+            }
+        }
+        if (folder != null || ofOthers) {
+            item(key = "folder-back") {
+                BackRow(folder?.name ?: Lang.t("By others"), closedUp) { save.openFolder = folder?.parent }
+            }
+        }
+        if (!save.likedAtStart && folder == null && !ofOthers && (needle.isEmpty() || FindText(needle).isIn(Lang.t("Liked Songs")))) {
+            item(key = "liked-other") { LikedRow(save.liked, closedUp) { save.toggleLiked(view) } }
+        }
+        when {
+            list == null && save.failed -> item(key = "failed") {
+                Text(
+                    Lang.t("Couldn't load your playlists."),
+                    color = ZiroTextSecondary,
+                    fontSize = 14.sp,
+                    modifier = closedUp.padding(20.dp),
+                )
+            }
+            list == null -> item(key = "loading") {
+                Box(closedUp.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = ZiroTextPrimary, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
                 }
             }
+            else -> items(others, key = { it.key }) { entry -> OfferedRow(save, entry, RowMotion, closedUp) }
+        }
+        item(key = "new") { NewPlaylistRow(closedUp, onNew) }
+    }
+}
+
+/** A playlist, or a folder that opens to its playlists. The row moves by [motion] and stands at [place]. */
+@Composable
+private fun OfferedRow(save: SaveChoices, entry: Offered, motion: Modifier, place: Modifier) {
+    val view = LocalView.current
+    fun open(id: String) {
+        save.openFolder = id
+        save.peek.raise()
+    }
+    when (entry) {
+        is Offered.Playlist -> ChoiceRow(entry.choice, save.isChecked(entry.choice.id), motion.then(place)) { save.toggle(entry.choice.id, view) }
+        is Offered.Folder -> FolderRow(entry.folder.name, folderCountText(entry.folder), motion.then(place)) { open(entry.folder.id) }
+        is Offered.OfOthers -> FolderRow(
+            Lang.t("By others"),
+            if (entry.count == 1) Lang.t("1 playlist") else Lang.format("{} playlists", entry.count),
+            motion.then(place),
+        ) { open(OF_OTHERS) }
+    }
+}
+
+/** The title over the saved places, with New playlist. */
+@Composable
+private fun SavedHead(saved: Boolean, onNew: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(SaveHeadHeight).padding(start = 16.dp, end = 16.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            Lang.t(if (saved) "Saved in" else "Save in"),
+            color = ZiroTextPrimary,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            Lang.t("New playlist"),
+            color = ZiroRed,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.clickable(role = Role.Button) { onNew() }.padding(vertical = 8.dp),
+        )
+    }
+}
+
+/** The find field and Sort, which only the full sheet has; the low sheet draws a line there. */
+@Composable
+private fun FindRow(save: SaveChoices, risen: Boolean, onSort: () -> Unit) {
+    // The line between the saved places and the rest shows in the low sheet only.
+    if (save.start == SaveSheetStart.LOW) Box(
+        Modifier
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp)
+            .fillMaxWidth()
+            .height(1.dp)
+            .graphicsLayer { alpha = 1f - save.peek.raised }
+            .background(PickerLine),
+    )
+    Box(
+        Modifier
+            .graphicsLayer {
+                alpha = shown(save.peek.raised)
+                translationY = -FindShift.toPx() * 0.4f * (1f - save.peek.raised)
+            }
+            .then(if (risen) Modifier else Modifier.clearAndSetSemantics { }),
+    ) {
+        FindAndSort(save.query, risen, { save.query = it }, onSort)
+    }
+}
+
+/** Leads back out of the open folder [name]. */
+@Composable
+private fun BackRow(name: String, modifier: Modifier, onBack: () -> Unit) {
+    PickerRow(
+        title = name,
+        subtitle = null,
+        modifier = modifier,
+        onClick = onBack,
+        tile = {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = Lang.t("Back"), tint = ZiroTextPrimary, modifier = Modifier.size(24.dp))
+            }
+        },
+    )
+}
+
+@Composable
+private fun NewPlaylistRow(modifier: Modifier, onNew: () -> Unit) {
+    PickerRow(
+        title = Lang.t("New playlist"),
+        subtitle = null,
+        modifier = modifier,
+        onClick = onNew,
+        tile = {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(3.dp)).background(PickerTile), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Add, contentDescription = null, tint = ZiroTextSecondary, modifier = Modifier.size(26.dp))
+            }
+        },
+    )
+}
+
+/** Done, over the end of the list: for one song always, for chosen songs once something is changed. */
+@Composable
+private fun BoxScope.DoneButton(save: SaveChoices, risen: Boolean, onDone: () -> Unit) {
+    AnimatedVisibility(
+        visible = save.single || save.changed,
+        enter = fadeIn(tween(140)) + slideInVertically(tween(200)) { it / 2 },
+        exit = fadeOut(tween(110)) + slideOutVertically(tween(150)) { it / 2 },
+        modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = shown(save.peek.raised) }.padding(bottom = 16.dp),
+    ) {
+        Box(
+            Modifier
+                .height(48.dp)
+                .widthIn(min = 82.dp)
+                .clip(RoundedCornerShape(50))
+                .background(ZiroRed)
+                .clickable(enabled = risen, role = Role.Button) { onDone() }
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(Lang.t("Done"), color = onAccent(), fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

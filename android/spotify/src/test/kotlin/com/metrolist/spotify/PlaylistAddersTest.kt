@@ -24,7 +24,7 @@ class PlaylistAddersTest {
     private fun items(text: String) = Json.parseToJsonElement(text).jsonArray
 
     @Test fun readsUserNameUidAndSmallestAvatar() {
-        val adders = Spotify.parsePlaylistAdders(items("""
+        val adders = PlaylistCatalog.parsePlaylistAdders(items("""
             [{"uid":"u1","addedBy":{"data":{"__typename":"User","uri":"spotify:user:anna","username":"anna",
               "name":"Anna","avatar":{"sources":[{"url":"https://i/big","width":640},{"url":"https://i/small","width":64}]}}},
               "itemV2":{"_uri":"spotify:track:a","data":{"uri":"spotify:track:a"}}}]
@@ -39,7 +39,7 @@ class PlaylistAddersTest {
     }
 
     @Test fun fallsBackToUsernameAndDataUri() {
-        val adders = Spotify.parsePlaylistAdders(items("""
+        val adders = PlaylistCatalog.parsePlaylistAdders(items("""
             [{"addedBy":{"data":{"__typename":"User","uri":"spotify:user:bo","username":"bo","name":"","avatar":null}},
               "itemV2":{"data":{"uri":"spotify:episode:e"}}}]
         """))
@@ -49,7 +49,7 @@ class PlaylistAddersTest {
     }
 
     @Test fun skipsItemsWithoutAUser() {
-        val adders = Spotify.parsePlaylistAdders(items("""
+        val adders = PlaylistCatalog.parsePlaylistAdders(items("""
             [{"addedBy":null,"itemV2":{"_uri":"spotify:track:a"}},
              {"addedBy":{"data":{"__typename":"NotFound"}},"itemV2":{"_uri":"spotify:track:b"}},
              {"addedBy":{"data":{"__typename":"User","name":"Cy"}}},
@@ -59,7 +59,7 @@ class PlaylistAddersTest {
     }
 
     @Test fun readsCapabilitiesAndOwner() {
-        val access = Spotify.parsePlaylistAccess(Json.parseToJsonElement("""
+        val access = PlaylistCatalog.parsePlaylistAccess(Json.parseToJsonElement("""
             {"ownerV2":{"data":{"uri":"spotify:user:anna"}},
              "currentUserCapabilities":{"canEditItems":true,"canEditMetadata":false,"canAdministratePermissions":false},
              "members":{"totalCount":3,"items":[]}}
@@ -72,7 +72,7 @@ class PlaylistAddersTest {
     }
 
     @Test fun missingCapabilitiesMeanReadOnly() {
-        val access = Spotify.parsePlaylistAccess(Json.parseToJsonElement("{}").jsonObject)
+        val access = PlaylistCatalog.parsePlaylistAccess(Json.parseToJsonElement("{}").jsonObject)
         assertEquals("", access.ownerId)
         assertFalse(access.canEditItems)
         assertFalse(access.canEditMetadata)
@@ -80,17 +80,17 @@ class PlaylistAddersTest {
     }
 
     @Test fun detailChangesSetNameAndClearAnEmptyDescription() {
-        val rename = Spotify.playlistDetailValues("Road trip", null)
+        val rename = PlaylistEdits.playlistDetailValues("Road trip", null)
         assertEquals("Road trip", rename["name"].toString().trim('"'))
         assertFalse(rename.containsKey("description"))
-        assertTrue(Spotify.playlistDetailNoValue(null).isEmpty())
+        assertTrue(PlaylistEdits.playlistDetailNoValue(null).isEmpty())
 
-        val describe = Spotify.playlistDetailValues(null, "Songs for the drive")
+        val describe = PlaylistEdits.playlistDetailValues(null, "Songs for the drive")
         assertFalse(describe.containsKey("name"))
         assertEquals("Songs for the drive", describe["description"].toString().trim('"'))
 
-        val clear = Spotify.playlistDetailValues(null, "")
+        val clear = PlaylistEdits.playlistDetailValues(null, "")
         assertFalse(clear.containsKey("description"))
-        assertEquals(listOf(2), Spotify.playlistDetailNoValue(""))
+        assertEquals(listOf(2), PlaylistEdits.playlistDetailNoValue(""))
     }
 }

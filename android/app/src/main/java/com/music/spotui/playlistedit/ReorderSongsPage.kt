@@ -16,6 +16,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.AlertDialog
+import com.music.spotui.ui.components.CoversWindowsBelow
 import com.music.spotui.ui.theme.ZiroRed
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
@@ -89,11 +90,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.components.ResilientArtworkImage
+import com.music.spotui.ui.components.alongText
 import com.music.spotui.ui.create.EdgeToEdgeWindow
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.insideWindow
 import com.music.spotui.update.AppNotice
 
 /**
@@ -142,7 +145,7 @@ internal fun ReorderSongsPage(target: PlaylistEdit.Target) {
                     itemIds = shown.zip(read).associate { (row, item) -> row.uid to item.uid }
                 } else {
                     if (itemIds == null && changed) {
-                        AppNotice.error(Lang.t("This playlist changed while it was loading, so it was loaded again."))
+                        AppNotice.error(Lang.t("Playlist changed, loaded again"))
                     }
                     original = read
                     order = read
@@ -155,8 +158,7 @@ internal fun ReorderSongsPage(target: PlaylistEdit.Target) {
             }
             .onFailure {
                 problem = if (it is PlaylistEdit.TooLongToReorder) {
-                    Lang.t("This playlist has more than {} songs, which is too many to reorder here.")
-                        .replace("{}", PlaylistEdit.MAX_ORDER_ITEMS.toString())
+                    Lang.format("This playlist has more than {} songs, which is too many to reorder here.", PlaylistEdit.MAX_ORDER_ITEMS)
                 } else {
                     Lang.t("Couldn't load the songs of this playlist.")
                 }
@@ -190,14 +192,14 @@ internal fun ReorderSongsPage(target: PlaylistEdit.Target) {
         order = previous
         picked = picked.filterTo(HashSet()) { uid -> previous.any { it.uid == uid } }
         historyVersion++
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        view.haptic(HapticFeedbackConstants.CLOCK_TICK)
     }
     fun redo() {
         val next = history.redo(order) ?: return
         order = next
         picked = picked.filterTo(HashSet()) { uid -> next.any { it.uid == uid } }
         historyVersion++
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        view.haptic(HapticFeedbackConstants.CLOCK_TICK)
     }
     fun move(from: Int, to: Int) {
         if (from == to) return
@@ -217,22 +219,22 @@ internal fun ReorderSongsPage(target: PlaylistEdit.Target) {
     fun remove(uid: String) {
         commit(order.filterNot { it.uid == uid })
         picked = picked - uid
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        view.haptic(HapticFeedbackConstants.CLOCK_TICK)
     }
     fun toggle(uid: String) {
         picked = if (uid in picked) picked - uid else picked + uid
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        view.haptic(HapticFeedbackConstants.CLOCK_TICK)
     }
     fun movePicked(toTop: Boolean) {
         commit(PlaylistEditLogic.moveGroup(order, toTop) { it.uid in picked })
         moving = false
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        view.haptic(HapticFeedbackConstants.CLOCK_TICK)
     }
     fun removePicked() {
         commit(order.filterNot { it.uid in picked })
         picked = emptySet()
         moving = false
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        view.haptic(HapticFeedbackConstants.CLOCK_TICK)
     }
 
     BackHandler { back() }
@@ -257,6 +259,7 @@ internal fun ReorderSongsPage(target: PlaylistEdit.Target) {
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         EdgeToEdgeWindow(resize = false)
+        CoversWindowsBelow()
         QuietDialogWindow()
         val appear = remember { Animatable(0f) }
         LaunchedEffect(Unit) { appear.animateTo(1f, tween(100, easing = LinearEasing)) }
@@ -267,10 +270,11 @@ internal fun ReorderSongsPage(target: PlaylistEdit.Target) {
                 .fillMaxSize()
                 .background(AppBackground)
                 .graphicsLayer { alpha = appear.value }
+                .insideWindow()
                 .navigationBarsPadding(),
         ) {
             EditPageTopBar(
-                title = if (selecting) Lang.t("{} selected").replace("{}", picked.size.toString()) else Lang.t("Edit playlist"),
+                title = if (selecting) Lang.format("{} selected", picked.size) else Lang.t("Edit playlist"),
                 onBack = { back() },
                 center = if (edited && !selecting) {
                     {
@@ -352,8 +356,11 @@ internal fun ReorderSongsPage(target: PlaylistEdit.Target) {
     }
 }
 
+/** What a song is moved by: the row after a long press, or its handle at once. */
+private enum class Grip { ROW, HANDLE }
+
 @Composable
-private fun ReorderList(
+internal fun ReorderList(
     order: List<PlaylistEdit.OrderItem>,
     picked: Set<String>?,
     onTap: (String) -> Unit,
@@ -377,7 +384,7 @@ private fun ReorderList(
         val first = list.firstVisibleItemIndex
         val offset = list.firstVisibleItemScrollOffset
         onMove(from, to)
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        view.haptic(HapticFeedbackConstants.CLOCK_TICK)
         if (from == first || to == first) {
             list.requestScrollToItem(first, offset)
         }
@@ -424,28 +431,28 @@ private fun ReorderList(
                         if (!enabled) return@pointerInput
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
-                                if (drag.start(item.uid)) {
+                                if (drag.start(item.uid, Grip.ROW)) {
                                     onDragStart()
-                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    view.haptic(HapticFeedbackConstants.LONG_PRESS)
                                 }
                             },
                             onDrag = { change, amount -> change.consume(); applyMove(drag.drag(amount.y)) },
-                            onDragEnd = { drag.end(); onDragEnd(); view.haptic(HapticFeedbackConstants.GESTURE_END, HapticFeedbackConstants.CLOCK_TICK) },
-                            onDragCancel = { drag.end(); onDragEnd() },
+                            onDragEnd = { if (drag.end(Grip.ROW)) { onDragEnd(); view.haptic(HapticFeedbackConstants.GESTURE_END, HapticFeedbackConstants.CLOCK_TICK) } },
+                            onDragCancel = { if (drag.end(Grip.ROW)) onDragEnd() },
                         )
                     },
                 handle = Modifier.pointerInput(item.uid, enabled) {
                     if (!enabled) return@pointerInput
                     detectDragGestures(
                         onDragStart = {
-                            if (drag.start(item.uid)) {
+                            if (drag.start(item.uid, Grip.HANDLE)) {
                                 onDragStart()
                                 view.haptic(HapticFeedbackConstants.GESTURE_START, HapticFeedbackConstants.LONG_PRESS)
                             }
                         },
                         onDrag = { change, amount -> change.consume(); applyMove(drag.drag(amount.y)) },
-                        onDragEnd = { drag.end(); onDragEnd(); view.haptic(HapticFeedbackConstants.GESTURE_END, HapticFeedbackConstants.CLOCK_TICK) },
-                        onDragCancel = { drag.end(); onDragEnd() },
+                        onDragEnd = { if (drag.end(Grip.HANDLE)) { onDragEnd(); view.haptic(HapticFeedbackConstants.GESTURE_END, HapticFeedbackConstants.CLOCK_TICK) } },
+                        onDragCancel = { if (drag.end(Grip.HANDLE)) onDragEnd() },
                     )
                 },
                 onClick = { onTap(item.uid) },
@@ -520,9 +527,9 @@ private fun ReorderRow(
             modifier = Modifier.size(48.dp).clip(RoundedCornerShape(3.dp)),
         )
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(item.title, color = ZiroTextPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(item.title), color = ZiroTextPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (item.artist.isNotBlank()) {
-                Text(item.artist, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Lang.name(item.artist), color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Box(handle.size(48.dp), contentAlignment = Alignment.Center) {
@@ -611,7 +618,7 @@ private fun EditBottomBar(
             Modifier
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
-                .height(32.dp)
+                .heightIn(min = 32.dp)
                 .clip(RoundedCornerShape(50))
                 .background(EditPillFill)
                 .clickable(onClick = onSelect),
@@ -644,8 +651,10 @@ private fun EditBottomBar(
                     // A chevron pointing back.
                     val w = size.width
                     val h = size.height
-                    drawLine(ZiroTextPrimary, Offset(w * 0.7f, 0f), Offset(w * 0.25f, h / 2f), stroke, StrokeCap.Round)
-                    drawLine(ZiroTextPrimary, Offset(w * 0.25f, h / 2f), Offset(w * 0.7f, h), stroke, StrokeCap.Round)
+                    alongText {
+                        drawLine(ZiroTextPrimary, Offset(w * 0.7f, 0f), Offset(w * 0.25f, h / 2f), stroke, StrokeCap.Round)
+                        drawLine(ZiroTextPrimary, Offset(w * 0.25f, h / 2f), Offset(w * 0.7f, h), stroke, StrokeCap.Round)
+                    }
                 } else {
                     drawLine(ZiroTextPrimary, Offset(0f, 0f), Offset(size.width, size.height), stroke, StrokeCap.Round)
                     drawLine(ZiroTextPrimary, Offset(size.width, 0f), Offset(0f, size.height), stroke, StrokeCap.Round)
@@ -666,7 +675,7 @@ private fun EditBottomBar(
 private fun EditPill(label: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(50))
             .background(if (enabled) EditPillFill else EditPillDisabledFill)
             .clickable(enabled = enabled, onClick = onClick)

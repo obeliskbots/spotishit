@@ -10,6 +10,8 @@
  */
 package com.music.spotui.cache
 
+import com.music.spotui.update.NetworkBannerState
+import com.music.spotui.update.NetworkNoticeStore
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,13 +33,13 @@ class PlaybackCacheLogicTest {
         val keys = setOf(customKey)
         assertEquals(
             "yt:dQw4w9WgXcQ:HIGH",
-            PlaybackCache.cachedExtensionAsset(keys, prefix, preferred) { it == customKey },
+            PlaybackCache.cachedExtensionAsset({ keys }, prefix, preferred) { it == customKey },
         )
-        assertNull(PlaybackCache.cachedExtensionAsset(keys, prefix, preferred) { false })
+        assertNull(PlaybackCache.cachedExtensionAsset({ keys }, prefix, preferred) { false })
         val preferredKey = prefix + preferred
         assertEquals(
             preferred,
-            PlaybackCache.cachedExtensionAsset(setOf(customKey, preferredKey), prefix, preferred) { true },
+            PlaybackCache.cachedExtensionAsset({ error("the preferred copy needs no list") }, prefix, preferred) { true },
         )
     }
 
@@ -47,11 +49,11 @@ class PlaybackCacheLogicTest {
             screenOn = true, unmetered = true, powerSave = false, dataSaver = false,
             charging = false, batteryPercent = 80,
         )
-        assertEquals(64, PredictiveCache.playlistIntroCount(wifi, 1_200, true, 5 * CacheSettings.GB))
-        assertEquals(64, PredictiveCache.playlistIntroCount(wifi, 1_200, true, 512 * mb))
-        assertEquals(8, PredictiveCache.playlistIntroCount(wifi, 1_200, false, 5 * CacheSettings.GB))
-        assertEquals(64, PredictiveCache.playlistIntroCount(wifi, 120, false, 5 * CacheSettings.GB))
-        assertEquals(8, PredictiveCache.playlistIntroCount(wifi.copy(unmetered = false), 1_200, true, 5 * CacheSettings.GB))
+        assertEquals(64, PrefetchPlan.playlistIntroCount(wifi, 1_200, true, 5 * CacheSettings.GB))
+        assertEquals(64, PrefetchPlan.playlistIntroCount(wifi, 1_200, true, 512 * mb))
+        assertEquals(8, PrefetchPlan.playlistIntroCount(wifi, 1_200, false, 5 * CacheSettings.GB))
+        assertEquals(64, PrefetchPlan.playlistIntroCount(wifi, 120, false, 5 * CacheSettings.GB))
+        assertEquals(8, PrefetchPlan.playlistIntroCount(wifi.copy(unmetered = false), 1_200, true, 5 * CacheSettings.GB))
     }
 
     @Test
@@ -112,18 +114,36 @@ class PlaybackCacheLogicTest {
     }
 
     @Test
+    fun dataSaverFetchesOnlyTheStartOfTheNextSong() {
+        val wifi = BackgroundBudget.Conditions(
+            screenOn = true, unmetered = true, powerSave = false, dataSaver = false,
+            charging = false, batteryPercent = 80,
+        )
+        val mobile = wifi.copy(unmetered = false)
+        val saver = mobile.copy(dataSaver = true)
+        val next = PredictiveCache.Tier.NEXT
+        val queue = PredictiveCache.Tier.QUEUE
+        assertTrue(PrefetchPlan.wantsWholeSong(true, queue, wifi, onMobileData = false))
+        assertTrue(PrefetchPlan.wantsWholeSong(true, next, mobile, onMobileData = false))
+        assertTrue(PrefetchPlan.wantsWholeSong(true, queue, mobile, onMobileData = true))
+        assertFalse(PrefetchPlan.wantsWholeSong(true, queue, mobile, onMobileData = false))
+        assertFalse(PrefetchPlan.wantsWholeSong(true, next, saver, onMobileData = true))
+        assertFalse(PrefetchPlan.wantsWholeSong(false, next, wifi, onMobileData = true))
+    }
+
+    @Test
     fun WiFiWarmsMoreOfTheQueueWithinTheForegroundBudget() {
         val wifi = BackgroundBudget.Conditions(
             screenOn = true, unmetered = true, powerSave = false, dataSaver = false,
             charging = false, batteryPercent = 80,
         )
-        assertEquals(if (com.music.spotui.BuildConfig.IS_TV) 5 else 9, PredictiveCache.queueIntroCount(wifi))
-        assertEquals(5, PredictiveCache.queueIntroCount(wifi.copy(unmetered = false)))
-        assertEquals(if (com.music.spotui.BuildConfig.IS_TV) 5 else 7, PredictiveCache.queueIntroCount(wifi.copy(powerSave = true)))
-        assertEquals(5, PredictiveCache.queueIntroCount(wifi.copy(batteryPercent = 10)))
-        assertEquals(5, PredictiveCache.queueIntroCount(wifi.copy(dataSaver = true)))
-        assertEquals(5, PredictiveCache.queueIntroCount(wifi.copy(lowEnd = true)))
-        assertEquals(5, PredictiveCache.queueIntroCount(wifi.copy(screenOn = false)))
+        assertEquals(if (com.music.spotui.BuildConfig.IS_TV) 5 else 9, PrefetchPlan.queueIntroCount(wifi))
+        assertEquals(5, PrefetchPlan.queueIntroCount(wifi.copy(unmetered = false)))
+        assertEquals(if (com.music.spotui.BuildConfig.IS_TV) 5 else 7, PrefetchPlan.queueIntroCount(wifi.copy(powerSave = true)))
+        assertEquals(5, PrefetchPlan.queueIntroCount(wifi.copy(batteryPercent = 10)))
+        assertEquals(5, PrefetchPlan.queueIntroCount(wifi.copy(dataSaver = true)))
+        assertEquals(5, PrefetchPlan.queueIntroCount(wifi.copy(lowEnd = true)))
+        assertEquals(5, PrefetchPlan.queueIntroCount(wifi.copy(screenOn = false)))
     }
 
     @Test
@@ -132,14 +152,14 @@ class PlaybackCacheLogicTest {
             screenOn = false, unmetered = true, powerSave = false, dataSaver = false,
             charging = true, batteryPercent = 100, lowEnd = true,
         )
-        assertFalse(PredictiveCache.allowsLibraryPass(chargingLowEndOff))
-        assertTrue(PredictiveCache.allowsLibraryPass(chargingLowEndOff.copy(lowEnd = false)))
-        assertTrue(PredictiveCache.allowsLibraryPass(chargingLowEndOff.copy(screenOn = true)))
+        assertFalse(PrefetchPlan.allowsLibraryPass(chargingLowEndOff))
+        assertTrue(PrefetchPlan.allowsLibraryPass(chargingLowEndOff.copy(lowEnd = false)))
+        assertTrue(PrefetchPlan.allowsLibraryPass(chargingLowEndOff.copy(screenOn = true)))
     }
 
     @Test
     fun largePlaylistWarmsTheMiddleBeforeFinishingTheTop() {
-        val order = PredictiveCache.playlistWarmOrder(1_980).toList()
+        val order = PrefetchPlan.playlistWarmOrder(1_980).toList()
         assertEquals((0..7).toList(), order.take(8))
         assertEquals((990..997).toList(), order.drop(8).take(8))
         assertEquals((0 until 1_980).toList(), order.sorted())
@@ -239,11 +259,39 @@ class PlaybackCacheLogicTest {
             asset = "audio.lossless.flac|2pZzFS8rgn06WxMti5Or3M|high",
         )
         assertEquals(
-            "extension|orpheon.audio.lossless.flac|320|spotify:track:2pZzFS8rgn06WxMti5Or3M|audio.lossless.flac|2pZzFS8rgn06WxMti5Or3M|high",
+            "extension|orpheon.audio.lossless.flac|320|spotify:track:2pZzFS8rgn06WxMti5Or3M|" +
+                "match-v2:audio.lossless.flac|2pZzFS8rgn06WxMti5Or3M|high",
             key,
         )
         assertEquals("2pZzFS8rgn06WxMti5Or3M", PlaybackCache.spotifyIdOf(key))
         assertEquals(null, PlaybackCache.spotifyIdOf("https://example.invalid/audio.mp3"))
+    }
+
+    @Test
+    fun copiesStoredUnderOlderRulesAreOutdated() {
+        val track = "spotify:track:2pZzFS8rgn06WxMti5Or3M"
+        for (provider in listOf("com.music.spotui.plugin.youtube", "orpheon.audio.lossless.flac", "com.music.spotui.plugin.noteburner")) {
+            assertFalse(PlaybackCache.isOutdated(PlaybackCache.extensionKey(provider, "320", track, "a|b")))
+        }
+        assertTrue(PlaybackCache.isOutdated("extension|com.music.spotui.plugin.youtube|320|$track|match-v2:yt:abc"))
+        assertTrue(PlaybackCache.isOutdated("extension|orpheon.audio.lossless.flac|320|$track|audio.lossless.flac|abc|cd"))
+        assertFalse(PlaybackCache.isOutdated("https://example.invalid/audio.mp3"))
+    }
+
+    @Test
+    fun aCopyStoredUnderEarlierRulesPlaysOnlyOffline() {
+        val provider = "com.music.spotui.plugin.youtube"
+        val earlier = "extension|$provider|320|spotify:track:3pZzFS8rgn06WxMti5Or3M|match-v2:yt:abc"
+        fun key(track: String) = PlaybackCache.extensionKey(provider, "320", "spotify:track:$track", "yt:abc")
+        PlaybackCache.playOfflineOnly(earlier)
+        assertTrue(earlier != key("3pZzFS8rgn06WxMti5Or3M"))
+        NetworkNoticeStore.publish(NetworkBannerState(offline = true))
+        try {
+            assertEquals(earlier, key("3pZzFS8rgn06WxMti5Or3M"))
+            assertFalse(PlaybackCache.isOutdated(key("4pZzFS8rgn06WxMti5Or3M")))
+        } finally {
+            NetworkNoticeStore.publish(NetworkBannerState())
+        }
     }
 
     @Test

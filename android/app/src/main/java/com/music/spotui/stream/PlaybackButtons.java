@@ -11,10 +11,10 @@
 
 package com.music.spotui.stream;
 
-import android.content.Context;
-import android.util.Log;
-import java.lang.reflect.Field;
+import androidx.media3.session.CommandButton;
+import com.music.spotui.R;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /** Framework component for playback buttons. */
@@ -27,72 +27,42 @@ public final class PlaybackButtons {
 
     static String collectionLabel(boolean liked) { return liked ? "Remove from collection" : "Add to collection"; }
 
-    static String shuffleIcon(boolean on, boolean smart) { return smart ? "spotishit_np_smart_shuffle" : on ? "spotishit_np_shuffle_on" : "spotishit_np_shuffle"; }
+    static int shuffleIcon(boolean on, boolean smart) { return smart ? R.drawable.spotishit_np_smart_shuffle : on ? R.drawable.spotishit_np_shuffle_on : R.drawable.spotishit_np_shuffle; }
 
     static int rank(String action) { return SHUFFLE.equals(action) ? 0 : LIKE.equals(action) ? 1 : SMART.equals(action) ? 2 : 3; }
 
-    private static Object field(Object target, String name) throws Exception {
-        Field field = target.getClass().getField(name);
-        return field.get(target);
+    private static String action(CommandButton button) {
+        return button.sessionCommand == null ? "" : button.sessionCommand.customAction;
     }
 
-    public static List<?> spotify(List<?> buttons, Context context) {
-        if (buttons == null || context == null || buttons.isEmpty()) return buttons;
-        try {
-            boolean smartOn = false;
-            for (Object button : buttons) {
-                Object command = field(button, "sessionCommand");
-                String action = command == null ? "" : String.valueOf(field(command, "customAction"));
-                if (SMART.equals(action) && String.valueOf(field(button, "displayName")).endsWith(" on")) smartOn = true;
+    /**
+     * The notification buttons [buttons] with Spotify's icons and labels: Shuffle, Like, Smart shuffle, then the rest.
+     * What is on is read from the icons, because the names are in the listener's language.
+     */
+    public static List<CommandButton> spotify(List<CommandButton> buttons, boolean smartOn) {
+        List<CommandButton> result = new ArrayList<>();
+        for (CommandButton button : buttons) {
+            switch (action(button)) {
+                case LIKE:
+                    boolean liked = button.icon == CommandButton.ICON_HEART_FILLED;
+                    result.add(rebuild(button, Lang.t(collectionLabel(liked)), liked ? R.drawable.spotishit_np_added : R.drawable.spotishit_np_add));
+                    break;
+                case SHUFFLE: result.add(rebuild(button, Lang.t("Toggle shuffle"), shuffleIcon(button.icon == CommandButton.ICON_SHUFFLE_ON, smartOn))); break;
+                case SMART: result.add(rebuild(button, button.displayName.toString(), R.drawable.spotishit_np_smart_shuffle)); break;
+                default: result.add(button); break;
             }
-            List<Object> rebuilt = new ArrayList<>();
-            for (Object button : buttons) {
-                Object command = field(button, "sessionCommand");
-                String action = command == null ? "" : String.valueOf(field(command, "customAction"));
-                String name = String.valueOf(field(button, "displayName"));
-                String label = name, icon = null;
-                if (LIKE.equals(action)) {
-                    boolean liked = name.equals("Unlike");
-                    label = collectionLabel(liked);
-                    icon = liked ? "spotishit_np_added" : "spotishit_np_add";
-                } else if (SHUFFLE.equals(action)) {
-                    boolean on = name.endsWith(" on");
-                    label = "Toggle shuffle";
-                    icon = shuffleIcon(on, smartOn);
-                } else if (SMART.equals(action)) {
-                    icon = "spotishit_np_smart_shuffle";
-                }
-                rebuilt.add(icon == null ? button : rebuild(button, command, label, context.getResources().getIdentifier(icon, "drawable", context.getPackageName())));
-            }
-            List<Object> result = new ArrayList<>(rebuilt);
-            result.sort((a, b) -> {
-                try {
-                    Object ca = field(a, "sessionCommand"), cb = field(b, "sessionCommand");
-                    return Integer.compare(rank(ca == null ? "" : String.valueOf(field(ca, "customAction"))), rank(cb == null ? "" : String.valueOf(field(cb, "customAction"))));
-                } catch (Exception error) { return 0; }
-            });
-            return result;
-        } catch (Throwable error) {
-            Log.w("PlaybackButtons", "spotify layout unavailable " + error.getClass().getSimpleName());
-            return buttons;
         }
+        result.sort(Comparator.comparingInt(button -> rank(action(button))));
+        return result;
     }
 
-    private static Object rebuild(Object button, Object command, String label, int icon) throws Exception {
-        if (icon == 0) return button;
-        int baseIcon = (Integer) field(button, "icon");
-        androidx.media3.session.CommandButton.Builder builder =
-                new androidx.media3.session.CommandButton.Builder(baseIcon)
-                        .setCustomIconResId(icon)
-                        .setDisplayName(label)
-                        .setSessionCommand((androidx.media3.session.SessionCommand) command);
-        Object extras = field(button, "extras");
-        if (extras != null) builder.setExtras((android.os.Bundle) extras);
-        Object slots = field(button, "slots");
-        // A typed call, so the release shrinker keeps ImmutableIntArray.toArray.
-        if (slots instanceof com.google.common.primitives.ImmutableIntArray) {
-            builder.setSlots(((com.google.common.primitives.ImmutableIntArray) slots).toArray());
-        }
-        return builder.build();
+    private static CommandButton rebuild(CommandButton button, String label, int icon) {
+        return new CommandButton.Builder(button.icon)
+                .setCustomIconResId(icon)
+                .setDisplayName(label)
+                .setSessionCommand(button.sessionCommand)
+                .setExtras(button.extras)
+                .setSlots(button.slots.toArray())
+                .build();
     }
 }

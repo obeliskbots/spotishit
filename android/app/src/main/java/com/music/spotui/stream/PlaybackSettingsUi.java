@@ -23,29 +23,12 @@ import android.widget.TextView;
 /** Shared helpers of the Settings pages: the app font, text views, and rows in the [SettingsKit] style. */
 public final class PlaybackSettingsUi {
     static final int BRAND = 0xffff5364;
-    private static Typeface regular;
-    private static Typeface bold;
-    private static Typeface title;
 
     private PlaybackSettingsUi() {
     }
 
     public static Typeface font(Context context, int weight) {
-        if (regular == null) {
-            regular = load(context, com.music.spotui.R.font.montserrat_regular, Typeface.create("sans-serif", Typeface.NORMAL));
-            bold = load(context, com.music.spotui.R.font.montserrat_bold, Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            title = load(context, com.music.spotui.R.font.montserrat_extrabold, Typeface.create("sans-serif", Typeface.BOLD));
-        }
-        return weight == 2 ? title : weight == 1 ? bold : regular;
-    }
-
-    private static Typeface load(Context context, int id, Typeface fallback) {
-        try {
-            Typeface value = context.getResources().getFont(id);
-            return value == null ? fallback : value;
-        } catch (Throwable ignored) {
-            return fallback;
-        }
+        return com.music.spotui.ui.theme.AppFonts.face(context, weight == 2 ? 800 : weight == 1 ? 700 : 400, weight == 2);
     }
 
     static TextView text(Context context, String value, int size, int weight, int color) {
@@ -91,10 +74,12 @@ public final class PlaybackSettingsUi {
         card.addView(child, params);
     }
 
+    /** A line of a card that says how something is doing, in line with the titles of its rows. */
     static TextView status(Context context) {
         TextView view = text(context, "", 15, 0, SettingsKit.MUTED);
+        int side = PlaybackSetupUi.dp(context, SettingsKit.INSET);
         view.setCompoundDrawablePadding(PlaybackSetupUi.dp(context, 10));
-        view.setPadding(0, PlaybackSetupUi.dp(context, 16), 0, PlaybackSetupUi.dp(context, 16));
+        view.setPadding(side, PlaybackSetupUi.dp(context, 16), side, PlaybackSetupUi.dp(context, 16));
         return view;
     }
 
@@ -105,7 +90,7 @@ public final class PlaybackSettingsUi {
         int size = PlaybackSetupUi.dp(context, 8);
         dot.setSize(size, size);
         dot.setBounds(0, 0, size, size);
-        view.setCompoundDrawables(dot, null, null, null);
+        view.setCompoundDrawablesRelative(dot, null, null, null);
     }
 
     /** A switch row in [card] ([SettingsKit#switchRow]). A long [detail] is kept for the tooltip. */

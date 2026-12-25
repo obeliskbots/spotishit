@@ -20,9 +20,12 @@ package com.music.spotui.lyrics;
 public final class CoveredTrim {
     private CoveredTrim() { }
 
-    /** Runs one trim pass on the calling (main) thread and returns a short description of the result. */
-    public static String release() {
-        try { com.music.spotui.stream.LookUi.trimMemory(); } catch (Throwable ignored) { }
-        return RendererTrim.release();
+    /** Starts one trim pass. For the main thread. */
+    public static void release() {
+        try {
+            com.music.spotui.stream.LookUi.trimMemory();
+        } catch (Throwable ignored) {
+        }
+        RendererTrim.start("Covered screen renderer caches released");
     }
 }

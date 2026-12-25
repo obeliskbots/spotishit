@@ -52,6 +52,10 @@ object ConnectCommandType {
     const val SET_SHUFFLE: Int = 8
     const val SET_REPEAT: Int = 9
     const val ALIGN_QUEUE: Int = 10
+
+    /** Shuffle and repeat set together; [ConnectCommand.shuffle] and [ConnectCommand.repeatMode] hold the ones that change. */
+    const val SET_OPTIONS: Int = 11
+    const val ADD_TO_QUEUE: Int = 12
 }
 
 /**
@@ -59,6 +63,7 @@ object ConnectCommandType {
  */
 data class ConnectSnapshot(
     val state: Int = ConnectPlaybackState.IDLE,
+    /** The item id of the song or podcast episode ([com.music.spotui.connect.protocol.TrackUri.itemId]). */
     val spotifyTrackId: String? = null,
     val trackUri: String? = null,
     val positionMs: Long = 0L,
@@ -72,6 +77,20 @@ data class ConnectSnapshot(
     val contextUri: String? = null,
     val pauseReason: Int = ConnectPauseReason.NONE,
     val timestampElapsedMs: Long = 0L,
+    /** Where the recording that plays here ends, or 0. It can differ from [durationMs], the length in Spotify's catalogue. */
+    val endMs: Long = 0L,
+)
+
+/**
+ * What another device, the account's active one, plays now. [begins] is set when it was seen to
+ * start, and not when it already played as this phone came to hear of it.
+ */
+data class RemotePlayback(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceType: String,
+    val player: com.music.spotui.connect.core.ClusterPlayer,
+    val begins: Boolean = false,
 )
 
 /**
@@ -104,14 +123,20 @@ data class ConnectStatus(
 data class ConnectCommand(
     val commandType: Int = 0,
     val trackUri: String? = null,
+    /** The item id of the song or podcast episode ([com.music.spotui.connect.protocol.TrackUri.itemId]). */
     val spotifyTrackId: String? = null,
     val queueIndex: Int = 0,
     val positionMs: Long = 0L,
+    /** For SKIP_PREV: the other app has already chosen the song before, so the current one never starts again. */
     val boolValue: Boolean = false,
     val intValue: Int = 0,
     val targetDeviceId: String? = null,
     val contextUri: String? = null,
     val queueTrackUris: List<String> = emptyList(),
+    /** The shuffle state asked for with a pick or by SET_OPTIONS; null leaves it as it is. */
+    val shuffle: Boolean? = null,
+    /** The repeat mode (see [ConnectRepeatMode]) asked for the same way; null leaves it as it is. */
+    val repeatMode: Int? = null,
 )
 
 /**
@@ -122,6 +147,8 @@ data class ConnectResult(
     val message: String = "",
     val retryable: Boolean = false,
     val retryAfterMs: Long = 0L,
+    /** The request ended without a reply, for example as the connection was lost; it can still arrive later. */
+    val unanswered: Boolean = false,
 ) {
     companion object {
         fun ok(): ConnectResult = ConnectResult(isSuccess = true)
@@ -151,6 +178,18 @@ interface ConnectHostControl {
         positionMs: Long,
         startPaused: Boolean,
     ): ConnectResult
+
+    /**
+     * Plays what [command], a PLAY or TRANSFER, names: its song within the list it was picked from
+     * ([ConnectCommand.contextUri] and [ConnectCommand.queueTrackUris]). A host that does not load
+     * lists plays the song alone.
+     */
+    fun playPick(command: ConnectCommand): ConnectResult =
+        if (command.commandType == ConnectCommandType.TRANSFER) {
+            transferPlayback(command.targetDeviceId, command.trackUri, command.positionMs, command.boolValue)
+        } else {
+            playWithContext(command.contextUri, command.trackUri, command.queueIndex, command.positionMs, command.boolValue)
+        }
     fun setShuffle(enabled: Boolean): ConnectResult
     fun setRepeatMode(repeatMode: Int): ConnectResult
     fun alignQueue(queueTrackUris: List<String>, currentIndex: Int): ConnectResult

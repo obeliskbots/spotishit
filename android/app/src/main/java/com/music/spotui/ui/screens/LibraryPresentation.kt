@@ -11,19 +11,21 @@
 
 package com.music.spotui.ui.screens
 
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.dj.DjUi
+import com.music.spotui.library.FindText
+import com.music.spotui.library.FolderTree
 import java.util.Locale
 
-/** Spotify id of the Liked Songs shortcut entry. */
-private const val LIKED_SONGS_ID = "liked-songs"
-
-/** Id of the shortcut entry that lists downloaded songs. */
-private const val DOWNLOADS_ID = "downloaded-offline"
-
-/** Id of the shortcut entry that lists songs the playback cache plays offline. */
-private const val CACHED_ID = "cached-offline"
+/** The entries the app adds itself: Liked Songs, Downloaded, Cached and Google Drive. */
+private val SHORTCUTS = setOf(
+    HomeCache.LIKED_SONGS_ID,
+    HomeCache.DOWNLOADS_ID,
+    HomeCache.CACHED_ID,
+    HomeCache.DRIVE_ID,
+)
 
 /** Separator between the item kind and the owner in playlist subtitles. */
 private const val SUBTITLE_SEPARATOR = '•'
@@ -39,6 +41,11 @@ private const val SUBTITLE_SEPARATOR = '•'
  * and [accountName] restrict playlists only under [LibraryFilter.PLAYLISTS]; the
  * owner restriction is ignored under [LibraryFilter.ALL], as in the shipped build.
  * Artists appear only for [LibraryFilter.ALL] and [LibraryFilter.ARTISTS].
+ *
+ * The folders of [tree] stand in for the playlists they hold ([foldLibrary]) while playlists are
+ * shown without an owner restriction or a query. A query looks in every folder and lists the
+ * folders whose names match. [freshFolders] are the folders made in this session, and [hidden] the
+ * playlists that are being deleted together with their folder.
  */
 fun buildLibraryUiItems(
     entries: List<LibraryEntry>,
@@ -48,11 +55,22 @@ fun buildLibraryUiItems(
     sortOrder: LibrarySortOrder,
     playlistOwnerFilter: PlaylistOwnerFilter = PlaylistOwnerFilter.ALL,
     accountName: String = "",
+    tree: FolderTree = FolderTree.EMPTY,
+    freshFolders: Set<String> = emptySet(),
+    hidden: Set<String> = emptySet(),
 ): List<LibraryUiItem> {
     val trimmedQuery = query.trim()
+    if (filter == LibraryFilter.PLAYLISTS && playlistOwnerFilter == PlaylistOwnerFilter.FOLDERS) {
+        val folders = (if (trimmedQuery.isBlank()) foldLibrary(entries.map { LibraryUiItem.Entry(it) }, tree, null, freshFolders) else tree.folders.map { LibraryUiItem.Folder(it) })
+            .filterIsInstance<LibraryUiItem.Folder>()
+            .filter { matches(it, trimmedQuery) }
+        val (pinned, rest) = folders.partition(::isPinnedItem)
+        return pinned + sortedRows(rest, sortOrder)
+    }
 
-    val entryItems: List<LibraryUiItem.Entry> = entries
+    val matching: List<LibraryUiItem.Entry> = entries
         .asSequence()
+        .filterNot { it.isPlaylist && it.spotifyId in hidden }
         .filter { entry ->
             when (filter) {
                 LibraryFilter.ALL -> true
@@ -67,6 +85,13 @@ fun buildLibraryUiItems(
         .map { LibraryUiItem.Entry(it) }
         .filter { matches(it, trimmedQuery) }
         .toList()
+    val foldable = tree.folders.isNotEmpty() &&
+        (filter == LibraryFilter.ALL || (filter == LibraryFilter.PLAYLISTS && playlistOwnerFilter == PlaylistOwnerFilter.ALL))
+    val entryItems: List<LibraryUiItem> = when {
+        !foldable -> matching
+        trimmedQuery.isBlank() -> foldLibrary(matching, tree, null, freshFolders)
+        else -> tree.folders.map { LibraryUiItem.Folder(it) }.filter { matches(it, trimmedQuery) } + matching
+    }
 
     val artistItems: List<LibraryUiItem> =
         if (filter == LibraryFilter.ALL || filter == LibraryFilter.ARTISTS) {
@@ -85,14 +110,7 @@ fun buildLibraryUiItems(
     val pinnedDj = dj?.takeIf(::isPinnedItem)
     val rows = entryItems + artistItems + listOfNotNull(pinnedDj)
     val (pinned, rest) = rows.partition(::isPinnedItem)
-    val sortedRest = when (sortOrder) {
-        LibrarySortOrder.RECENTS, LibrarySortOrder.CUSTOM -> rest
-        LibrarySortOrder.ALPHABETICAL -> rest.sortedBy { it.title.lowercase(Locale.ROOT) }
-        LibrarySortOrder.CREATOR -> rest.sortedWith(
-            compareBy<LibraryUiItem> { creatorSortKey(it) }
-                .thenBy { it.title.lowercase(Locale.ROOT) },
-        )
-    }
+    val sortedRest = sortedRows(rest, sortOrder)
 
     val positions = LibraryPins.pinned.withIndex().associate { (index, key) -> key to index }
     // The Library grid keys its rows by stableKey, and a repeated key stops the list. A saved
@@ -103,11 +121,83 @@ fun buildLibraryUiItems(
         ).distinctBy { it.stableKey }
 }
 
-/** Applies saved positions to the current Library. New items follow in their default order. */
+private fun sortedRows(rows: List<LibraryUiItem>, sortOrder: LibrarySortOrder): List<LibraryUiItem> = when (sortOrder) {
+    LibrarySortOrder.RECENTS, LibrarySortOrder.UPDATED, LibrarySortOrder.CUSTOM -> rows
+    LibrarySortOrder.ALPHABETICAL -> rows.sortedBy { it.title.lowercase(Locale.ROOT) }
+    LibrarySortOrder.CREATOR -> rows.sortedWith(
+        compareBy<LibraryUiItem> { creatorSortKey(it) }
+            .thenBy { it.title.lowercase(Locale.ROOT) },
+    )
+}
+
+/**
+ * The rows of one level of the Library: [items] with each playlist that is in a folder replaced by
+ * that folder, at the place of the first of its playlists. [parent] is the open folder, or null at
+ * the top level; inside a folder only what it holds is returned. A pinned playlist keeps its own
+ * row at the top level as well, because its pin is there. A folder with none of its playlists in
+ * [items] comes last, or first when it was made in this session ([fresh]).
+ */
+internal fun foldLibrary(
+    items: List<LibraryUiItem>,
+    tree: FolderTree,
+    parent: String?,
+    fresh: Set<String> = emptySet(),
+): List<LibraryUiItem> {
+    if (tree.folders.isEmpty()) return if (parent == null) items else emptyList()
+    val rows = LinkedHashMap<String, LibraryUiItem>()
+    for (item in items) {
+        val playlist = (item as? LibraryUiItem.Entry)?.value?.takeIf { it.isPlaylist }
+        var above = playlist?.let { tree.folderOf(it.spotifyId) }
+        if (parent == null && above != null && isPinnedItem(item)) rows[item.stableKey] = item
+        var row: LibraryUiItem? = item
+        while (above?.id != parent) {
+            if (above == null) {
+                row = null
+                break
+            }
+            row = LibraryUiItem.Folder(above)
+            above = tree.folder(above.parent)
+        }
+        if (row != null) rows.putIfAbsent(row.stableKey, row)
+    }
+    val unplaced = tree.foldersIn(parent).map { LibraryUiItem.Folder(it) }.filter { it.stableKey !in rows }
+    val (new, empty) = unplaced.partition { it.value.id in fresh }
+    return new + rows.values + empty
+}
+
+/**
+ * The rows of the folder [id]: its playlists and folders in [sortOrder], then the playlists it
+ * names that are no longer in the library. Those are listed only once the library was [loaded].
+ */
+internal fun buildFolderUiItems(
+    entries: List<LibraryEntry>,
+    tree: FolderTree,
+    id: String,
+    sortOrder: LibrarySortOrder,
+    loaded: Boolean,
+    freshFolders: Set<String> = emptySet(),
+): List<LibraryUiItem> {
+    val folder = tree.folder(id) ?: return emptyList()
+    val rows = foldLibrary(entries.filter { it.isPlaylist }.map { LibraryUiItem.Entry(it) }, tree, id, freshFolders)
+        .distinctBy { it.stableKey }
+    val known = entries.mapTo(HashSet()) { it.spotifyId }
+    val missing = if (loaded) folder.playlists.filter { it !in known }.map { LibraryUiItem.Missing(it) } else emptyList()
+    return sortedRows(rows, sortOrder) + missing
+}
+
+/**
+ * Applies saved positions to the current Library. New items follow in their default order. A folder
+ * without a position of its own stands where the first of its playlists stood: an order saved before
+ * the Library had folders names only the playlists.
+ */
 internal fun orderLibraryItems(items: List<LibraryUiItem>, keys: List<String>): List<LibraryUiItem> {
     if (keys.isEmpty()) return items
     val positions = keys.withIndex().associate { (index, key) -> key to index }
-    return items.sortedBy { positions[it.stableKey] ?: Int.MAX_VALUE }
+    return items.sortedBy { item ->
+        positions[item.stableKey]
+            ?: (item as? LibraryUiItem.Folder)?.value?.playlists?.mapNotNull { positions["entry:$it"] }?.minOrNull()
+            ?: Int.MAX_VALUE
+    }
 }
 
 /** Moves a visible item while preserving the positions of items hidden by the current filter. */
@@ -131,9 +221,8 @@ internal fun moveLibraryItem(
 }
 
 /**
- * True when a playlist entry passes the owner restriction. The shortcut
- * entries (Liked Songs and Downloads) always pass. The owner is the text after
- * the bullet separator in the subtitle.
+ * True when a playlist entry passes the owner restriction. The [SHORTCUTS] always pass. The owner
+ * is the text after the bullet separator in the subtitle.
  */
 private fun matchesOwnerFilter(
     entry: LibraryEntry,
@@ -141,10 +230,10 @@ private fun matchesOwnerFilter(
     accountName: String,
 ): Boolean {
     if (ownerFilter == PlaylistOwnerFilter.ALL) return true
-    if (entry.spotifyId == LIKED_SONGS_ID || entry.spotifyId == DOWNLOADS_ID || entry.spotifyId == CACHED_ID) return true
+    if (entry.spotifyId in SHORTCUTS) return true
     val owner = entry.subtitle.substringAfter(SUBTITLE_SEPARATOR, "").trim()
     return when (ownerFilter) {
-        PlaylistOwnerFilter.ALL -> true
+        PlaylistOwnerFilter.ALL, PlaylistOwnerFilter.FOLDERS -> true
         PlaylistOwnerFilter.BY_YOU -> accountName.isNotBlank() &&
             (owner.equals(accountName, ignoreCase = true) ||
                 owner.contains(accountName, ignoreCase = true))
@@ -154,8 +243,8 @@ private fun matchesOwnerFilter(
 }
 
 /**
- * True when [item] is one of the pinned shortcut entries, Liked Songs or
- * Downloads. Pinned rows stay at the top of the Library list for every sort order.
+ * True when [item] is one of the [SHORTCUTS] and was not unpinned. Pinned rows stay at the top of
+ * the Library list for every sort order.
  */
 fun isPinnedShortcut(item: LibraryUiItem): Boolean =
     canTogglePin(item) && (item as LibraryUiItem.Entry).value.spotifyId !in LibraryPins.unpinned
@@ -164,24 +253,23 @@ fun isPinnedShortcut(item: LibraryUiItem): Boolean =
 fun isPinnedItem(item: LibraryUiItem): Boolean =
     isPinnedShortcut(item) || (!canTogglePin(item) && item.stableKey in LibraryPins.pinned)
 
-/** True for the shortcuts that can be pinned or unpinned: Liked Songs, Downloaded and Cached. */
+/** True for the [SHORTCUTS], which are pinned until the user unpins them. */
 fun canTogglePin(item: LibraryUiItem): Boolean {
-    if (item !is LibraryUiItem.Entry) return false
-    val id = item.value.spotifyId
-    return id == LIKED_SONGS_ID || id == DOWNLOADS_ID || id == CACHED_ID
+    return item is LibraryUiItem.Entry && item.value.spotifyId in SHORTCUTS
 }
+
+/** The names of the playlists in [entries], without the [SHORTCUTS]. */
+fun playlistNames(entries: List<LibraryEntry>): List<String> =
+    entries.filter { it.isPlaylist && !canTogglePin(LibraryUiItem.Entry(it)) }.map { it.name }
 
 /**
  * True when [item] matches the search [query]. A blank query matches every row.
- * Otherwise the title or subtitle must contain the query, ignoring case. Playlist
+ * Otherwise the title or subtitle must contain the query, as [FindText] compares. Playlist
  * and album rows also match on their artist names.
  */
 private fun matches(item: LibraryUiItem, query: String): Boolean {
-    if (query.isBlank()) return true
-    if (item.title.contains(query, ignoreCase = true)) return true
-    if (item.subtitle.contains(query, ignoreCase = true)) return true
-    return item is LibraryUiItem.Entry &&
-        item.value.artists.contains(query, ignoreCase = true)
+    val find = FindText(query)
+    return find.isIn(item.title, item.subtitle) || item is LibraryUiItem.Entry && find.isIn(item.value.artists)
 }
 
 /**
@@ -189,7 +277,7 @@ private fun matches(item: LibraryUiItem, query: String): Boolean {
  * the owner after the bullet separator for entries. Keys are lowercased with [Locale.ROOT].
  */
 private fun creatorSortKey(item: LibraryUiItem): String = when (item) {
-    is LibraryUiItem.Artist -> item.value.name.lowercase(Locale.ROOT)
+    is LibraryUiItem.Artist, is LibraryUiItem.Folder, is LibraryUiItem.Missing -> item.title.lowercase(Locale.ROOT)
     is LibraryUiItem.Entry -> item.value.subtitle
         .substringAfter(SUBTITLE_SEPARATOR, item.value.subtitle)
         .trim()

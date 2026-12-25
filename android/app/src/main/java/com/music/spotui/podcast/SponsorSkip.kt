@@ -18,14 +18,15 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.replay.PlaybackObserver
 import com.music.spotui.stream.Lang
+import com.music.spotui.threads.Workers
 import com.music.spotui.update.AppNotice
 import com.music.spotui.update.AppNoticeKind
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -73,7 +74,7 @@ object SponsorSkip {
     private const val NOTICE_MS = 5_000L
 
     private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "SpotishitSponsor").apply { isDaemon = true } }
+    private val io = Workers.single("SpotishitSponsor")
     private val memory = ConcurrentHashMap<String, List<SponsorSegments.Segment>>()
     private val failedAt = ConcurrentHashMap<String, Long>()
     private val pending = ConcurrentHashMap.newKeySet<String>()
@@ -144,11 +145,17 @@ object SponsorSkip {
 
     /**
      * Starts watching the episode that plays. Called when an episode starts; runs on the main
-     * thread and stops by itself once something other than an episode plays.
+     * thread and stops by itself once something other than an episode plays, or nothing does.
      */
     @JvmStatic
     fun track(context: Context) {
         appContext = context.applicationContext
+        playbackChanged()
+    }
+
+    /** Goes on watching when playback of an episode starts again after a pause. Any thread. */
+    fun playbackChanged() {
+        if (appContext == null) return
         main.post {
             if (ticking) return@post
             ticking = true
@@ -171,13 +178,15 @@ object SponsorSkip {
                     Log.w(TAG, "check failed: ${it.message}")
                     IDLE_MS
                 }
-            main.postDelayed(this, wait)
+            // A paused episode stays where it is; playbackChanged goes on with it.
+            if (PlaybackObserver.playingOrAsked()) main.postDelayed(this, wait) else ticking = false
         }
     }
 
     /** One check on the main thread; returns how long to wait before the next one. */
     private fun check(context: Context, episodeId: String): Long {
-        if (episodeId.isBlank()) return IDLE_MS
+        // While another device plays, the player's position is that device's.
+        if (episodeId.isBlank() || com.music.spotui.connect.RemoteFollow.active) return IDLE_MS
         val duration = SongPlayer.getDuration()
         InsertedAds.observe(episodeId, duration, SongPlayer.getCurrentPosition())
         var segments: List<SponsorSegments.Segment>? = null
@@ -188,7 +197,11 @@ object SponsorSkip {
         val inserted = InsertedAds.segments(context, episodeId)
         if (segments == null && inserted.isEmpty()) return IDLE_MS
         val categories = categories(context)
-        val fromFeed = Podcasts.audioFromFeed(episodeId)
+        val fromFeed = if (SongPlayer.currentSource == "Downloaded") {
+            com.music.spotui.downloads.DownloadSources.get(context, SongPlayer.currentRequest)?.providerId == EpisodeDownloads.FEED_SOURCE
+        } else {
+            Podcasts.audioFromFeed(episodeId)
+        }
         val key = "$episodeId|$duration|${categories.sorted()}|$fromFeed|${segments?.size}|${InsertedAds.version}"
         if (key != trackerKey) {
             val usable = segments?.let { SponsorSegments.usable(it, duration, categories, requireLength = fromFeed) }.orEmpty()

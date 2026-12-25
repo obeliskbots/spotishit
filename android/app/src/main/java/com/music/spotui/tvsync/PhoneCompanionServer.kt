@@ -13,6 +13,8 @@ package com.music.spotui.tvsync
 
 import android.content.Context
 import android.util.Log
+import com.music.spotui.stream.Lang
+import com.music.spotui.update.ShownError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -82,7 +84,8 @@ object PhoneCompanionServer {
         running.set(true)
 
         Thread({
-            while (running.get()) {
+            // A closed socket belongs to an earlier start and never answers again.
+            while (running.get() && !socket.isClosed) {
                 val client = try {
                     socket.accept()
                 } catch (_: Throwable) {
@@ -121,7 +124,7 @@ object PhoneCompanionServer {
     /** Pairs this phone with a TV using a scanned `spotishit://tv-pair?...` QR payload. */
     suspend fun pairByQr(context: Context, qr: TvPairingUri): Result<PairedTv> = withContext(Dispatchers.IO) {
         val secretBytes = runCatching { TvSyncCrypto.decodeBase64Url(qr.secretBase64) }.getOrNull()
-            ?: return@withContext Result.failure(IllegalArgumentException("Invalid QR code payload."))
+            ?: return@withContext Result.failure(ShownError(Lang.t("That code didn't work")))
         val transportKey = TvSyncCrypto.deriveKeyFromSecret(secretBytes, "pair-commit")
         performPairCommit(
             context = context,
@@ -147,7 +150,7 @@ object PhoneCompanionServer {
     ): Result<PairedTv> = withContext(Dispatchers.IO) {
         val cleanCode = TvSyncCrypto.normalizeCode(code)
         if (cleanCode.length != 6) {
-            return@withContext Result.failure(IllegalArgumentException("Enter the 6-digit code shown on your TV."))
+            return@withContext Result.failure(ShownError(Lang.t("That code didn't work")))
         }
 
         val resolved: DiscoveredTv = targetTv ?: if (!manualHost.isNullOrBlank()) {
@@ -161,12 +164,15 @@ object PhoneCompanionServer {
                     readTimeoutMs = 4_000,
                 )
             }.getOrNull()
-            if (infoResp == null || !infoResp.isSuccessful) {
+            // Another device at this address can answer as well, with a page instead of these fields.
+            val obj = infoResp?.takeIf { it.isSuccessful }?.let { answer ->
+                runCatching { JSONObject(String(answer.body, StandardCharsets.UTF_8)) }.getOrNull()
+            }
+            if (obj == null) {
                 return@withContext Result.failure(
-                    IllegalStateException("Could not reach Spotishit TV at ${manualHost.trim()}:$manualPort."),
+                    ShownError(Lang.format("Couldn't reach {}", manualHost.trim())),
                 )
             }
-            val obj = JSONObject(String(infoResp.body, StandardCharsets.UTF_8))
             DiscoveredTv(
                 tvDeviceId = obj.optString("tvId"),
                 tvName = obj.optString("tvName", "Spotishit TV"),
@@ -183,11 +189,11 @@ object PhoneCompanionServer {
                     ?: return@firstOrNull false
                 TvSyncCrypto.codeDiscoveryHash(cleanCode, salt) == tv.codeHash
             } ?: return@withContext Result.failure(
-                IllegalStateException(
+                ShownError(
                     if (found.isEmpty()) {
-                        "No Spotishit TV found on this Wi-Fi network. Scan the QR code or enter the TV's IP."
+                        Lang.t("No Spotishit TV found on this Wi-Fi network. Scan the QR code or enter the TV's IP.")
                     } else {
-                        "That 6-digit code didn't match any TV on Wi-Fi. Check the code and try again."
+                        Lang.t("That 6-digit code didn't match any TV on Wi-Fi. Check the code and try again.")
                     },
                 ),
             )
@@ -213,8 +219,9 @@ object PhoneCompanionServer {
         val app = context.applicationContext
         val port = ensureStarted(app)
         val phoneHost = TvLanDiscovery.advertisedHost().orEmpty()
-        val pairKey = runCatching { TvSyncCrypto.decodeBase64Url(tv.pairKeyBase64) }.getOrNull()
-            ?: return@withContext Result.failure(IllegalStateException("Invalid pairing key for ${tv.tvName}"))
+        if (runCatching { TvSyncCrypto.decodeBase64Url(tv.pairKeyBase64) }.isFailure) {
+            return@withContext Result.failure(ShownError(Lang.format("Pair {} again", tv.label)))
+        }
         val snapshot = TvSyncSnapshotBuilder.build(
             context = app,
             phoneHost = phoneHost,
@@ -222,29 +229,20 @@ object PhoneCompanionServer {
             bumpRevision = true,
         )
         val jsonBytes = TvSyncStore.json.encodeToString(snapshot).toByteArray(StandardCharsets.UTF_8)
-        val encrypted = TvSyncCrypto.encryptAesGcm(pairKey, jsonBytes)
-        val path = "/v1/push-sync"
-        // Signed in the TV's clock, which on many televisions differs from the phone's.
-        val headers = TvRemoteClient.signedHeaders(tv, "POST", path, mapOf("Content-Type" to "application/octet-stream"))
         val resp = runCatching {
-            TvLanHttp.execute(
-                host = tv.tvHost,
-                port = tv.tvPort,
-                method = "POST",
-                pathAndQuery = path,
-                headers = headers,
-                body = encrypted,
-                connectTimeoutMs = 3_000,
-                readTimeoutMs = 15_000,
-            )
+            TvRemoteClient.post(tv, "/v1/push-sync", connectTimeoutMs = 3_000, readTimeoutMs = 15_000) { jsonBytes }
         }.getOrElse { err ->
             return@withContext Result.failure(
-                IllegalStateException("Couldn't reach ${tv.tvName} on Wi-Fi: ${err.message}"),
+                ShownError(Lang.format("Couldn't reach {}", tv.label), err),
             )
         }
         if (!resp.isSuccessful) {
             return@withContext Result.failure(
-                IllegalStateException("${tv.tvName} rejected sync (HTTP ${resp.statusCode}). Try pairing again."),
+                if (resp.statusCode == 401 || resp.statusCode == 403) {
+                    ShownError(Lang.format("Pair {} again", tv.label))
+                } else {
+                    IllegalStateException("HTTP ${resp.statusCode}")
+                },
             )
         }
         TvSyncStore.upsertPairedTv(app, tv.copy(lastSyncMs = System.currentTimeMillis()))
@@ -301,14 +299,15 @@ object PhoneCompanionServer {
                 readTimeoutMs = 15_000,
             )
         }.getOrElse { err ->
-            return Result.failure(IllegalStateException("Couldn't connect to TV at $tvHost:$tvPort (${err.message})."))
+            return Result.failure(ShownError(Lang.format("Couldn't reach {}", tvNameFallback.ifBlank { tvHost }), err))
         }
 
-        if (resp.statusCode == 401) {
-            return Result.failure(IllegalArgumentException("Incorrect pairing code. Check the code on your TV."))
+        // 403 and 404: the TV has closed the page that showed the code.
+        if (resp.statusCode == 401 || resp.statusCode == 403 || resp.statusCode == 404) {
+            return Result.failure(ShownError(Lang.t("That code didn't work")))
         }
         if (resp.statusCode == 429) {
-            return Result.failure(IllegalStateException("Too many failed attempts. Refresh the code on your TV."))
+            return Result.failure(ShownError(Lang.t("Too many tries. Show a new code on your TV.")))
         }
         if (!resp.isSuccessful) {
             return Result.failure(IllegalStateException("TV refused pairing (HTTP ${resp.statusCode})."))
@@ -336,7 +335,7 @@ object PhoneCompanionServer {
         discoverySocket = udp
         Thread({
             val buf = ByteArray(1024)
-            while (running.get()) {
+            while (running.get() && !udp.isClosed) {
                 val packet = DatagramPacket(buf, buf.size)
                 try {
                     udp.receive(packet)
@@ -352,8 +351,6 @@ object PhoneCompanionServer {
                     if (ip.isBlank() || boundPort <= 0) continue
                     val reply = TvLanDiscovery.buildPhoneHerePacket(pairId, key, ip, boundPort, nonce)
                     udp.send(DatagramPacket(reply, reply.size, packet.address, packet.port))
-                } catch (_: java.net.SocketTimeoutException) {
-                    // Normal poll timeout.
                 } catch (_: Throwable) {
                     if (!running.get()) break
                 }
@@ -376,6 +373,11 @@ object PhoneCompanionServer {
                     return
                 }
                 val (tv, pairKey) = auth
+                if (!TvSyncCrypto.isTimely(req.header(TvLanHttp.HEADER_TIMESTAMP)?.toLongOrNull() ?: 0L)) {
+                    val time = TvLanHttp.timeHeaders(pairKey, req.pathAndQuery)
+                    TvLanHttp.writeResponse(output, 403, contentType = "text/plain", extraHeaders = time, headOnly = req.method == "HEAD")
+                    return
+                }
 
                 when {
                     req.path == "/v1/ping" -> {
@@ -464,36 +466,25 @@ object PhoneCompanionServer {
                             TvLanHttp.writeResponse(output, 403, contentType = "text/plain", body = "Download streaming disabled".toByteArray())
                             return
                         }
-                        val resolved = TvSyncSnapshotBuilder.resolveDownloadedFile(
-                            context = app,
-                            spotifyId = req.query["spotifyId"].orEmpty(),
-                            url = req.query["url"].orEmpty(),
-                            title = req.query["title"].orEmpty(),
-                            artist = req.query["artist"].orEmpty(),
-                        )
-                        if (resolved == null) {
-                            val copy = PhoneCacheCatalog.find(app, req.query["spotifyId"].orEmpty())
-                            if (copy == null) {
-                                TvLanHttp.writeResponse(output, 404, contentType = "text/plain", body = "Track not downloaded".toByteArray())
-                                return
-                            }
-                            Log.i(TAG, "Serving cached copy of ${copy.entry.spotifyTrackId} (${copy.entry.qualityLabel}, ${copy.entry.bytes} B) to ${tv.tvName}")
-                            PhoneCacheCatalog.serve(app, copy, output, req.header("range"), req.method == "HEAD")
+                        val spotifyId = req.query["spotifyId"].orEmpty()
+                        val url = req.query["url"].orEmpty()
+                        val title = req.query["title"].orEmpty()
+                        val artist = req.query["artist"].orEmpty()
+                        val headOnly = req.method == "HEAD"
+                        val served = TvSyncSnapshotBuilder.serveDownload(
+                            app, spotifyId, url, title, artist, output, req.header("range"), headOnly,
+                        ) { mapOf(TvLanHttp.HEADER_QUALITY to it.qualityLabel, TvLanHttp.HEADER_MIME to it.mimeType) }
+                        if (served != null) {
+                            Log.i(TAG, "Served '${served.title}' (${served.ext}, ${served.bytes} B) to ${tv.tvName}")
                             return
                         }
-                        val (file, meta) = resolved
-                        Log.i(TAG, "Serving '${meta.title}' (${meta.ext}, ${file.length()} B) to ${tv.tvName}")
-                        TvLanHttp.writeFileResponse(
-                            output = output,
-                            file = file,
-                            contentType = meta.mimeType,
-                            rangeHeader = req.header("range"),
-                            headOnly = req.method == "HEAD",
-                            extraHeaders = mapOf(
-                                TvLanHttp.HEADER_QUALITY to meta.qualityLabel,
-                                TvLanHttp.HEADER_MIME to meta.mimeType,
-                            ),
-                        )
+                        val copy = PhoneCacheCatalog.find(app, spotifyId)
+                        if (copy == null) {
+                            TvLanHttp.writeResponse(output, 404, contentType = "text/plain", body = "Track not downloaded".toByteArray())
+                            return
+                        }
+                        Log.i(TAG, "Serving cached copy of ${copy.entry.spotifyTrackId} (${copy.entry.qualityLabel}, ${copy.entry.bytes} B) to ${tv.tvName}")
+                        PhoneCacheCatalog.serve(app, copy, output, req.header("range"), headOnly)
                     }
 
                     else -> TvLanHttp.writeResponse(output, 404, contentType = "text/plain")
@@ -504,13 +495,14 @@ object PhoneCompanionServer {
         }
     }
 
+    /** The paired TV that signed [req], or null. Whether the time it names is recent is a question of its own. */
     private fun verifyRequest(context: Context, req: TvLanHttp.Request): Pair<PairedTv, ByteArray>? {
         val pairId = req.header(TvLanHttp.HEADER_PAIR_ID) ?: return null
         val ts = req.header(TvLanHttp.HEADER_TIMESTAMP)?.toLongOrNull() ?: return null
         val auth = req.header(TvLanHttp.HEADER_AUTH) ?: return null
         val tv = TvSyncStore.findPairedTvByPairId(context, pairId) ?: return null
         val key = runCatching { TvSyncCrypto.decodeBase64Url(tv.pairKeyBase64) }.getOrNull() ?: return null
-        if (!TvSyncCrypto.verifyRequest(key, req.method, req.pathAndQuery, ts, auth)) return null
+        if (!TvSyncCrypto.verifyRequest(key, req.method, req.pathAndQuery, ts, auth, nowSec = ts)) return null
         return tv to key
     }
 }

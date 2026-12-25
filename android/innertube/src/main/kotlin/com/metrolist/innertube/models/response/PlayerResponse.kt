@@ -73,12 +73,20 @@ data class PlayerResponse(
             val lastModified: Long?,
             val signatureCipher: String?,
             val cipher: String?,
-            val audioTrack: AudioTrack?
+            val audioTrack: AudioTrack?,
+            /** Spotishit: where the file's description lies, for formats that can be read in segments. */
+            val initRange: ByteSpan? = null,
+            /** Spotishit: where the file's index of moments lies. */
+            val indexRange: ByteSpan? = null,
         ) {
             val isAudio: Boolean
                 get() = width == null
             val isOriginal: Boolean
                 get() = audioTrack?.isAutoDubbed == null
+
+            /** Spotishit: the first and last byte of a part of the file. */
+            @Serializable
+            data class ByteSpan(val start: Long, val end: Long)
 
             @Serializable
             data class AudioTrack(

@@ -29,7 +29,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Favorite
@@ -72,7 +72,9 @@ import com.music.spotui.orpheon.OrpheonPlayer
 import com.music.spotui.orpheon.OrpheonRuntime
 import com.music.spotui.orpheon.OrpheonSurface
 import com.music.spotui.orpheon.OrpheonSurfaces
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
+import com.music.spotui.ui.components.themedBackground
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
@@ -177,7 +179,7 @@ fun OrpheonTrackInfoBlocks(track: Map<String, Any?>?, navController: NavControll
                 Modifier
                     .fillMaxWidth()
                     .clip(LookUi.round(16f))
-                    .let { LookUi.bgd(it, ZiroSurfaceRaised.value.toLong(), LookUi.round(16f), 0, null) }
+                    .themedBackground(ZiroSurfaceRaised, LookUi.round(16f))
                     .padding(vertical = 14.dp),
             ) {
                 SectionHeading(contribution.extensionName, null, null)
@@ -345,7 +347,7 @@ private fun CardRow(card: OrpheonBlock.Card, onClick: () -> Unit) {
             .padding(horizontal = 16.dp)
             .fillMaxWidth()
             .clip(LookUi.round(14f))
-            .let { LookUi.bgd(it, ZiroSurfaceRaised.value.toLong(), LookUi.round(14f), 0, null) }
+            .themedBackground(ZiroSurfaceRaised, LookUi.round(14f))
             .clickable(enabled = card.target != null, onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -409,11 +411,11 @@ private fun ItemsRow(block: OrpheonBlock.Items, onOpen: (OrpheonBlock.Item, List
                             Modifier
                                 .size(128.dp)
                                 .clip(shape)
-                                .let { LookUi.bgd(it, ZiroSurfaceRaised.value.toLong(), shape, 0, null) },
+                                .themedBackground(ZiroSurfaceRaised, shape),
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(item.title, color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(Lang.name(item.title), color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (!item.subtitle.isNullOrBlank()) {
                         Text(item.subtitle, color = ZiroTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -428,7 +430,7 @@ private fun Pill(label: String, icon: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(LookUi.round(50f))
-            .let { LookUi.bgd(it, ZiroSurfaceRaised.value.toLong(), LookUi.round(50f), 0, null) }
+            .themedBackground(ZiroSurfaceRaised, LookUi.round(50f))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -455,7 +457,7 @@ internal fun iconFor(name: String): ImageVector = when (name) {
     "info" -> com.music.spotui.ui.components.MenuGlyphs.Info
     "language", "translate" -> Icons.Filled.Place
     "link" -> Icons.Filled.Send
-    "open" -> Icons.Filled.ArrowForward
+    "open" -> Icons.AutoMirrored.Filled.ArrowForward
     "radio" -> com.music.spotui.ui.components.MenuGlyphs.Radio
     "volume" -> Icons.Filled.Notifications
     "refresh", "repeat", "shuffle" -> Icons.Filled.Refresh

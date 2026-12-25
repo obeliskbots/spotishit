@@ -44,6 +44,9 @@ public interface LyricsSurface {
     /** Restores a scroll position the listener left the lyrics at. */
     void restoreScroll(double top);
 
+    /** Whether the renderer shows its settings, or another menu of its own, over the lyrics. */
+    default boolean showsSettings() { return false; }
+
     /** Drops caches that can be rebuilt, while the renderer is hidden. */
     void releaseTransientMemory();
 

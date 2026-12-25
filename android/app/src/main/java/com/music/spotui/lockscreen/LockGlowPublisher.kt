@@ -21,9 +21,10 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
+import com.music.spotui.lyrics.LyricsTrackOffsets
 import com.music.spotui.lyrics.SpicyData
+import com.music.spotui.threads.Workers
 import java.io.File
-import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,15 +33,14 @@ import org.json.JSONObject
  *
  * The song (title, artist, cover and lyric lines) goes into `files/lockglow/track.json` and
  * `cover.jpg` when it changes. The play state and position go out as a package-private broadcast
- * when they change and every 30 seconds while playing, so the wallpaper can follow the lyrics
- * without polling. Nothing is written while the feature is off.
+ * when they change and when the wallpaper asks for them ([LockGlow.ACTION_PULL]), which it does
+ * whenever it becomes visible. Nothing is written while the feature is off.
  */
 object LockGlowPublisher {
     private const val TAG = "LockGlow"
-    private const val HEARTBEAT_MS = 30_000L
 
-    /** While the wallpaper is visible it asks for the position this often; see [LockGlow.ACTION_PULL]. */
-    const val VISIBLE_SYNC_MS = 4_000L
+    /** While the wallpaper shows a playing song it asks for the state this often. */
+    const val VISIBLE_SYNC_MS = 10_000L
 
     /** What the service reports about the current song. */
     data class Song(
@@ -56,7 +56,7 @@ object LockGlowPublisher {
     )
 
     private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor { Thread(it, "Spotishit-lockglow").apply { isDaemon = true } }
+    private val io = Workers.single("Spotishit-lockglow")
 
     private var app: Context? = null
     private var player: (() -> Player?)? = null
@@ -71,12 +71,6 @@ object LockGlowPublisher {
     private var lines = JSONArray()
     private var synced = false
     private var enabledCache: Boolean? = null
-
-    private val heartbeat = object : Runnable {
-        override fun run() {
-            if (publishState()) main.postDelayed(this, HEARTBEAT_MS)
-        }
-    }
 
     /**
      * Starts publishing for the playback service [service]. [resendCover] asks the service to pass
@@ -109,7 +103,6 @@ object LockGlowPublisher {
     /** Stops publishing when [service] is destroyed; the wallpaper then shows the user's picture. */
     fun detach(service: Any) {
         if (owner !== service) return
-        main.removeCallbacks(heartbeat)
         val context = app
         if (context != null && enabled()) send(context, playing = false, position = 0L, speed = 1f)
         receiver?.let { r -> context?.let { runCatching { it.unregisterReceiver(r) } } }
@@ -168,22 +161,15 @@ object LockGlowPublisher {
         loadLyrics(context, current)
     }
 
-    /** The play state or position may have changed. Main thread. */
+    /** The play state or position may have changed: sends both. Main thread. */
     fun playbackChanged() {
-        main.removeCallbacks(heartbeat)
-        if (publishState()) main.postDelayed(heartbeat, HEARTBEAT_MS)
-    }
-
-    /** Sends the play state; returns true while playing. */
-    private fun publishState(): Boolean {
-        val context = app ?: return false
-        if (!enabled()) return false
+        val context = app ?: return
+        if (!enabled()) return
         val current = player?.invoke()
         val playing = runCatching { current?.isPlaying == true }.getOrDefault(false)
         val position = runCatching { current?.currentPosition ?: 0L }.getOrDefault(0L)
         val speed = runCatching { current?.playbackParameters?.speed ?: 1f }.getOrDefault(1f)
         send(context, playing, position, speed)
-        return playing
     }
 
     private fun send(context: Context, playing: Boolean, position: Long, speed: Float) {
@@ -234,7 +220,7 @@ object LockGlowPublisher {
             SpicyData.request(context, track, current.title, current.artist, current.album, current.durationMs) { data, _, _ ->
                 if (lyricsFor != current.key) return@request
                 // The listener's timing for this song, set on its lyrics screen, applies here too.
-                val songOffset = com.music.spotui.lyrics.LyricsTrackOffsets.get(context, track).toLong()
+                val songOffset = LyricsTrackOffsets.get(context, LyricsTrackOffsets.song(track, current.title, current.artist)).toLong()
                 val shown = if (songOffset == 0L || data == null) data
                 else runCatching { com.music.spotui.lyrics.LyricsTiming.shifted(data, songOffset) }.getOrDefault(data)
                 val parsed = shown?.let { runCatching { linesOf(it) }.getOrNull() }

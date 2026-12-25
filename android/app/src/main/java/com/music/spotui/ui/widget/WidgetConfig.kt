@@ -14,6 +14,7 @@ package com.music.spotui.ui.widget
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import kotlin.math.roundToInt
 
 /**
  * How a widget looks and what it shows. Each placed widget keeps its own style, set in the widget
@@ -66,7 +67,10 @@ data class WidgetStyle(
     val dj: Boolean = true,
     /** True: tapping a suggestion plays it. False: it opens in the app. */
     val tilePlays: Boolean = true,
-)
+) {
+    /** This style for a song that [savable] says can be in Liked Songs; another song has no heart, as in the app. */
+    fun forSong(savable: Boolean): WidgetStyle = if (savable) this else copy(like = false)
+}
 
 /**
  * Stores [WidgetStyle] values. The defaults are kept under plain keys; a widget with its own
@@ -308,5 +312,21 @@ object WidgetConfig {
         TEXT_SMALL -> 0.9f
         TEXT_LARGE -> 1.14f
         else -> 1f
+    }
+
+    /** The background corner radius in dp for [style]; Automatic follows the system on Android 12 and later. */
+    internal fun cornerDp(context: Context, style: WidgetStyle): Int = when (style.corners) {
+        CORNERS_SQUARE -> 0
+        CORNERS_SMALL -> 8
+        CORNERS_MEDIUM -> 16
+        CORNERS_LARGE -> 32
+        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                val px = context.resources.getDimension(android.R.dimen.system_app_widget_background_radius)
+                (px / context.resources.displayMetrics.density).roundToInt().coerceIn(0, 40)
+            }.getOrDefault(24)
+        } else {
+            24
+        }
     }
 }

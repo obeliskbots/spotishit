@@ -86,10 +86,8 @@ public final class NbStream {
 
     static void setPreparing(boolean value) {
         FrameworkTasks.MAIN.post(() -> {
-            try {
-                Object state = PlaybackReflect.field(Class.forName("com.music.spotui.di.SongPlayer"), "boundState");
-                if (state != null) PlaybackReflect.call(state, "updatePreparingState", value);
-            } catch (Exception ignored) { }
+            com.music.spotui.di.CurrentSongState state = com.music.spotui.di.SongPlayer.INSTANCE.currentState();
+            if (state != null) state.updatePreparingState(value);
             // A Direct start or seek can finish after the player already reported ready (its
             // licence arrived later), so a seek waiting to be saved is offered the settled
             // position here as well (see ResumePoint.playerReady).

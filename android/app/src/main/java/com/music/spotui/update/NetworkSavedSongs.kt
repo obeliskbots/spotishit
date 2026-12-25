@@ -15,17 +15,20 @@ import android.content.Context
 import com.music.spotui.cache.CachedSongIndex
 import com.music.spotui.cache.PlaybackCache
 import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.getDownloadedEntries
 import com.music.spotui.data.preferences.getSpotifyCachedEntries
 import com.music.spotui.data.preferences.isSpotifyPlaybackCacheEnabled
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.podcast.EpisodeDownloads
+import com.music.spotui.stream.DownloadFolder
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.File
+
 
 /**
  * Finds downloaded and playback-cached tracks on the device and starts playing them when the user
@@ -37,8 +40,8 @@ object NetworkSavedSongs {
     fun hasSavedSongs(context: Context): Boolean {
         val app = context.applicationContext
         val hasDownload = runCatching {
-            getDownloadedEntries(app).any { (_, path) ->
-                path.isNotBlank() && File(path).let { it.isFile && it.length() > 0L }
+            getDownloadedEntries(app).any { (song, path) ->
+                !EpisodeDownloads.isEpisode(song.url) && DownloadFolder.present(context, path)
             }
         }.getOrDefault(false)
         if (hasDownload) return true
@@ -50,7 +53,7 @@ object NetworkSavedSongs {
     suspend fun findSavedSongs(context: Context): List<SongsModel> = withContext(Dispatchers.IO) {
         val result = LinkedHashMap<Int, SongsModel>()
         getDownloadedEntries(context).forEach { (song, path) ->
-            if (path.isNotBlank() && File(path).let { it.isFile && it.length() > 0L }) {
+            if (!EpisodeDownloads.isEpisode(song.url) && DownloadFolder.present(context, path)) {
                 result[song.id] = song
             }
         }
@@ -64,7 +67,7 @@ object NetworkSavedSongs {
             .flatMap { api.feedCache.playlistSongs(account, it.spotifyId).orEmpty().asSequence() }
         val candidates = getSpotifyCachedEntries(context).asSequence().map { it.song } +
             (api.feedCache.likedSongs(account).orEmpty().asSequence() +
-                Api.playlistSongs.values.asSequence().flatten() + cachedPlaylists)
+                HomeCache.playlistSongs.values.asSequence().flatten() + cachedPlaylists)
                 .filter { it.spotifyTrackId in ids }
         for (song in candidates.distinctBy { it.id }) {
             if (song.id !in result && SongPlayer.hasCompleteOfflineStream(context, song)) {
@@ -92,7 +95,7 @@ object NetworkSavedSongs {
         val candidates = getSpotifyCachedEntries(context).asSequence().map { it.song } +
             (CachedSongIndex.all(context).asSequence() +
                 api.feedCache.likedSongs(account).orEmpty().asSequence() +
-                Api.playlistSongs.values.asSequence().flatten() + cachedPlaylists)
+                HomeCache.playlistSongs.values.asSequence().flatten() + cachedPlaylists)
                 .filter { it.spotifyTrackId in ids }
         val result = LinkedHashMap<String, CachedSong>()
         for (song in candidates) {
@@ -127,7 +130,7 @@ object NetworkSavedSongs {
             0,
             first.album,
         )
-        SongPlayer.playSong(first.url, context)
+        SongPlayer.playChosen(first.url, context)
     }
 
     private fun completeTrackIds(context: Context): Set<String> =

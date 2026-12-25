@@ -10,6 +10,7 @@
  */
 package com.music.spotui.home
 
+import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.home.HomeModules.Module
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -53,6 +54,28 @@ class HomeModulesTest {
         }
         assertNull(HomeModules.decode("nonsense"))
         assertNull(HomeModules.decode("sideways|greeting||8"))
+    }
+
+    private val row = listOf("A", "B", "C", "D").map { HomeItem.Artist(it, "") }
+
+    @Test
+    fun likedSongsKeepsSpotifysPlaceAmongThePinnedTiles() {
+        val spotify = row.toMutableList<HomeItem>().apply { add(1, HomeItem.LikedSongs) }
+        assertEquals(spotify, HomeModules.DEFAULT.pinned(spotify))
+        assertEquals(listOf(row[0], HomeItem.LikedSongs), HomeModules.DEFAULT.copy(tiles = 2).pinned(spotify))
+        // A place past the last tile, and a row without Liked Songs.
+        assertEquals(listOf(row[0], HomeItem.LikedSongs), HomeModules.DEFAULT.copy(tiles = 2).pinned(row + HomeItem.LikedSongs))
+        assertEquals(listOf(HomeItem.LikedSongs) + row, HomeModules.DEFAULT.pinned(row))
+        assertEquals(listOf<HomeItem>(HomeItem.LikedSongs), HomeModules.DEFAULT.pinned(emptyList()))
+    }
+
+    @Test
+    fun hiddenLikedSongsLeavesItsTileToTheNextOne() {
+        val hidden = HomeModules.DEFAULT.copy(tiles = 2, liked = false)
+        assertEquals(row.take(2), hidden.pinned(listOf(HomeItem.LikedSongs) + row))
+        assertEquals(hidden, HomeModules.decode(hidden.encode()))
+        // Text written before the choice existed shows it.
+        assertTrue(HomeModules.decode("feed|greeting,shortcuts||8")!!.liked)
     }
 
     @Test

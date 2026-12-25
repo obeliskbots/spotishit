@@ -12,15 +12,18 @@
 package com.music.spotui.plugin.host.debug
 
 import android.util.Log
+import java.io.BufferedReader
 import java.io.File
 import java.io.RandomAccessFile
+import java.io.StringWriter
+import java.io.Writer
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +57,9 @@ object ExtensionDebug {
     private const val MAX_EVENTS = 400
     private const val MAX_MESSAGE_CHARS = 600
     private const val REPORT_DELAY_MS = 1_500L
+
+    /** Lines of an extension's own log that a report ends with. */
+    private const val REPORTED_LOG_LINES = 300
 
     /**
      * Delay for a report after routine events (calls, playback decisions and requests that
@@ -116,8 +122,11 @@ object ExtensionDebug {
     @Volatile
     private var reportDir: File? = null
     private val pendingReports = HashMap<String, ScheduledFuture<*>>()
-    private val writer = Executors.newSingleThreadScheduledExecutor { runnable ->
+    private val writer = ScheduledThreadPoolExecutor(1) { runnable ->
         Thread(runnable, "ext-debug-report").apply { isDaemon = true }
+    }.apply {
+        setKeepAliveTime(30, TimeUnit.SECONDS)
+        allowCoreThreadTimeOut(true)
     }
 
     /**
@@ -264,60 +273,67 @@ object ExtensionDebug {
      */
     @JvmStatic
     @JvmOverloads
-    fun extensionLog(extensionId: String, maxLines: Int = 300): List<String> {
-        val file = logFiles[extensionId] ?: return emptyList()
-        if (!file.isFile) return emptyList()
-        return runCatching {
-            val text = RandomAccessFile(file, "r").use { raf ->
-                val length = raf.length()
-                val start = maxOf(0L, length - EXTENSION_LOG_MAX_BYTES)
-                raf.seek(start)
-                val bytes = ByteArray((length - start).toInt())
-                raf.readFully(bytes)
-                String(bytes, Charsets.UTF_8)
-            }
-            text.lineSequence().filter { it.isNotBlank() }.toList().takeLast(maxLines)
-        }.getOrDefault(emptyList())
+    fun extensionLog(extensionId: String, maxLines: Int = REPORTED_LOG_LINES): List<String> {
+        return runCatching { endOfLog(extensionId, maxLines)?.use { log -> log.lineSequence().filter { it.isNotBlank() }.toList() } }
+            .getOrNull().orEmpty()
+    }
+
+    /** The last [maxLines] lines of the log of [extensionId], or null when it has none. */
+    private fun endOfLog(extensionId: String, maxLines: Int): BufferedReader? {
+        val file = logFiles[extensionId]?.takeIf { it.isFile } ?: return null
+        val start = RandomAccessFile(file, "r").use { it.startOfEnd(maxLines) }
+        return file.inputStream().apply { skip(start) }.bufferedReader()
+    }
+
+    /** Where the last [maxLines] lines of this file begin. Nothing before the last [EXTENSION_LOG_MAX_BYTES] is looked at. */
+    private fun RandomAccessFile.startOfEnd(maxLines: Int): Long {
+        val first = maxOf(0L, length() - EXTENSION_LOG_MAX_BYTES)
+        // The last byte ends the last line and does not begin another one.
+        var end = length() - 1
+        var left = maxLines
+        val block = ByteArray(4 * 1024)
+        while (end > first) {
+            val size = minOf(block.size.toLong(), end - first).toInt()
+            seek(end - size)
+            readFully(block, 0, size)
+            for (i in size - 1 downTo 0) if (block[i] == '\n'.code.toByte() && --left == 0) return end - size + i + 1
+            end -= size
+        }
+        return first
     }
 
     /** A plain-text report of [extensionId]: counters, journal and the extension's own log. */
     @JvmStatic
     @JvmOverloads
-    fun report(extensionId: String, header: String = ""): String {
+    fun report(extensionId: String, header: String = ""): String =
+        StringWriter().also { it.writeLines(extensionId, header) }.toString()
+
+    /** Writes the report line by line, because the file is written again after each burst of events. */
+    private fun Writer.writeLines(extensionId: String, header: String = "") {
         val stats = stats(extensionId)
         val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-        return buildString {
-            append("Spotishit extension debug report\n")
-            append("Extension: ").append(extensionId).append('\n')
-            append("Written: ").append(format.format(Date())).append('\n')
-            if (header.isNotBlank()) append(header.trimEnd()).append('\n')
+        append("Spotishit extension debug report\n")
+        append("Extension: ").append(extensionId).append('\n')
+        append("Written: ").append(format.format(Date())).append('\n')
+        if (header.isNotBlank()) append(header.trimEnd()).append('\n')
+        append('\n')
+        append("Calls: ${stats.calls} (failed ${stats.callFailures}, timed out ${stats.timeouts}, average ${stats.averageCallMs} ms)\n")
+        append("Playback: played ${stats.playbackWins}, could not play ${stats.playbackMisses}, skipped ${stats.playbackSkips}\n")
+        append("Network requests: ${stats.requests} (failed ${stats.requestFailures})\n")
+        append("Crashes: ${stats.crashes}\n")
+        stats.lastError?.let { append("Last error: ").append(format.format(Date(stats.lastErrorAtMs))).append(' ').append(it).append('\n') }
+        append("\n----- Host journal (oldest first) -----\n")
+        for (event in events(extensionId)) {
+            append(format.format(Date(event.timeMs))).append(' ')
+                .append(event.level.name.padEnd(5)).append(' ')
+                .append(event.kind.name.padEnd(9)).append(' ')
+                .append(event.message)
+            if (event.durationMs >= 0) append(" (${event.durationMs} ms)")
             append('\n')
-            append("Calls: ").append(stats.calls)
-                .append(" (failed ").append(stats.callFailures)
-                .append(", timed out ").append(stats.timeouts)
-                .append(", average ").append(stats.averageCallMs).append(" ms)\n")
-            append("Playback: played ").append(stats.playbackWins)
-                .append(", could not play ").append(stats.playbackMisses)
-                .append(", skipped ").append(stats.playbackSkips).append('\n')
-            append("Network requests: ").append(stats.requests)
-                .append(" (failed ").append(stats.requestFailures).append(")\n")
-            append("Crashes: ").append(stats.crashes).append('\n')
-            stats.lastError?.let {
-                append("Last error: ").append(format.format(Date(stats.lastErrorAtMs))).append(' ').append(it).append('\n')
-            }
-            append("\n----- Host journal (oldest first) -----\n")
-            for (event in events(extensionId)) {
-                append(format.format(Date(event.timeMs))).append(' ')
-                    .append(event.level.name.padEnd(5)).append(' ')
-                    .append(event.kind.name.padEnd(9)).append(' ')
-                    .append(event.message)
-                if (event.durationMs >= 0) append(" (").append(event.durationMs).append(" ms)")
-                append('\n')
-            }
-            val own = extensionLog(extensionId)
-            append("\n----- Extension log (written by the extension) -----\n")
-            if (own.isEmpty()) append("(nothing logged)\n") else own.forEach { append(it).append('\n') }
         }
+        append("\n----- Extension log (written by the extension) -----\n")
+        val copied = runCatching { endOfLog(extensionId, REPORTED_LOG_LINES)?.use { it.copyTo(this) } }.getOrNull()
+        if (copied == null || copied == 0L) append("(nothing logged)\n")
     }
 
     private fun scheduleReport(extensionId: String, urgent: Boolean = true) {
@@ -350,7 +366,7 @@ object ExtensionDebug {
         return runCatching {
             dir.mkdirs()
             val file = File(dir, safeName(extensionId) + ".txt")
-            file.writeText(report(extensionId), Charsets.UTF_8)
+            file.bufferedWriter().use { it.writeLines(extensionId) }
             file
         }.getOrNull()
     }

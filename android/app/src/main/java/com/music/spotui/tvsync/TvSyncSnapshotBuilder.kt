@@ -12,21 +12,21 @@
 package com.music.spotui.tvsync
 
 import android.content.Context
+import android.net.Uri
 import com.music.spotui.connect.ConnectManager
 import com.music.spotui.data.api.SpotifySession
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.getDownloadedEntries
 import com.music.spotui.di.PlaybackTransitionGuard
 import com.music.spotui.modes.AppModes
 import com.music.spotui.orpheon.OrpheonRuntime
-import com.music.spotui.plugin.host.registry.SharedPreferencesProviderOrderingStorage
-import com.music.spotui.plugins.SpotishitPlugins
+import com.music.spotui.stream.DownloadFolder
 import com.music.spotui.stream.Looks
 import com.music.spotui.stream.ThemeStore
 import com.music.spotui.stream.TvSyncStreamBridge
-import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.charset.StandardCharsets
+import java.io.OutputStream
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -57,8 +57,8 @@ object TvSyncSnapshotBuilder {
         val prefsJson = if (options.syncThemeAndPrefs) TvSyncStreamBridge.exportPreferencesJson(app) else null
         val qualityPrefs = if (options.syncThemeAndPrefs) collectQualityPrefs(app) else emptyMap()
         val extraBoolPrefs = if (options.syncThemeAndPrefs) collectExtraBoolPrefs(app) else emptyMap()
-        val providerOrder = if (options.syncExtensions) collectProviderOrder(app) else emptyMap()
-        val extensions = if (options.syncExtensions) collectExtensions(app) else null
+        val providerOrder = if (options.syncExtensions) ExtensionSetup.order(app) else emptyMap()
+        val extensions = if (options.syncExtensions) ExtensionSetup.installed(app) else null
         val downloads = if (options.streamDownloadsToTv) collectDownloads(app) else emptyList()
 
         return TvSyncSnapshot(
@@ -87,9 +87,10 @@ object TvSyncSnapshotBuilder {
         val entries = runCatching { getDownloadedEntries(app) }.getOrDefault(emptyList())
         val history by lazy { com.music.spotui.data.preferences.getListeningHistory(app) }
         return entries.mapNotNull { (song, path) ->
-            val file = File(path)
-            if (!file.isFile || file.length() <= 0L) return@mapNotNull null
-            val ext = file.extension.lowercase(Locale.ROOT)
+            val inFolder = if (DownloadFolder.isDocument(path)) DownloadFolder.find(app, path) else null
+            val bytes = inFolder?.bytes ?: File(path).length()
+            if (bytes <= 0L) return@mapNotNull null
+            val ext = File(inFolder?.name ?: path).extension.lowercase(Locale.ROOT)
             val mime = mimeTypeForExtension(ext)
             val quality = qualityLabelForExtension(ext)
             RemoteDownloadEntry(
@@ -103,7 +104,7 @@ object TvSyncSnapshotBuilder {
                 // by a web address for the same cover when one is known.
                 coverUri = com.music.spotui.di.ArtworkBackfill.webCoverForDownload(app, song) { history },
                 durationMs = song.durationMs,
-                bytes = file.length(),
+                bytes = bytes,
                 ext = ext,
                 mimeType = mime,
                 qualityLabel = quality,
@@ -111,55 +112,71 @@ object TvSyncSnapshotBuilder {
         }
     }
 
-    /** Resolves a local downloaded file on the phone matching the TV's query parameters. */
-    fun resolveDownloadedFile(
+    /**
+     * Answers with the downloaded song that matches the query, and with the headers [about] gives for
+     * it. A song in the chosen folder is sent straight from there: a copy of it would take seconds on
+     * a slow card, longer than the TV waits. Returns null, with nothing written, when there is no such song.
+     */
+    fun serveDownload(
         context: Context,
         spotifyId: String,
         url: String,
         title: String,
         artist: String,
-    ): Pair<File, RemoteDownloadEntry>? {
+        output: OutputStream,
+        range: String?,
+        headOnly: Boolean,
+        about: (RemoteDownloadEntry) -> Map<String, String>,
+    ): RemoteDownloadEntry? {
         val app = context.applicationContext
+        val (song, path) = findDownload(app, spotifyId, url, title, artist) ?: return null
+        if (!DownloadFolder.isDocument(path)) {
+            val file = File(path)
+            val entry = entryOf(song, file.name, file.length())
+            TvLanHttp.writeFileResponse(output, file, entry.mimeType, range, headOnly, about(entry))
+            return entry
+        }
+        val entry = DownloadFolder.find(app, path)?.let { entryOf(song, it.name, it.bytes) } ?: return null
+        val input = if (headOnly) null else runCatching { app.contentResolver.openInputStream(Uri.parse(path)) }.getOrNull() ?: return null
+        input.use {
+            TvLanHttp.writeRangedResponse(output, entry.bytes, entry.mimeType, range, headOnly, about(entry)) { start, length, sink ->
+                TvLanHttp.copyRange(input!!, start, length, sink)
+            }
+        }
+        return entry
+    }
+
+    /** The downloaded song that matches the id, else the address, else the title and artist, with its path. */
+    private fun findDownload(app: Context, spotifyId: String, url: String, title: String, artist: String): Pair<SongsModel, String>? {
         val entries = runCatching { getDownloadedEntries(app) }.getOrDefault(emptyList())
         val wantId = spotifyId.trim()
         val wantUrl = url.trim()
         val wantKey = if (title.isNotBlank()) PhoneDownloadCatalog.titleArtistKey(title, artist) else ""
+        fun first(matches: (SongsModel) -> Boolean) =
+            entries.firstOrNull { (song, path) -> matches(song) && DownloadFolder.present(app, path) }
 
-        fun toResult(song: com.music.spotui.data.entity.SongsModel, file: File): Pair<File, RemoteDownloadEntry> {
-            val ext = file.extension.lowercase(Locale.ROOT)
-            return file to RemoteDownloadEntry(
-                songId = song.id,
-                spotifyTrackId = song.spotifyTrackId,
-                url = song.url,
-                title = song.title,
-                singer = song.singer,
-                album = song.album,
-                coverUri = song.coverUri,
-                durationMs = song.durationMs,
-                bytes = file.length(),
-                ext = ext,
-                mimeType = mimeTypeForExtension(ext),
-                qualityLabel = qualityLabelForExtension(ext),
-            )
-        }
-
-        if (wantId.isNotEmpty()) {
-            entries.firstOrNull { (song, path) ->
-                song.spotifyTrackId.equals(wantId, ignoreCase = true) && File(path).let { it.isFile && it.length() > 0L }
-            }?.let { (song, path) -> return toResult(song, File(path)) }
-        }
-        if (wantUrl.isNotEmpty()) {
-            entries.firstOrNull { (song, path) ->
-                song.url == wantUrl && File(path).let { it.isFile && it.length() > 0L }
-            }?.let { (song, path) -> return toResult(song, File(path)) }
-        }
-        if (wantKey.isNotEmpty()) {
-            entries.firstOrNull { (song, path) ->
-                PhoneDownloadCatalog.titleArtistKey(song.title, song.singer) == wantKey &&
-                    File(path).let { it.isFile && it.length() > 0L }
-            }?.let { (song, path) -> return toResult(song, File(path)) }
-        }
+        if (wantId.isNotEmpty()) first { it.spotifyTrackId.equals(wantId, ignoreCase = true) }?.let { return it }
+        if (wantUrl.isNotEmpty()) first { it.url == wantUrl }?.let { return it }
+        if (wantKey.isNotEmpty()) return first { PhoneDownloadCatalog.titleArtistKey(it.title, it.singer) == wantKey }
         return null
+    }
+
+    private fun entryOf(song: SongsModel, fileName: String, bytes: Long): RemoteDownloadEntry {
+        val ext = File(fileName).extension.lowercase(Locale.ROOT)
+        return RemoteDownloadEntry(
+            songId = song.id,
+            spotifyTrackId = song.spotifyTrackId,
+            url = song.url,
+            title = song.title,
+            singer = song.singer,
+            album = song.album,
+            coverUri = song.coverUri,
+            durationMs = song.durationMs,
+            bytes = bytes,
+            ext = ext,
+            mimeType = mimeTypeForExtension(ext),
+            qualityLabel = qualityLabelForExtension(ext),
+        )
     }
 
     /** Packages an installed Orpheon JS extension folder into an in-memory ZIP archive. */
@@ -226,87 +243,6 @@ object TvSyncSnapshotBuilder {
             "settings.skip_unavailable" to settings.getBoolean(PlaybackTransitionGuard.PREFERENCE_SKIP_UNAVAILABLE, true),
             "settings.spotify_playback_cache_enabled" to settings.getBoolean("spotify_playback_cache_enabled", true),
             "settings.auto_download_after_play_enabled" to settings.getBoolean("auto_download_after_play_enabled", false),
-        )
-    }
-
-    private fun collectProviderOrder(context: Context): Map<String, List<String>> {
-        val prefs = context.getSharedPreferences(
-            SharedPreferencesProviderOrderingStorage.DEFAULT_PREFS_NAME,
-            Context.MODE_PRIVATE,
-        )
-        val out = LinkedHashMap<String, List<String>>()
-        for ((key, value) in prefs.all) {
-            val raw = value as? String ?: continue
-            val list = runCatching {
-                val arr = JSONArray(raw)
-                buildList(arr.length()) {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optString(i)
-                        if (item.isNotBlank()) add(item)
-                    }
-                }
-            }.getOrNull() ?: continue
-            if (list.isNotEmpty()) out[key] = list
-        }
-        return out
-    }
-
-    private fun collectExtensions(context: Context): SyncedExtensions {
-        val extPrefs = context.getSharedPreferences("spotishit_extensions", Context.MODE_PRIVATE)
-        val host = SpotishitPlugins.host
-        val bundles = host?.bundleRepository?.listInstalled().orEmpty().map { installed ->
-            val plugin = host?.catalog?.findById(installed.manifest.id)
-            val enabled = plugin?.let { host.trustStore.isPluginEnabled(it) } ?: true
-            val kvFile = File(installed.dataDir, "kv.json")
-            val kvJson = if (kvFile.isFile && kvFile.length() in 1L..256_000L) {
-                runCatching { kvFile.readText(StandardCharsets.UTF_8) }.getOrNull()
-            } else {
-                null
-            }
-            SyncedBundleExtension(
-                id = installed.manifest.id,
-                name = installed.manifest.name,
-                version = installed.activeVersion,
-                enabled = enabled,
-                kvJson = kvJson,
-            )
-        }
-
-        val orpheonPrefs = context.getSharedPreferences("orpheon_extensions", Context.MODE_PRIVATE)
-        val orpheonSettingsAll = orpheonPrefs.all
-        val orpheonList = OrpheonRuntime.installedPackages().map { pkg ->
-            val id = pkg.manifest.id
-            val prefix = "$id:"
-            val strMap = LinkedHashMap<String, String>()
-            val boolMap = LinkedHashMap<String, Boolean>()
-            for ((k, v) in orpheonSettingsAll) {
-                if (!k.startsWith(prefix)) continue
-                val sub = k.removePrefix(prefix)
-                if (sub == "enabled") continue
-                when (v) {
-                    is Boolean -> boolMap[sub] = v
-                    is String -> strMap[sub] = v
-                }
-            }
-            val sourceTxt = runCatching { File(pkg.directory, "source.txt").readText().trim() }.getOrDefault("")
-            SyncedOrpheonExtension(
-                id = id,
-                name = pkg.manifest.name,
-                version = pkg.manifest.version,
-                enabled = OrpheonRuntime.isEnabled(id),
-                source = sourceTxt,
-                settings = strMap,
-                boolSettings = boolMap,
-            )
-        }
-
-        return SyncedExtensions(
-            allowHostAccounts = extPrefs.getBoolean("allow_host_accounts", false),
-            autoUpdate = extPrefs.getBoolean("auto_update", true),
-            developerMode = extPrefs.getBoolean("developer_mode", false),
-            catalogIndexUrl = extPrefs.getString("catalog_index_url", null),
-            bundles = bundles,
-            orpheon = orpheonList,
         )
     }
 

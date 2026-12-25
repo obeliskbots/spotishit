@@ -14,20 +14,12 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,19 +27,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -65,15 +53,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.spotui.ui.components.haptic
+import com.music.spotui.ui.components.redrawnAlone
+import com.music.spotui.ui.components.rememberStepClock
+import com.music.spotui.ui.components.turn
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
-import kotlinx.coroutines.launch
 
 /** Small icons the feed needs beyond the core icon set, from Material Design path data. */
 object ReelIcons {
@@ -97,8 +86,34 @@ object ReelIcons {
                 ".41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z",
         )
     }
-    val PlaylistAdd: ImageVector by lazy {
-        icon("playlist_add", "M14 10H2v2h12v-2zm0-4H2v2h12V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM2 16h8v-2H2v2z")
+    val More: ImageVector by lazy {
+        icon(
+            "more",
+            "M12 7.2a1.6 1.6 0 1 0 0-3.2a1.6 1.6 0 1 0 0 3.2zm0 6.4a1.6 1.6 0 1 0 0-3.2a1.6 1.6 0 1 0 0 3.2zm0 6.4a1.6 1.6 0 1 0 0-3.2a1.6 1.6 0 1 0 0 3.2z",
+        )
+    }
+    val Sound: ImageVector by lazy {
+        icon(
+            "sound",
+            "M16 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02 0-1.77-1.02-3.29-2.5-4.03zM5 9v6h4l5 5V4L9 9H5zm7-.17v6.34L9.83 13H7v-2h2.83L12 8.83z",
+        )
+    }
+    val Muted: ImageVector by lazy {
+        icon(
+            "muted",
+            "M4.34 2.93L2.93 4.34 7.29 8.7 7 9H3v6h4l5 5v-6.59l4.18 4.18c-.65.49-1.38.88-2.18 1.11v2.06c1.34-.3 2.57-.92 3.61-1.75" +
+                "l2.05 2.05 1.41-1.41L4.34 2.93zM10 15.17L7.83 13H5v-2h2.83l.88-.88L10 11.41v3.76zM19 12c0 .82-.15 1.61-.41 2.34l1.53 1.53" +
+                "c.56-1.17.88-2.48.88-3.87 0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zm-7-8l-1.88 1.88L12 7.76zm4.5 8" +
+                "c0-1.77-1.02-3.29-2.5-4.03v1.79l2.48 2.48c.01-.08.02-.16.02-.24z",
+        )
+    }
+    val Hand: ImageVector by lazy {
+        icon(
+            "hand",
+            "M18.84 15.87l-4.54-2.26c-.17-.07-.35-.11-.54-.11H13v-6c0-.83-.67-1.5-1.5-1.5S10 6.67 10 7.5v10.74l-3.43-.72c-.08-.01-.15-.03-.24-.03" +
+                "-.31 0-.59.13-.79.33l-.79.8 4.94 4.94c.27.27.65.44 1.06.44h6.79c.75 0 1.33-.55 1.44-1.28l.75-5.27c.01-.07.02-.14.02-.2" +
+                " 0-.62-.38-1.16-.91-1.38z",
+        )
     }
 }
 
@@ -110,89 +125,7 @@ fun reelHaptic(view: View, strong: Boolean) {
         Build.VERSION.SDK_INT >= 27 -> HapticFeedbackConstants.KEYBOARD_TAP
         else -> HapticFeedbackConstants.VIRTUAL_KEY
     }
-    view.performHapticFeedback(constant)
-}
-
-/**
- * The heart of the side rail. Liking pops the heart with a spring and sends a ring and sparks
- * outwards; the animation is drawn in the draw phase only, so it costs no recomposition.
- */
-@Composable
-fun LikeButton(liked: Boolean, accent: Color, label: String, onToggle: () -> Unit) {
-    val scale = remember { Animatable(1f) }
-    val burst = remember { Animatable(1f) }
-    var previous by remember { mutableStateOf(liked) }
-    LaunchedEffect(liked) {
-        if (liked == previous) return@LaunchedEffect
-        previous = liked
-        if (liked) {
-            launch {
-                burst.snapTo(0f)
-                burst.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
-            }
-            scale.snapTo(0.6f)
-            scale.animateTo(1f, spring(dampingRatio = 0.3f, stiffness = 520f))
-        } else {
-            scale.snapTo(0.8f)
-            scale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 700f))
-        }
-    }
-    RailButton(label = label, onClick = onToggle, toggled = liked) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(46.dp).drawBehind {
-                val t = burst.value
-                if (t >= 1f) return@drawBehind
-                val r = size.minDimension / 2f
-                val eased = 1f - (1f - t) * (1f - t)
-                drawCircle(accent.copy(alpha = (1f - t) * 0.9f), radius = r * (0.45f + 0.65f * eased), style = Stroke(width = 5.dp.toPx() * (1f - t)))
-                for (i in 0 until 8) {
-                    val angle = (i * 45f + 20f) * (PI / 180f).toFloat()
-                    val d = r * (0.6f + 0.75f * eased)
-                    val color = if (i % 2 == 0) accent else Color.White
-                    drawCircle(
-                        color.copy(alpha = 1f - t),
-                        radius = 3.2.dp.toPx() * (1f - t * 0.7f),
-                        center = Offset(center.x + cos(angle) * d, center.y + sin(angle) * d),
-                    )
-                }
-            },
-        ) {
-            Icon(
-                if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                contentDescription = null,
-                tint = if (liked) accent else Color.White,
-                modifier = Modifier.size(34.dp).graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
-                },
-            )
-        }
-    }
-}
-
-/** One button of the side rail: an icon over a short label, with instant press feedback. */
-@Composable
-fun RailButton(label: String, onClick: () -> Unit, toggled: Boolean? = null, icon: @Composable () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val press by animateFloatAsState(if (pressed) 0.86f else 1f, spring(dampingRatio = 0.6f, stiffness = 1400f), label = "press")
-    val base = Modifier.graphicsLayer {
-        scaleX = press
-        scaleY = press
-    }
-    val clickable = if (toggled != null) {
-        Modifier.toggleable(value = toggled, interactionSource = interaction, indication = null, role = Role.Switch) { onClick() }
-    } else {
-        Modifier.clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-    }
-    androidx.compose.foundation.layout.Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = base.then(clickable).padding(horizontal = 4.dp, vertical = 2.dp),
-    ) {
-        icon()
-        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
+    view.haptic(constant)
 }
 
 /** A heart that pops up where the listener double-tapped. */
@@ -317,18 +250,10 @@ private class ConfettiPiece(
 /** Three bars that move while a whole song plays, and rest when it is paused. */
 @Composable
 fun EqualizerBars(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
-    val animating = playing && com.music.spotui.ui.components.rememberAnimationsActive()
-    val phaseState = if (animating) {
-        rememberInfiniteTransition(label = "eq").animateFloat(
-            0f,
-            1f,
-            infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
-            label = "eqPhase",
-        )
-    } else null
-    Canvas(modifier.size(16.dp).graphicsLayer()) {
+    val clock = rememberStepClock(playing)
+    Canvas(modifier.size(16.dp).redrawnAlone()) {
         val barW = size.width / 5f
-        val phase = phaseState?.value
+        val phase = clock?.turn(900)
         for (i in 0 until 3) {
             val wave = if (phase != null) {
                 0.35f + 0.65f * ((sin((phase * 2f * PI + i * 1.9).toFloat()) + 1f) / 2f)
@@ -361,10 +286,4 @@ fun ReelPill(text: String, icon: ImageVector? = null, background: Color = Color(
         }
         Text(text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
-}
-
-/** A round backdrop for an icon on the rail. */
-@Composable
-fun RailCircle(content: @Composable () -> Unit) {
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp).clip(CircleShape).background(Color(0x26FFFFFF))) { content() }
 }

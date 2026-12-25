@@ -11,15 +11,284 @@
 
 package com.music.spotui.stream;
 
+import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.Set;
 
 final class ProtectedLogText {
     static final int MAX_CHARS = 48000;
     static final int MAX_LINES = 240;
+    static final int REPORT_MAX_CHARS = 96000;
+    static final int REPORT_HEAD_CHARS = 16000;
+    static final int REPORT_TAIL_CHARS = 79000;
+    static final String REPORT_OMITTED_MARKER = "\n[Middle events omitted at report size limit; opening and latest events retained]\n";
 
     private ProtectedLogText() {
+    }
+
+    /**
+     * Mutable line ring that appends entries without copying or rescanning the full log text.
+     * Enforces the same character and line limits as {@link #append(String, String)}.
+     */
+    static final class BoundedLines {
+        private final int maxChars;
+        private final int maxLines;
+        private final ArrayDeque<String> lines = new ArrayDeque<>();
+        private int totalChars;
+
+        BoundedLines(int maxChars, int maxLines) {
+            this.maxChars = maxChars;
+            this.maxLines = maxLines;
+        }
+
+        void load(String text) {
+            clear();
+            if (text != null && !text.isEmpty()) {
+                append(text);
+            }
+        }
+
+        void append(String entry) {
+            if (entry == null) {
+                return;
+            }
+            if (lines.isEmpty() && entry.isEmpty()) {
+                return;
+            }
+            addSplitLines(lines, entry);
+            trimLines();
+            trimChars();
+        }
+
+        private void addSplitLines(ArrayDeque<String> target, String text) {
+            int start = 0;
+            int len = text.length();
+            while (true) {
+                int nl = text.indexOf('\n', start);
+                String part = nl < 0 ? text.substring(start) : text.substring(start, nl);
+                if (!target.isEmpty()) {
+                    totalChars++;
+                }
+                target.addLast(part);
+                totalChars += part.length();
+                if (nl < 0) {
+                    break;
+                }
+                start = nl + 1;
+                if (start == len) {
+                    totalChars++;
+                    target.addLast("");
+                    break;
+                }
+            }
+        }
+
+        private void trimLines() {
+            if (maxLines <= 0) {
+                return;
+            }
+            while (lines.size() > maxLines) {
+                String removed = lines.removeFirst();
+                totalChars -= removed.length() + 1;
+            }
+        }
+
+        private void trimChars() {
+            while (totalChars > maxChars) {
+                if (lines.size() > 1) {
+                    String removed = lines.removeFirst();
+                    totalChars -= removed.length() + 1;
+                } else {
+                    String only = lines.removeFirst();
+                    String trimmed = only.substring(only.length() - maxChars);
+                    lines.addFirst(trimmed);
+                    totalChars = trimmed.length();
+                    break;
+                }
+            }
+        }
+
+        boolean isEmpty() {
+            return lines.isEmpty();
+        }
+
+        void clear() {
+            lines.clear();
+            totalChars = 0;
+        }
+
+        String tail(int count) {
+            if (lines.isEmpty() || count <= 0) {
+                return "";
+            }
+            int keep = Math.min(count, lines.size());
+            String[] slice = new String[keep];
+            int chars = keep - 1;
+            Iterator<String> it = lines.descendingIterator();
+            for (int i = keep - 1; i >= 0; i--) {
+                String line = it.next();
+                slice[i] = line;
+                chars += line.length();
+            }
+            StringBuilder sb = new StringBuilder(chars);
+            for (int i = 0; i < keep; i++) {
+                if (i > 0) {
+                    sb.append('\n');
+                }
+                sb.append(slice[i]);
+            }
+            return sb.toString();
+        }
+
+        @Override
+        public String toString() {
+            if (lines.isEmpty()) {
+                return "";
+            }
+            StringBuilder sb = new StringBuilder(totalChars);
+            boolean first = true;
+            for (String line : lines) {
+                if (!first) {
+                    sb.append('\n');
+                }
+                sb.append(line);
+                first = false;
+            }
+            return sb.toString();
+        }
+    }
+
+    /**
+     * Mutable attempt-report buffer that keeps the opening and latest events once the report
+     * exceeds {@link #REPORT_MAX_CHARS}, matching {@link #reportAppend(String, String)} without
+     * copying the full report on every record.
+     */
+    static final class ReportBuffer {
+        private String head;
+        private final ArrayDeque<String> lines = new ArrayDeque<>();
+        private int linesChars;
+
+        void load(String text) {
+            clear();
+            if (text == null || text.isEmpty()) {
+                return;
+            }
+            int marker = text.indexOf(REPORT_OMITTED_MARKER);
+            if (marker >= 0) {
+                head = text.substring(0, marker);
+                String tail = text.substring(marker + REPORT_OMITTED_MARKER.length());
+                if (!tail.isEmpty()) {
+                    addSplitLines(tail);
+                }
+                compactIfNeeded();
+            } else {
+                append(text);
+            }
+        }
+
+        void append(String entry) {
+            if (entry == null) {
+                return;
+            }
+            if (head == null && lines.isEmpty() && entry.isEmpty()) {
+                return;
+            }
+            addSplitLines(entry);
+            compactIfNeeded();
+        }
+
+        private void addSplitLines(String text) {
+            int start = 0;
+            int len = text.length();
+            while (true) {
+                int nl = text.indexOf('\n', start);
+                String part = nl < 0 ? text.substring(start) : text.substring(start, nl);
+                if (!lines.isEmpty()) {
+                    linesChars++;
+                }
+                lines.addLast(part);
+                linesChars += part.length();
+                if (nl < 0) {
+                    break;
+                }
+                start = nl + 1;
+                if (start == len) {
+                    linesChars++;
+                    lines.addLast("");
+                    break;
+                }
+            }
+        }
+
+        private void compactIfNeeded() {
+            int total = head == null ? linesChars : head.length() + REPORT_OMITTED_MARKER.length() + linesChars;
+            if (total <= REPORT_MAX_CHARS) {
+                return;
+            }
+            if (head == null) {
+                String first = lines.peekFirst();
+                if (first == null) {
+                    head = "";
+                } else if (first.length() > REPORT_HEAD_CHARS) {
+                    head = first.substring(0, REPORT_HEAD_CHARS);
+                } else {
+                    StringBuilder sb = new StringBuilder(REPORT_HEAD_CHARS);
+                    boolean started = false;
+                    for (String line : lines) {
+                        if (!started) {
+                            sb.append(line);
+                            started = true;
+                        } else if (sb.length() + 1 + line.length() <= REPORT_HEAD_CHARS) {
+                            sb.append('\n').append(line);
+                        } else {
+                            break;
+                        }
+                    }
+                    head = sb.toString();
+                }
+            }
+            while (linesChars > REPORT_TAIL_CHARS) {
+                if (lines.size() > 1) {
+                    String removed = lines.removeFirst();
+                    linesChars -= removed.length() + 1;
+                } else {
+                    String only = lines.removeFirst();
+                    String trimmed = only.substring(only.length() - REPORT_TAIL_CHARS);
+                    lines.addFirst(trimmed);
+                    linesChars = trimmed.length();
+                    break;
+                }
+            }
+        }
+
+        void clear() {
+            head = null;
+            lines.clear();
+            linesChars = 0;
+        }
+
+        @Override
+        public String toString() {
+            if (head == null && lines.isEmpty()) {
+                return "";
+            }
+            int capacity = head == null ? linesChars : head.length() + REPORT_OMITTED_MARKER.length() + linesChars;
+            StringBuilder sb = new StringBuilder(capacity);
+            if (head != null) {
+                sb.append(head).append(REPORT_OMITTED_MARKER);
+            }
+            boolean first = true;
+            for (String line : lines) {
+                if (!first) {
+                    sb.append('\n');
+                }
+                sb.append(line);
+                first = false;
+            }
+            return sb.toString();
+        }
     }
 
     static String message(Throwable th) {

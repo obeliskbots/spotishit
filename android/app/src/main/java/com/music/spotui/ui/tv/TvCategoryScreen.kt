@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AccountModel
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppTitle
 import com.music.spotui.ui.viewmodel.CategoryViewModel
@@ -71,10 +72,11 @@ fun TvCategoryScreen(
     // playlist twice.
     val playlists = (response as? Response.Success)?.data.orEmpty().distinctBy { it.spotifyId.ifBlank { it.name } }
     val firstFocus = remember { FocusRequester() }
+    val pageFocus = LocalTvPageFocus.current
     LaunchedEffect(playlists.isNotEmpty()) {
         if (playlists.isNotEmpty()) {
             delay(60L)
-            runCatching { firstFocus.requestFocus() }
+            pageFocus?.open { firstFocus.requestFocus() }
         }
     }
 
@@ -99,7 +101,7 @@ fun TvCategoryScreen(
                     CircularProgressIndicator(color = TvColors.accent())
                 }
                 playlists.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Nothing to show in $title right now.", color = Color.White.copy(alpha = 0.7f), fontFamily = AppSans, fontSize = 16.sp)
+                    Text(Lang.format("Nothing to show in {} right now.", title), color = Color.White.copy(alpha = 0.7f), fontFamily = AppSans, fontSize = 16.sp)
                 }
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 150.dp),

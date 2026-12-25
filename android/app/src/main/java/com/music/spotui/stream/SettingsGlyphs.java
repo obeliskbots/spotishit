@@ -18,6 +18,7 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.view.View;
 
 import java.util.HashMap;
 import java.util.Locale;
@@ -32,6 +33,7 @@ import java.util.Map;
  * <p>Each icon is a path in SVG path syntax, parsed once and kept. A few icons add small filled dots.
  * [forSound] maps the [SoundIcons] kinds that Settings rows use to these icons, so every row of the
  * Settings pages shares one style; kinds without a counterpart here keep their [SoundIcons] drawing.
+ * The two arrows, back and chevron, point the other way in a layout that runs from right to left.
  */
 public final class SettingsGlyphs extends Drawable {
     /** Line width on the 24 unit grid. */
@@ -45,7 +47,7 @@ public final class SettingsGlyphs extends Drawable {
             "chart", "clock", "history", "reset", "people", "sync", "broadcast", "bell", "lyrics", "toggle", "search",
             "heart", "gear", "star", "chevron", "home", "cards", "device", "timer", "trash", "headphones", "moon",
             "plus", "minus", "close", "check", "song", "playlist", "album", "textsize", "tap", "hold", "next",
-            "previous", "play", "shuffle", "wifi", "cell", "up", "down", "save", "copy", "library", "back", "handle",
+            "previous", "play", "shuffle", "wifi", "cell", "up", "down", "save", "copy", "library", "back", "handle", "folder",
     };
 
     private static final Map<String, Path> PATHS = new HashMap<>();
@@ -133,6 +135,7 @@ public final class SettingsGlyphs extends Drawable {
             case SoundIcons.HISTORY: return "history";
             case SoundIcons.SEARCH: return "search";
             case SoundIcons.LIBRARY: return "library";
+            case SoundIcons.FOLDER: return "folder";
             case SoundIcons.CARDS: return "cards";
             case SoundIcons.COPY: case SoundIcons.PASTE: return "copy";
             case SoundIcons.TAP: return "tap";
@@ -162,6 +165,7 @@ public final class SettingsGlyphs extends Drawable {
         int save = canvas.save();
         canvas.translate(b.left + (b.width() - 24f * scale) / 2f, b.top + (b.height() - 24f * scale) / 2f);
         canvas.scale(scale, scale);
+        if (getLayoutDirection() == View.LAYOUT_DIRECTION_RTL && (name.equals("back") || name.equals("chevron"))) canvas.scale(-1f, 1f, 12f, 12f);
         if (path != null) canvas.drawPath(path, line);
         float[] dots = DOTS.get(name);
         if (dots != null) for (int i = 0; i + 2 < dots.length; i += 3) canvas.drawCircle(dots[i], dots[i + 1], dots[i + 2], dot);
@@ -301,6 +305,8 @@ public final class SettingsGlyphs extends Drawable {
             case "star":
                 // BitChord's star: outer radius 9, centred on its own bounds.
                 return "M12 3.86L14.33 9.66 20.56 10.08 15.77 14.08 17.29 20.14 12 16.82 6.71 20.14 8.23 14.08 3.44 10.08 9.67 9.66z";
+            case "key": return circle(8f, 15.5f, 4.25f) + "M11.1 12.4L19.5 4M16 7.5l2.75 2.75M13.6 9.9l1.9 1.9";
+            case "pencil": return "M4.5 19.5l1-4.25L16 4.75a1.6 1.6 0 0 1 2.25 0l1 1a1.6 1.6 0 0 1 0 2.25L8.75 18.5zM14.25 6.5l3.25 3.25";
             case "chevron": return "M9.5 6.2L15.3 12 9.5 17.8";
             case "home": return "M4 10.25L12 3.75l8 6.5V19a1.25 1.25 0 0 1-1.25 1.25H14.5v-5.5h-5v5.5H5.25A1.25 1.25 0 0 1 4 19z";
             case "cards": return box(4f, 9f, 20f, 20.5f, 2.5f) + "M6 6h12M8.5 3.5h7";
@@ -334,6 +340,7 @@ public final class SettingsGlyphs extends Drawable {
             case "save": return "M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1zM8.5 4v4.5h6V4M8 20v-6h8v6";
             case "copy": return box(8.5f, 8.5f, 19.5f, 19.5f, 2f) + "M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5";
             case "library": return "M5 4.5v15M9.5 4.5v15M14 5.5l4.5 13.5";
+            case "folder": return "M3.5 7a2 2 0 0 1 2-2h3.7a2 2 0 0 1 1.45.62L12 7.05h6.5a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z";
             case "back": return "M19.5 12h-15M10.5 6l-6 6 6 6";
             case "handle": return "M5 9h14M5 15h14";
             default: return null;

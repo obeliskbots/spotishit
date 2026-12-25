@@ -11,58 +11,242 @@
 
 package com.music.spotui.lyrics;
 
-import android.os.*;
+import android.content.Context;
 import android.graphics.Rect;
-import android.view.View;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.View;
+import androidx.annotation.OptIn;
+import androidx.media3.common.Player;
+import androidx.media3.common.util.ExperimentalApi;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.ExoPlayer;
+import com.music.spotui.MyApplication;
+import com.music.spotui.audio.OutputDelay;
+import com.music.spotui.audio.SmallLoadControl;
+import com.music.spotui.cache.BackgroundBudget;
+import com.music.spotui.stream.PlaybackVideo;
+import com.music.spotui.ui.screens.CanvasView;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.*;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-/** Framework component for resource media. */
+/**
+ * Sets how much media the players keep ready, and lets the Canvas videos rest while nobody sees them:
+ * a hidden one is paused, and gives back its decoder and buffer after a moment. Main thread.
+ */
 public final class ResourceMedia {
-    private static final Handler MAIN=new Handler(Looper.getMainLooper());
-    private static final Map<Object,Video> VIDEOS=new IdentityHashMap<Object,Video>();
-    private static final Set<Video> PARKED=Collections.newSetFromMap(new IdentityHashMap<Video,Boolean>());
-    public static void resume(){if(PARKED.isEmpty())return;List<Video> parked=new ArrayList<Video>(PARKED);PARKED.clear();for(Video video:parked){MAIN.removeCallbacks(video);if(VIDEOS.get(video.player)==video)MAIN.post(video);}}
-    private static final Map<Class<?>,Map<String,Method>> METHODS=new HashMap<Class<?>,Map<String,Method>>();
-    private static Object call(Object target,String method,Class<?>[] types,Object... args)throws Exception{Map<String,Method> methods=METHODS.get(target.getClass());if(methods==null){methods=new HashMap<String,Method>();METHODS.put(target.getClass(),methods);}Method selected=methods.get(method);if(selected==null){selected=target.getClass().getMethod(method,types);selected.setAccessible(true);methods.put(method,selected);}return selected.invoke(target,args);}
-    private static Object call(Object target,String method)throws Exception{return call(target,method,new Class<?>[0]);}
-    private static boolean isLowEnd(){try{android.content.Context ctx=com.music.spotui.MyApplication.getInstance();return ctx!=null&&com.music.spotui.cache.BackgroundBudget.lowEndDevice(ctx);}catch(Throwable ignored){return false;}}
-    public static void buffers(Object builder,boolean video){try{
-        Object policy=Class.forName("androidx.media3.exoplayer.DefaultLoadControl$Builder").getConstructor().newInstance();
-        boolean lowEnd=isLowEnd();
-        int targetBytes=video&&lowEnd?2097152:4194304;
-        // Local files keep 10 to 15 s of audio ahead of the playback position. An offloaded audio
-        // track lets the processor sleep only while its buffer (about 8 s, see SongPlayer) is full,
-        // which the previous 1 to 5 s window could not keep up. Low-end phones keep the smaller window.
-        int localMinMs=lowEnd?1000:10000;
-        int localMaxMs=lowEnd?5000:15000;
-        if(video){call(policy,"setBufferDurationsMs",new Class<?>[]{int.class,int.class,int.class,int.class},1000,5000,250,500);call(policy,"setTargetBufferBytes",new Class<?>[]{int.class},targetBytes);call(policy,"setPrioritizeTimeOverSizeThresholds",new Class<?>[]{boolean.class},false);}
-        else{call(builder,"experimentalSetDynamicSchedulingEnabled",new Class<?>[]{boolean.class},true);call(policy,"setBufferDurationsMsForLocalPlayback",new Class<?>[]{int.class,int.class,int.class,int.class},localMinMs,localMaxMs,250,500);call(policy,"setBufferDurationsMsForStreaming",new Class<?>[]{int.class,int.class,int.class,int.class},15000,50000,250,1500);call(policy,"setTargetBufferBytes",new Class<?>[]{int.class},targetBytes);}
-        call(builder,"setLoadControl",new Class<?>[]{Class.forName("androidx.media3.exoplayer.LoadControl")},call(policy,"build"));
-    }catch(Throwable error){Log.w("SpicyMemory","Media buffer policy unavailable",error);}}
-    public static void bind(View view,Object player){try{com.music.spotui.stream.PlaybackVideo.bind(view,player);}catch(Throwable ignored){}Video previous=VIDEOS.remove(player);if(previous!=null)MAIN.removeCallbacks(previous);Video video=new Video(view,player);VIDEOS.put(player,video);MAIN.post(video);}
-    public static boolean unbind(Object player) {
-        try { com.music.spotui.stream.PlaybackVideo.unbind(player); } catch (Throwable ignored) { }
-        Video video = VIDEOS.remove(player);
-        if (video != null) {
-            MAIN.removeCallbacks(video);
-            PARKED.remove(video);
+    private static final String LOG_TAG = "SpicyMemory";
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Map<Player, Video> VIDEOS = new IdentityHashMap<>();
+
+    /** Stopped videos that are not looked at again until the app is shown. */
+    private static final Set<Video> PARKED = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    private ResourceMedia() {}
+
+    /** Sets how much a player of a Canvas video keeps ready, which is little. */
+    public static void videoBuffers(ExoPlayer.Builder builder) {
+        builder.setLoadControl(new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(1000, 5000, 250, 500)
+                .setTargetBufferBytes(isLowEnd() ? 2097152 : 4194304)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build());
+    }
+
+    /** Sets how much music a player keeps ready. {@code delay} is measured at its audio output. */
+    @OptIn(markerClass = ExperimentalApi.class)
+    public static void buffers(ExoPlayer.Builder builder, OutputDelay delay) {
+        builder.experimentalSetDynamicSchedulingEnabled(true);
+        if (isLowEnd()) {
+            builder.setLoadControl(new SmallLoadControl(delay));
+            return;
         }
-        return video != null;
+        // Local files keep the same 15 to 50 s of audio ahead of the playback position as streams.
+        // An offloaded audio track lets the processor sleep only while its buffer is full. The
+        // track holds about 8 s (see SongPlayer) and the audio hardware up to as much again, so a
+        // smaller window fills it only every other time and keeps the playback thread awake for
+        // half of the song. Low-end phones keep a small window.
+        builder.setLoadControl(new DefaultLoadControl.Builder()
+                .setBufferDurationsMsForLocalPlayback(15000, 50000, 250, 500)
+                .setBufferDurationsMsForStreaming(15000, 50000, 250, 1500)
+                .setTargetBufferBytes(4194304)
+                .build());
     }
-    public static void dispose(Object player) {
+
+    private static boolean isLowEnd() {
+        try {
+            Context context = MyApplication.getInstance();
+            return context != null && BackgroundBudget.lowEndDevice(context);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Has the video that {@code player} shows in {@code view} rest while it is hidden. */
+    public static void bind(CanvasView view, Player player) {
+        try {
+            PlaybackVideo.bind(view, player);
+        } catch (Throwable ignored) {
+        }
+        Video previous = VIDEOS.remove(player);
+        if (previous != null) MAIN.removeCallbacks(previous);
+        Video video = new Video(view, player);
+        VIDEOS.put(player, video);
+        MAIN.post(video);
+    }
+
+    /**
+     * {@code player} was given another video, which goes on in the same view (see {@link PlaybackVideo#follow}).
+     * Returns whether to prepare it now; the video of a hidden view that was stopped is prepared once that is seen.
+     */
+    public static boolean follow(Player player) {
+        PlaybackVideo.follow(player);
+        Video video = VIDEOS.get(player);
+        if (video == null) return true;
+        video.position = 0;
+        return !video.stopped;
+    }
+
+    /** Leaves {@code player} alone from now on. Returns whether it was bound. */
+    public static boolean unbind(Player player) {
+        try {
+            PlaybackVideo.unbind(player);
+        } catch (Throwable ignored) {
+        }
+        Video video = VIDEOS.remove(player);
+        if (video == null) return false;
+        MAIN.removeCallbacks(video);
+        PARKED.remove(video);
+        return true;
+    }
+
+    public static void dispose(Player player) {
         unbind(player);
-        try { call(player, "release"); } catch (Throwable ignored) { }
+        try {
+            player.release();
+        } catch (Throwable ignored) {
+        }
     }
+
+    /** Looks at the parked videos again, because the app is shown. */
+    public static void resume() {
+        if (PARKED.isEmpty()) return;
+        List<Video> parked = new ArrayList<>(PARKED);
+        PARKED.clear();
+        for (Video video : parked) {
+            MAIN.removeCallbacks(video);
+            if (VIDEOS.get(video.player) == video) MAIN.post(video);
+        }
+    }
+
+    /** Looks at once whether the video of {@code player} is seen, because that has changed. */
+    public static void look(Player player) {
+        Video video = VIDEOS.get(player);
+        if (video == null) return;
+        MAIN.removeCallbacks(video);
+        MAIN.post(video);
+    }
+
+    /** One Canvas video. Each run checks whether it is seen and asks for the next run. */
     private static final class Video implements Runnable {
+        /** How long a new view may take to appear before it counts as hidden. */
         private static final long ATTACH_GRACE_MS = 1000L;
-        final WeakReference<View> view;final Object player;final Rect rect=new Rect();final long boundAt=SystemClock.uptimeMillis();long hiddenAt,position;boolean active=true,stopped,seenVisible;
-        Video(View view,Object player){this.view=new WeakReference<View>(view);this.player=player;}
-        public void run(){View target=view.get();if(target==null){dispose(player);return;}boolean visible=target.isAttachedToWindow()&&target.getWindowVisibility()==View.VISIBLE&&target.isShown()&&SpicyPerformance.analyze()&&!SpicyLyrics.fullForeground()&&target.getGlobalVisibleRect(rect);if(!visible&&!seenVisible&&SystemClock.uptimeMillis()-boundAt<ATTACH_GRACE_MS){MAIN.postDelayed(this,80);return;}try{
-            if(visible){seenVisible=true;hiddenAt=0;if(stopped){call(target,"setPlayer",new Class<?>[]{Class.forName("androidx.media3.common.Player")},player);call(player,"prepare");call(player,"seekTo",new Class<?>[]{long.class},position);stopped=false;}if(!active){call(player,"setPlayWhenReady",new Class<?>[]{boolean.class},true);active=true;}}
-            else{if(active){call(player,"setPlayWhenReady",new Class<?>[]{boolean.class},false);active=false;}if(hiddenAt==0)hiddenAt=SystemClock.uptimeMillis();if(!stopped&&SystemClock.uptimeMillis()-hiddenAt>=2000){position=((Number)call(player,"getCurrentPosition")).longValue();call(target,"setPlayer",new Class<?>[]{Class.forName("androidx.media3.common.Player")},new Object[]{null});call(player,"stop");stopped=true;Log.i("SpicyMemory","Hidden Canvas decoder, surface and media buffer released");}}
-        }catch(Throwable error){Log.w("SpicyMemory","Canvas lifecycle check unavailable: "+error.getClass().getSimpleName());}if(!visible&&stopped&&!SpicyPerformance.analyze()){PARKED.add(this);return;}MAIN.postDelayed(this,visible?500:1000);}
+        private static final long ATTACH_CHECK_MS = 80;
+        private static final long VISIBLE_CHECK_MS = 500;
+        private static final long HIDDEN_CHECK_MS = 1000;
+
+        /** How long a paused video keeps its decoder and buffer. */
+        private static final long STOP_AFTER_MS = 2000;
+
+        final WeakReference<CanvasView> view;
+        final Player player;
+        private final Rect visibleRect = new Rect();
+        private final long boundAt = SystemClock.uptimeMillis();
+        private long hiddenAt;
+        private long position;
+        private boolean active = true;
+        private boolean stopped;
+        private boolean seenVisible;
+
+        Video(CanvasView view, Player player) {
+            this.view = new WeakReference<>(view);
+            this.player = player;
+        }
+
+        @Override
+        public void run() {
+            CanvasView target = view.get();
+            if (target == null) {
+                dispose(player);
+                return;
+            }
+            boolean visible = isSeen(target);
+            if (!visible && !seenVisible && SystemClock.uptimeMillis() - boundAt < ATTACH_GRACE_MS) {
+                MAIN.postDelayed(this, ATTACH_CHECK_MS);
+                return;
+            }
+            try {
+                if (!visible) hide(target);
+                else if (target.getCovered()) pause();
+                else show(target);
+            } catch (Throwable error) {
+                Log.w(LOG_TAG, "Canvas lifecycle check unavailable: " + error.getClass().getSimpleName());
+            }
+            if (!visible && stopped && !SpicyPerformance.analyze()) {
+                PARKED.add(this);
+                return;
+            }
+            MAIN.postDelayed(this, visible ? VISIBLE_CHECK_MS : HIDDEN_CHECK_MS);
+        }
+
+        private boolean isSeen(CanvasView target) {
+            return target.isAttachedToWindow()
+                    && target.getWindowVisibility() == View.VISIBLE
+                    && target.isShown()
+                    && SpicyPerformance.analyze()
+                    && !SpicyLyrics.fullForeground()
+                    && target.getGlobalVisibleRect(visibleRect);
+        }
+
+        private void show(CanvasView target) {
+            seenVisible = true;
+            hiddenAt = 0;
+            if (stopped) {
+                target.setPlayer(player);
+                player.prepare();
+                player.seekTo(position);
+                stopped = false;
+            }
+            if (!active) {
+                player.setPlayWhenReady(true);
+                active = true;
+            }
+        }
+
+        /** All that happens under a page of the app: the last picture is there when that page closes. */
+        private void pause() {
+            if (!active) return;
+            player.setPlayWhenReady(false);
+            active = false;
+        }
+
+        /** Pauses a hidden Canvas and releases its decoder and buffer once it was hidden for 2 s. */
+        private void hide(CanvasView target) {
+            pause();
+            if (hiddenAt == 0) hiddenAt = SystemClock.uptimeMillis();
+            if (stopped || SystemClock.uptimeMillis() - hiddenAt < STOP_AFTER_MS) return;
+            position = player.getCurrentPosition();
+            target.setPlayer(null);
+            player.stop();
+            stopped = true;
+            Log.i(LOG_TAG, "Hidden Canvas decoder, surface and media buffer released");
+        }
     }
 }

@@ -51,16 +51,22 @@ object PlaybackObserver {
     /** True while a tick is planned; main thread only. */
     private var ticking = false
 
-    /** Whether audio is audible now. Replaced in tests. */
-    internal var audible: () -> Boolean = { runCatching { SongPlayer.isPlaying() }.getOrDefault(false) }
+    /** Whether audio is audible now; what another Spotify device plays is not. Replaced in tests. */
+    internal var audible: () -> Boolean = {
+        !com.music.spotui.connect.RemoteFollow.live && runCatching { SongPlayer.isPlaying() }.getOrDefault(false)
+    }
 
     /**
      * Whether the player is asked to play, which includes a start that is still buffering.
      * Replaced in tests.
      */
     internal var askedToPlay: () -> Boolean = {
-        runCatching { SongPlayer.currentState()?.playingState?.value == true }.getOrDefault(false)
+        !com.music.spotui.connect.RemoteFollow.live &&
+            runCatching { SongPlayer.currentState()?.playingState?.value == true }.getOrDefault(false)
     }
+
+    /** Whether audio plays or is asked to play, so that the position moves or is about to. Main thread. */
+    internal fun playingOrAsked(): Boolean = audible() || askedToPlay()
 
     /** Starts sampling. Safe to call more than once. */
     fun start(context: Context) {
@@ -103,6 +109,12 @@ object PlaybackObserver {
         val queue = state.queue.value
         val id = state.songId.value
         return queue.firstOrNull { it.id == id } ?: queue.getOrNull(state.songIndex.value)
+    }
+
+    /** Up to [count] queue entries that follow the selected one. */
+    fun songsAhead(count: Int): List<SongsModel> {
+        val state = SongPlayer.currentState() ?: return emptyList()
+        return state.queue.value.asSequence().drop(state.songIndex.value + 1).take(count).toList()
     }
 
     private val tick = object : Runnable {

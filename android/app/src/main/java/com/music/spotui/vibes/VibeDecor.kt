@@ -11,15 +11,20 @@
 
 package com.music.spotui.vibes
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.music.spotui.ui.components.FRAME_STEP_MS
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
@@ -28,11 +33,24 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** How far a decoration hangs down at any moment. Nothing of it is drawn below that. */
+internal val Decor.reach: Dp
+    get() = when (this) {
+        Decor.STAGE, Decor.COBWEB -> 124.dp
+        Decor.ICICLES -> 94.dp
+        Decor.LIGHTS, Decor.TINSEL, Decor.BUNTING, Decor.HOLLY, Decor.HEARTS, Decor.LEAVES, Decor.NOTES -> 38.dp
+        else -> 74.dp
+    }
+
+/** How far below the wire a tap in the Customize editor opens the effects: over most of what hangs there. */
+internal val Decor.editedReach: Dp
+    get() = if (this == Decor.NONE) 22.dp else reach.coerceAtMost(56.dp)
+
 /**
  * Draws the decorations that hang along the top of the screen and the snow that settles on the
  * mini player. Everything is drawn with preallocated paints and paths on an Android [Canvas];
  * shapes that only depend on the screen size are built once and kept between frames, and most
- * decorations move slowly enough to be drawn at half the shared Vibes frame rate.
+ * decorations move slowly enough to be drawn at half the rate of the shared steps.
  */
 class VibeDecor(private val density: Float) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -45,12 +63,13 @@ class VibeDecor(private val density: Float) {
     private fun dp(v: Float) = v * density
 
     /**
-     * Milliseconds between frames for [decor] on its own. Lights, flags and tinsel twinkle
-     * quickly; everything else only sways, which looks the same at half the frame rate.
+     * Milliseconds between frames for [decor] on its own. Glints travel along the tinsel, and wings,
+     * beams and records move quickly; everything else only sways or slowly changes its brightness,
+     * which looks the same at half the frame rate.
      */
     fun frameMs(decor: Decor): Long = when (decor) {
-        Decor.LIGHTS, Decor.BUNTING, Decor.TINSEL -> VIBE_FRAME_MS
-        else -> 2 * VIBE_FRAME_MS
+        Decor.TINSEL, Decor.BUTTERFLIES, Decor.STAGE, Decor.RECORDS -> FRAME_STEP_MS
+        else -> 2 * FRAME_STEP_MS
     }
 
     /**
@@ -80,6 +99,52 @@ class VibeDecor(private val density: Float) {
             Decor.JELLYFISH -> jellyfish(canvas, width, top, time, accent, highlight)
             Decor.JARS -> jars(canvas, width, top, time)
             Decor.NOTES -> notes(canvas, width, top, time, accent, highlight)
+            Decor.WISTERIA, Decor.ROSES, Decor.DAISIES, Decor.IVY, Decor.LEMONS, Decor.MARIGOLDS, Decor.TROPICAL, Decor.BUTTERFLIES, Decor.CRANES,
+            Decor.CANDLES, Decor.AURORA, Decor.CRYSTALS, Decor.PLANETS, Decor.STAGE, Decor.RECORDS, Decor.DREAMCATCHERS,
+            Decor.CHERRY, Decor.SUNFLOWERS, Decor.ORCHIDS, Decor.MAPLE, Decor.HOLLY, Decor.NEON, Decor.UMBRELLAS, Decor.GARDENS, Decor.BALLOONS -> {
+                // These are drawn in dp.
+                canvas.save()
+                canvas.scale(density, density)
+                drawPictures(canvas, decor, width / density, top / density, time, accent, highlight)
+                canvas.restore()
+            }
+        }
+    }
+
+    private val sprites = Sprites(density)
+    private val garden = VibeGarden(sprites)
+    private val mobiles = VibeMobiles(sprites)
+    private val bouquet = VibeBouquet(sprites, garden)
+    private val street = VibeStreet(sprites)
+
+    private fun drawPictures(canvas: Canvas, decor: Decor, w: Float, top: Float, time: Float, accent: Int, highlight: Int) {
+        when (decor) {
+            Decor.WISTERIA -> garden.wisteria(canvas, w, top, time)
+            Decor.ROSES -> garden.roses(canvas, w, top, time)
+            Decor.DAISIES -> garden.daisies(canvas, w, top, time)
+            Decor.IVY -> garden.ivy(canvas, w, top, time)
+            Decor.LEMONS -> garden.lemons(canvas, w, top, time)
+            Decor.MARIGOLDS -> garden.marigolds(canvas, w, top, time)
+            Decor.TROPICAL -> garden.tropical(canvas, w, top, time)
+            Decor.BUTTERFLIES -> garden.butterflies(canvas, w, top, time)
+            Decor.CRANES -> mobiles.paperCranes(canvas, w, top, time)
+            Decor.CANDLES -> mobiles.floatingCandles(canvas, w, top, time)
+            Decor.AURORA -> mobiles.northernLights(canvas, w, top, time)
+            Decor.CRYSTALS -> mobiles.crystals(canvas, w, top, time)
+            Decor.PLANETS -> mobiles.planetMobile(canvas, w, top, time)
+            Decor.STAGE -> mobiles.stageLights(canvas, w, top, time, accent, highlight)
+            Decor.RECORDS -> mobiles.records(canvas, w, top, time)
+            Decor.DREAMCATCHERS -> mobiles.dreamcatchers(canvas, w, top, time)
+            Decor.CHERRY -> bouquet.weepingCherry(canvas, w, top, time)
+            Decor.SUNFLOWERS -> bouquet.sunflowers(canvas, w, top, time)
+            Decor.ORCHIDS -> bouquet.orchids(canvas, w, top, time)
+            Decor.MAPLE -> bouquet.maple(canvas, w, top, time)
+            Decor.HOLLY -> bouquet.holly(canvas, w, top, time)
+            Decor.NEON -> street.neon(canvas, w, top, time)
+            Decor.UMBRELLAS -> street.umbrellas(canvas, w, top, time)
+            Decor.GARDENS -> street.glassGardens(canvas, w, top, time)
+            Decor.BALLOONS -> street.hotAirBalloons(canvas, w, top, time)
+            else -> Unit
         }
     }
 
@@ -95,25 +160,37 @@ class VibeDecor(private val density: Float) {
         return depth * (1f - k * k)
     }
 
-    /** The wire's shape, kept between frames because it only changes with the screen size. */
-    private val wirePath = Path()
+    /**
+     * The shape of the wire as a picture, kept between frames because it only changes with the screen
+     * size. A line would be worked out and handed to the graphics processor again for every frame.
+     */
+    private var wirePicture: Bitmap? = null
     private var wireKey = 0f
 
     private fun wire(canvas: Canvas, width: Float, top: Float, span: Float, depth: Float, color: Int, stroke: Float) {
-        val key = width * 31f + top * 7f + span * 3f + depth
-        if (key != wireKey || wirePath.isEmpty) {
+        if (width < 1f) return
+        val above = floor(top - stroke)
+        val key = width * 31f + top * 7f + span * 3f + depth + stroke * 17f
+        val picture = wirePicture?.takeIf { key == wireKey } ?: run {
             wireKey = key
-            wirePath.reset()
+            path.reset()
             var x = -span * 0.5f
-            wirePath.moveTo(x, top + sag(x, span, depth))
+            path.moveTo(x, top + sag(x, span, depth))
             while (x < width + span) {
                 x += dp(4f)
-                wirePath.lineTo(x, top + sag(x, span, depth))
+                path.lineTo(x, top + sag(x, span, depth))
+            }
+            line.color = -1
+            line.strokeWidth = stroke
+            Bitmap.createBitmap(ceil(width).toInt(), ceil(top + depth + stroke - above).toInt(), Bitmap.Config.ALPHA_8).also {
+                val drawn = Canvas(it)
+                drawn.translate(0f, -above)
+                drawn.drawPath(path, line)
+                wirePicture = it
             }
         }
-        line.color = color
-        line.strokeWidth = stroke
-        canvas.drawPath(wirePath, line)
+        fill.color = color
+        canvas.drawBitmap(picture, 0f, above, fill)
     }
 
     /**
@@ -221,41 +298,37 @@ class VibeDecor(private val density: Float) {
     // Fairy lights, party flags and the cobweb
     // -----------------------------------------------------------------------------------------
 
+    private val bulbs = VibeBulbs(density)
+    private var bulbsKey = 0f
+
     private fun lights(canvas: Canvas, width: Float, top: Float, time: Float) {
         val span = max(dp(96f), width / 4f)
         val depth = dp(9f)
         val y0 = top + dp(1f)
         wire(canvas, width, y0, span, depth, 0xE6223A2B.toInt(), dp(1.4f))
-        val gap = dp(26f)
-        var i = 0
-        var x = gap * 0.5f
-        while (x < width) {
-            val y = y0 + sag(x, span, depth)
-            // The bulb hangs along the local slope of the wire.
-            val slope = (sag(x + 1f, span, depth) - sag(x - 1f, span, depth)) / 2f
-            val tilt = (atan2(slope, 1f) * 180f / PI).toFloat()
+        val key = width * 31f + y0
+        if (key != bulbsKey) {
+            bulbsKey = key
+            val gap = dp(26f)
+            bulbs.hang(ceil(width / gap - 0.5f).toInt()) { i, place ->
+                val x = gap * (i + 0.5f)
+                // The bulb hangs along the local slope of the wire.
+                val slope = (sag(x + 1f, span, depth) - sag(x - 1f, span, depth)) / 2f
+                place(x, y0 + sag(x, span, depth), atan2(slope, 1f))
+            }
+        }
+        bulbs.draw(canvas) { i, part ->
             val color = BULBS[i % BULBS.size]
             // Bulbs fade in and out one after another, like a chasing string of lights.
             val wave = 0.5f + 0.5f * sin(time * 2.4f - i * 0.9f)
             val glow = 0.35f + 0.65f * wave
-            canvas.save()
-            canvas.translate(x, y)
-            canvas.rotate(tilt)
-            fill.color = withAlpha(color, 0.18f * glow)
-            canvas.drawCircle(0f, dp(6.5f), dp(9f), fill)
-            fill.color = withAlpha(color, 0.32f * glow)
-            canvas.drawCircle(0f, dp(6.5f), dp(5.5f), fill)
-            fill.color = withAlpha(color, 0.55f + 0.45f * glow)
-            oval.set(-dp(2.6f), dp(2.2f), dp(2.6f), dp(10.5f))
-            canvas.drawOval(oval, fill)
-            fill.color = withAlpha(0xFFFFFFFF.toInt(), 0.5f * glow)
-            oval.set(-dp(1f), dp(3.6f), dp(0.4f), dp(6.4f))
-            canvas.drawOval(oval, fill)
-            fill.color = 0xFF3A4A40.toInt()
-            canvas.drawRect(-dp(1.7f), dp(0.6f), dp(1.7f), dp(3f), fill)
-            canvas.restore()
-            x += gap
-            i++
+            when (part) {
+                VibeBulbs.HALO -> withAlpha(color, 0.18f * glow)
+                VibeBulbs.GLOW -> withAlpha(color, 0.32f * glow)
+                VibeBulbs.GLASS -> withAlpha(color, 0.55f + 0.45f * glow)
+                VibeBulbs.SHINE -> withAlpha(0xFFFFFFFF.toInt(), 0.5f * glow)
+                else -> 0xFF3A4A40.toInt()
+            }
         }
     }
 
@@ -763,13 +836,13 @@ class VibeDecor(private val density: Float) {
             flower(canvas, bx, by, dp(4.5f + 1.5f * rand(idx, 27)), sin(time * 0.9f + idx) * 8f + idx * 23f, idx)
         }
         for ((t, dir) in TWIGS) flower(canvas, branchX[t] + dp(14f), branchY[t] + dir * dp(12f), dp(4f), sin(time * 0.7f + t) * 10f + t * 40f, t)
-        // Now and then a petal lets go and drifts down.
+        // Now and then a petal lets go and is gone before it is far from the branch.
         val period = 4.5f
         val cycle = floor(time / period).toInt()
         val p = time / period - cycle
         val k = FLOWERS[((cycle * 5) % FLOWERS.size + FLOWERS.size) % FLOWERS.size]
         canvas.save()
-        canvas.translate(branchX[k] + p * dp(40f) + sin(p * 6f) * dp(8f), branchY[k] + p * dp(110f))
+        canvas.translate(branchX[k] + p * dp(16f) + sin(p * 6f) * dp(5f), branchY[k] + p * dp(34f))
         canvas.rotate(p * 360f)
         fill.color = withAlpha(0xFFFFB7D0.toInt(), 1f - p)
         oval.set(-dp(2f), -dp(3.2f), dp(2f), dp(3.2f))

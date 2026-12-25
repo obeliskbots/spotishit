@@ -148,12 +148,19 @@ object GeniusMatch {
         return found + rest
     }
 
+    /**
+     * Whether [text] is a line such as "Oh" or "No", which stands in many others that have nothing to do with it.
+     * Languages that write whole sentences in a few signs, such as Chinese, have no such lines.
+     */
+    private fun isShort(text: String): Boolean = text.length < 6 && text.all { it < '԰' }
+
     /** The notes that explain [line], best first. */
     fun forLine(notes: List<GeniusNote>, line: String): List<GeniusNote> {
         val text = normalize(line)
         if (text.isEmpty()) return emptyList()
         return notes.filter { note ->
             val fragment = normalize(note.fragment)
+            if (isShort(text)) return@filter note.fragment.lineSequence().any { normalize(it) == text }
             fragment.isNotEmpty() && (fragment.contains(text) || text.contains(fragment) ||
                 note.fragment.lineSequence().any { part -> normalize(part).let { it.length >= 6 && (text.contains(it) || it.contains(text)) } })
         }.sortedWith(compareByDescending<GeniusNote> { it.verified }.thenByDescending { it.accepted }.thenByDescending { it.votes })

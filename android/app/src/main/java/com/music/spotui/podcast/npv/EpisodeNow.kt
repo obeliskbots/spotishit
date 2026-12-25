@@ -25,6 +25,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -46,6 +49,8 @@ object EpisodeNow {
         val episodeId: String,
         val title: String = "",
         val description: String = "",
+        /** The description with its links, as [EpisodeText] reads it. */
+        val html: String = "",
         val releaseIso: String = "",
         val durationMs: Long = 0L,
         val show: ShowInfo? = null,
@@ -72,14 +77,31 @@ object EpisodeNow {
 
     /** Shows the extras of [episodeId], loading what is not yet known. */
     fun show(context: Context, episodeId: String) {
-        if (current?.episodeId == episodeId && (current?.loaded == true || job?.isActive == true)) return
+        if (current?.episodeId == episodeId && (current?.commentsLoaded == true || job?.isActive == true)) return
         val known = synchronized(kept) { kept[episodeId] }
         current = known ?: Extras(episodeId)
-        if (known?.loaded == true) return
+        if (known?.loaded == true && known.commentsLoaded) return
         job?.cancel()
         val app = context.applicationContext
-        job = scope.launch { load(app, episodeId) }
+        job = scope.launch {
+            // The episode's own page may have read everything but the comments already.
+            if (known?.loaded != true) load(app, episodeId)
+            loadComments(app, episodeId)
+        }
     }
+
+    /**
+     * The extras of [episodeId] for its own page, without changing what Now Playing shows: the
+     * kept ones, or first the description and the show and then the chapters and the transcript
+     * as well. Now Playing uses the same copy when the episode plays later.
+     */
+    fun page(context: Context, episodeId: String): Flow<Extras> = flow {
+        // The same episode may be loading for Now Playing at this moment.
+        if (current?.episodeId == episodeId) job?.takeIf { it.isActive && current?.loaded != true }?.join()
+        val known = synchronized(kept) { kept[episodeId] }
+        if (known?.loaded != true) load(context.applicationContext, episodeId) { emit(it) }
+        synchronized(kept) { kept[episodeId] }?.let { emit(it) }
+    }.flowOn(Dispatchers.Main.immediate)
 
     private fun publish(next: Extras) {
         synchronized(kept) {
@@ -95,14 +117,16 @@ object EpisodeNow {
         publish(change(base))
     }
 
-    private suspend fun load(app: Context, episodeId: String) {
+    /** Reads everything but the comments. [onText] receives the description and the show before the slower parts. */
+    private suspend fun load(app: Context, episodeId: String, onText: suspend (Extras) -> Unit = {}) {
         val signedIn = withContext(Dispatchers.IO) { SpotifyTokenProvider.ensureToken(app) }
         if (!signedIn) withContext(Dispatchers.IO) { SpotifyTokenProvider.ensurePublicCatalogToken(app) }
-        val details = scope.async(Dispatchers.IO) { Spotify.episodeDetails(episodeId).getOrNull() }
+        val details = scope.async(Dispatchers.IO) { Podcasts.details(episodeId).getOrNull() }
         val npv = scope.async(Dispatchers.IO) { Spotify.episodeNowPlaying(episodeId).getOrNull() }
         val transcript = scope.async(Dispatchers.IO) {
             if (!signedIn || !PodcastExtras.showCaptions(app)) null
-            else Spotify.episodeTranscript(episodeId).onFailure { Log.d(TAG, "transcript: ${it.message}") }.getOrNull()
+            // Read here as well: the transcript of a long episode keeps a slow phone busy for some time.
+            else EpisodeParsers.transcript(Spotify.episodeTranscript(episodeId).onFailure { Log.d(TAG, "transcript: ${it.message}") }.getOrNull())
         }
         val listed = scope.async(Dispatchers.IO) {
             if (!signedIn) null else Spotify.episodeChapters(episodeId).onFailure { Log.d(TAG, "chapters: ${it.message}") }.getOrNull()
@@ -116,22 +140,38 @@ object EpisodeNow {
         }
         val durationMs = episode?.durationMs ?: 0L
         val description = npvShow?.episodeDescription?.ifBlank { null } ?: EpisodeParsers.plain(episode?.description.orEmpty())
+        val text = Extras(
+            episodeId = episodeId,
+            title = episode?.name.orEmpty(),
+            description = description,
+            html = episode?.htmlDescription?.ifBlank { null } ?: npvShow?.episodeHtml?.ifBlank { null } ?: episode?.description.orEmpty(),
+            releaseIso = episode?.releaseDate.orEmpty(),
+            durationMs = durationMs,
+            show = show,
+        )
+        onText(text)
         val fromList = EpisodeParsers.chaptersFromList(listed.await(), durationMs)
-        val captions = EpisodeParsers.transcript(transcript.await())
+        val captions = transcript.await()
         val fromText = if (fromList.isEmpty()) EpisodeParsers.chaptersFromDescription(episode?.description.orEmpty().ifBlank { description }, durationMs) else emptyList()
         update(episodeId) {
             it.copy(
-                title = episode?.name.orEmpty(),
-                description = description,
-                releaseIso = episode?.releaseDate.orEmpty(),
+                title = text.title,
+                description = text.description,
+                html = text.html,
+                releaseIso = text.releaseIso,
                 durationMs = durationMs,
                 show = show,
                 transcript = captions,
                 chapters = fromList.ifEmpty { fromText },
                 chaptersFromDescription = fromList.isEmpty() && fromText.isNotEmpty(),
-                loaded = true,
+                // Without an answer (no connection) the next page or Now Playing asks again.
+                loaded = episode != null || npvShow != null,
             )
         }
+    }
+
+    private suspend fun loadComments(app: Context, episodeId: String) {
+        val signedIn = withContext(Dispatchers.IO) { SpotifyTokenProvider.ensureToken(app) }
         if (signedIn && PodcastExtras.showComments(app)) {
             val page = withContext(Dispatchers.IO) {
                 Spotify.episodeComments(episodeId).onFailure { Log.d(TAG, "comments: ${it.message}") }.getOrNull()

@@ -18,7 +18,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Handler;
@@ -47,9 +50,9 @@ import org.json.JSONObject;
  * until the feed publishes a newer one.
  *
  * The feed may list one direct download per build under "downloads", keyed by {@link #buildKey()}
- * ("phone-arm64", "phone-armv7", "tv-arm64", "tv-armv7"). The card opens the link for the build
- * that is running, so a 32-bit installation is offered the 32-bit APK; without a link for this
- * build it opens the download page.
+ * ("phone-arm64", "phone-armv7", "tv-arm64", "tv-armv7"), and the SHA-256 of each under "sums".
+ * {@link AppUpdate} installs the file for the build that is running, so a 32-bit installation is
+ * offered the 32-bit APK; without a link for this build the card opens the download page.
  */
 public final class UpdateNotice {
     static final String FEED = "https://obeliskbots.us/spotishit/version.json";
@@ -61,20 +64,29 @@ public final class UpdateNotice {
     private static final String PREFS = "spotishit_update";
     private static final String DISMISSED = "dismissed";
     private static final String DOWNLOAD = "download";
+    private static final String SUM = "download_sum";
     private static final int SURFACE = 0xff202b2f, RAISED = 0xff2b363a, TEXT = 0xffc8ecfa, TEXT2 = 0xff829aa5, HIGH = 0xffff5364;
     private static Handler main;
     private static WeakReference<Activity> host = new WeakReference<>(null);
     private static WeakReference<Notice> notice = new WeakReference<>(null);
     private static boolean running;
+    private static boolean inFront;
     private static String current;
     private static String feed = FEED;
     private static String offered = "";
+    /** The file of the version that was found last, and its SHA-256; each empty when the feed names none. */
+    private static String link = "", sum = "";
     private static final java.util.concurrent.CopyOnWriteArrayList<Runnable> offerListeners =
             new java.util.concurrent.CopyOnWriteArrayList<>();
 
     /** Returns true when a newer app version is currently offered to the listener. */
     public static boolean hasOffer() {
         return !offered.isEmpty();
+    }
+
+    /** Whether the app is in front of the listener. */
+    static boolean inFront() {
+        return inFront;
     }
 
     /** Registers a callback invoked on the main thread when the offered version changes. */
@@ -115,16 +127,20 @@ public final class UpdateNotice {
             if (local(override)) {
                 feed = override;
             }
-            show(activity, prefs(activity).getString("latest", ""));
+            SharedPreferences p = prefs(activity);
+            link = p.getString(DOWNLOAD, "");
+            sum = p.getString(SUM, "");
+            show(activity, p.getString("latest", ""));
         } catch (Throwable ignored) {
         }
     }
 
     public static void started(Activity activity) {
+        inFront = true;
         try {
             host = new WeakReference<>(activity);
             SharedPreferences p = prefs(activity);
-            boolean due = !FEED.equals(feed) || System.currentTimeMillis() - p.getLong("checked", 0L) >= PERIOD;
+            boolean due = !FEED.equals(feed) || Math.abs(System.currentTimeMillis() - p.getLong("checked", 0L)) >= PERIOD;
             if (due) {
                 check(activity);
             } else {
@@ -136,6 +152,7 @@ public final class UpdateNotice {
     }
 
     public static void stopped() {
+        inFront = false;
         handler().removeCallbacks(tick);
     }
 
@@ -250,12 +267,17 @@ public final class UpdateNotice {
                 } catch (Throwable ignored) {
                 }
                 final String found = result == null ? null : result[0];
-                final String download = result == null ? null : result[1];
+                final String foundLink = result == null ? "" : result[1];
+                final String foundSum = result == null ? "" : result[2];
                 handler().post(new Runnable() {
                     public void run() {
                         running = false;
+                        if (found != null) {
+                            link = foundLink;
+                            sum = foundSum;
+                        }
                         if (found != null && FEED.equals(source)) {
-                            prefs(app).edit().putString("latest", found).putString(DOWNLOAD, download == null ? "" : download)
+                            prefs(app).edit().putString("latest", found).putString(DOWNLOAD, link).putString(SUM, sum)
                                     .putLong("checked", System.currentTimeMillis()).apply();
                         }
                         schedule();
@@ -281,7 +303,7 @@ public final class UpdateNotice {
         return trimmed.startsWith("https://") ? trimmed : null;
     }
 
-    /** Returns the feed's version and the download link for this build (null when absent). */
+    /** Returns the feed's version with the download link for this build and its SHA-256, each empty when absent. */
     private static String[] fetch(String source) throws Exception {
         // Offline mode: the update check waits until the listener goes online.
         if (com.music.spotui.net.DataMode.offlineNow()) {
@@ -303,13 +325,23 @@ public final class UpdateNotice {
                 if (!valid(v)) {
                     return null;
                 }
-                JSONObject downloads = json.optJSONObject("downloads");
-                String link = downloads == null ? null : safeDownload(downloads.optString(buildKey(), null));
-                return new String[] {v, link};
+                String named = ofBuild(json, "downloads");
+                // A test feed on this phone may name a file on this phone.
+                String link = local(source) && local(named) ? named : safeDownload(named);
+                String sum = ofBuild(json, "sums");
+                // Earlier feeds name the sum of one file only.
+                if (sum.isEmpty() && link != null && link.equals(json.optString("apk"))) sum = json.optString("sha256");
+                return new String[] {v, link == null ? "" : link, sum};
             }
         } finally {
             c.disconnect();
         }
+    }
+
+    /** What the feed lists for this build under {@code name}, or an empty text. */
+    private static String ofBuild(JSONObject feed, String name) {
+        JSONObject builds = feed.optJSONObject(name);
+        return builds == null ? "" : builds.optString(buildKey());
     }
 
     static boolean newer(String installed, String latest) {
@@ -358,9 +390,12 @@ public final class UpdateNotice {
         private final LinearLayout card;
         private final TextView title;
         private final TextView body;
+        private final TextView button;
+        private final ClipDrawable filled;
         private float progress;
         private boolean visible;
         private String latest = "";
+        private final Runnable progressed = this::showProgress;
 
         Notice(Context c) {
             super(c);
@@ -371,7 +406,7 @@ public final class UpdateNotice {
             Typeface heavy = PlaybackSettingsUi.font(c, 2);
             card = new LinearLayout(c);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(18), dp(16), dp(10), dp(18));
+            card.setPaddingRelative(dp(18), dp(16), dp(10), dp(18));
             int surface = ThemeStore.map(SURFACE), raised = ThemeStore.map(RAISED), high = ThemeStore.map(HIGH);
             GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                     new int[] {blend(raised, high, 0.22f), surface, surface});
@@ -390,9 +425,9 @@ public final class UpdateNotice {
             icon.setBackground(badge);
             head.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
             title = text("", 18, heavy, ThemeStore.map(TEXT));
-            title.setOnClickListener(v -> open());
             LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(0, -2, 1);
-            titleSize.setMargins(dp(12), 0, dp(4), 0);
+            titleSize.setMarginStart(dp(12));
+            titleSize.setMarginEnd(dp(4));
             head.addView(title, titleSize);
             TextView close = text("✕", 16, bold, ThemeStore.map(TEXT2));
             close.setGravity(Gravity.CENTER);
@@ -406,20 +441,24 @@ public final class UpdateNotice {
             card.addView(head);
 
             body = text("", 14.5f, regular, ThemeStore.map(TEXT2));
-            body.setOnClickListener(v -> open());
             LinearLayout.LayoutParams bodySize = new LinearLayout.LayoutParams(-1, -2);
-            bodySize.setMargins(dp(52), dp(2), dp(8), 0);
+            bodySize.topMargin = dp(2);
+            bodySize.setMarginStart(dp(52));
+            bodySize.setMarginEnd(dp(8));
             card.addView(body, bodySize);
 
-            TextView button = text("", 15, bold, ink(high));
-            Lang.setText(button, "Update");
+            button = text("", 15, bold, ink(high));
             button.setGravity(Gravity.CENTER);
             button.setMinHeight(dp(44));
             button.setPadding(dp(22), 0, dp(22), 0);
-            button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape(high, 22), null));
-            button.setOnClickListener(v -> open());
+            // The button fills with the accent while the update is loaded.
+            filled = new ClipDrawable(shape(high, 22), Gravity.START, ClipDrawable.HORIZONTAL);
+            button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
+                    new LayerDrawable(new Drawable[] {shape(blend(raised, high, 0.4f), 22), filled}), null));
+            button.setOnClickListener(v -> update());
             LinearLayout.LayoutParams buttonSize = new LinearLayout.LayoutParams(-2, -2);
-            buttonSize.setMargins(dp(52), dp(14), 0, 0);
+            buttonSize.topMargin = dp(14);
+            buttonSize.setMarginStart(dp(52));
             card.addView(button, buttonSize);
 
             FrameLayout.LayoutParams cardSize = new FrameLayout.LayoutParams(-1, -2);
@@ -427,6 +466,39 @@ public final class UpdateNotice {
             addView(card, cardSize);
             setProgress(0f);
             card.setAlpha(0f);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            AppUpdate.listen(progressed);
+            showProgress();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            AppUpdate.unlisten(progressed);
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            if (focused) AppUpdate.returned(context);
+        }
+
+        private void showProgress() {
+            button.setText(AppUpdate.label());
+            filled.setLevel(AppUpdate.INSTANCE.getPhase() == AppUpdate.Phase.LOADING ? AppUpdate.INSTANCE.getPercent() * 100 : 10_000);
+        }
+
+        /** Loads and installs the offered version, or opens its page when the feed has no file for this build. */
+        private void update() {
+            // The answer may come after the window is gone, so neither it nor this card is held for it.
+            Context app = context.getApplicationContext();
+            String address = link;
+            if (address.isEmpty()) open(app, PAGE);
+            else AppUpdate.press(app, new AppRelease(latest, address, sum), () -> open(app, address));
         }
 
         /** Shows the card for the given versions, or hides it when {@code to} is empty. */
@@ -505,14 +577,9 @@ public final class UpdateNotice {
             }, HIDE + 50L);
         }
 
-        private void open() {
+        private static void open(Context app, String address) {
             try {
-                String link = prefs(context).getString(DOWNLOAD, "");
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(link == null || link.isEmpty() ? PAGE : link));
-                if (!(context instanceof Activity)) {
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                }
-                context.startActivity(intent);
+                app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (Throwable error) {
                 Log.w("UpdateNotice", "open failed " + error);
             }

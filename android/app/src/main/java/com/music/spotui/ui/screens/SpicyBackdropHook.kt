@@ -11,47 +11,34 @@
 
 package com.music.spotui.ui.screens
 
-import android.content.Context
-import android.view.View
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.music.spotui.lyrics.SpicyBackdrop
 import com.music.spotui.lyrics.SpicyLyrics
+import com.music.spotui.ui.components.WhenCovered
 
-/**
- * Full-size decorative background behind the player. The view is produced by
- * [SpicyLyrics.background]; the update hook does nothing.
- *
- * [render] draws it; the class itself is the two `Function1` halves of
- * `AndroidView` (factory in mode 0, update in mode 1).
- */
-class SpicyBackdropHook(
-    private val mode: Int,
-) : (Any?) -> Any? {
-
-    override fun invoke(target: Any?): Any? {
-        if (mode == MODE_CREATE) {
-            return SpicyLyrics.background(target as Context)
-        }
-        return Unit
-    }
-
-    companion object {
-        /** Builds the background view from a [Context]. */
-        const val MODE_CREATE = 0
-
-        /** No-op update. */
-        const val MODE_UPDATE = 1
-
-        /** Draws the background view filling its parent. */
-        @Composable
-        fun render() {
-            AndroidView(
-                factory = SpicyBackdropHook(MODE_CREATE) as (Context) -> View,
-                modifier = Modifier.fillMaxSize(),
-                update = SpicyBackdropHook(MODE_UPDATE) as (View) -> Unit,
-            )
-        }
+/** The decorative background behind the player. */
+object SpicyBackdropHook {
+    /** Draws the background view of [SpicyLyrics.background] filling its parent. For [alone] see [SpicyBackdrop.alone]. */
+    @Composable
+    fun render(alone: Boolean) {
+        var covered by remember { mutableStateOf(false) }
+        WhenCovered(Unit) { covered = it }
+        AndroidView(
+            factory = SpicyLyrics::background,
+            modifier = Modifier.fillMaxSize(),
+            update = { view ->
+                (view as? SpicyBackdrop)?.run {
+                    alone(alone)
+                    covered(covered)
+                }
+            },
+        )
     }
 }

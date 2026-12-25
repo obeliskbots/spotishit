@@ -34,6 +34,16 @@ dependencies {
     // same version keeps the visitor classes linkable from both class loaders.
     implementation("org.ow2.asm:asm:9.7.1")
     implementation("org.ow2.asm:asm-tree:9.7.1")
+    // Follows string constants through method bodies (LookupNames).
+    implementation("org.ow2.asm:asm-analysis:9.7.1")
+
+    // Writes the packed assets; the app reads them with the same library.
+    implementation("org.tukaani:xz:1.13")
+}
+
+// The app compiles the classes in "shared" as well: it reads what they write during the build.
+sourceSets.main {
+    java.srcDir("shared")
 }
 
 gradlePlugin {
@@ -41,6 +51,26 @@ gradlePlugin {
         create("libraryHooks") {
             id = "spotishit.library-hooks"
             implementationClass = "com.music.spotui.buildlogic.LibraryHooksPlugin"
+        }
+        create("lookupRules") {
+            id = "spotishit.lookup-rules"
+            implementationClass = "com.music.spotui.buildlogic.LookupRulesPlugin"
+        }
+        create("dexSplit") {
+            id = "spotishit.dex-split"
+            implementationClass = "com.music.spotui.buildlogic.DexSplitPlugin"
+        }
+        create("languageTables") {
+            id = "spotishit.language-tables"
+            implementationClass = "com.music.spotui.buildlogic.LanguageTablesPlugin"
+        }
+        create("packedAssets") {
+            id = "spotishit.packed-assets"
+            implementationClass = "com.music.spotui.buildlogic.PackedAssetsPlugin"
+        }
+        create("languageResources") {
+            id = "spotishit.language-resources"
+            implementationClass = "com.music.spotui.buildlogic.LanguageResourcesPlugin"
         }
     }
 }

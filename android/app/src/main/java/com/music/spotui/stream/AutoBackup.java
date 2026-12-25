@@ -27,6 +27,8 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.text.format.DateUtils;
 import android.util.Log;
+import android.view.View;
+import com.music.spotui.ui.window.ThisDevice;
 import com.music.spotui.update.AppNotice;
 import com.music.spotui.update.AppNoticeKind;
 import java.io.FileNotFoundException;
@@ -65,7 +67,14 @@ public final class AutoBackup {
     private static volatile Listener listener;
     private static volatile boolean running;
 
-    static void listen(Listener value) { listener = value; }
+    /** Tells [value] about changes while [row] is on screen. A page that was closed is not held. */
+    static void listen(View row, Listener value) {
+        if (row.isAttachedToWindow()) listener = value;
+        row.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) { listener = value; }
+            @Override public void onViewDetachedFromWindow(View view) { if (listener == value) listener = null; }
+        });
+    }
 
     static SharedPreferences prefs(Context c) { return c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
 
@@ -95,12 +104,12 @@ public final class AutoBackup {
         long last = p.getLong("last", 0L);
         if (!error.isEmpty()) return Lang.t(error);
         if (last <= 0L) return Lang.t("No backup yet");
-        return Lang.t("Last saved {}").replace("{}", when(c, last));
+        return Lang.format("Last saved {}", when(c, last));
     }
 
     static String when(Context c, long time) {
         int flags = DateUtils.FORMAT_SHOW_TIME | DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_MONTH;
-        if (DateUtils.isToday(time)) return Lang.t("today at {}").replace("{}", DateUtils.formatDateTime(c, time, DateUtils.FORMAT_SHOW_TIME));
+        if (DateUtils.isToday(time)) return Lang.format("today at {}", DateUtils.formatDateTime(c, time, DateUtils.FORMAT_SHOW_TIME));
         return DateUtils.formatDateTime(c, time, flags);
     }
 
@@ -115,7 +124,7 @@ public final class AutoBackup {
             app.getContentResolver().takePersistableUriPermission(uri, flags);
         } catch (Throwable error) {
             Log.w(TAG, "lasting access refused: " + error.getClass().getSimpleName());
-            AppNotice.show(app, Lang.t("This place can't be kept for automatic backups. Choose another one."), AppNoticeKind.WARNING);
+            AppNotice.show(app, Lang.t("Can't back up to this place"), AppNoticeKind.WARNING);
             return;
         }
         Uri old = target(app);
@@ -160,7 +169,7 @@ public final class AutoBackup {
         } catch (Throwable ignored) {
             // The provider's label is optional.
         }
-        if (authority.startsWith("com.android.externalstorage") || authority.startsWith("com.android.providers.downloads")) where = Lang.t("This phone");
+        if (authority.startsWith("com.android.externalstorage") || authority.startsWith("com.android.providers.downloads")) where = ThisDevice.name();
         return new String[]{name == null || "null".equals(name) ? "" : name, where};
     }
 
@@ -179,7 +188,7 @@ public final class AutoBackup {
         try { scheduler.schedule(job); } catch (Throwable error) { Log.w(TAG, "not scheduled: " + error.getMessage()); }
     }
 
-    /** Writes a backup on a background thread. With {@code announce} the result is shown in the notice pill. */
+    /** Writes a backup on a background thread. With {@code announce} a failure is shown in the notice pill. */
     static void runNow(Context c, boolean announce) {
         Context app = c.getApplicationContext();
         if (running) return;
@@ -191,8 +200,7 @@ public final class AutoBackup {
             Result done = result;
             if (announce) {
                 switch (done) {
-                    case SAVED: case UNCHANGED: AppNotice.show(app, Lang.t("Settings backed up"), AppNoticeKind.SUCCESS); break;
-                    case NO_ACCESS: case MISSING: AppNotice.show(app, Lang.t("Spotishit can't reach the backup file any more. Choose it again."), AppNoticeKind.ERROR, 4_000L); break;
+                    case NO_ACCESS: case MISSING: AppNotice.show(app, Lang.t("Can't reach the backup file"), AppNoticeKind.ERROR, 4_000L); break;
                     case FAILED: AppNotice.show(app, Lang.t("Couldn't back up your settings"), AppNoticeKind.ERROR, 4_000L); break;
                     default: break;
                 }
@@ -262,7 +270,7 @@ public final class AutoBackup {
      * Replaces the file's content. Providers that do not accept the truncating mode are opened
      * for writing and then cut to the new length when their file descriptor allows it.
      */
-    private static void writeFully(ContentResolver resolver, Uri uri, byte[] bytes) throws Exception {
+    static void writeFully(ContentResolver resolver, Uri uri, byte[] bytes) throws Exception {
         ParcelFileDescriptor descriptor;
         try {
             descriptor = resolver.openFileDescriptor(uri, "wt");

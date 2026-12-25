@@ -53,8 +53,13 @@ sealed class SpotifyHomeFeedItem {
         val imageUrl: String?,
         val extractedColorHex: String?,
         val ownerName: String?,
-        val madeForUsername: String?,
-    ) : SpotifyHomeFeedItem()
+    ) : SpotifyHomeFeedItem() {
+        /** The line under the playlist's name: what the service says about it, or else who made it. */
+        val about: String
+            get() = description?.takeIf { it.isNotBlank() }
+                ?: ownerName?.takeIf { it.isNotBlank() }?.let { "Playlist • $it" }
+                ?: "Playlist"
+    }
 
     data class Album(
         override val uri: String,
@@ -71,6 +76,9 @@ sealed class SpotifyHomeFeedItem {
         val name: String,
         val imageUrl: String?,
     ) : SpotifyHomeFeedItem()
+
+    /** The listener's own Liked Songs, which the service names only by their address. */
+    data class LikedSongs(override val uri: String) : SpotifyHomeFeedItem()
 
     /** A podcast show, or an audiobook when [audiobook] is true. */
     data class Show(

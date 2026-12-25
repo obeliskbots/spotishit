@@ -12,15 +12,38 @@
 package com.music.spotui.dj;
 
 import android.util.Log;
+import com.music.spotui.di.CurrentSongState;
 
 /** Framework component for dj hook. */
 public final class DjHook {
-    private static Object queue;
+    /**
+     * Whether the list that plays is the DJ's. Songs added by hand and moved or removed rows change
+     * the queue but not the list it was started from.
+     */
+    private static volatile boolean ownList;
     private DjHook() {
     }
 
-    public static void adopt(Object owned) { queue = owned; }
-    static boolean foreignQueue(Object current) { return queue != null && current != null && current != queue; }
+    /** The DJ has just made the queue. */
+    public static void adopt() { ownList = true; }
+
+    /** A list was started; when the DJ started it, {@link #adopt} follows. */
+    public static void listStarted() { ownList = false; }
+
+    /** Whether the queue still comes from the DJ's list. */
+    public static boolean ownsList() { return ownList; }
+
+    /** Whether the DJ is playing its list. */
+    public static boolean playing() {
+        DjEngine engine = DjEngine.peek();
+        return ownList && engine != null && engine.active;
+    }
+
+    /** The music was started or paused: what the DJ says over it waits with it. Main thread. */
+    public static void playbackChanged() {
+        DjEngine engine = DjEngine.peek();
+        if (engine != null && DjVoice.musicChanged()) engine.changed();
+    }
 
     /** Returns any cached cover URL the DJ catalog already knows for Spotify track [sid], or empty. */
     public static String cachedCover(String sid) {
@@ -36,14 +59,15 @@ public final class DjHook {
         DjEngine.updateCoverForSid(sid, coverUrl);
     }
 
-    public static void song(Object state, int id) {
+    public static void song(CurrentSongState state, int id) {
         try {
             DjEngine engine = DjEngine.peek();
-            if (engine != null && engine.active) {
-                Object current = DjReflect.value(DjReflect.call(state, "getQueue"));
-                if (foreignQueue(current)) { queue = null; engine.stop(); return; }
+            if (engine == null || !engine.active) return;
+            if (ownList) {
                 engine.onSong(state, id);
-            } else queue = null;
+            } else {
+                engine.stop();
+            }
         } catch (Throwable error) {
             Log.w(DjSource.TAG, "hook failed " + error);
         }

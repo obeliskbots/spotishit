@@ -13,16 +13,12 @@ package com.metrolist.spotify
 
 import com.metrolist.spotify.models.SpotifyTrack
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SpotifyDurationTest {
     @Test fun parsesGqlTrackDurations() {
-        val parse = Spotify::class.java.getDeclaredMethod("parseGqlTrack", JsonObject::class.java,
-            com.metrolist.spotify.models.SpotifySimpleAlbum::class.java, String::class.java)
-        parse.isAccessible = true
         for ((field, expected) in listOf(
             "\"trackDuration\":{\"totalMilliseconds\":291933}" to 291933,
             "\"duration\":{\"totalMilliseconds\":123456}" to 123456,
@@ -32,7 +28,7 @@ class SpotifyDurationTest {
             "\"durationMs\":0" to 0,
         )) {
             val data = Json.parseToJsonElement("{$field}").jsonObject
-            assertEquals(expected, (parse.invoke(Spotify, data, null, null) as SpotifyTrack).durationMs)
+            assertEquals(expected, parseGqlTrack(data).durationMs)
         }
     }
 

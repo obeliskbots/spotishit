@@ -205,6 +205,21 @@ class ReelEngineTest {
     }
 
     @Test
+    fun anExplorationEndsWhenItsLaneHasNoSongsLeft() {
+        val e = engine()
+        e.addLane(ReelLane("g:jazz", "Jazz picks", "jazz"))
+        e.offer("g:jazz", listOf(song('j', 1)))
+        e.addLane(ReelLane("g:pop", "Pop picks", "pop"))
+        e.offer("g:pop", (1..4).map { song('p', it) })
+        e.explore(ReelGenre.ALL.first { it.key == "jazz" }, "g:jazz", ExploreReason.NO_LIKES)
+
+        assertEquals("g:jazz", e.next()?.lane)
+        assertNotNull(e.exploring)
+        assertEquals("g:pop", e.next()?.lane)
+        assertNull(e.exploring)
+    }
+
+    @Test
     fun theNextGenreAvoidsGenresJustExploredOrShown() {
         val e = engine()
         val explored = mutableListOf<String>()
@@ -213,7 +228,6 @@ class ReelEngineTest {
             assertFalse("${genre.key} repeated in $explored", genre.key in explored)
             explored += genre.key
             e.explore(genre, "g:${genre.key}", ExploreReason.NO_LIKES, count = 0)
-            e.stopExploring()
         }
         val pop = "g:pop"
         e.addLane(ReelLane(pop, "Pop picks", "pop"))
@@ -281,6 +295,8 @@ class ReelEngineTest {
         assertEquals(e.model.predict(e.features(probe)), restored.model.predict(restored.features(probe)), 1e-4)
         // A queue older than a day is not resumed.
         assertTrue(ReelStore.restore(engine(), saved, now + 2 * 86_400_000L).isEmpty())
+        // Nor is one that was saved while the device had a later date.
+        assertTrue(ReelStore.restore(engine(), saved, now - 2 * 86_400_000L).isEmpty())
     }
 
     @Test

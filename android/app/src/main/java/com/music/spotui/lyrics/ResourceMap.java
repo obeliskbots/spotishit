@@ -11,21 +11,99 @@
 
 package com.music.spotui.lyrics;
 
-import java.util.*;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Framework component for resource map. */
-public final class ResourceMap<K,V> extends ConcurrentHashMap<K,V> {
+/**
+ * A map for several threads that keeps a limited number of entries. When it is full, the entry that
+ * was read or written longest ago makes room. Neither keys nor values may be null.
+ */
+public final class ResourceMap<K, V> extends ConcurrentHashMap<K, V> {
     private final int limit;
-    private final LinkedHashMap<K,Boolean> order=new LinkedHashMap<K,Boolean>(16,.75f,true);
-    public ResourceMap(int limit){this.limit=limit;}
-    public static ConcurrentHashMap<Object,Object> create(int limit){return new ResourceMap<Object,Object>(limit);}
-    public V get(Object key){V value=super.get(key);if(value!=null)synchronized(order){if(order.containsKey(key))order.get(key);}return value;}
-    public V put(K key,V value){synchronized(order){V previous=super.put(key,value);order.put(key,Boolean.TRUE);trim();return previous;}}
-    public V putIfAbsent(K key,V value){synchronized(order){V previous=super.putIfAbsent(key,value);order.put(key,Boolean.TRUE);trim();return previous;}}
-    public void putAll(Map<? extends K,? extends V> values){for(Map.Entry<? extends K,? extends V> entry:values.entrySet())put(entry.getKey(),entry.getValue());}
-    public V remove(Object key){synchronized(order){order.remove(key);return super.remove(key);}}
-    public boolean remove(Object key,Object value){synchronized(order){boolean removed=super.remove(key,value);if(removed)order.remove(key);return removed;}}
-    public void clear(){synchronized(order){super.clear();order.clear();}}
-    private void trim(){while(order.size()>limit){Iterator<K> iterator=order.keySet().iterator();K key=iterator.next();iterator.remove();super.remove(key);}}
+
+    /** The keys, those used longest ago first. Guarded by itself. */
+    private final LinkedHashMap<K, Boolean> order = new LinkedHashMap<>(16, .75f, true);
+
+    public ResourceMap(int limit) {
+        this.limit = limit;
+    }
+
+    public static ConcurrentHashMap<Object, Object> create(int limit) {
+        return new ResourceMap<>(limit);
+    }
+
+    @Override
+    public V get(Object key) {
+        V value = super.get(key);
+        if (value != null) {
+            synchronized (order) {
+                // Reading a key makes it the one used last.
+                order.get(key);
+            }
+        }
+        return value;
+    }
+
+    @Override
+    public V put(K key, V value) {
+        synchronized (order) {
+            V previous = super.put(key, value);
+            order.put(key, Boolean.TRUE);
+            trim();
+            return previous;
+        }
+    }
+
+    @Override
+    public V putIfAbsent(K key, V value) {
+        synchronized (order) {
+            V previous = super.putIfAbsent(key, value);
+            order.put(key, Boolean.TRUE);
+            trim();
+            return previous;
+        }
+    }
+
+    @Override
+    public void putAll(Map<? extends K, ? extends V> values) {
+        for (Map.Entry<? extends K, ? extends V> entry : values.entrySet()) {
+            put(entry.getKey(), entry.getValue());
+        }
+    }
+
+    @Override
+    public V remove(Object key) {
+        synchronized (order) {
+            order.remove(key);
+            return super.remove(key);
+        }
+    }
+
+    @Override
+    public boolean remove(Object key, Object value) {
+        synchronized (order) {
+            boolean removed = super.remove(key, value);
+            if (removed) order.remove(key);
+            return removed;
+        }
+    }
+
+    @Override
+    public void clear() {
+        synchronized (order) {
+            super.clear();
+            order.clear();
+        }
+    }
+
+    private void trim() {
+        Iterator<K> oldest = order.keySet().iterator();
+        while (order.size() > limit) {
+            K key = oldest.next();
+            oldest.remove();
+            super.remove(key);
+        }
+    }
 }

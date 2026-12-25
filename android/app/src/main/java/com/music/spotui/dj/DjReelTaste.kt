@@ -83,7 +83,7 @@ class DjReelTaste private constructor(
     /** Recommendations the DJ stored for [id] in the last two weeks, or an empty list. */
     fun storedRadio(id: String): List<ReelItem> {
         val file = engine.store.file("radio_$id.tsv")
-        if (!file.isFile || System.currentTimeMillis() - file.lastModified() > STORED_RADIO_MS) return emptyList()
+        if (!file.isFile || System.currentTimeMillis() - file.lastModified() !in 0..DjStore.LISTS_USED_MS) return emptyList()
         return DjStore.read(file).mapNotNull { DjTrack.parse(it) }.filter { it.usable() }.map { it.toItem() }
     }
 
@@ -98,8 +98,6 @@ class DjReelTaste private constructor(
     private fun DjTrack.toItem() = ReelItem(sid, title, artist, album, cover, durMs, explicit)
 
     companion object {
-        private const val STORED_RADIO_MS = 14L * 24 * 60 * 60 * 1000
-
         /**
          * Loads the DJ's listening model, waiting up to [timeoutMs]. Call it off the main thread.
          * Returns null when the model cannot be loaded in time.

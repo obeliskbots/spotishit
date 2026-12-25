@@ -22,6 +22,7 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.view.MotionEvent;
 import android.view.View;
+import com.music.spotui.stream.Lang;
 
 final class DjTalkView extends View implements DjEngine.Listener {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -31,6 +32,8 @@ final class DjTalkView extends View implements DjEngine.Listener {
     private final float density;
     private boolean showing;
     private long shownAt;
+    /** The two words drawn on the DJ, in the language of the app. */
+    private final String name, skip;
     private String caption = "";
     private StaticLayout captionLayout;
     private int captionWidth;
@@ -38,7 +41,9 @@ final class DjTalkView extends View implements DjEngine.Listener {
     DjTalkView(Context context) {
         super(context);
         density = context.getResources().getDisplayMetrics().density;
-        com.music.spotui.stream.Lang.describe(this, "Spotishit DJ is talking. Tap to skip.");
+        name = Lang.t("AI DJ");
+        skip = Lang.t("TAP TO SKIP");
+        Lang.describe(this, "Spotishit DJ is talking. Tap to skip.");
     }
 
     @Override
@@ -140,7 +145,7 @@ final class DjTalkView extends View implements DjEngine.Listener {
         text.setColor(DjArt.RED);
         text.setTypeface(DjArt.title(getContext()));
         text.setTextSize(w * 0.11f);
-        canvas.drawText("AI DJ", pad, h - pad - (captionHeight(w - pad * 2)), text);
+        canvas.drawText(name, pad, h - pad - (captionHeight(w - pad * 2)), text);
         if (captionLayout != null) {
             canvas.save();
             canvas.translate(pad, h - pad - captionLayout.getHeight() + w * 0.02f);
@@ -150,9 +155,12 @@ final class DjTalkView extends View implements DjEngine.Listener {
         text.setTypeface(DjArt.body(getContext()));
         text.setTextSize(11 * density);
         text.setColor(0x99ffffff);
-        canvas.drawText("TAP TO SKIP", w - pad - text.measureText("TAP TO SKIP"), pad + 11 * density, text);
+        canvas.drawText(skip, w - pad - text.measureText(skip), pad + 11 * density, text);
         canvas.restore();
-        postInvalidateDelayed(33);
+        // The picture rests while the line waits for the paused music; the engine draws it again.
+        if (!DjVoice.waits()) {
+            postInvalidateDelayed(33);
+        }
     }
 
     private float captionHeight(float width) {

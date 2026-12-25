@@ -15,6 +15,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import com.music.spotui.ui.components.FRAME_STEP_MS
 import java.util.Random
 import kotlin.math.PI
 import kotlin.math.abs
@@ -94,7 +95,7 @@ class VibeField(
      * Milliseconds between frames. Every effect follows the shared Vibes clock, about 30 frames
      * a second, which keeps falling and drifting shapes smooth without drawing more than needed.
      */
-    val frameMs: Long = VIBE_FRAME_MS
+    val frameMs: Long = FRAME_STEP_MS
 
     init {
         buildShapes()

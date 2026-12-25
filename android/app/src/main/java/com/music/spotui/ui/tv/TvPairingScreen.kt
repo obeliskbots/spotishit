@@ -30,12 +30,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,9 +56,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.R
@@ -172,7 +177,9 @@ fun TvPairingScreen(
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(top = 70.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 40.dp)) {
+            // With a larger text size the steps and buttons can be taller than the screen. The padding
+            // leaves room for the ring of a focused button.
+            Column(modifier = Modifier.weight(1f).padding(end = 40.dp).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
                 Text(
                     text = "Link your phone",
                     fontFamily = AppTitle,
@@ -320,28 +327,31 @@ private fun PairingStep(number: String, text: String) {
 
 /** The six-digit code drawn as two groups of three digit tiles. */
 @Composable
-private fun PairingCodeDigits(code: String?) {
+internal fun PairingCodeDigits(code: String?) {
     val digits = code?.let { TvSyncCrypto.normalizeCode(it) }.orEmpty()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        for (i in 0 until 6) {
-            if (i == 3) Spacer(Modifier.width(18.dp))
-            Box(
-                modifier = Modifier
-                    .padding(end = if (i == 2 || i == 5) 0.dp else 8.dp)
-                    .size(width = 44.dp, height = 54.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(PairCard)
-                    .border(1.5.dp, TvColors.brandRed.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = digits.getOrNull(i)?.toString() ?: "·",
-                    fontFamily = AppTitle,
-                    color = Color.White,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    textAlign = TextAlign.Center,
-                )
+    // Numbers read from left to right in every language, also on a mirrored page.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            for (i in 0 until 6) {
+                if (i == 3) Spacer(Modifier.width(18.dp))
+                Box(
+                    modifier = Modifier
+                        .padding(end = if (i == 2 || i == 5) 0.dp else 8.dp)
+                        .size(width = 44.dp, height = 54.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(PairCard)
+                        .border(1.5.dp, TvColors.brandRed.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = digits.getOrNull(i)?.toString() ?: "·",
+                        fontFamily = AppTitle,
+                        color = Color.White,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Black,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }
@@ -411,7 +421,10 @@ private fun TvSyncChecklist(
         progress.error?.let { err ->
             Text(err, color = Color(0xFFFF7A7A), fontFamily = AppSans, fontSize = 15.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvFocusPill(label = "Try again", selected = true, compact = true, onClick = onRetry)
+                // The button that had the focus went with the code when the phone answered.
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                TvFocusPill(label = "Try again", selected = true, compact = true, onClick = onRetry, modifier = Modifier.focusRequester(focus))
                 if (allowCancel) TvFocusPill(label = "Cancel", compact = true, onClick = onCancel)
             }
         }

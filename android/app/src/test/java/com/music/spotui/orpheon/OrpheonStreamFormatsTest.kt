@@ -133,6 +133,15 @@ class OrpheonStreamFormatsTest {
     }
 
     @Test
+    fun dashManifestThePlayerCannotReadIsRefused() {
+        val good = mpd("PT3M20S", "https://cdn.example.com/")
+        assertNotNull(OrpheonDash.parse(encode(good)))
+        assertNull("not well-formed", OrpheonDash.parse(encode(good.removeSuffix("</MPD>").trimEnd() + "</Broken>")))
+        assertNull("a number that is none", OrpheonDash.parse(encode(good.replace(Regex("timescale=\"\\d+\""), "timescale=\"x\""))))
+        assertNull("a live manifest", OrpheonDash.parse(encode(good.replace("type=\"static\"", "type=\"dynamic\""))))
+    }
+
+    @Test
     fun dashAnswerBecomesALosslessStreamAndAWrongLengthIsRefused() = runBlocking {
         val good = provider("return { manifest: '${encode(mpd("PT3M20S", "https://cdn.example.com/"))}' };")
             .resolveStream(track(PluginContract.Quality.LOSSLESS, "d1"), null)

@@ -10,76 +10,39 @@
  */
 package com.music.spotui.ui.plugins
 
+import com.music.spotui.plugin.host.trust.PluginApprovalState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Checks that a signing-certificate change is visible and disables the plugin. */
+/** Checks that an approval belongs to one signing certificate. */
 class PluginApprovalCertificateTest {
 
     private val original = testPlugin(id = "plugin.signed", cert = "aa11")
-    private val discovery = MutablePluginDiscovery(mutableListOf(original))
-    private val catalog = com.music.spotui.plugin.host.discovery.PluginCatalog(discovery)
+    private val catalog = testCatalog(original)
     private val trust = testTrust()
-    private val dependencies = testDependencies(catalog, trust)
-    private val holder = InstalledPluginsStateHolder(dependencies)
+    private val approval = PluginApprovalStateHolder(catalog, trust)
 
     @Test
-    fun certificateChangeRevokesApprovalAndIsShown() {
-        // Start with approval for the original certificate.
-        assertTrue(
-            PluginApprovalStateHolder(catalog, trust).approve(original.pluginId),
-        )
-        holder.refresh()
-        assertEquals(
-            PluginListStatus.ENABLED,
-            holder.item(original.pluginId)?.status,
-        )
+    fun approvingEnablesTheExtension() {
+        assertFalse(trust.isPluginEnabled(original))
+        assertFalse(approval.load(original.pluginId)!!.alreadyApproved)
 
-        // The package is updated with a different signer.
-        discovery.plugins = mutableListOf(
-            original.copy(signingCertSha256 = "bb22", versionName = "2.0"),
-        )
-        holder.refresh()
+        assertTrue(approval.approve(original.pluginId))
 
-        val row = holder.item(original.pluginId)
-        assertEquals(PluginListStatus.SIGNATURE_CHANGED, row?.status)
-        assertFalse(row?.enabled == true)
-        assertEquals(
-            com.music.spotui.plugin.host.trust.PluginApprovalState.REVOKED_CERT_CHANGED,
-            trust.approvalStateFor(discovery.plugins.first()),
-        )
-
-        // The detail state holder shows the same revoked state.
-        val detail = PluginDetailStateHolder(dependencies)
-        detail.load(original.pluginId)
-        assertEquals(PluginListStatus.SIGNATURE_CHANGED, detail.state.value.detail?.status)
-        assertFalse(detail.state.value.detail?.enabled == true)
+        assertTrue(trust.isPluginEnabled(original))
+        assertTrue(approval.load(original.pluginId)!!.alreadyApproved)
     }
 
     @Test
-    fun pendingPluginMustPassThroughApprovalBeforeEnable() {
-        val pending = testPlugin(id = "plugin.pending", cert = "cc33")
-        val pendingDiscovery = MutablePluginDiscovery(mutableListOf(pending))
-        val pendingCatalog = com.music.spotui.plugin.host.discovery.PluginCatalog(pendingDiscovery)
-        val pendingTrust = testTrust()
-        val pendingHolder = InstalledPluginsStateHolder(
-            testDependencies(pendingCatalog, pendingTrust),
-        )
+    fun anUpdateWithAnotherSignerHasToBeApprovedAgain() {
+        approval.approve(original.pluginId)
+        val updated = original.copy(signingCertSha256 = "bb22", versionName = "2.0")
+        trust.reconcileWithDiscovered(listOf(updated))
 
-        assertEquals(
-            PluginEnableOutcome.NEEDS_APPROVAL,
-            pendingHolder.setEnabled(pending.pluginId, true),
-        )
-        assertTrue(
-            PluginApprovalStateHolder(pendingCatalog, pendingTrust).approve(pending.pluginId),
-        )
-        pendingHolder.refresh()
-        assertEquals(
-            PluginEnableOutcome.UPDATED,
-            pendingHolder.setEnabled(pending.pluginId, true),
-        )
-        assertEquals(PluginListStatus.ENABLED, pendingHolder.item(pending.pluginId)?.status)
+        assertEquals(PluginApprovalState.REVOKED_CERT_CHANGED, trust.approvalStateFor(updated))
+        assertFalse(trust.isPluginEnabled(updated))
+        assertFalse(PluginApprovalStateHolder(testCatalog(updated), trust).load(updated.pluginId)!!.alreadyApproved)
     }
 }

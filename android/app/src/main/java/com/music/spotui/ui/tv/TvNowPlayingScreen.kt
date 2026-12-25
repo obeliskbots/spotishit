@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,16 +33,20 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -50,6 +55,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +65,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -69,16 +76,26 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.connect.ConnectManager
+import com.music.spotui.connect.connectId
+import com.music.spotui.data.api.AlbumPageCache
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.di.SpotifyShuffleMode
+import com.music.spotui.podcast.npv.EpisodeNow
+import com.music.spotui.stream.Lang
+import com.music.spotui.stream.PlayerContextLink
 import com.music.spotui.tvsync.TvSyncStore
+import com.music.spotui.update.AppNotice
+import com.music.spotui.ui.components.redrawnAlone
 import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppTitle
 import com.music.spotui.ui.viewmodel.LyricsViewModel
@@ -87,8 +104,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.withContext
 
 private enum class NowPlayingPanel { NONE, QUEUE, ABOUT, DEVICES }
@@ -100,16 +117,18 @@ internal data class TvPlaybackClock(val positionMs: Long, val durationMs: Long)
 /**
  * Samples the player position using a local extrapolating clock, re-reading [SongPlayer] on track,
  * playback-state, and [SongPlayer.positionMs] changes and every 8 s to correct drift. Stops
- * ticking while paused so TV Now Playing does not wake when idle.
+ * ticking while paused, and while what shows it is not [shown], so TV Now Playing does not wake
+ * when idle.
  */
 @Composable
-internal fun rememberPlaybackClock(intervalMs: Long): State<TvPlaybackClock> {
+internal fun rememberPlaybackClock(intervalMs: Long, shown: Boolean = true): State<TvPlaybackClock> {
     val currentState = SongPlayer.currentState()
     val playing = currentState?.playingState?.value ?: false
     val songId = currentState?.songId?.value ?: 0
     val clock = remember { com.music.spotui.ui.components.PlaybackProgressClock() }
     val state = remember { mutableStateOf(TvPlaybackClock(0L, 0L)) }
     val playingNow by androidx.compose.runtime.rememberUpdatedState(playing)
+    val shownNow by androidx.compose.runtime.rememberUpdatedState(shown)
     fun publish(now: Long = android.os.SystemClock.uptimeMillis()) {
         val next = TvPlaybackClock(clock.positionAt(now), clock.durationMs)
         if (next != state.value) state.value = next
@@ -117,10 +136,11 @@ internal fun rememberPlaybackClock(intervalMs: Long): State<TvPlaybackClock> {
     LaunchedEffect(clock) {
         SongPlayer.positionMs.collect {
             clock.syncFromPlayer(playingNow)
-            publish()
+            if (shownNow) publish()
         }
     }
-    LaunchedEffect(intervalMs, playing, songId) {
+    LaunchedEffect(intervalMs, playing, songId, shown) {
+        if (!shown) return@LaunchedEffect
         clock.syncFromPlayer(playing)
         publish()
         while (playing) {
@@ -140,6 +160,12 @@ internal fun formatTvClock(ms: Long): String {
     return String.format(java.util.Locale.ROOT, "%d:%02d", totalSec / 60L, totalSec % 60L)
 }
 
+/** The keys that do their work in the player or the system, whatever control has the focus. */
+private val PLAYER_KEYS = setOf(
+    Key.MediaNext, Key.MediaPrevious, Key.MediaSkipForward, Key.MediaSkipBackward, Key.MediaStepForward, Key.MediaStepBackward,
+    Key.MediaStop, Key.HeadsetHook, Key.VolumeUp, Key.VolumeDown, Key.VolumeMute,
+)
+
 /**
  * Full-screen Now Playing.
  *
@@ -153,34 +179,29 @@ fun TvNowPlayingScreen(
     lyricsViewModel: LyricsViewModel,
     account: AccountModel,
     phoneOnline: Boolean,
-    playingFromContext: String,
     onSelectHome: () -> Unit,
     onSelectSearch: () -> Unit,
     onSelectLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenArtist: (name: String, id: String) -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
+    onOpenAlbum: (name: String, artist: String, id: String) -> Unit,
+    onOpenShow: (id: String, name: String) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val title by playerViewModel.currentSongTitle
     val singer by playerViewModel.currentSongSinger
     val coverUri by playerViewModel.currentSongCoverUri
-    val album by playerViewModel.currentSongAlbum
+    val startedFrom by playerViewModel.currentSongAlbum
+    val album by playerViewModel.songAlbum
     val songId by playerViewModel.currentSongId
     val isPlaying by playerViewModel.currentSongPlayingState
     val isPreparing by playerViewModel.currentSongPreparingState
     val shuffleMode by com.music.spotui.play.ShuffleModeState.wire
     val shuffleOn = shuffleMode != "off"
-    // Off, then shuffle, then smart shuffle, the same modes the phone's shuffle menu offers.
+    // The same modes the phone's shuffle menu offers, one after the other.
     val cycleShuffle = {
-        com.music.spotui.play.LocalShuffle.set(
-            when (shuffleMode) {
-                "off" -> "shuffle"
-                "shuffle" -> "smart_shuffle"
-                else -> "off"
-            },
-        )
+        com.music.spotui.play.LocalShuffle.set(SpotifyShuffleMode.fromWireValue(shuffleMode).next(context).wireValue)
         Unit
     }
     val repeat by playerViewModel.trackRepeat
@@ -209,12 +230,19 @@ fun TvNowPlayingScreen(
     }
 
     BackHandler(enabled = activePanel != NowPlayingPanel.NONE) { activePanel = NowPlayingPanel.NONE }
-    // An opened side panel takes the remote's focus, so its rows can be used at once.
+    // An opened side panel takes the remote's focus, so its rows can be used at once. A closed one
+    // gives it back to its button; left alone, it would go to the first control of the page.
     val panelFocus = remember { FocusRequester() }
+    val panelButtons = remember { NowPlayingPanel.entries.associateWith { FocusRequester() } }
+    var lastPanel by remember { mutableStateOf(NowPlayingPanel.NONE) }
     LaunchedEffect(activePanel) {
+        val closed = lastPanel
+        lastPanel = activePanel
         if (activePanel != NowPlayingPanel.NONE) {
             delay(80L)
             runCatching { panelFocus.requestFocus() }
+        } else if (closed != NowPlayingPanel.NONE) {
+            runCatching { panelButtons.getValue(closed).requestFocus() }
         }
     }
     BackHandler(enabled = lyricsOpen) { lyricsOpen = false }
@@ -267,17 +295,18 @@ fun TvNowPlayingScreen(
 
     // After two seconds without remote input the screen shows only the backdrop, the artwork, the
     // title and the artist, as large-screen players do. The first key press afterwards only
-    // brings the controls back; it does not act on the focused control.
+    // brings the controls back; it does not act on the focused control. A key that acts on none,
+    // such as Next or the volume, does its work as well.
     var idle by remember { mutableStateOf(false) }
     var inputTick by remember { mutableIntStateOf(0) }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
-    LaunchedEffect(inputTick, activePanel) {
+    LaunchedEffect(inputTick, TvMediaKeys.presses, activePanel) {
         idle = false
         if (activePanel != NowPlayingPanel.NONE) return@LaunchedEffect
         delay(2_000L)
         idle = true
     }
-    val chrome by androidx.compose.animation.core.animateFloatAsState(
+    val chrome = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (idle) 0f else 1f,
         animationSpec = tween(if (TvPerf.animateFocus) 450 else 1),
         label = "np-chrome",
@@ -303,7 +332,9 @@ fun TvNowPlayingScreen(
                 event.type == KeyEventType.KeyDown -> {
                     val wasIdle = idle
                     inputTick++
-                    if (wasIdle) {
+                    // Not left to the effect above: the next key can come before it runs.
+                    if (wasIdle) idle = false
+                    if (wasIdle && event.key !in PLAYER_KEYS) {
                         wakeKey = event.key
                         true
                     } else {
@@ -320,7 +351,7 @@ fun TvNowPlayingScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TvTopBar(
-                modifier = Modifier.graphicsLayer { alpha = chrome },
+                modifier = Modifier.graphicsLayer { alpha = chrome.value },
                 activeTab = TvTopTab.NONE,
                 nowPlayingTitle = title,
                 nowPlayingArtist = singer,
@@ -329,7 +360,7 @@ fun TvNowPlayingScreen(
                 account = account,
                 phoneOnline = phoneOnline,
                 isNowPlayingScreen = true,
-                playingFromContext = playingFromContext.ifBlank { album.ifBlank { singer } },
+                playingFrom = PlayerContextLink.title(startedFrom),
                 onOpenNowPlaying = onBack,
                 onSelectHome = onSelectHome,
                 onSelectSearch = onSelectSearch,
@@ -338,9 +369,12 @@ fun TvNowPlayingScreen(
             )
             Spacer(Modifier.weight(1f))
 
+            // Messages appear above the artwork and the controls, not on them.
+            DisposableEffect(Unit) { onDispose { AppNotice.hostInsetPx = 0 } }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { AppNotice.hostInsetPx = it.height }
                     .padding(horizontal = TvDimens.screenPadding)
                     .padding(bottom = 28.dp),
             ) {
@@ -355,7 +389,7 @@ fun TvNowPlayingScreen(
                     Spacer(Modifier.width(22.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = title.ifBlank { "Nothing playing" },
+                            text = if (title.isBlank()) "Nothing playing" else Lang.name(title),
                             fontFamily = AppTitle,
                             color = Color.White,
                             fontSize = 36.sp,
@@ -365,7 +399,7 @@ fun TvNowPlayingScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = singer,
+                            text = Lang.name(singer),
                             fontFamily = AppSans,
                             color = Color.White.copy(alpha = 0.86f),
                             fontSize = 18.sp,
@@ -376,7 +410,7 @@ fun TvNowPlayingScreen(
                         Spacer(Modifier.height(6.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.graphicsLayer { alpha = chrome },
+                            modifier = Modifier.graphicsLayer { alpha = chrome.value },
                         ) {
                             Icon(
                                 imageVector = if (activeSource.startsWith("Phone")) TvIcons.Phone else TvIcons.Tv,
@@ -397,30 +431,21 @@ fun TvNowPlayingScreen(
                         }
                     }
                     Spacer(Modifier.width(16.dp))
-                    TvFocusCircleButton(
-                        onClick = {
-                            val track = currentSong ?: return@TvFocusCircleButton
-                            SpotifySync.setLiked(context, track.id, track.spotifyTrackId, !isLiked) { ok ->
-                                if (ok) likeRevision++
-                            }
-                        },
-                        size = 44.dp,
-                        containerColor = if (isLiked) TvColors.accent() else Color.White.copy(alpha = 0.12f),
-                        contentColor = if (isLiked) TvColors.onAccent() else Color.White,
-                        modifier = Modifier.graphicsLayer { alpha = chrome },
-                    ) { tint, _ ->
-                        Icon(
-                            imageVector = if (isLiked) TvIcons.Check else TvGlyphs.HeartOutline,
-                            contentDescription = if (isLiked) "Remove from Liked Songs" else "Save to Liked Songs",
-                            tint = tint,
-                            modifier = Modifier.size(if (isLiked) 24.dp else 22.dp),
-                        )
+                    TvLikeButton(
+                        song = currentSong,
+                        liked = isLiked,
+                        onLost = { playFocus.requestFocus() },
+                        modifier = Modifier.graphicsLayer { alpha = chrome.value },
+                    ) { track ->
+                        SpotifySync.setLiked(context, track.id, track.spotifyTrackId, !isLiked, track) { ok ->
+                            if (ok) likeRevision++
+                        }
                     }
                 }
 
                 // The controls stay composed while hidden (folded to no height), so the remote's
                 // focus is kept and returns to the same control.
-                Column(modifier = Modifier.foldTo(chrome).graphicsLayer { alpha = chrome }) {
+                Column(modifier = Modifier.foldTo(chrome)) {
                 Spacer(Modifier.height(20.dp))
 
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -450,11 +475,15 @@ fun TvNowPlayingScreen(
                         }
                     }
                     Spacer(Modifier.width(20.dp))
-                    TvSeekBar(
-                        fallbackDurationMs = currentSong?.durationMs?.toLong() ?: 0L,
-                        downFocus = transportFocus,
-                        modifier = Modifier.weight(1f),
-                    )
+                    // Time runs from left to right in every language: the Left key goes back in the song.
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        TvSeekBar(
+                            fallbackDurationMs = currentSong?.durationMs?.toLong() ?: 0L,
+                            shown = !idle,
+                            downFocus = transportFocus,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -482,21 +511,30 @@ fun TvNowPlayingScreen(
                             playerViewModel.cycleTrackRepeat()
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // Follows the focus where the five names need more room than there is, as in Russian or
+                    // with larger text. The padding leaves room for the ring of the button at the edge.
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .offset(x = 6.dp)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Box(modifier = Modifier.focusRequester(lyricsFocus)) {
                             TvActionPill(TvGlyphs.Mic, "Lyrics", selected = false) {
                                 returnToLyrics = true
                                 lyricsOpen = true
                             }
                         }
-                        TvActionPill(TvGlyphs.Queue, "Queue", selected = activePanel == NowPlayingPanel.QUEUE) {
+                        TvActionPill(TvGlyphs.Queue, "Queue", activePanel == NowPlayingPanel.QUEUE, panelButtons.getValue(NowPlayingPanel.QUEUE)) {
                             activePanel = if (activePanel == NowPlayingPanel.QUEUE) NowPlayingPanel.NONE else NowPlayingPanel.QUEUE
                         }
-                        TvActionPill(TvGlyphs.Devices, "Devices", selected = activePanel == NowPlayingPanel.DEVICES) {
+                        TvActionPill(TvGlyphs.Devices, "Devices", activePanel == NowPlayingPanel.DEVICES, panelButtons.getValue(NowPlayingPanel.DEVICES)) {
                             activePanel = if (activePanel == NowPlayingPanel.DEVICES) NowPlayingPanel.NONE else NowPlayingPanel.DEVICES
                         }
-                        TvActionPill(TvIcons.Info, "About", selected = activePanel == NowPlayingPanel.ABOUT) {
+                        TvActionPill(TvIcons.Info, "Details", activePanel == NowPlayingPanel.ABOUT, panelButtons.getValue(NowPlayingPanel.ABOUT)) {
                             activePanel = if (activePanel == NowPlayingPanel.ABOUT) NowPlayingPanel.NONE else NowPlayingPanel.ABOUT
                         }
                         TvActionPill(TvIcons.Moon, "Dim", selected = darkMode) {
@@ -527,7 +565,7 @@ fun TvNowPlayingScreen(
                 when (activePanel) {
                     NowPlayingPanel.QUEUE -> TvQueueSidePanel(
                         queue = queue,
-                        currentSongId = songId,
+                        currentIndex = if (currentSong == null) -1 else playerViewModel.currentPositionIn(queue),
                         isPlaying = isPlaying,
                         focus = panelFocus,
                         onSelectIndex = { idx -> playerViewModel.playSongAt(queue, idx, context) },
@@ -539,23 +577,66 @@ fun TvNowPlayingScreen(
                         album = album,
                         source = activeSource.ifBlank { "Spotishit TV" },
                         quality = activeQuality,
+                        url = currentSong?.url,
                         onGoToArtist = {
                             activePanel = NowPlayingPanel.NONE
-                            onOpenArtist(singer.substringBefore(',').trim(), "")
+                            playerViewModel.mainArtist(currentSong?.spotifyTrackId.orEmpty(), singer, onOpenArtist)
                         },
                         onGoToAlbum = {
                             activePanel = NowPlayingPanel.NONE
-                            if (album.isNotBlank()) onOpenAlbum(album, singer)
+                            if (album.isNotBlank()) onOpenAlbum(album, singer, AlbumPageCache.ofSong(currentSong?.spotifyTrackId))
+                        },
+                        onGoToShow = {
+                            activePanel = NowPlayingPanel.NONE
+                            EpisodeNow.episodeId(currentSong?.url)?.let { playerViewModel.showOf(it, onOpenShow) }
                         },
                     )
                     NowPlayingPanel.DEVICES -> TvDevicesSidePanel(
-                        currentTrackId = currentSong?.spotifyTrackId.orEmpty(),
+                        currentTrackId = currentSong?.connectId.orEmpty(),
                         focus = panelFocus,
                     )
                     NowPlayingPanel.NONE -> Unit
                 }
             }
         }
+    }
+}
+
+/**
+ * The Liked Songs button of [song]. A song that cannot be saved, such as an episode or a song of
+ * an extension, has none; [onLost] is called when the button goes while the remote is on it.
+ */
+@Composable
+internal fun TvLikeButton(
+    song: SongsModel?,
+    liked: Boolean,
+    onLost: () -> Unit,
+    modifier: Modifier = Modifier,
+    onToggle: (SongsModel) -> Unit,
+) {
+    var held by remember { mutableStateOf(false) }
+    if (!com.music.spotui.ui.components.SaveSheet.canSave(song?.url)) {
+        // Read before the button leaves the window, which also takes the focus from it.
+        val wasHeld = held
+        LaunchedEffect(Unit) {
+            held = false
+            if (wasHeld) runCatching { onLost() }
+        }
+        return
+    }
+    TvFocusCircleButton(
+        onClick = { song?.let(onToggle) },
+        size = 44.dp,
+        containerColor = if (liked) TvColors.accent() else Color.White.copy(alpha = 0.12f),
+        contentColor = if (liked) TvColors.onAccent() else Color.White,
+        modifier = modifier.onFocusChanged { held = it.hasFocus },
+    ) { tint, _ ->
+        Icon(
+            imageVector = if (liked) TvIcons.Check else TvGlyphs.HeartOutline,
+            contentDescription = if (liked) "Remove from Liked Songs" else "Save to Liked Songs",
+            tint = tint,
+            modifier = Modifier.size(if (liked) 24.dp else 22.dp),
+        )
     }
 }
 
@@ -574,8 +655,9 @@ private fun TvTransportButton(icon: ImageVector, label: String, active: Boolean 
 }
 
 @Composable
-private fun TvActionPill(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+private fun TvActionPill(icon: ImageVector, label: String, selected: Boolean, focus: FocusRequester? = null, onClick: () -> Unit) {
     TvFocusPill(
+        modifier = if (focus != null) Modifier.focusRequester(focus) else Modifier,
         label = label,
         selected = selected,
         compact = true,
@@ -586,11 +668,17 @@ private fun TvActionPill(icon: ImageVector, label: String, selected: Boolean, on
 
 /**
  * Focusable seek bar. Left and Right seek ten seconds; holding the key keeps seeking. The bar is
- * drawn from the playback clock in the draw phase, so it never recomposes while playing.
+ * drawn from the playback clock in the draw phase, so it never recomposes while playing. It rests
+ * while the controls are not [shown].
  */
 @Composable
-private fun TvSeekBar(fallbackDurationMs: Long, downFocus: FocusRequester? = null, modifier: Modifier = Modifier) {
-    val rawClock = rememberPlaybackClock(if (TvPerf.lowEnd) 1_000L else 500L)
+private fun TvSeekBar(
+    fallbackDurationMs: Long,
+    shown: Boolean,
+    downFocus: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val rawClock = rememberPlaybackClock(if (TvPerf.lowEnd) 1_000L else 500L, shown)
     // Before the player has prepared the track its duration is unknown; the catalog length is shown.
     val clock = remember(rawClock, fallbackDurationMs) {
         androidx.compose.runtime.derivedStateOf {
@@ -633,6 +721,8 @@ private fun TvSeekBar(fallbackDurationMs: Long, downFocus: FocusRequester? = nul
                 // it, so the default focus search did not find them from most positions.
                 .focusProperties { if (downFocus != null) down = downFocus }
                 .focusable(interactionSource = interactionSource)
+                // The knob, 9 dp around the end of the line, reaches past the bar at both ends of a song.
+                .redrawnAlone(room = 9.dp)
                 .drawWithCache {
                     val trackColor = Color.White.copy(alpha = 0.26f)
                     onDrawBehind {
@@ -656,11 +746,24 @@ private fun TvSeekBar(fallbackDurationMs: Long, downFocus: FocusRequester? = nul
                 },
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val c = clock.value
-            val shown = pendingMs ?: c.positionMs
-            Text(formatTvClock(shown), color = Color.White.copy(alpha = 0.85f), fontFamily = AppSans, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            val elapsed by remember(clock) { derivedStateOf { formatTvClock(pendingMs ?: clock.value.positionMs) } }
+            val left by remember(clock) {
+                derivedStateOf {
+                    val c = clock.value
+                    if (c.durationMs > 0L) "-" + formatTvClock((c.durationMs - (pendingMs ?: c.positionMs)).coerceAtLeast(0L)) else "0:00"
+                }
+            }
             Text(
-                if (c.durationMs > 0L) "-" + formatTvClock((c.durationMs - shown).coerceAtLeast(0L)) else "0:00",
+                elapsed,
+                modifier = Modifier.redrawnAlone(),
+                color = Color.White.copy(alpha = 0.85f),
+                fontFamily = AppSans,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                left,
+                modifier = Modifier.redrawnAlone(),
                 color = Color.White.copy(alpha = 0.85f),
                 fontFamily = AppSans,
                 fontSize = 13.sp,
@@ -685,13 +788,12 @@ private fun TvPanelTitle(text: String) {
 @Composable
 private fun TvQueueSidePanel(
     queue: List<SongsModel>,
-    currentSongId: Int,
+    currentIndex: Int,
     isPlaying: Boolean,
     focus: FocusRequester,
     onSelectIndex: (Int) -> Unit,
 ) {
-    val current = queue.indexOfFirst { it.id == currentSongId }.coerceAtLeast(0)
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = current)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0))
     Column(modifier = Modifier.fillMaxSize()) {
         TvPanelTitle("Queue")
         LazyColumn(
@@ -700,7 +802,8 @@ private fun TvQueueSidePanel(
             modifier = Modifier.weight(1f),
         ) {
             itemsIndexed(queue, key = { idx, s -> "q:$idx:${s.id}" }) { idx, song ->
-                val active = song.id == currentSongId
+                // The selected copy counts when the queue holds the playing song more than once.
+                val active = idx == currentIndex
                 TvFocusableSurface(
                     onClick = { onSelectIndex(idx) },
                     shape = RoundedCornerShape(8.dp),
@@ -709,7 +812,7 @@ private fun TvQueueSidePanel(
                     focusedScale = 1.02f,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (idx == current) Modifier.focusRequester(focus) else Modifier),
+                        .then(if (idx == currentIndex.coerceAtLeast(0)) Modifier.focusRequester(focus) else Modifier),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(8.dp),
@@ -719,7 +822,7 @@ private fun TvQueueSidePanel(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = song.title,
+                                text = Lang.name(song.title),
                                 color = if (active) TvColors.accent() else Color.White,
                                 fontFamily = AppSans,
                                 fontSize = 14.sp,
@@ -728,7 +831,7 @@ private fun TvQueueSidePanel(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = song.singer,
+                                text = Lang.name(song.singer),
                                 color = Color.White.copy(alpha = 0.62f),
                                 fontFamily = AppSans,
                                 fontSize = 12.sp,
@@ -752,15 +855,18 @@ private fun TvAboutSidePanel(
     album: String,
     source: String,
     quality: String,
+    url: String?,
     onGoToArtist: () -> Unit,
     onGoToAlbum: () -> Unit,
+    onGoToShow: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TvPanelTitle("About this track")
-        Text(title, color = Color.White, fontFamily = AppSans, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text(artist, color = Color.White.copy(alpha = 0.72f), fontFamily = AppSans, fontSize = 14.sp)
-        if (album.isNotBlank()) {
-            Text(album, color = Color.White.copy(alpha = 0.6f), fontFamily = AppSans, fontSize = 14.sp)
+        Text(Lang.name(title), color = Color.White, fontFamily = AppSans, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(Lang.name(artist), color = Color.White.copy(alpha = 0.72f), fontFamily = AppSans, fontSize = 14.sp)
+        // An episode names its show as the artist and as the album.
+        if (album.isNotBlank() && EpisodeNow.episodeId(url) == null) {
+            Text(Lang.name(album), color = Color.White.copy(alpha = 0.6f), fontFamily = AppSans, fontSize = 14.sp)
         }
         Column(
             modifier = Modifier
@@ -775,8 +881,7 @@ private fun TvAboutSidePanel(
             if (quality.isNotBlank()) Text(quality, color = Color.White, fontFamily = AppSans, fontSize = 13.sp)
         }
         Spacer(Modifier.height(4.dp))
-        Box(modifier = Modifier.focusRequester(focus)) { TvDialogActionRow("Go to artist", onGoToArtist) }
-        if (album.isNotBlank()) TvDialogActionRow("Go to album", onGoToAlbum)
+        TvPagesOfSong(url, album, Modifier.focusRequester(focus), onGoToArtist, onGoToAlbum, onGoToShow)
     }
 }
 
@@ -814,10 +919,10 @@ private fun TvDevicesSidePanel(currentTrackId: String, focus: FocusRequester) {
         // The paired phone continues the track from this TV's position; the TV pauses.
         if (phone != null) {
             Box(modifier = Modifier.focusRequester(focus)) {
-                TvDialogActionRow("Play on ${phone.phoneName}") {
-                    feedback = "Moving playback to ${phone.phoneName}…"
+                TvDialogActionRow(Lang.format("Play on {}", phone.phoneName)) {
+                    feedback = Lang.format("Moving playback to {}…", phone.phoneName)
                     com.music.spotui.tvsync.TvPhoneLink.handoffToPhone(context) { ok ->
-                        feedback = if (ok) "Playing on ${phone.phoneName}" else "${phone.phoneName} is not reachable on Wi-Fi"
+                        feedback = if (ok) Lang.format("Playing on {}", phone.phoneName) else Lang.format("{} is not reachable on Wi-Fi", phone.phoneName)
                     }
                 }
             }
@@ -832,18 +937,21 @@ private fun TvDevicesSidePanel(currentTrackId: String, focus: FocusRequester) {
             )
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(devices, key = { _, d -> d.deviceId }) { _, dev ->
-                    TvDialogActionRow("${dev.name} (${dev.deviceType})") {
-                        // The transfer is a network request, so it runs off the main thread; on
-                        // success this TV stops playing, as the phone does when it hands over.
-                        feedback = "Moving playback to ${dev.name}…"
-                        val position = SongPlayer.getCurrentPosition()
-                        transferScope.launch {
-                            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                ConnectManager.transferToRemote(dev.deviceId, currentTrackId, position)
+                itemsIndexed(devices, key = { _, d -> d.deviceId }) { index, dev ->
+                    // Without a paired phone the first device is the panel's first control.
+                    Box(if (phone == null && index == 0) Modifier.focusRequester(focus) else Modifier) {
+                        TvDialogActionRow("${dev.name} (${dev.deviceType})") {
+                            // The transfer is a network request, so it runs off the main thread; on
+                            // success this TV stops playing, as the phone does when it hands over.
+                            feedback = Lang.format("Moving playback to {}…", dev.name)
+                            val position = com.music.spotui.podcast.InsertedAds.toCatalogMs(SongPlayer.getCurrentPosition())
+                            transferScope.launch {
+                                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    ConnectManager.transferToRemote(dev.deviceId, currentTrackId, position)
+                                }
+                                if (res.isSuccess && SongPlayer.playsOrWaits()) SongPlayer.pause()
+                                feedback = if (res.isSuccess) Lang.format("Playing on {}", dev.name) else res.message.ifBlank { Lang.format("Couldn't reach {}", dev.name) }
                             }
-                            if (res.isSuccess && SongPlayer.isPlaying()) SongPlayer.pause()
-                            feedback = if (res.isSuccess) "Playing on ${dev.name}" else res.message.ifBlank { "Couldn't reach ${dev.name}" }
                         }
                     }
                 }
@@ -868,13 +976,20 @@ internal fun tvSourceLine(source: String, quality: String): String {
     return (short + if (cached) listOf("Cached") else emptyList()).joinToString(" · ").ifEmpty { "Your phone" }
 }
 
-/** Lays the content out at [fraction] of its height (clipped), keeping it composed and focusable. */
-private fun Modifier.foldTo(fraction: Float): Modifier = this
-    // Clipping only while folding: fully shown, focus rings and focus scaling may extend past
-    // the row and must not be cut off.
-    .then(if (fraction < 1f) Modifier.clipToBounds() else Modifier)
+/**
+ * Shows the content at [fraction] of its height and as faint as that, keeping it composed and
+ * focusable. The fraction is read when the content is laid out and drawn, so a fold does not build
+ * the page again in every frame.
+ */
+private fun Modifier.foldTo(fraction: State<Float>): Modifier = this
+    .graphicsLayer {
+        alpha = fraction.value
+        // Clipping only while folding: fully shown, focus rings and focus scaling may extend past
+        // the row and must not be cut off.
+        clip = fraction.value < 1f
+    }
     .layout { measurable, constraints ->
         val placeable = measurable.measure(constraints)
-        val height = (placeable.height * fraction.coerceIn(0f, 1f)).toInt()
+        val height = (placeable.height * fraction.value.coerceIn(0f, 1f)).toInt()
         layout(placeable.width, height) { placeable.place(0, 0) }
     }

@@ -15,10 +15,9 @@ import com.music.spotui.plugin.api.v1.PluginInfo
 import com.music.spotui.plugin.host.discovery.DiscoveredPlugin
 import com.music.spotui.plugin.host.discovery.PluginCatalog
 import com.music.spotui.plugin.host.trust.PluginTrustStore
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import java.io.File
 
 /**
  * Entry in an ordered capability chain, representing either an external plugin or an
@@ -78,11 +77,11 @@ class ProviderRegistry(
     private val lastRateLimitAtMs = HashMap<String, Long>()
     @Volatile
     private var cooldownsLoaded = cooldownFile == null
-    private val extraBuiltIns = linkedMapOf<String, BuiltInProvider>()
-    private val mutableProviderRevision = MutableStateFlow(0L)
+    private val rested = MutableStateFlow(0)
 
-    /** Changes whenever a built-in provider is registered or removed. */
-    val providerRevision: StateFlow<Long> = mutableProviderRevision.asStateFlow()
+    /** Changes whenever a source has to rest, for pages that show it ([rateLimitRemainingMs]). */
+    val rests: StateFlow<Int> get() = rested
+    private val extraBuiltIns = linkedMapOf<String, BuiltInProvider>()
 
     init {
         builtInProviders.forEach { extraBuiltIns[it.providerId] = it }
@@ -92,14 +91,13 @@ class ProviderRegistry(
     fun registerBuiltInProvider(provider: BuiltInProvider) {
         synchronized(cooldownLock) {
             extraBuiltIns[provider.providerId] = provider
-            mutableProviderRevision.value++
         }
     }
 
     /** Unregisters a previously registered [BuiltInProvider]. */
     fun unregisterBuiltInProvider(providerId: String) {
         synchronized(cooldownLock) {
-            if (extraBuiltIns.remove(providerId) != null) mutableProviderRevision.value++
+            extraBuiltIns.remove(providerId)
         }
     }
 
@@ -139,16 +137,7 @@ class ProviderRegistry(
             val until = if (now > Long.MAX_VALUE - duration) Long.MAX_VALUE else now + duration
             rateLimitUntilMs[providerId] = maxOf(rateLimitUntilMs[providerId] ?: now, until)
             saveCooldownsLocked()
-        }
-    }
-
-    /** Clears any active cooldown for [providerId] and starts its chosen waits again from the shortest. */
-    fun clearCooldown(providerId: String) {
-        synchronized(cooldownLock) {
-            loadCooldownsLocked()
-            rateLimitStrikes.remove(providerId)
-            lastRateLimitAtMs.remove(providerId)
-            if (rateLimitUntilMs.remove(providerId) != null) saveCooldownsLocked()
+            rested.value++
         }
     }
 
@@ -217,8 +206,14 @@ class ProviderRegistry(
 
     /**
      * Returns the providers asked for [capability] at [qualityTier], in the order they are asked:
-     * the sources of the tier's [lineup] (in the listener's order), less the ones that cannot be asked right now (network type, rate-limit cooldown) and
-     * [excludedProviderIds]. Installed sources that are not part of the lineup are not asked.
+     * the sources of the tier's [lineup] (in the listener's order), less the ones that cannot be
+     * asked right now (network type, rate-limit cooldown) and [excludedProviderIds]. Installed
+     * sources that are not part of the lineup are not asked, except at Lossless: there the sources
+     * of the High order that have no lossless tier follow after all others, so a song that no
+     * lossless source delivers still plays or downloads. At High the sources that have lossless
+     * audio only follow Direct when no other source is on, because nothing would play otherwise
+     * where Direct is not available. At Data saver the sources without a small version of a song
+     * follow the ones that have it.
      *
      * When [pinnedProviderId] is non-null, returns only that provider (if registered/enabled),
      * suppressing network and cooldown filters per pinned-track semantics, whether or not the
@@ -234,25 +229,46 @@ class ProviderRegistry(
         excludedProviderIds: Set<String> = emptySet(),
         includeCoolingDown: Boolean = false,
     ): List<ProviderCandidate> {
-        val allCandidates = collectEligibleCandidates(
+        fun candidates(tier: String?) = collectEligibleCandidates(
             capability = capability,
-            qualityTier = qualityTier,
+            qualityTier = tier,
             networkType = networkType,
             pinnedProviderId = pinnedProviderId,
             ignoreTransient = includeCoolingDown,
         ).filter { it.id !in excludedProviderIds }
-        if (pinnedProviderId != null) {
-            return allCandidates.filter { it.id == pinnedProviderId }
+
+        fun inOrder(tier: String?): List<ProviderCandidate> {
+            val indexById = lineup(capability, tier).active.withIndex().associate { it.value to it.index }
+            return candidates(tier).filter { it.id in indexById }.sortedBy { indexById.getValue(it.id) }
         }
 
-        val active = lineup(capability, qualityTier).active
-        val indexById = active.withIndex().associate { it.value to it.index }
-        val ordered = allCandidates.filter { it.id in indexById }.sortedBy { indexById.getValue(it.id) }
+        if (pinnedProviderId != null) return candidates(qualityTier).filter { it.id == pinnedProviderId }
+
+        val ordered = inOrder(qualityTier)
+        if (capability == ProviderCapability.STREAM && qualityTier == PluginContract.Quality.DATA_SAVER) {
+            return ordered.sortedBy { if (servesSmallVersions(it)) 0 else 1 }
+        }
+        if (qualityTier == PluginContract.Quality.HIGH &&
+            lineupCandidates(capability, qualityTier).all { it.id == ProviderDefaults.DIRECT_ID }
+        ) {
+            val served = ordered.mapTo(HashSet()) { it.id }
+            return ordered + inOrder(PluginContract.Quality.LOSSLESS).filter { it.id !in served }
+        }
+        if (!ProviderDefaults.isLosslessTier(qualityTier)) return ordered
         // At a lossless tier the sources that return lossless audio are asked first, in the
         // listener's order, and the others follow as a fallback in their order.
-        if (!losslessFirst || !ProviderDefaults.isLosslessTier(qualityTier)) return ordered
-        val (lossless, compressed) = ordered.partition { returnsLossless(it) }
-        return lossless + compressed
+        val (lossless, compressed) = if (losslessFirst) ordered.partition { returnsLossless(it) } else ordered to emptyList()
+        // The tiers above Lossless step down to Lossless first, so only that tier steps down to High.
+        if (qualityTier != PluginContract.Quality.LOSSLESS) return lossless + compressed
+        val listed = lineupCandidates(capability, qualityTier).mapTo(HashSet()) { it.id }
+        val highOnly = getOrderedProviders(
+            capability = capability,
+            qualityTier = PluginContract.Quality.HIGH,
+            networkType = networkType,
+            excludedProviderIds = excludedProviderIds + listed,
+            includeCoolingDown = includeCoolingDown,
+        )
+        return lossless + compressed + highOnly
     }
 
     /**
@@ -301,6 +317,27 @@ class ProviderRegistry(
     /** Whether the provider [providerId] returns lossless audio, from its manifest or the known list. */
     fun returnsLossless(providerId: String): Boolean =
         ProviderDefaults.returnsLossless(providerId, catalog.findById(providerId)?.declaresLossless)
+
+    /** Whether [candidate] has songs in the small version that Data saver asks for. */
+    fun servesSmallVersions(candidate: ProviderCandidate): Boolean = when (candidate) {
+        is ProviderCandidate.External ->
+            serves(qualitiesOf(candidate.plugin, candidate.cachedInfo), PluginContract.Quality.DATA_SAVER)
+        else -> true
+    }
+
+    /** The quality tiers [plugin] names, or none when it leaves them open. */
+    private fun qualitiesOf(plugin: DiscoveredPlugin, info: PluginInfo?): List<String> =
+        info?.supportedQualities.orEmpty().ifEmpty {
+            val named = info?.extras?.getString(EXTRA_SUPPORTED_QUALITY_TIERS)
+            if (named.isNullOrBlank()) {
+                plugin.supportedQualities
+            } else {
+                named.split(',', '|', ';').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { plugin.supportedQualities }
+            }
+        }
+
+    private fun serves(qualities: List<String>, tier: String): Boolean =
+        qualities.isEmpty() || qualities.any { it.equals(tier, ignoreCase = true) }
 
     /** Looks up a specific eligible candidate by [providerId], regardless of ordering. */
     fun findCandidate(providerId: String): ProviderCandidate? {
@@ -360,6 +397,7 @@ class ProviderRegistry(
         val dangerousEngineIds = eligibleBuiltIns.mapTo(mutableSetOf()) { it.providerId }
         for (builtIn in eligibleBuiltIns) {
             if (!isPinnedMode) {
+                if (builtIn.pinnedOnly) continue
                 if (qualityTier != null && !builtIn.supportsQuality(qualityTier)) continue
                 if (networkType != PluginContract.NetworkType.UNKNOWN && !builtIn.supportsNetwork(networkType)) continue
                 if (!ignoreTransient && isCoolingDown(builtIn.providerId)) continue
@@ -379,15 +417,14 @@ class ProviderRegistry(
             if (!isPinnedMode) {
                 if (networkType == PluginContract.NetworkType.WIFI && !(cachedInfo?.supportsWifi ?: plugin.supportsWifi)) continue
                 if (networkType == PluginContract.NetworkType.CELLULAR && !(cachedInfo?.supportsCellular ?: plugin.supportsCellular)) continue
-                val qualities = cachedInfo?.supportedQualities.orEmpty().ifEmpty {
-                    cachedInfo?.extras?.getString(EXTRA_SUPPORTED_QUALITY_TIERS)
-                        .orEmpty().split(',', '|', ';').map { it.trim() }.filter { it.isNotEmpty() }
-                        .ifEmpty { plugin.supportedQualities }
-                }
+                val qualities = qualitiesOf(plugin, cachedInfo)
                 if (capability == ProviderCapability.STREAM &&
                     !ProviderDefaults.supportsPlaybackTier(plugin.pluginId, qualityTier)
                 ) continue
-                if (qualityTier != null && qualities.isNotEmpty() && qualities.none { it.equals(qualityTier, true) }) continue
+                // A source whose smallest version is High still plays a song at Data saver when no other has it.
+                val standsIn = capability == ProviderCapability.STREAM &&
+                    qualityTier == PluginContract.Quality.DATA_SAVER && serves(qualities, PluginContract.Quality.HIGH)
+                if (qualityTier != null && !serves(qualities, qualityTier) && !standsIn) continue
                 if (!ignoreTransient && isCoolingDown(plugin.pluginId)) continue
             }
 

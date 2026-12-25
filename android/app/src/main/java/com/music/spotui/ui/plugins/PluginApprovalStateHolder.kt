@@ -11,7 +11,6 @@
 package com.music.spotui.ui.plugins
 
 import com.music.spotui.plugin.api.PluginContract
-import com.music.spotui.plugin.host.discovery.DiscoveredPlugin
 import com.music.spotui.plugin.host.discovery.PluginCatalog
 import com.music.spotui.plugin.host.trust.PluginApprovalState
 import com.music.spotui.plugin.host.trust.PluginTrustStore
@@ -76,7 +75,4 @@ class PluginApprovalStateHolder(
         )
         return true
     }
-
-    /** Returns the plugin descriptor used to open an approval screen. */
-    fun plugin(pluginId: String): DiscoveredPlugin? = catalog.findById(pluginId)
 }

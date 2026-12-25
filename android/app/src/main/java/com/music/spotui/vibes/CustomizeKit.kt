@@ -11,6 +11,9 @@
 
 package com.music.spotui.vibes
 
+import android.app.Activity
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,23 +43,30 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -68,23 +78,29 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
-import kotlinx.coroutines.flow.first
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.SettingsKit
-import com.music.spotui.ui.theme.AppSans
+import com.music.spotui.ui.components.alongText
+import com.music.spotui.ui.components.shrinkingFrom
+import com.music.spotui.ui.theme.MontserratSans
+import kotlinx.coroutines.flow.first
 
 /*
  * The controls of the Customize editor. They use the fixed true-black palette of the Settings
@@ -108,7 +124,7 @@ internal object Kit {
     val Thumb = Color(0xFF636366)
 }
 
-/** Text in the editor's font. */
+/** Text in the editor's font, which stays Montserrat whatever font the app is set in. */
 @Composable
 internal fun KitText(
     text: String,
@@ -125,7 +141,7 @@ internal fun KitText(
         color = color,
         fontSize = size,
         fontWeight = weight,
-        fontFamily = AppSans,
+        fontFamily = MontserratSans,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         textAlign = align,
@@ -160,7 +176,7 @@ internal fun BarButton(text: String, strong: Boolean, onClick: () -> Unit) {
 
 /**
  * An iOS-style segmented control: a dark track with a lighter thumb that slides to the chosen
- * option.
+ * option. [weights] gives options with longer names more room; without it they are equally wide.
  */
 @Composable
 internal fun Segmented(
@@ -170,6 +186,8 @@ internal fun Segmented(
     modifier: Modifier = Modifier,
     height: Dp = 34.dp,
     track: Color = Kit.Group,
+    size: TextUnit = 13.sp,
+    weights: List<Float> = List(options.size) { 1f },
 ) {
     BoxWithConstraints(
         modifier
@@ -178,8 +196,9 @@ internal fun Segmented(
             .background(track)
             .padding(2.dp),
     ) {
-        val segment = maxWidth / options.size
-        val x by animateDpAsState(segment * selected, spring(dampingRatio = 0.8f, stiffness = 600f), label = "Segment")
+        val unit = maxWidth / weights.sum()
+        val x by animateDpAsState(unit * weights.take(selected).sum(), spring(dampingRatio = 0.8f, stiffness = 600f), label = "Segment")
+        val segment by animateDpAsState(unit * weights[selected], spring(dampingRatio = 0.9f, stiffness = 600f), label = "Width")
         Box(
             Modifier
                 .offset(x = x)
@@ -194,13 +213,25 @@ internal fun Segmented(
                 val on = index == selected
                 Box(
                     Modifier
-                        .weight(1f)
+                        .weight(weights[index])
                         .fillMaxHeight()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onSelect(index) }
                         .semantics { this.selected = on },
                     contentAlignment = Alignment.Center,
                 ) {
-                    KitText(label, 13.sp, weight = if (on) FontWeight.Bold else FontWeight.Medium, modifier = Modifier.padding(horizontal = 6.dp))
+                    // Shrinks to its segment: names are longer in some languages, and the text size of the phone can be large.
+                    BasicText(
+                        label,
+                        style = TextStyle(
+                            color = Kit.Text,
+                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = MontserratSans,
+                        ),
+                        overflow = TextOverflow.Ellipsis,
+                        maxLines = 1,
+                        autoSize = shrinkingFrom(size, 7.sp),
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
                 }
             }
         }
@@ -209,8 +240,8 @@ internal fun Segmented(
 
 /** An iOS-style switch: green when on, with a white thumb that slides across. */
 @Composable
-internal fun KitSwitch(checked: Boolean, modifier: Modifier = Modifier) {
-    val track by animateColorAsState(if (checked) Kit.Accent else Kit.TrackOff, tween(180), label = "Track")
+internal fun KitSwitch(checked: Boolean, modifier: Modifier = Modifier, accent: Color = Kit.Accent) {
+    val track by animateColorAsState(if (checked) accent else Kit.TrackOff, tween(180), label = "Track")
     val x by animateDpAsState(if (checked) 20.dp else 0.dp, spring(dampingRatio = 0.75f, stiffness = 700f), label = "Thumb")
     Box(modifier.size(51.dp, 31.dp).clip(RoundedCornerShape(50)).background(track).padding(2.dp)) {
         Box(Modifier.offset(x = x).size(27.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(Color.White))
@@ -238,12 +269,13 @@ internal fun KitSliderTrack(
         val density = LocalDensity.current
         val thumbPx = with(density) { thumb.toPx() }
         val usable = (widthPx - thumbPx).coerceAtLeast(1f)
-        fun at(x: Float) = ((x - thumbPx / 2) / usable).coerceIn(0f, 1f)
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        fun at(x: Float) = ((x - thumbPx / 2) / usable).coerceIn(0f, 1f).let { if (rtl) 1f - it else it }
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(widthPx) { detectTapGestures { fractionCb(at(it.x)); finishCb() } }
-                .pointerInput(widthPx) {
+                .pointerInput(widthPx, rtl) { detectTapGestures { fractionCb(at(it.x)); finishCb() } }
+                .pointerInput(widthPx, rtl) {
                     detectHorizontalDragGestures(
                         onDragStart = { fractionCb(at(it.x)) },
                         onDragEnd = { finishCb() },
@@ -263,7 +295,7 @@ internal fun KitSliderTrack(
                 val line = 4.dp.toPx()
                 val x = thumbPx / 2 + clamped * (size.width - thumbPx)
                 drawLine(Kit.TrackOff, Offset(thumbPx / 2, y), Offset(size.width - thumbPx / 2, y), line, StrokeCap.Round)
-                drawLine(Kit.Accent, Offset(thumbPx / 2, y), Offset(x, y), line, StrokeCap.Round)
+                alongText { drawLine(Kit.Accent, Offset(thumbPx / 2, y), Offset(x, y), line, StrokeCap.Round) }
             }
             Box(
                 Modifier
@@ -307,29 +339,43 @@ internal fun SectionHeader(text: String, action: String? = null, onAction: () ->
 
 /**
  * A row of choices that scrolls sideways; with [expanded] the same choices wrap onto several
- * lines instead, for "See all".
+ * lines instead, for "See all". A line then holds as many choices as fit at their [side] width,
+ * spread so that the first and the last touch the margins. [initial] is the place of the chosen one.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun <T> ChoiceRow(items: List<T>, expanded: Boolean = false, initial: Int = 0, item: @Composable (T) -> Unit) {
+internal fun <T> ChoiceRow(items: List<T>, expanded: Boolean = false, initial: Int = 0, side: Dp = 72.dp, item: @Composable (T) -> Unit) {
     if (expanded) {
-        FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items.forEach { item(it) }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            val across = ((maxWidth + 8.dp) / (side + 8.dp)).toInt().coerceAtLeast(2)
+            // The tiles grow a little to fill the line before the space between them does.
+            val scale = ((maxWidth - 12.dp * (across - 1)) / across / side).coerceIn(1f, 1.32f)
+            val gap = ((maxWidth - side * scale * across) / (across - 1)).coerceAtLeast(0.dp)
+            CompositionLocalProvider(LocalTileScale provides scale) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy((gap - 0.2.dp).coerceAtLeast(0.dp)),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    maxItemsInEachRow = across,
+                ) {
+                    items.forEach { item(it) }
+                }
+            }
         }
     } else {
         // The row starts at its first choice and moves only when the chosen one would be cut off,
-        // so a short row is never shown part-way through.
+        // so a short row is never shown part-way through. A choice made elsewhere, such as an added
+        // font or Undo, is brought into view the same way.
         val state = rememberLazyListState()
-        LaunchedEffect(Unit) {
-            if (initial <= 0) return@LaunchedEffect
+        var placed by remember { mutableStateOf(false) }
+        LaunchedEffect(initial) {
             val info = snapshotFlow { state.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
             val item = info.visibleItemsInfo.firstOrNull { it.index == initial }
-            val shown = item != null && item.offset + item.size <= info.viewportEndOffset - info.afterContentPadding
-            if (!shown) state.scrollToItem(initial, -info.viewportSize.width / 3)
+            val shown = item != null && item.offset >= 0 && item.offset + item.size <= info.viewportEndOffset - info.afterContentPadding
+            val first = !placed
+            placed = true
+            if (shown) return@LaunchedEffect
+            if (first) state.scrollToItem(initial, -info.viewportSize.width / 3)
+            else state.animateScrollToItem(initial, -info.viewportSize.width / 3)
         }
         LazyRow(
             state = state,
@@ -340,6 +386,28 @@ internal fun <T> ChoiceRow(items: List<T>, expanded: Boolean = false, initial: I
         }
     }
 }
+
+/**
+ * For the editor's text fields. The app's window slides up as a whole for the keyboard, which would
+ * move the app out of view; with this the window only reports the keyboard's height, and the editor
+ * lays its panel out above it. The mode is set each time the field is used, because the system
+ * works it out again when the window has been hidden behind another one, such as Settings. The
+ * editor puts the former mode back when it closes.
+ */
+@Composable
+internal fun Modifier.roomForKeyboard(): Modifier {
+    val view = LocalView.current
+    return onFocusChanged { state ->
+        if (!state.isFocused) return@onFocusChanged
+        val window = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()?.window
+        @Suppress("DEPRECATION")
+        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
+}
+
+/** How much larger than their usual size the tiles of a [ChoiceRow] are shown. */
+private val LocalTileScale = staticCompositionLocalOf { 1f }
 
 /**
  * One visual choice: a picture in a rounded tile (or a circle with [circle]) with its name under
@@ -361,11 +429,12 @@ internal fun ChoiceTile(
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.94f else 1f, spring(dampingRatio = 0.6f, stiffness = 900f), label = "Press")
     val ring by animateFloatAsState(if (selected) 1f else 0f, tween(180), label = "Ring")
+    val grow = LocalTileScale.current
     val outer: Shape = if (circle) CircleShape else RoundedCornerShape(corner + 4.dp)
     val inner: Shape = if (circle) CircleShape else RoundedCornerShape(corner)
     Column(
         Modifier
-            .width(width)
+            .width(width * grow)
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
@@ -374,7 +443,7 @@ internal fun ChoiceTile(
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(width, height).graphicsLayer { scaleX = scale; scaleY = scale }) {
+        Box(Modifier.size(width * grow, height * grow).graphicsLayer { scaleX = scale; scaleY = scale }) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -397,16 +466,27 @@ internal fun ChoiceTile(
             }
         }
         KitText(
-            label,
-            11.5.sp,
+            // A line may also end after a hyphen, which Android does not do by itself.
+            label.replace("-", "-\u200B"),
+            labelSize(label, width.value * grow + 8f),
             color = if (selected) Kit.Text else Kit.Muted,
             weight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 2,
             align = TextAlign.Center,
             lineHeight = 14.sp,
-            modifier = Modifier.width(width).padding(top = 6.dp),
+            // The name may use most of the space beside the tile before it takes a second line.
+            modifier = Modifier.requiredWidth(width * grow + 8.dp).padding(top = 6.dp),
         )
     }
+}
+
+/** The size at which the longest word of [label] fits on one line of [width] dp, at most 11.5 sp. */
+@Composable
+private fun labelSize(label: String, width: Float): TextUnit {
+    val longest = label.split(' ', '-').maxOf { it.length }
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    // A semi-bold letter of the editor's font is about 0.63 times as wide as the text is high.
+    return ((width / (longest * 0.63f).coerceAtLeast(1f)).coerceIn(9f, 11.5f * scale) / scale).sp
 }
 
 /** A small green circle with a check mark, next to the name of a chosen tile. */
@@ -513,19 +593,30 @@ internal fun LinkRow(title: String, detail: String? = null, onClick: () -> Unit)
     }
 }
 
+/** A row whose red, centred word undoes or removes something, as in the settings of BitChord. */
+@Composable
+internal fun DangerRow(title: String, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(if (pressed) Kit.Line else Color.Transparent)
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        KitText(title, 16.sp, color = Kit.Danger, weight = FontWeight.Medium, align = TextAlign.Center)
+    }
+}
+
 /** A thin line between rows of a group, inset from the left as in Settings. */
 @Composable
 internal fun RowDivider() {
     Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.6.dp).background(Kit.Line))
 }
 
-/** A note under a group of choices. */
-@Composable
-internal fun Note(text: String) {
-    KitText(text, 12.5.sp, color = Kit.Muted, maxLines = 4, lineHeight = 16.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp))
-}
-
-/** A chevron pointing right, or left when [right] is false. */
+/** A chevron pointing right, or left when [right] is false; the other way where the layout runs from right to left. */
 internal fun DrawScope.drawChevron(color: Color, right: Boolean, stroke: Float = size.minDimension * 0.14f) {
     val w = size.width
     val h = size.height
@@ -533,7 +624,7 @@ internal fun DrawScope.drawChevron(color: Color, right: Boolean, stroke: Float =
         if (right) { moveTo(w * 0.36f, h * 0.18f); lineTo(w * 0.68f, h * 0.5f); lineTo(w * 0.36f, h * 0.82f) }
         else { moveTo(w * 0.64f, h * 0.18f); lineTo(w * 0.32f, h * 0.5f); lineTo(w * 0.64f, h * 0.82f) }
     }
-    drawPath(path, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    alongText { drawPath(path, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
 }
 
 /** An arrow curling back to the left, for Undo. */

@@ -15,6 +15,17 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import com.music.spotui.data.api.ProfileCache;
+import com.music.spotui.data.entity.SongsModel;
+import com.music.spotui.data.preferences.DownloadCacheKt;
+import com.music.spotui.data.preferences.HistoryEntry;
+import com.music.spotui.data.preferences.ListeningHistoryPrefKt;
+import com.music.spotui.di.CurrentSongState;
+import com.music.spotui.di.SongPlayer;
+import com.music.spotui.play.LocalShuffle;
+import com.music.spotui.stream.Lang;
+import com.music.spotui.stream.PlaybackQueue;
+import com.music.spotui.threads.Workers;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,7 +41,6 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class DjEngine {
@@ -72,13 +82,12 @@ final class DjEngine {
     final DjBandit bandit = new DjBandit(DjPlanner.LANES * (DjTaste.PARTS + 1));
     final List<DjThumb> thumbs = new java.util.concurrent.CopyOnWriteArrayList<DjThumb>();
     volatile boolean talking;
-    private volatile String talkSid = "";
     private volatile String talkSkippedSid = "";
     final Random random = new Random();
-    private final ExecutorService work = Executors.newSingleThreadExecutor(r -> named(r, "SpotishitDJ"));
-    private final ExecutorService net = Executors.newSingleThreadExecutor(r -> named(r, "SpotishitDJ-net"));
-    private final ExecutorService ai = Executors.newSingleThreadExecutor(r -> named(r, "SpotishitDJ-ai"));
-    private final ExecutorService voiceExec = Executors.newSingleThreadExecutor(r -> named(r, "SpotishitDJ-voice"));
+    private final ExecutorService work = Workers.single("SpotishitDJ", Thread.NORM_PRIORITY - 1);
+    private final ExecutorService net = Workers.single("SpotishitDJ-net", Thread.NORM_PRIORITY - 1);
+    private final ExecutorService ai = Workers.single("SpotishitDJ-ai", Thread.NORM_PRIORITY - 1);
+    private final ExecutorService voiceExec = Workers.single("SpotishitDJ-voice", Thread.NORM_PRIORITY - 1);
     private volatile int voiceVersion;
     private int skipStreak;
     private long listenStart;
@@ -106,15 +115,9 @@ final class DjEngine {
     private long lastTagRun;
     private long lastRefresh;
     private volatile boolean refilling;
-    private volatile boolean pendingRefill;
+    /** The song of the plan whose listening was recorded when a song added by hand followed it. */
+    private Planned finished;
     private String lastCurateKey = "";
-
-    private static Thread named(Runnable r, String name) {
-        Thread t = new Thread(r, name);
-        t.setDaemon(true);
-        t.setPriority(Thread.NORM_PRIORITY - 1);
-        return t;
-    }
 
     static synchronized DjEngine get(Context context) {
         if (instance == null) {
@@ -207,6 +210,7 @@ final class DjEngine {
             pool.put(t.sid, c);
         }
         loaded = true;
+        store.removeOldLists();
     }
 
     private void saveAll() {
@@ -216,7 +220,8 @@ final class DjEngine {
         DjStore.write(store.file("graph.tsv"), graph.lines());
         List<String> lines = new ArrayList<String>();
         for (DjPlanner.Candidate c : pool.values()) {
-            lines.add(c.track.sid + "\t" + c.sources + "\t" + Math.round(c.sourceRank * 1000) / 1000.0 + "\t" + c.seedLead.replace('\t', ' ') + "\t" + c.aiReason.replace('\t', ' '));
+            lines.add(c.track.sid + "\t" + c.sources + "\t" + Math.round(c.sourceRank * 1000) / 1000.0
+                    + "\t" + c.seedLead.replace('\t', ' ') + "\t" + c.aiReason.replace('\t', ' '));
         }
         DjStore.write(store.file("pool.tsv"), lines);
         saveState();
@@ -269,7 +274,15 @@ final class DjEngine {
         DjTaste t = taste;
         if (t == null || fresh || now - tasteAt > 120000) {
             Map<String, DjTrack> view = new HashMap<String, DjTrack>(catalog);
-            t = new DjTaste(now, TimeZone.getDefault(), store.plays(), new HashSet<String>(liked), view, new HashMap<String, DjFeatures>(features), graph, new ArrayList<DjThumb>(thumbs));
+            t = new DjTaste(
+                    now,
+                    TimeZone.getDefault(),
+                    store.plays(),
+                    new HashSet<String>(liked),
+                    view,
+                    new HashMap<String, DjFeatures>(features),
+                    graph,
+                    new ArrayList<DjThumb>(thumbs));
             for (Map.Entry<String, DjTrack> e : view.entrySet()) {
                 catalog.putIfAbsent(e.getKey(), e.getValue());
             }
@@ -325,7 +338,14 @@ final class DjEngine {
         }
         DjTrack existing = eng.catalog.get(sid);
         if (existing != null && existing.cover.isEmpty()) {
-            DjTrack upgraded = new DjTrack(existing.sid, existing.title, existing.artist, existing.album, cleanCover, existing.durMs, existing.explicit);
+            DjTrack upgraded = new DjTrack(
+                    existing.sid,
+                    existing.title,
+                    existing.artist,
+                    existing.album,
+                    cleanCover,
+                    existing.durMs,
+                    existing.explicit);
             eng.catalog.put(sid, upgraded);
             DjPlanner.Candidate pooled = eng.pool.get(sid);
             if (pooled != null && pooled.track.cover.isEmpty()) {
@@ -353,36 +373,25 @@ final class DjEngine {
         Map<String, String> localCoversByTitle = new HashMap<String, String>();
         Map<Integer, String> localCoversById = new HashMap<Integer, String>();
         try {
-            Object entries = DjReflect.stat("com.music.spotui.data.preferences.DownloadCacheKt", "getDownloadedEntries", context);
-            if (entries instanceof Iterable) {
-                for (Object entry : (Iterable<?>) entries) {
-                    Object song = DjReflect.quiet(entry, "getFirst");
-                    DjTrack dt = DjSource.fromModel(song);
-                    if (dt != null && !dt.cover.isEmpty()) {
-                        DjTrack merged = dt.merge(catalog.get(dt.sid));
-                        catalog.put(dt.sid, merged);
-                    }
+            for (SongsModel song : DownloadCacheKt.getDownloadedSongs(context)) {
+                DjTrack dt = DjSource.fromModel(song);
+                if (dt != null && !dt.cover.isEmpty()) {
+                    catalog.put(dt.sid, dt.merge(catalog.get(dt.sid)));
                 }
             }
         } catch (Throwable ignored) {
         }
         try {
-            Object hist = DjReflect.stat("com.music.spotui.data.preferences.ListeningHistoryPrefKt", "getListeningHistory", context);
-            if (hist instanceof Iterable) {
-                for (Object h : (Iterable<?>) hist) {
-                    String img = DjReflect.text(h, "getImage");
-                    if (img.isEmpty()) {
-                        continue;
-                    }
-                    int sidHash = DjReflect.number(h, "getSongId");
-                    if (sidHash != 0 && !localCoversById.containsKey(sidHash)) {
-                        localCoversById.put(sidHash, img);
-                    }
-                    String key = (DjReflect.text(h, "getTitle") + "|" + DjTrack.leadOf(DjReflect.text(h, "getSinger"))).toLowerCase(Locale.ROOT);
-                    if (!localCoversByTitle.containsKey(key)) {
-                        localCoversByTitle.put(key, img);
-                    }
+            for (HistoryEntry played : ListeningHistoryPrefKt.getListeningHistory(context)) {
+                String img = played.getImage();
+                if (img.isEmpty()) {
+                    continue;
                 }
+                if (played.getSongId() != 0) {
+                    localCoversById.putIfAbsent(played.getSongId(), img);
+                }
+                String key = (played.getTitle() + "|" + DjTrack.leadOf(played.getSinger())).toLowerCase(Locale.ROOT);
+                localCoversByTitle.putIfAbsent(key, img);
             }
         } catch (Throwable ignored) {
         }
@@ -413,7 +422,7 @@ final class DjEngine {
 
     private boolean fresh(String name, long maxAge) {
         File f = store.file(name);
-        return f.isFile() && System.currentTimeMillis() - f.lastModified() < maxAge;
+        return f.isFile() && Math.abs(System.currentTimeMillis() - f.lastModified()) < maxAge;
     }
 
     private List<DjTrack> cached(String name) {
@@ -445,7 +454,7 @@ final class DjEngine {
     }
 
     private void refreshLiked(boolean force) {
-        if (!force && System.currentTimeMillis() - likedAt() < 12 * HOUR && !liked.isEmpty()) {
+        if (!force && Math.abs(System.currentTimeMillis() - likedAt()) < 12 * HOUR && !liked.isEmpty()) {
             return;
         }
         List<DjTrack> list = DjSource.liked(context);
@@ -753,25 +762,37 @@ final class DjEngine {
         return null;
     }
 
+    /** The song that plays, or null when it has no catalog id or nothing was chosen yet. */
     DjTrack nowPlaying() {
-        try {
-            Object state = state();
-            Object queue = DjReflect.value(DjReflect.call(state, "getQueue"));
-            Object id = DjReflect.value(DjReflect.call(state, "getSongId"));
-            if (queue instanceof List && id instanceof Number) {
-                for (Object model : (List<?>) queue) {
-                    if (DjReflect.number(model, "getId") == ((Number) id).intValue()) {
-                        return DjSource.fromModel(model);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
+        CurrentSongState state = state();
+        if (state == null) {
+            return null;
         }
-        return null;
+        List<SongsModel> queue = state.getQueue().getValue();
+        int at = indexOf(queue, state.getSongId().getValue());
+        return at < 0 ? null : DjSource.fromModel(queue.get(at));
     }
 
-    static Object state() {
-        return DjReflect.staticField("com.music.spotui.di.SongPlayer", "boundState");
+    /** The place of the first song with this queue id, or -1. */
+    private static int indexOf(List<SongsModel> queue, int id) {
+        for (int i = 0; i < queue.size(); i++) {
+            if (queue.get(i).getId() == id) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** What is playing, or null before the player is ready. */
+    static CurrentSongState state() {
+        return SongPlayer.INSTANCE.currentState();
+    }
+
+    /** Plays the song at [index] of the queue. */
+    private void playAt(CurrentSongState state, int index) {
+        SongsModel song = state.getQueue().getValue().get(index);
+        state.updateSongState(song.getCoverUri(), song.getTitle(), song.getSinger(), true, song.getId(), index, song.getAlbum());
+        SongPlayer.INSTANCE.playSong(song.getUrl(), context);
     }
 
     private DjPlanner planner() {
@@ -796,7 +817,7 @@ final class DjEngine {
                     candidates.add(c);
                 }
             }
-            DjPlanner.Segment seg = planner.plan(candidates, mood, session, -1, i == 0 ? avoidLane : -1);
+            DjPlanner.Segment seg = planner.plan(candidates, mood, session, i == 0 ? avoidLane : -1);
             if (seg.picks.isEmpty()) {
                 break;
             }
@@ -866,16 +887,16 @@ final class DjEngine {
             return;
         }
         try {
-            Object state = state();
+            CurrentSongState state = state();
             if (state == null) {
                 throw new IllegalStateException("player not ready");
             }
-            Object shuffle = DjReflect.stat("com.music.spotui.play.LocalShuffle", "wire");
-            if (shuffle instanceof String && !"off".equals(shuffle)) {
-                previousShuffle = (String) shuffle;
-                DjReflect.stat("com.music.spotui.play.LocalShuffle", "set", "off");
+            String shuffle = LocalShuffle.wire();
+            if (!"off".equals(shuffle)) {
+                previousShuffle = shuffle;
+                LocalShuffle.set("off");
             }
-            List<Object> models = new ArrayList<Object>();
+            List<SongsModel> models = new ArrayList<SongsModel>();
             List<Planned> snapshot;
             synchronized (plan) {
                 snapshot = new ArrayList<Planned>(plan);
@@ -883,15 +904,15 @@ final class DjEngine {
             for (Planned p : snapshot) {
                 models.add(DjSource.toModel(latestTrack(p.pick.track)));
             }
-            Object first = models.get(0);
-            DjReflect.call(state, "updateQueue", models, null);
-            adopt(DjReflect.value(DjReflect.call(state, "getQueue")));
+            if (models.isEmpty()) {
+                throw new IllegalStateException("nothing planned");
+            }
+            state.replaceQueueByUser(models, null);
+            adopt(state);
             active = true;
             starting = false;
             current = null;
-            DjReflect.call(state, "updateSongState", DjReflect.text(first, "getCoverUri"), DjReflect.text(first, "getTitle"),
-                    DjReflect.text(first, "getSinger"), true, DjReflect.number(first, "getId"), 0, DjReflect.text(first, "getAlbum"));
-            DjReflect.call(DjReflect.owner("com.music.spotui.di.SongPlayer"), "playSong", DjReflect.text(first, "getUrl"), context);
+            playAt(state, 0);
             status("Live · " + DjPlanner.laneName(snapshot.get(0).pick.lane, mood));
         } catch (Throwable error) {
             Log.w(TAG, "begin failed", error);
@@ -902,12 +923,10 @@ final class DjEngine {
         }
     }
 
-    private static void adopt(Object list) {
-        DjHook.adopt(list);
-        try {
-            DjReflect.stat("com.music.spotui.play.LocalShuffle", "adopt", list);
-        } catch (Throwable ignored) {
-        }
+    /** Tells the hook and the shuffle that the list playing is the DJ's own. */
+    private static void adopt(CurrentSongState state) {
+        DjHook.adopt();
+        LocalShuffle.adopt(PlaybackQueue.list(state));
     }
 
     void stop() {
@@ -918,17 +937,13 @@ final class DjEngine {
             plan.clear();
         }
         current = null;
+        awaitingVoice = null;
         DjVoice.stopNow(true);
-        talking = false;
+        talkState(false);
         if (previousShuffle != null) {
             final String restore = previousShuffle;
             previousShuffle = null;
-            MAIN.post(() -> {
-                try {
-                    DjReflect.stat("com.music.spotui.play.LocalShuffle", "set", restore);
-                } catch (Throwable ignored) {
-                }
-            });
+            MAIN.post(() -> LocalShuffle.set(restore));
         }
         caption = "";
         status("DJ off");
@@ -944,13 +959,15 @@ final class DjEngine {
         }
         final int gen = generation.get();
         status("Remixing · " + next.name);
-        caption = "Remixing into " + next.name + "…";
+        final String before = caption;
+        caption = Lang.format("Remixing into {}…", Lang.t(next.name));
         changed();
         work.execute(() -> {
             session.consecutiveSkips = 0;
             dropUpcoming();
             List<Planned> fresh = planSegments(2, gen);
             if (fresh.isEmpty()) {
+                caption = before;
                 status("Nothing fits " + next.name + " yet");
                 return;
             }
@@ -975,7 +992,8 @@ final class DjEngine {
         }
         final int gen = generation.get();
         final Planned now = current;
-        caption = "Switching it up…";
+        final String before = caption;
+        caption = Lang.t("Switching it up…");
         status("Switching it up…");
         changed();
         work.execute(() -> {
@@ -984,10 +1002,12 @@ final class DjEngine {
             dropUpcoming();
             List<Planned> fresh = planSegments(2, gen, avoid);
             if (fresh.isEmpty()) {
+                caption = before;
                 status("I'm out of fresh ideas for " + mood.name);
                 return;
             }
-            fresh.get(0).reasonForTalk = "The listener tapped the DJ button to switch it up" + (now == null ? "" : " while " + now.pick.track.label() + " was playing")
+            fresh.get(0).reasonForTalk = "The listener tapped the DJ button to switch it up"
+                    + (now == null ? "" : " while " + now.pick.track.label() + " was playing")
                     + ". Say you're changing direction to " + DjPlanner.laneName(fresh.get(0).pick.lane, mood) + " and introduce the first song.";
             prepareVoice(fresh, false, gen, true);
             MAIN.post(() -> jump(fresh, gen));
@@ -1002,7 +1022,7 @@ final class DjEngine {
         }
         final DjThumb th = new DjThumb(System.currentTimeMillis(), track.sid, track.artist, up);
         thumbs.add(th);
-        caption = up ? "Got it, more like " + track.leadDisplay() + "." : "Noted. Less of that.";
+        caption = up ? Lang.format("Got it, more like {}.", track.leadDisplay()) : Lang.t("Noted. Less of that.");
         changed();
         final int gen = generation.get();
         work.execute(() -> {
@@ -1063,7 +1083,9 @@ final class DjEngine {
         if (p != null) {
             talkSkippedSid = p.pick.track.sid;
         }
+        awaitingVoice = null;
         DjVoice.stopNow(true);
+        talkState(false);
     }
 
     String liveLabel() {
@@ -1106,17 +1128,10 @@ final class DjEngine {
 
     private void playPlanned(Planned target) {
         try {
-            Object state = state();
-            List<?> queue = (List<?>) DjReflect.value(DjReflect.call(state, "getQueue"));
-            int id = DjSource.stableId(target.pick.track.sid);
-            for (int i = 0; i < queue.size(); i++) {
-                Object model = queue.get(i);
-                if (DjReflect.number(model, "getId") == id) {
-                    DjReflect.call(state, "updateSongState", DjReflect.text(model, "getCoverUri"), DjReflect.text(model, "getTitle"),
-                            DjReflect.text(model, "getSinger"), true, id, i, DjReflect.text(model, "getAlbum"));
-                    DjReflect.call(DjReflect.owner("com.music.spotui.di.SongPlayer"), "playSong", DjReflect.text(model, "getUrl"), context);
-                    return;
-                }
+            CurrentSongState state = state();
+            int at = state == null ? -1 : indexOf(state.getQueue().getValue(), DjSource.stableId(target.pick.track.sid));
+            if (at >= 0) {
+                playAt(state, at);
             }
         } catch (Throwable error) {
             Log.w(TAG, "jump failed", error);
@@ -1149,32 +1164,20 @@ final class DjEngine {
             return;
         }
         try {
-            Object state = state();
-            if (isManualQueue(state)) {
-                pendingRefill = true;
-                synchronized (plan) {
-                    plan.addAll(fresh);
-                }
+            CurrentSongState state = state();
+            if (state == null) {
                 return;
             }
-            List<?> queue = (List<?>) DjReflect.value(DjReflect.call(state, "getQueue"));
-            int currentId = ((Number) DjReflect.value(DjReflect.call(state, "getSongId"))).intValue();
-            int index = -1;
-            for (int i = 0; i < queue.size(); i++) {
-                if (DjReflect.number(queue.get(i), "getId") == currentId) {
-                    index = i;
-                    break;
-                }
-            }
+            // The DJ's own list; songs added by hand stay right after the current song.
+            List<SongsModel> queue = PlaybackQueue.list(state);
+            int index = PlaybackQueue.row(state);
             if (index < 0) {
                 return;
             }
             Set<Integer> planned = new HashSet<Integer>(dealt);
-            List<Object> next = new ArrayList<Object>(queue.subList(0, index + 1));
-            for (int i = index + 1; i < queue.size(); i++) {
-                Object item = queue.get(i);
-                boolean ours = planned.contains(DjReflect.number(item, "getId"));
-                if (!replace || !ours) {
+            List<SongsModel> next = new ArrayList<SongsModel>(queue.subList(0, index + 1));
+            for (SongsModel item : queue.subList(index + 1, queue.size())) {
+                if (!replace || !planned.contains(item.getId())) {
                     next.add(item);
                 }
             }
@@ -1184,9 +1187,8 @@ final class DjEngine {
             for (Planned p : fresh) {
                 next.add(DjSource.toModel(latestTrack(p.pick.track)));
             }
-            DjReflect.call(state, "updateQueue", next, null);
-            DjReflect.call(DjReflect.call(state, "getSongIndex"), "setValue", index);
-            adopt(DjReflect.value(DjReflect.call(state, "getQueue")));
+            PlaybackQueue.setList(state, next, null, index, null);
+            adopt(state);
             if (replace && !fresh.isEmpty()) {
                 status("Live · " + DjPlanner.laneName(fresh.get(0).pick.lane, mood));
             }
@@ -1196,21 +1198,13 @@ final class DjEngine {
         }
     }
 
-    private static boolean isManualQueue(Object state) {
-        try {
-            return Boolean.TRUE.equals(DjReflect.stat("com.music.spotui.stream.PlaybackQueue", "active", state));
-        } catch (Throwable error) {
-            return false;
-        }
-    }
-
     private int planIndex(Planned p) {
         synchronized (plan) {
             return p == null ? -1 : plan.indexOf(p);
         }
     }
 
-    void onSong(Object state, int id) {
+    void onSong(CurrentSongState state, int id) {
         if (!active) {
             return;
         }
@@ -1242,14 +1236,11 @@ final class DjEngine {
             if (previous != null && DjSource.stableId(previous.pick.track.sid) == id) {
                 return;
             }
-            Object queue = DjReflect.value(DjReflect.quiet(state, "getQueue"));
             boolean stillOurs = false;
-            if (queue instanceof List) {
-                for (Object item : (List<?>) queue) {
-                    if (dealt.contains(DjReflect.number(item, "getId"))) {
-                        stillOurs = true;
-                        break;
-                    }
+            for (SongsModel item : state.getQueue().getValue()) {
+                if (dealt.contains(item.getId())) {
+                    stillOurs = true;
+                    break;
                 }
             }
             if (!stillOurs) {
@@ -1257,7 +1248,8 @@ final class DjEngine {
                 current = null;
                 status("Paused · you picked something else");
             }
-            if (previous != null) {
+            if (previous != null && previous != finished) {
+                finished = previous;
                 work.execute(() -> finish(previous, previousStart, now, -1));
             }
             return;
@@ -1286,16 +1278,17 @@ final class DjEngine {
         }
         final Planned started = found;
         final int gen = generation.get();
-        if (previous != null) {
+        if (previous != null && previous != finished) {
             work.execute(() -> finish(previous, previousStart, now, id));
         }
+        finished = null;
         if ((skipStreak >= 2 || wrapped) && !pivoting) {
             final boolean out = wrapped;
             final String skipped = previous == null ? "" : previous.pick.track.leadDisplay();
             skipStreak = 0;
             pivoting = true;
             awaitingVoice = started;
-            caption = out ? "Out of songs — finding more…" : "Reading the room…";
+            caption = Lang.t(out ? "Out of songs — finding more…" : "Reading the room…");
             talkState(true);
             if (!settings.breakMode()) {
                 DjVoice.duck();
@@ -1307,9 +1300,6 @@ final class DjEngine {
         beginTalk(started);
         status("Live · " + DjPlanner.laneName(started.pick.lane, mood));
         work.execute(() -> {
-            if (pendingRefill && !isManualQueue(state())) {
-                pendingRefill = false;
-            }
             int remaining;
             synchronized (plan) {
                 remaining = plan.size() - 1 - plan.indexOf(started);
@@ -1358,7 +1348,8 @@ final class DjEngine {
                     ? "The queue ran out. Say you've lined up a fresh set (" + lane + ") and introduce the first song."
                     : "The listener skipped several songs in a row (last: " + skipped + "). Acknowledge it with light humor, say you're switching to " + lane + ", then introduce the first song.";
             if (!new DjLlm(settings).usable()) {
-                fresh.get(0).line = (out ? "That's the end of that set, here's a fresh one. " : pivotLine() + " ") + template(group(fresh, fresh.get(0).segment), false);
+                fresh.get(0).line = (out ? "That's the end of that set, here's a fresh one. " : pivotLine() + " ")
+                        + template(group(fresh, fresh.get(0).segment), false);
             }
             prepareVoice(fresh, false, gen, true);
             MAIN.post(() -> {
@@ -1391,6 +1382,7 @@ final class DjEngine {
 
     private void beginTalk(final Planned p) {
         if (!p.segmentStart) {
+            DjVoice.unduck(900);
             return;
         }
         if (p.voiceState >= 2) {
@@ -1420,6 +1412,8 @@ final class DjEngine {
             }, 9000);
             return;
         }
+        // Nobody speaks over this song: music that was lowered while a new set was looked for comes back.
+        DjVoice.unduck(900);
         if (p.line.length() > 0) {
             caption = DjLlm.stripDirections(p.line);
             changed();
@@ -1428,17 +1422,16 @@ final class DjEngine {
 
     private void startTalk(Planned p) {
         caption = p.caption.length() > 0 ? p.caption : DjLlm.stripDirections(p.line);
-        talkSid = p.pick.track.sid;
         if (settings.breakMode()) {
             DjVoice.playBreak(p.voice, this::talkState);
         } else {
-            talkState(true);
-            DjVoice.play(p.voice, () -> {
+            DjVoice.playOverSong(p.voice, () -> {
                 if (current == p) {
                     listenStart = System.currentTimeMillis();
                 }
                 talkState(false);
             });
+            talkState(true);
         }
     }
 
@@ -1490,9 +1483,6 @@ final class DjEngine {
     private void talkState(boolean on) {
         boolean changedState = talking != on;
         talking = on;
-        if (!on) {
-            talkSid = "";
-        }
         if (changedState) {
             DjUi.tintTo(on);
         }
@@ -1638,7 +1628,8 @@ final class DjEngine {
                     Log.w(TAG, "voice prep failed " + error);
                     p.voiceState = 3;
                 }
-                Log.i(TAG, "voice " + (p.voiceState == 2 ? "ready" : "text-only") + " for " + p.pick.track.label() + " lane=" + DjPlanner.LANE_KEYS[p.pick.lane]);
+                Log.i(TAG, "voice " + (p.voiceState == 2 ? "ready" : "text-only") + " for " + p.pick.track.label()
+                        + " lane=" + DjPlanner.LANE_KEYS[p.pick.lane]);
                 MAIN.post(() -> voiceReady(p));
             }
             changed();
@@ -1685,11 +1676,8 @@ final class DjEngine {
 
     /** The first name of the signed-in Spotify profile, or an empty string. */
     static String profileFirstName() {
-        Object profile = DjReflect.owner("com.music.spotui.data.api.ProfileCache");
-        String name = profile == null ? "" : DjReflect.text(profile, "getName").trim();
-        if (name.equals("null")) {
-            return "";
-        }
+        String profile = ProfileCache.INSTANCE.getName();
+        String name = profile == null ? "" : profile.trim();
         int space = name.indexOf(' ');
         return space > 0 ? name.substring(0, space) : name;
     }
@@ -1703,11 +1691,15 @@ final class DjEngine {
         }
         out.append("Time: ").append(DjTaste.PART_NAMES[t.part]).append(".\n");
         out.append("Vibe: ").append(mood.name).append(" (").append(mood.describe()).append(").\n");
-        out.append(welcome ? "This is the start of the session: greet the listener briefly.\n" : why != null && why.length() > 0 ? why + "\n" : "This is a transition into a new set.\n");
+        out.append(welcome
+                ? "This is the start of the session: greet the listener briefly.\n"
+                : why != null && why.length() > 0 ? why + "\n" : "This is a transition into a new set.\n");
         int lane = group.get(0).pick.lane;
         out.append("Next set: ").append(DjPlanner.laneName(lane, mood)).append(".\nSongs:\n");
         for (Planned p : group) {
-            out.append("- ").append(p.pick.track.title).append(" by ").append(p.pick.track.leadDisplay()).append(" — ").append(p.pick.reason).append('\n');
+            out.append("- ").append(p.pick.track.title)
+                    .append(" by ").append(p.pick.track.leadDisplay())
+                    .append(" — ").append(p.pick.reason).append('\n');
         }
         out.append("Introduce the first song.");
         return out.toString();

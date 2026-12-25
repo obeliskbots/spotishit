@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import androidx.palette.graphics.Palette
 import com.bumptech.glide.Glide
 import com.music.spotui.R
+import com.music.spotui.ui.notification.PhoneCovers
 import com.music.spotui.ui.notification.SessionCover
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -428,9 +429,11 @@ internal object WidgetArt {
      */
     @Volatile internal var loader: (Context, String, Int) -> Bitmap? = { app, url, px ->
         val manager = Glide.with(app)
-        SessionCover.load(app, manager, url, px * 2)
-            ?: manager.asBitmap().load(url).centerCrop().timeout(SOCKET_TIMEOUT_MS)
-                .submit(px, px).get(FETCH_TIMEOUT_S, TimeUnit.SECONDS)
+        val cover = SessionCover.load(app, manager, url, px * 2)
+        // A song of the phone has no other place to take a cover from.
+        if (cover != null || PhoneCovers.isOne(url)) cover
+        else manager.asBitmap().load(url).centerCrop().timeout(SOCKET_TIMEOUT_MS)
+            .submit(px, px).get(FETCH_TIMEOUT_S, TimeUnit.SECONDS)
     }
 
     /** Orders the storing of a downloaded cover with [forgetCovers]. */

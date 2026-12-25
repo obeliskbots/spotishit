@@ -12,7 +12,6 @@
 package com.music.spotui.dj;
 
 import android.content.Context;
-import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -22,67 +21,31 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import com.music.spotui.ui.theme.AppFonts;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 
 final class DjArt {
     static final int RED = 0xffff3b4a;
     static final int BG = 0xff182225;
     static final int SURFACE = 0xff202b2f;
-    static final int RAISED = 0xff2b363a;
     static final int SOFT = 0xff344044;
     static final int ACCENT = 0xffc8ecfa;
     static final int TEXT = 0xffeaf6fb;
     static final int MUTED = 0xff829aa5;
     static final int OUTLINE = 0xff405158;
 
-    private static Typeface title;
-    private static Typeface body;
-    private static boolean fontsLoaded;
-
     private DjArt() {
     }
 
-    static int theme(String getter, int fallback) {
-        try {
-            long packed = ((Number) Class.forName("com.music.spotui.ui.theme.ColorKt").getMethod(getter).invoke(null)).longValue();
-            if ((packed & 0x3fL) != 0) {
-                return fallback;
-            }
-            int value = (int) (packed >>> 32);
-            return (value >>> 24) == 0 ? fallback : value;
-        } catch (Throwable error) {
-            return fallback;
-        }
-    }
-
-    static synchronized void fonts(Context context) {
-        if (fontsLoaded) {
-            return;
-        }
-        fontsLoaded = true;
-        Resources res = context.getResources();
-        title = font(context, res, "montserrat_black");
-        body = font(context, res, "montserrat_bold");
-    }
-
-    private static Typeface font(Context context, Resources res, String name) {
-        try {
-            int id = res.getIdentifier(name, "font", context.getPackageName());
-            return id == 0 ? null : res.getFont(id);
-        } catch (Throwable error) {
-            return null;
-        }
-    }
-
     static Typeface title(Context context) {
-        fonts(context);
-        return title != null ? title : Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
+        return AppFonts.montserrat(context, 900);
     }
 
     static Typeface body(Context context) {
-        fonts(context);
-        return body != null ? body : Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
+        return AppFonts.montserrat(context, 700);
     }
 
     static void ring(Canvas canvas, Paint paint, float cx, float cy, float r, float phase, float energy, int color) {
@@ -131,7 +94,13 @@ final class DjArt {
         paint.setShader(new LinearGradient(0, 0, 0, h, new int[] {0xff1a0507, 0xff0b0203, 0xff120405}, null, Shader.TileMode.CLAMP));
         canvas.drawRect(0, 0, w, h, paint);
         float r = Math.max(w, h) * 0.55f;
-        paint.setShader(new RadialGradient(w / 2, h * 0.45f, r, new int[] {(color & 0x00ffffff) | ((int) (70 * glow) << 24), 0x00000000}, null, Shader.TileMode.CLAMP));
+        paint.setShader(new RadialGradient(
+                w / 2,
+                h * 0.45f,
+                r,
+                new int[] {(color & 0x00ffffff) | ((int) (70 * glow) << 24), 0x00000000},
+                null,
+                Shader.TileMode.CLAMP));
         canvas.drawRect(0, 0, w, h, paint);
         paint.setShader(null);
     }
@@ -157,7 +126,7 @@ final class DjArt {
         File dir = new File(context.getFilesDir(), "dj");
         dir.mkdirs();
         File file = new File(dir, "dj_cover_v2.png");
-        if (!file.isFile() || file.length() < 1000) {
+        if (!isWhole(file)) {
             try (FileOutputStream out = new FileOutputStream(file)) {
                 cover(context, 480, "AI DJ").compress(Bitmap.CompressFormat.PNG, 100, out);
             } catch (Throwable error) {
@@ -165,5 +134,15 @@ final class DjArt {
             }
         }
         return file.getAbsolutePath();
+    }
+
+    /** Whether the PNG was written to its end mark. One that was cut off is drawn again. */
+    private static boolean isWhole(File png) {
+        try (RandomAccessFile in = new RandomAccessFile(png, "r")) {
+            in.seek(Math.max(0L, in.length() - 8));
+            return in.readLong() == 0x49454e44ae426082L;
+        } catch (IOException missing) {
+            return false;
+        }
     }
 }

@@ -27,8 +27,12 @@ import com.music.spotui.plugin.host.TestPluginFixtures
 import com.music.spotui.plugin.host.binding.MainThreadGuard
 import com.music.spotui.plugin.host.binding.PluginBindingManager
 import com.music.spotui.plugin.host.callback.PlaybackObserverFanOut
+import com.music.spotui.plugin.host.discovery.DiscoveredPlugin
 import com.music.spotui.plugin.host.discovery.PluginCatalog
+import com.music.spotui.plugin.host.dispatch.PlaybackPass
 import com.music.spotui.plugin.host.dispatch.PluginDispatcher
+import com.music.spotui.plugin.host.dispatch.SourceMemory
+import com.music.spotui.plugin.host.dispatch.SourceTimings
 import com.music.spotui.plugin.host.trust.InMemoryPluginTrustStorage
 import com.music.spotui.plugin.host.trust.PluginTrustStore
 import kotlinx.coroutines.CompletableDeferred
@@ -97,7 +101,7 @@ class ProviderChainTest {
 
     private fun registry(
         ordering: ProviderOrderingStore,
-        plugins: List<com.music.spotui.plugin.host.discovery.DiscoveredPlugin>,
+        plugins: List<DiscoveredPlugin>,
         builtIns: List<BuiltInProvider>,
     ): ProviderRegistry {
         val catalog = PluginCatalog(FakePluginDiscoverySource(plugins)).apply { refresh() }
@@ -142,6 +146,84 @@ class ProviderChainTest {
             listOf(mo, direct, yt, "plugin.other"),
             ids(registry.getOrderedProviders(ProviderCapability.STREAM, PluginContract.Quality.ATMOS)),
         )
+    }
+
+    @Test
+    fun dataSaverAsksTheSourcesOfHighForTheirSmallVersionFirst() {
+        val high = PluginContract.Quality.HIGH
+        val saver = PluginContract.Quality.DATA_SAVER
+        val large = other.copy(pluginId = "plugin.large", packageName = "plugin.large", supportedQualities = listOf(high))
+        val small = other.copy(pluginId = "plugin.small", packageName = "plugin.small", supportedQualities = listOf(saver, high))
+        val lossless = other.copy(
+            pluginId = "plugin.lossless", packageName = "plugin.lossless",
+            supportedQualities = listOf(PluginContract.Quality.LOSSLESS),
+        )
+        val ordering = ProviderOrderingStore(InMemoryProviderOrderingStorage())
+        val registry = registry(ordering, listOf(large, small, lossless), listOf(directProvider()))
+        val direct = ProviderDefaults.DIRECT_ID
+        ordering.setProviderOrder(ProviderCapability.STREAM, listOf("plugin.large", "plugin.small", direct), high)
+
+        assertEquals(
+            listOf("plugin.large", "plugin.small", direct),
+            ids(registry.getOrderedProviders(ProviderCapability.STREAM, high)),
+        )
+        assertEquals(
+            listOf("plugin.small", direct, "plugin.large"),
+            ids(registry.getOrderedProviders(ProviderCapability.STREAM, saver)),
+        )
+    }
+
+    @Test
+    fun losslessAsksTheSourcesThatOnlyHaveHighAfterAllOthers() {
+        val high = PluginContract.Quality.HIGH
+        val lossless = PluginContract.Quality.LOSSLESS
+        val compressed = other.copy(pluginId = "plugin.high", packageName = "plugin.high", supportedQualities = listOf(high))
+        val ordering = ProviderOrderingStore(InMemoryProviderOrderingStorage())
+        val registry = registry(ordering, listOf(compressed, mono, youtube), listOf(directProvider()))
+        val direct = ProviderDefaults.DIRECT_ID
+        val yt = ProviderDefaults.YOUTUBE_ID
+        val mo = ProviderDefaults.MONOCHROME_ID
+
+        for (capability in listOf(ProviderCapability.STREAM, ProviderCapability.DOWNLOAD)) {
+            assertEquals(listOf(mo, direct, yt, "plugin.high"), ids(registry.getOrderedProviders(capability, lossless)))
+            // It is no part of the Lossless order that the listener arranges.
+            assertEquals(listOf(mo, direct, yt), registry.lineup(capability, lossless).active)
+            assertEquals(emptyList<String>(), registry.lineup(capability, lossless).spare)
+        }
+        // The tiers above Lossless step down to Lossless, not to High.
+        assertEquals(
+            listOf(mo, direct, yt),
+            ids(registry.getOrderedProviders(ProviderCapability.STREAM, PluginContract.Quality.HIRES)),
+        )
+        // A source that the listener took out of the High order is not asked at Lossless either.
+        ordering.setLineup(ProviderCapability.STREAM, listOf(direct, yt), setOf("plugin.high"), high)
+        assertEquals(listOf(mo, direct, yt), ids(registry.getOrderedProviders(ProviderCapability.STREAM, lossless)))
+    }
+
+    @Test
+    fun aLosslessSourceThatIsTheOnlyOnePlaysAtHigh() {
+        val high = PluginContract.Quality.HIGH
+        val lossless = PluginContract.Quality.LOSSLESS
+        val direct = ProviderDefaults.DIRECT_ID
+        val flac = other.copy(pluginId = "plugin.flac", packageName = "plugin.flac", supportedQualities = listOf(lossless))
+        val ordering = ProviderOrderingStore(InMemoryProviderOrderingStorage())
+        fun atHigh(vararg plugins: DiscoveredPlugin, without: Set<String> = emptySet()) =
+            registry(ordering, plugins.toList(), listOf(directProvider())).let { registry ->
+                listOf(ProviderCapability.STREAM, ProviderCapability.DOWNLOAD)
+                    .map { ids(registry.getOrderedProviders(it, high, excludedProviderIds = without)) }
+                    .distinct().single()
+            }
+
+        assertEquals(listOf(direct, "plugin.flac"), atHigh(flac))
+        // One that is not to be asked again stays out, and Direct does not count as another source.
+        assertEquals(listOf(direct), atHigh(flac, without = setOf("plugin.flac")))
+        assertEquals(listOf("plugin.flac"), atHigh(flac, without = setOf(direct)))
+        // With a source for High the large files are left alone.
+        assertEquals(listOf(direct, ProviderDefaults.YOUTUBE_ID), atHigh(flac, youtube))
+        // A source that the listener took out of the Lossless order is not asked at High either.
+        ordering.setLineup(ProviderCapability.STREAM, listOf(direct), setOf("plugin.flac"), lossless)
+        ordering.setLineup(ProviderCapability.DOWNLOAD, listOf(direct), setOf("plugin.flac"), lossless)
+        assertEquals(listOf(direct), atHigh(flac))
     }
 
     @Test
@@ -567,6 +649,48 @@ class ProviderChainTest {
     }
 
     @Test
+    fun aSourceThatUsuallyNeedsLongerIsNotOvertakenAtItsUsualTime() = runBlocking {
+        val usual = TestPluginFixtures.discoveredPlugin("plugin.usual", displayName = "Usual")
+        val backup = TestPluginFixtures.discoveredPlugin("plugin.backup", displayName = "Backup")
+        val timings = SourceTimings(null)
+        repeat(3) { timings.record(usual.pluginId, lossless = false, SourceTimings.Outcome.SERVED, ms = 600L) }
+        val harness = Harness(
+            plugins = listOf(usual, backup),
+            fixtures = mapOf(
+                usual.componentName to ExampleTonePluginFixtureBinder(
+                    pluginId = usual.pluginId,
+                    matchResultOverride = { MatchResult(matched = true) },
+                    streamResultOverride = { _, _ ->
+                        Thread.sleep(400L)
+                        StreamResult(
+                            status = PluginContract.StreamStatus.OK,
+                            transportType = PluginContract.TransportType.URL,
+                            streamUrl = "https://example.invalid/usual",
+                        )
+                    },
+                ),
+                backup.componentName to okStreamFixture(backup.pluginId),
+            ),
+            builtIns = emptyList(),
+            ordering = ProviderOrderingStore(InMemoryProviderOrderingStorage()).apply {
+                setProviderOrder(ProviderCapability.STREAM, listOf(usual.pluginId, backup.pluginId))
+            },
+            timeoutConfig = HostTimeoutConfig(extensionHedgeDelayMs = 100L),
+            sourceTimings = timings,
+        )
+        try {
+            val resolved = harness.dispatcher.resolvePlayback(
+                TrackDescriptor("t1", preferredQuality = PluginContract.Quality.HIGH),
+                interactiveTap = true,
+            ).getOrNull()
+            assertEquals(usual.pluginId, resolved?.providerId)
+            assertEquals("the second source would have fetched the song too", 0, harness.bindCount(backup.componentName))
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
     fun hedgedRoutingStartsNoThirdExtensionWhileTwoLookupsRun() = runBlocking {
         val first = TestPluginFixtures.discoveredPlugin("plugin.first", displayName = "First")
         val second = TestPluginFixtures.discoveredPlugin("plugin.second", displayName = "Second")
@@ -683,7 +807,7 @@ class ProviderChainTest {
             ).getOrNull()
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
             assertEquals(inApp.providerId, resolved?.providerId)
-            assertTrue("the next source joined after about ${PluginDispatcher.LOSSLESS_STAGGER_MS} ms: $elapsedMs ms", elapsedMs in 800L..3_000L)
+            assertTrue("the next source joined after about ${PlaybackPass.LOSSLESS_STAGGER_MS} ms: $elapsedMs ms", elapsedMs in 800L..3_000L)
         } finally {
             finishSlow.countDown()
             harness.close()
@@ -788,9 +912,9 @@ class ProviderChainTest {
                 interactiveTap = false,
                 pinnedProviderId = failing.pluginId,
             )
-            repeat(PluginDispatcher.SERVER_FAILURE_STREAK) { background(it) }
+            repeat(SourceMemory.SERVER_FAILURE_STREAK) { background(it) }
             val askedBeforeHold = calls
-            assertTrue(askedBeforeHold >= PluginDispatcher.SERVER_FAILURE_STREAK)
+            assertTrue(askedBeforeHold >= SourceMemory.SERVER_FAILURE_STREAK)
             assertTrue(harness.dispatcher.backgroundHoldRemainingMs(failing.pluginId) > 0L)
             // Background work no longer reaches the failing server.
             assertTrue(background(10) is PluginHostResult.Failure)
@@ -839,7 +963,7 @@ class ProviderChainTest {
                 interactiveTap = false,
                 pinnedProviderId = failing.pluginId,
             )
-            repeat(PluginDispatcher.SERVER_FAILURE_STREAK - 1) { background(it) }
+            repeat(SourceMemory.SERVER_FAILURE_STREAK - 1) { background(it) }
             val asked = calls.get()
             // The last failure of the streak and one more request start together; the second
             // waits for its turn while the first fails and starts the hold.
@@ -849,7 +973,7 @@ class ProviderChainTest {
             )
             both.forEach { it.await() }
             assertTrue(harness.dispatcher.backgroundHoldRemainingMs(failing.pluginId) > 0L)
-            val perRequest = asked / (PluginDispatcher.SERVER_FAILURE_STREAK - 1)
+            val perRequest = asked / (SourceMemory.SERVER_FAILURE_STREAK - 1)
             assertEquals("only one of the two reached the server", asked + perRequest, calls.get())
         } finally {
             harness.close()
@@ -908,40 +1032,6 @@ class ProviderChainTest {
         }
     }
 
-    @Test
-    fun warmUpStreamProvidersBindsTopStreamExtensions() = runBlocking {
-        val first = TestPluginFixtures.discoveredPlugin("plugin.first", displayName = "First")
-        val second = TestPluginFixtures.discoveredPlugin("plugin.second", displayName = "Second")
-        val harness = Harness(
-            plugins = listOf(first, second),
-            fixtures = mapOf(
-                first.componentName to okStreamFixture(first.pluginId),
-                second.componentName to okStreamFixture(second.pluginId),
-            ),
-            builtIns = listOf(directProvider()),
-            ordering = ProviderOrderingStore(InMemoryProviderOrderingStorage()).apply {
-                setProviderOrder(
-                    ProviderCapability.STREAM,
-                    listOf(ProviderDefaults.DIRECT_ID, first.pluginId, second.pluginId),
-                )
-            },
-        )
-        try {
-            harness.dispatcher.warmUpStreamProviders(
-                PluginContract.Quality.HIGH,
-                maxProviders = 2,
-                warmFallbacks = false,
-            )
-            assertEquals(0, harness.bindCount(first.componentName))
-            assertEquals(0, harness.bindCount(second.componentName))
-            harness.dispatcher.warmUpStreamProviders(PluginContract.Quality.HIGH, maxProviders = 2)
-            assertEquals(1, harness.bindCount(first.componentName))
-            assertEquals(1, harness.bindCount(second.componentName))
-        } finally {
-            harness.close()
-        }
-    }
-
     private fun okStreamFixture(pluginId: String): ExampleTonePluginFixtureBinder =
         ExampleTonePluginFixtureBinder(
             pluginId = pluginId,
@@ -956,7 +1046,7 @@ class ProviderChainTest {
         )
 
     @Test
-    fun standbyDefersAColdExtensionAndUsesItsCachedStream() = runBlocking {
+    fun theNextSongStartsAClosedExtensionUnlessItsStreamIsKept() = runBlocking {
         val plugin = TestPluginFixtures.discoveredPlugin("plugin.cold", displayName = "Cold")
         val harness = Harness(
             plugins = listOf(plugin),
@@ -966,14 +1056,10 @@ class ProviderChainTest {
         )
         try {
             val track = TrackDescriptor("t1")
-            val deferred = harness.dispatcher.resolvePlayback(
-                track, interactiveTap = false, allowColdExternalStart = false,
-            )
-            assertEquals(null, deferred.getOrNull())
             val cached = harness.dispatcher.resolvePlayback(
                 track,
                 interactiveTap = false,
-                allowColdExternalStart = false,
+                upNext = true,
                 cachedStream = { _, _ ->
                     StreamResult(
                         status = PluginContract.StreamStatus.OK,
@@ -984,8 +1070,8 @@ class ProviderChainTest {
             )
             assertEquals(plugin.pluginId, cached.getOrNull()?.providerId)
             assertEquals(0, harness.bindCount(plugin.componentName))
-            val playback = harness.dispatcher.resolvePlayback(track)
-            assertEquals(plugin.pluginId, playback.getOrNull()?.providerId)
+            val next = harness.dispatcher.resolvePlayback(track, interactiveTap = false, upNext = true)
+            assertEquals(plugin.pluginId, next.getOrNull()?.providerId)
             assertEquals(1, harness.bindCount(plugin.componentName))
         } finally {
             harness.close()
@@ -994,11 +1080,12 @@ class ProviderChainTest {
 
     /** Wires a catalog, trust store, binding manager and dispatcher around fixture plugins. */
     private inner class Harness(
-        plugins: List<com.music.spotui.plugin.host.discovery.DiscoveredPlugin>,
+        plugins: List<DiscoveredPlugin>,
         fixtures: Map<android.content.ComponentName, ExampleTonePluginFixtureBinder>,
         builtIns: List<BuiltInProvider>,
         ordering: ProviderOrderingStore,
         timeoutConfig: HostTimeoutConfig = HostTimeoutConfig(),
+        sourceTimings: SourceTimings? = null,
     ) : AutoCloseable {
         private val catalog = PluginCatalog(FakePluginDiscoverySource(plugins)).apply { refresh() }
         private val trust = PluginTrustStore(InMemoryPluginTrustStorage()).apply {
@@ -1032,6 +1119,7 @@ class ProviderChainTest {
             catalog = catalog,
             deviceConditionsProvider = conditions,
             timeoutConfig = timeoutConfig,
+            sourceTimings = sourceTimings,
         )
 
         fun bindCount(component: android.content.ComponentName): Int =

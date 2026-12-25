@@ -11,15 +11,21 @@
 package com.music.spotui.wear
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -35,22 +41,36 @@ import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
 import com.google.common.util.concurrent.ListenableFuture
+import com.music.spotui.cast.CastMediaServer
+import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.LikeToggle
+import com.music.spotui.data.preferences.isSongLiked
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.downloads.DownloadSources
+import com.music.spotui.drive.DriveSongs
+import com.music.spotui.local.PlaylistFiles
+import com.music.spotui.stream.Lang
 import com.music.spotui.tvsync.PhoneStreamRelay
+import com.music.spotui.tvsync.TvLanHttp
+import com.music.spotui.tvsync.TvSyncSnapshotBuilder
 import com.music.spotui.ui.notification.PlaybackService
 import com.music.spotui.wear.shared.WearProtocol
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -64,8 +84,10 @@ import org.json.JSONObject
  * While a watch with the Spotishit watch app is reachable, the phone publishes the playing song,
  * the player state, the next songs of the queue and a small cover as one Data Layer item
  * ([WearProtocol.NOW_PATH]); it checks for changes once a second and publishes only when something
- * changed. Commands and requests from the watch are carried out through the app's own playback
- * session, the same way the car screens use it. When the watch is the speaker the phone pauses,
+ * changed. While the song is paused and the display is off it does not look, but waits to be told
+ * of a change (see [rest]). What it published last stays in the Data Layer, so a process that the
+ * system starts again goes on from there (see [takeUp]). Commands and requests from the watch are
+ * carried out through the app's own playback session, the same way the car screens use it. When the watch is the speaker the phone pauses,
  * keeps track of the row the watch plays and sends each song's audio over a Data Layer channel
  * from its own sources and playback cache (see [PhoneStreamRelay]).
  *
@@ -77,12 +99,19 @@ object WearBridge {
     private const val TAG = "SpotishitWear"
     private const val QUEUE_ROWS = 30
     private const val COVER_PX = 320
+    /** A position that is further off than this is corrected at once. */
+    private const val JUMP_MS = 2_500L
+    /** A position that is a little off, after a short stall for example, is corrected after this time. */
     private const val RESYNC_MS = 30_000L
+    private const val RESYNC_DRIFT_MS = 500L
+    private const val AFTER_COMMAND_MS = 250L
     private const val BROWSER_IDLE_MS = 120_000L
     private const val PICK_REDIRECT_MS = 20_000L
+    private const val COVER_RETRY_MAX_MS = 60_000L
+    private const val REST_AFTER_MS = 30_000L
 
     // The playback session's custom commands for like, shuffle and repeat (the values of
-    // PlaybackService.ACTION_LIKE, ACTION_SHUFFLE and ACTION_REPEAT), as the media notification sends them.
+    // SessionButtons.ACTION_LIKE, ACTION_SHUFFLE and ACTION_REPEAT), as the media notification sends them.
     private const val ACTION_LIKE = "com.music.spotishit.LIKE"
     private const val ACTION_SHUFFLE = "com.music.spotishit.SHUFFLE"
     private const val ACTION_REPEAT = "com.music.spotishit.REPEAT"
@@ -96,18 +125,41 @@ object WearBridge {
     private var watchNearby = false
     private var polling = false
 
+    /** Waits for a change of the song while the checks rest, and null while they run. Main thread only. */
+    private var resting: Job? = null
+    internal val isResting: Boolean get() = resting != null
+
+    internal lateinit var nowItem: NowItem
+
     // What was published last, to publish only changes.
+    private var published: PutDataMapRequest? = null
     private var lastSignature = ""
     private var lastPublishAt = 0L
     private var lastPosition = 0L
+    private var lastDuration = 0L
     private var lastPlaying = false
+    private var lastLoading = false
+    private var lastSpeed = 1f
     private var lastStamp = 0L
 
-    // The cover of the shown song.
-    private var coverUri = ""
-    private var coverBytes: ByteArray? = null
-    private var coverAccent = 0
+    /** Whether the watch app counts the position with the published speed, and not while a song loads. */
+    private var watchCounts = false
+
+    /** Ends when it is known what this phone published before its process started. */
+    private val takenUp by lazy { scope.launch { nowItem.last()?.let(::takeUp) } }
+
+    /** A small picture of a song's cover and its main colour. */
+    private class Cover(val uri: String, val jpeg: ByteArray, val accent: Int)
+
+    private var cover: Cover? = null
+    /** The cover of the song after the shown one, made ahead so that it reaches the watch together with that song. */
+    private var nextCover: Cover? = null
+    private var nextCoverAsked = ""
     private var coverLoading = ""
+    /** A cover that could not be loaded, how often in a row, and when it is asked for again. */
+    private var coverMissing = ""
+    private var coverMisses = 0
+    private var coverRetryAt = 0L
 
     // The watch as the speaker.
     private var speaker = "phone"
@@ -117,17 +169,22 @@ object WearBridge {
     private var watchPositionAt = 0L
     private var speakerSince = 0L
     private var phoneWasPlaying = false
+    internal val watchPlays: Boolean get() = speaker == "watch" && watchPlaying
     /** Until this time, a song started on the phone came from a pick on the watch and plays there. */
     private var pickRedirectUntil = 0L
 
     private var browser: MediaBrowser? = null
     private var pendingBrowser: ListenableFuture<MediaBrowser>? = null
 
+    /** Starts the playback session, which restores the queue. */
+    internal var startSession: suspend () -> Unit = { connected() }
+
     /** Starts looking for a watch. Called once from the application. */
     fun start(application: Application) {
         if (started) return
         started = true
         app = application
+        if (!::nowItem.isInitialized) nowItem = DataLayerNowItem(app)
         runCatching {
             val capabilities = Wearable.getCapabilityClient(app)
             capabilities.addListener({ info -> main.post { setWatch(info.nodes.isNotEmpty()) } }, WearProtocol.WATCH_CAPABILITY)
@@ -142,31 +199,100 @@ object WearBridge {
         main.post { setWatch(true) }
     }
 
-    private fun setWatch(nearby: Boolean) {
+    internal fun setWatch(nearby: Boolean) {
         if (nearby == watchNearby) return
         watchNearby = nearby
         Log.i(TAG, if (nearby) "Watch connected" else "Watch disconnected")
         if (nearby && !polling) {
             polling = true
             lastSignature = ""
-            main.post(tick)
+            app.registerReceiver(displayOn, IntentFilter(Intent.ACTION_SCREEN_ON))
+            scope.launch {
+                takenUp.join()
+                main.removeCallbacks(tick)
+                tick.run()
+            }
         } else if (!nearby) {
             polling = false
+            resting?.cancel()
+            resting = null
+            runCatching { app.unregisterReceiver(displayOn) }
             main.removeCallbacks(tick)
         }
+    }
+
+    private val displayOn = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = wake()
+    }
+
+    /** Whether nothing can change unseen: the phone's song is paused, its display is off and the watch has it all. */
+    private fun mayRest(): Boolean =
+        !lastPlaying && speaker == "phone" && coverLoading.isEmpty() && coverMissing.isEmpty() &&
+            SongPlayer.currentState()?.playingState?.value != true &&
+            SystemClock.elapsedRealtime() - lastPublishAt > REST_AFTER_MS &&
+            app.getSystemService(PowerManager::class.java)?.isInteractive == false
+
+    /**
+     * Ends the checks until something changes: playback or its position ([WearHook.playbackChanged]),
+     * the display, or the song, its heart and its queue, which are followed here.
+     */
+    private fun rest() {
+        resting = scope.launch {
+            val state = SongPlayer.currentState() ?: awaitCancellation()
+            snapshotFlow { signature(state, shownSong(state)) }.first { it != lastSignature }
+            wake()
+        }
+    }
+
+    /** Checks again now when the checks rest. Safe to call from any thread. */
+    internal fun wake() {
+        main.post {
+            val waiting = resting ?: return@post
+            waiting.cancel()
+            resting = null
+            tick.run()
+        }
+    }
+
+    /** Checks again right after a command, whose result comes from the playback session a moment later. */
+    private fun checkSoon() {
+        if (!polling) return
+        resting?.cancel()
+        resting = null
+        main.removeCallbacks(tick)
+        main.postDelayed(tick, AFTER_COMMAND_MS)
+    }
+
+    /**
+     * Goes on from [item], which this phone published before its process ended. A watch that is the
+     * speaker stays it: the paused phone app is one that the system ends early.
+     */
+    internal fun takeUp(item: PutDataMapRequest) {
+        val last = item.dataMap
+        remember(item, (System.currentTimeMillis() - last.getLong(WearProtocol.Now.POSITION_AT)).coerceAtLeast(0L))
+        lastStamp = last.getLong(WearProtocol.Now.STAMP)
+        speaker = last.getString(WearProtocol.Now.SPEAKER, "phone")
+        if (speaker != "watch") return
+        speakerSince = lastPublishAt
+        watchRow = last.getInt(WearProtocol.Now.ROW)
+        watchPlaying = lastPlaying
+        watchPositionMs = lastPosition
+        watchPositionAt = lastPublishAt
+        Log.i(TAG, "The watch is still the speaker at row $watchRow")
     }
 
     private val tick = object : Runnable {
         override fun run() {
             if (!polling) return
             runCatching { check() }.onFailure { Log.w(TAG, "Watch update failed: ${it.javaClass.simpleName}") }
+            if (mayRest()) return rest()
             main.postDelayed(this, if (lastPlaying || speaker == "watch") 1_000L else 2_000L)
         }
     }
 
     /** Publishes the state when it changed since the last publish. */
-    private fun check(force: Boolean = false) {
-        val state = SongPlayer.currentState() ?: return
+    private fun check() {
+        val state = SongPlayer.currentState() ?: return publishEnd()
         val playing = state.playingState.value
         val now = SystemClock.elapsedRealtime()
         if (speaker == "watch" && playing && !phoneWasPlaying && now - speakerSince > 3_000L) {
@@ -188,24 +314,48 @@ object WearBridge {
         }
         phoneWasPlaying = playing && speaker == "phone"
         val shown = shownSong(state)
-        val signature = listOf(
-            speaker, watchRow, watchPlaying, state.songId.value, state.title.value, playing,
-            state.preparingState.value, state.likeState.value, state.shuffle.value, state.trackRepeat.value.ordinal,
-            state.songIndex.value, state.queue.value.size, shown?.id, coverUri, coverAccent,
-        ).joinToString("|")
+        nextCover?.takeIf { it.uri == shown?.coverUri }?.let { cover = it }
+        val signature = signature(state, shown)
         val position = positionNow(state)
-        val expected = lastPosition + if (lastPlaying) now - lastPublishAt else 0L
-        val jumped = abs(position - expected) > 2_500L
-        if (force || signature != lastSignature || jumped || (playing && now - lastPublishAt > RESYNC_MS)) {
+        val drift = abs(position - expectedPosition(now))
+        val inexact = drift > RESYNC_DRIFT_MS || abs(durationMs(shown) - lastDuration) > RESYNC_DRIFT_MS
+        if (signature != lastSignature || drift > JUMP_MS || (playing && inexact && now - lastPublishAt > RESYNC_MS)) {
             lastSignature = signature
             publish(state, shown, position, if (speaker == "watch") watchPlaying else playing)
         }
         shown?.coverUri?.let { loadCover(it) }
+        if (cover?.uri == shown?.coverUri) loadNextCover(state)
     }
 
-    private fun shownSong(state: CurrentSongState): SongsModel? {
-        val queue = state.queue.value
-        return if (speaker == "watch") queue.getOrNull(watchRow) else queue.getOrNull(state.songIndex.value)
+    /** Where the watch believes the song is, from what was published last. */
+    private fun expectedPosition(now: Long): Long = when {
+        !lastPlaying || lastLoading && watchCounts -> lastPosition
+        else -> lastPosition + ((now - lastPublishAt) * if (watchCounts) lastSpeed else 1f).toLong()
+    }
+
+    private fun speed(): Float = if (speaker == "phone") SongPlayer.getPlaybackSpeed() else 1f
+
+    /** Everything the watch shows apart from the position, as one text to compare. */
+    private fun signature(state: CurrentSongState, shown: SongsModel?): String = listOf(
+        speaker, watchPlaying, shownRow(state), state.songId.value, state.title.value, state.playingState.value,
+        state.preparingState.value, isLiked(state, shown), state.shuffle.value, state.trackRepeat.value.ordinal,
+        shownRows(state).hashCode(), cover?.uri, speed(),
+    ).joinToString("|")
+
+    private fun shownRow(state: CurrentSongState): Int = if (speaker == "watch") watchRow else state.songIndex.value
+
+    private fun shownSong(state: CurrentSongState): SongsModel? = state.queue.value.getOrNull(shownRow(state))
+
+    /** The part of the queue that the watch gets: the shown song and the ones after it. */
+    private fun shownRows(state: CurrentSongState): List<SongsModel> =
+        state.queue.value.let { it.subList(shownRow(state).coerceIn(0, it.size), it.size).take(QUEUE_ROWS) }
+
+    private fun isLiked(state: CurrentSongState, shown: SongsModel?): Boolean =
+        if (shown == null || shown.id == state.songId.value) state.likeState.value else isSongLiked(app, shown.id.toString())
+
+    private fun durationMs(shown: SongsModel?): Long {
+        val known = shown?.durationMs?.toLong() ?: 0L
+        return if (speaker == "watch") known else SongPlayer.getDuration().takeIf { it > 0 } ?: known
     }
 
     private fun positionNow(state: CurrentSongState): Long {
@@ -215,33 +365,30 @@ object WearBridge {
     }
 
     private fun publish(state: CurrentSongState, shown: SongsModel?, position: Long, playing: Boolean) {
-        val queue = state.queue.value
-        val row = if (speaker == "watch") watchRow else state.songIndex.value
-        val onPhoneSong = speaker != "watch" || shown?.id == state.songId.value
+        val row = shownRow(state)
         val request = PutDataMapRequest.create(WearProtocol.NOW_PATH)
         val map = request.dataMap
         map.putString(WearProtocol.Now.TITLE, shown?.title ?: state.title.value)
         map.putString(WearProtocol.Now.ARTIST, shown?.singer ?: state.singer.value)
         map.putString(WearProtocol.Now.ALBUM, shown?.album ?: state.album.value)
         map.putString(WearProtocol.Now.TRACK_ID, shown?.spotifyTrackId.orEmpty())
-        val duration = if (speaker != "watch") SongPlayer.getDuration().takeIf { it > 0 } ?: shown?.durationMs?.toLong() ?: 0L
-        else shown?.durationMs?.toLong() ?: 0L
-        map.putLong(WearProtocol.Now.DURATION_MS, duration)
+        map.putLong(WearProtocol.Now.DURATION_MS, durationMs(shown))
         map.putLong(WearProtocol.Now.POSITION_MS, position)
         map.putLong(WearProtocol.Now.POSITION_AT, System.currentTimeMillis())
         map.putBoolean(WearProtocol.Now.PLAYING, playing)
+        map.putFloat(WearProtocol.Now.SPEED, speed())
         map.putBoolean(WearProtocol.Now.LOADING, speaker != "watch" && state.preparingState.value)
-        map.putBoolean(WearProtocol.Now.LIKED, onPhoneSong && state.likeState.value)
+        map.putBoolean(WearProtocol.Now.LIKED, isLiked(state, shown))
+        map.putBoolean(WearProtocol.Now.SAVABLE, com.music.spotui.ui.components.SaveSheet.canSave(shown?.url))
         map.putBoolean(WearProtocol.Now.SHUFFLE, state.shuffle.value)
         map.putInt(WearProtocol.Now.REPEAT, state.trackRepeat.value.ordinal)
         map.putString(WearProtocol.Now.SPEAKER, speaker)
         map.putInt(WearProtocol.Now.ROW, row)
         val rows = JSONArray()
-        for (index in row.coerceAtLeast(0) until minOf(queue.size, row.coerceAtLeast(0) + QUEUE_ROWS)) {
-            val song = queue[index]
+        for ((index, song) in shownRows(state).withIndex()) {
             rows.put(
                 JSONObject()
-                    .put(WearProtocol.QueueRow.ROW, index)
+                    .put(WearProtocol.QueueRow.ROW, row.coerceAtLeast(0) + index)
                     .put(WearProtocol.QueueRow.TRACK_ID, song.spotifyTrackId)
                     .put(WearProtocol.QueueRow.TITLE, song.title)
                     .put(WearProtocol.QueueRow.ARTIST, song.singer)
@@ -250,25 +397,63 @@ object WearBridge {
             )
         }
         map.putString(WearProtocol.Now.QUEUE, rows.toString())
-        val bytes = coverBytes
-        if (bytes != null && coverUri == shown?.coverUri) {
-            map.putAsset(WearProtocol.Now.COVER, Asset.createFromBytes(bytes))
-            map.putString(WearProtocol.Now.COVER_KEY, coverUri)
-            map.putInt(WearProtocol.Now.ACCENT, coverAccent)
+        cover?.takeIf { it.uri == shown?.coverUri }?.let {
+            map.putAsset(WearProtocol.Now.COVER, Asset.createFromBytes(it.jpeg))
+            map.putString(WearProtocol.Now.COVER_KEY, it.uri)
+            map.putInt(WearProtocol.Now.ACCENT, it.accent)
         }
         map.putBoolean(WearProtocol.Now.CONNECTED, true)
-        val stamp = maxOf(System.currentTimeMillis(), lastStamp + 1)
-        lastStamp = stamp
-        map.putLong(WearProtocol.Now.STAMP, stamp)
-        lastPublishAt = SystemClock.elapsedRealtime()
-        lastPosition = position
-        lastPlaying = playing
-        runCatching { Wearable.getDataClient(app).putDataItem(request.asPutDataRequest().setUrgent()) }
+        send(request)
     }
 
-    /** Loads a small cover and its main colour for [uri], then publishes again. */
+    private fun send(request: PutDataMapRequest) {
+        lastStamp = maxOf(System.currentTimeMillis(), lastStamp + 1)
+        request.dataMap.putLong(WearProtocol.Now.STAMP, lastStamp)
+        remember(request, 0L)
+        nowItem.publish(request)
+    }
+
+    /** Remembers [item] as what the watch has, published [agoMs] ago. */
+    private fun remember(item: PutDataMapRequest, agoMs: Long) {
+        val map = item.dataMap
+        published = item
+        lastPublishAt = SystemClock.elapsedRealtime() - agoMs
+        lastPosition = map.getLong(WearProtocol.Now.POSITION_MS)
+        lastDuration = map.getLong(WearProtocol.Now.DURATION_MS)
+        lastPlaying = map.getBoolean(WearProtocol.Now.PLAYING)
+        lastLoading = map.getBoolean(WearProtocol.Now.LOADING)
+        lastSpeed = map.getFloat(WearProtocol.Now.SPEED, 1f)
+    }
+
+    /** Tells the watch that the song no longer plays when the playback session has ended with the app. */
+    private fun publishEnd() {
+        val request = published?.takeIf {
+            speaker == "phone" && (lastPlaying || lastLoading || it.dataMap.getString(WearProtocol.Now.SPEAKER, "phone") != speaker)
+        } ?: return
+        val map = request.dataMap
+        map.putString(WearProtocol.Now.SPEAKER, speaker)
+        val position = expectedPosition(SystemClock.elapsedRealtime())
+        // An end that is noticed long afterwards says nothing about the position.
+        map.putLong(WearProtocol.Now.POSITION_MS, position.takeIf { it < lastDuration } ?: 0L)
+        map.putLong(WearProtocol.Now.POSITION_AT, System.currentTimeMillis())
+        map.putBoolean(WearProtocol.Now.PLAYING, false)
+        map.putBoolean(WearProtocol.Now.LOADING, false)
+        lastSignature = ""
+        send(request)
+    }
+
+    /** Makes the cover of the next song of the queue, once. */
+    private fun loadNextCover(state: CurrentSongState) {
+        val next = state.queue.value.getOrNull(shownRow(state) + 1)?.coverUri ?: return
+        if (next == nextCoverAsked) return
+        nextCoverAsked = next
+        loadCover(next)
+    }
+
+    /** Loads a small cover and its main colour for [uri]; the shown song's is published at once. */
     private fun loadCover(uri: String) {
-        if (uri.isBlank() || uri == coverUri || uri == coverLoading) return
+        if (uri.isBlank() || uri == cover?.uri || uri == nextCover?.uri || uri == coverLoading) return
+        if (uri == coverMissing && SystemClock.elapsedRealtime() < coverRetryAt) return
         coverLoading = uri
         io.execute {
             val loaded = runCatching {
@@ -277,15 +462,22 @@ object WearBridge {
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
                 val palette = Palette.from(bitmap).maximumColorCount(12).generate()
                 val accent = palette.vibrantSwatch?.rgb ?: palette.dominantSwatch?.rgb ?: 0
-                out.toByteArray() to accent
+                Cover(uri, out.toByteArray(), accent)
             }.getOrNull()
             main.post {
                 if (coverLoading == uri) coverLoading = ""
-                if (loaded != null) {
-                    coverUri = uri
-                    coverBytes = loaded.first
-                    coverAccent = loaded.second
-                    check(force = true)
+                val isShown = uri == SongPlayer.currentState()?.let(::shownSong)?.coverUri
+                if (loaded != null && isShown) {
+                    cover = loaded
+                    coverMissing = ""
+                    check()
+                } else if (loaded != null) {
+                    nextCover = loaded
+                } else if (isShown) {
+                    // Asked for again after 2, 4, 8 seconds and so on, up to a minute, instead of at every check.
+                    coverMisses = if (uri == coverMissing) coverMisses + 1 else 1
+                    coverMissing = uri
+                    coverRetryAt = SystemClock.elapsedRealtime() + minOf(COVER_RETRY_MAX_MS, 1_000L shl minOf(coverMisses, 6))
                 }
             }
         }
@@ -296,14 +488,27 @@ object WearBridge {
 
     /** A command from the watch; runs on the main thread. */
     internal fun onCommand(text: String) {
-        main.post { runCatching { command(text) }.onFailure { Log.w(TAG, "Watch command failed: ${it.javaClass.simpleName}") } }
+        scope.launch {
+            takenUp.join()
+            // The session ends with the app; what the listener asks for on the watch starts it again.
+            val asks = !text.startsWith(WearProtocol.Command.HELLO) && !text.startsWith(WearProtocol.Command.WATCH_STATE)
+            if (asks && SongPlayer.currentState() == null) startSession()
+            runCatching { command(text) }.onFailure { Log.w(TAG, "Watch command failed: ${it.javaClass.simpleName}") }
+        }
     }
 
     private fun command(text: String) {
         val state = SongPlayer.currentState()
         val now = SystemClock.elapsedRealtime()
         when {
-            text == WearProtocol.Command.HELLO -> lastSignature = ""
+            text == WearProtocol.Command.HELLO -> {
+                watchCounts = false
+                lastSignature = ""
+            }
+            text.startsWith(WearProtocol.Command.HELLO_HOLDING) -> {
+                watchCounts = true
+                if (text.removePrefix(WearProtocol.Command.HELLO_HOLDING).toLongOrNull() != lastStamp) lastSignature = ""
+            }
             text == WearProtocol.Command.TOGGLE -> if (speaker == "phone") {
                 if (state?.playingState?.value == true) SongPlayer.pause() else SongPlayer.play()
             }
@@ -311,7 +516,7 @@ object WearBridge {
             text == WearProtocol.Command.PAUSE -> if (speaker == "phone") SongPlayer.pause()
             text == WearProtocol.Command.NEXT -> if (speaker == "watch") moveWatch(+1) else withBrowser { it.seekToNext() }
             text == WearProtocol.Command.PREVIOUS -> if (speaker == "watch") moveWatch(-1) else withBrowser { it.seekToPrevious() }
-            text == WearProtocol.Command.LIKE -> custom(ACTION_LIKE)
+            text == WearProtocol.Command.LIKE -> like(state)
             text == WearProtocol.Command.SHUFFLE -> custom(ACTION_SHUFFLE)
             text == WearProtocol.Command.REPEAT -> custom(ACTION_REPEAT)
             text.startsWith(WearProtocol.Command.SEEK) -> {
@@ -328,11 +533,12 @@ object WearBridge {
             }
             text == WearProtocol.Command.SPEAKER_WATCH -> {
                 if (state == null) return
-                val position = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
+                val position = positionNow(state)
                 if (state.playingState.value) SongPlayer.pause()
+                // A watch that was the speaker already, and whose player had ended, goes on where it was.
+                if (speaker != "watch" || watchRow !in state.queue.value.indices) watchRow = state.songIndex.value
                 speaker = "watch"
                 speakerSince = now
-                watchRow = state.songIndex.value
                 watchPositionMs = position
                 watchPositionAt = now
                 watchPlaying = true
@@ -365,6 +571,7 @@ object WearBridge {
                     moveWatch(+1)
                 }
             }
+            text == WearProtocol.Command.WATCH_REPEATED -> if (speaker == "watch") state?.consumeTrackReplay()
             text.startsWith(WearProtocol.Command.WATCH_STATE) -> {
                 val parts = text.removePrefix(WearProtocol.Command.WATCH_STATE).split(':')
                 if (speaker != "watch") return
@@ -373,7 +580,8 @@ object WearBridge {
                 watchPositionAt = now
             }
         }
-        check(force = true)
+        check()
+        checkSoon()
     }
 
     /** Moves the watch's row by [step]; at the end of the list the watch stops unless the list repeats. */
@@ -426,6 +634,16 @@ object WearBridge {
         }, 300L)
     }
 
+    /** Likes or unlikes the song the watch shows, which is another one than the phone's when the watch is the speaker. */
+    private fun like(state: CurrentSongState?) {
+        val shown = state?.let(::shownSong)
+        if (shown == null || shown.id == state.songId.value) {
+            custom(ACTION_LIKE)
+        } else {
+            SpotifySync.setLiked(app, shown.id, shown.spotifyTrackId, LikeToggle.target(isSongLiked(app, shown.id.toString())), shown)
+        }
+    }
+
     private fun custom(action: String) = withBrowser { it.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle.EMPTY) }
 
     // ---------------------------------------------------------------------------------------
@@ -436,9 +654,11 @@ object WearBridge {
         val request = runCatching { JSONObject(text) }.getOrNull() ?: return
         val id = request.optString("id")
         scope.launch {
+            // A pick plays on the watch when that was the speaker before this process started.
+            takenUp.join()
             val reply = runCatching { answer(request) }.getOrElse {
                 Log.w(TAG, "Watch request failed: ${it.javaClass.simpleName}")
-                JSONObject().put("error", "The phone could not do that")
+                JSONObject().put("error", Lang.t("The phone could not do that"))
             }
             reply.put("id", id)
             withContext(Dispatchers.IO) {
@@ -470,7 +690,7 @@ object WearBridge {
             playByName(request.optString("title"), request.optString("artist"))
             JSONObject().put("ok", true)
         }
-        else -> JSONObject().put("error", "Unknown request")
+        else -> JSONObject().put("error", Lang.t("Unknown request"))
     }
 
     private fun items(list: List<MediaItem>): JSONObject {
@@ -563,7 +783,11 @@ object WearBridge {
     /** A channel the watch opened to read a song's audio. */
     internal fun onChannel(channel: ChannelClient.Channel) {
         if (channel.path != WearProtocol.STREAM_PATH) return
-        io.execute { serve(channel) }
+        scope.launch {
+            // The listener's own files are found through the queue, which the session restores.
+            if (SongPlayer.currentState() == null) startSession()
+            io.execute { serve(channel) }
+        }
     }
 
     private fun serve(channel: ChannelClient.Channel) {
@@ -576,13 +800,38 @@ object WearBridge {
             query["spotifyId"] = request.optString("spotifyId")
             for (key in listOf("title", "artist", "album", "durationMs")) request.optString(key).takeIf { it.isNotEmpty() }?.let { query[key] = it }
             val range = request.optString("range").takeIf { it.isNotEmpty() }
-            PhoneStreamRelay.serve(app, query, range, headOnly = false, output = output, tvName = "watch")
+            val song = SongPlayer.currentState()?.queue?.value?.let { requested(it, query) }
+            if (song == null || !serveFile(song, range, output)) {
+                PhoneStreamRelay.serve(app, query, range, headOnly = false, output = output, tvName = "watch")
+            }
             output.flush()
         } catch (e: Exception) {
             Log.i(TAG, "Watch stream ended: ${e.javaClass.simpleName}")
         } finally {
             runCatching { client.close(channel) }
         }
+    }
+
+    /** The song of [queue] that the watch asks for; one without a catalog id is found by its names. */
+    internal fun requested(queue: List<SongsModel>, query: Map<String, String>): SongsModel? {
+        val id = query["spotifyId"].orEmpty()
+        return queue.firstOrNull {
+            it.spotifyTrackId == id && (id.isNotEmpty() || it.title == query["title"].orEmpty() && it.singer == query["artist"].orEmpty() && it.album == query["album"].orEmpty())
+        }
+    }
+
+    /**
+     * Answers with the file that [song] has on this phone: the listener's own music, or a download
+     * from a source whose files may leave the app. Returns false when there is none.
+     */
+    private fun serveFile(song: SongsModel, range: String?, output: OutputStream): Boolean {
+        val address = PlaylistFiles.address(app, song.url) ?: song.url.trim()
+        if (CastMediaServer.isFile(address)) {
+            CastMediaServer.serveLocal(app, address, range, headOnly = false, output = output)
+            return true
+        }
+        if (DownloadSources.get(app, song.url)?.let { DriveSongs.takes(it.providerId) } != true) return false
+        return TvSyncSnapshotBuilder.serveDownload(app, song.spotifyTrackId, song.url, "", "", output, range, headOnly = false) { emptyMap() } != null
     }
 
     private fun readLine(input: InputStream): String {

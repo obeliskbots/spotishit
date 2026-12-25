@@ -14,10 +14,12 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.music.spotui.AppUse
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.plugin.host.PluginHost
 import com.music.spotui.plugin.host.media.HostIntroCache
 import com.music.spotui.plugin.host.registry.ProviderCapability
+import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.PlaybackQueue
 import com.music.spotui.stream.PluginRoutes
 import java.io.File
@@ -45,8 +47,16 @@ object OrpheonRuntime {
     private var introCache: HostIntroCache? = null
     private var store: OrpheonPackageStore? = null
     private var settings: OrpheonSettingsStore? = null
-    private val providers = LinkedHashMap<String, OrpheonProvider>()
-    private val engines = LinkedHashMap<String, OrpheonEngine>()
+
+    /**
+     * The registered sources and running scripts. They are read on the main thread and by playback
+     * and download lookups while an install rebuilds them on a background thread, so [refresh]
+     * replaces each map as a whole and never changes a published one.
+     */
+    @Volatile
+    private var providers: Map<String, OrpheonProvider> = emptyMap()
+    @Volatile
+    private var engines: Map<String, OrpheonEngine> = emptyMap()
     private val fingerprints = HashMap<String, String>()
     private var pollHandler: Handler? = null
     private var tracker = OrpheonPlaybackTracker()
@@ -83,6 +93,12 @@ object OrpheonRuntime {
         if (imported.isNotEmpty()) Log.i(TAG, "installed ${imported.size} package(s) from the inbox")
         refresh()
         startPolling()
+    }
+
+    /** Lets the next [initialize] prepare the runtime again, for tests that run in one process. */
+    @Synchronized
+    internal fun resetForTest() {
+        host = null
     }
 
     /**
@@ -122,8 +138,8 @@ object OrpheonRuntime {
                 runCatching { pluginHost.registry.unregisterBuiltInProvider(provider.providerId) }
             }
         }
-        providers.clear()
-        engines.clear()
+        val nextProviders = LinkedHashMap<String, OrpheonProvider>()
+        val nextEngines = LinkedHashMap<String, OrpheonEngine>()
         fingerprints.clear()
         val started = ArrayList<OrpheonEngine>()
         val startedProviders = ArrayList<OrpheonProvider>()
@@ -132,12 +148,12 @@ object OrpheonRuntime {
             fingerprints[id] = wantedPrints.getValue(id)
             val kept = keptEngines[id]
             if (kept != null) {
-                engines[id] = kept
-                keptProviders["$PROVIDER_PREFIX$id"]?.let { providers[it.providerId] = it }
+                nextEngines[id] = kept
+                keptProviders["$PROVIDER_PREFIX$id"]?.let { nextProviders[it.providerId] = it }
                 continue
             }
             val engine = OrpheonEngine(context, pkg, settingsStore)
-            engines[id] = engine
+            nextEngines[id] = engine
             started += engine
             if (!pkg.manifest.hasAction("audio.source") && !pkg.manifest.hasAction("download.source")) {
                 Log.i(TAG, "loaded ${pkg.manifest.name} ${pkg.manifest.version} (no source)")
@@ -154,10 +170,14 @@ object OrpheonRuntime {
                 emptyList()
             }
             val provider = OrpheonProvider(context, pkg, engine, introCache, lookups)
-            providers[provider.providerId] = provider
+            nextProviders[provider.providerId] = provider
             startedProviders += provider
+        }
+        providers = nextProviders
+        engines = nextEngines
+        for (provider in startedProviders) {
             pluginHost.registry.registerBuiltInProvider(provider)
-            Log.i(TAG, "registered ${pkg.manifest.name} ${pkg.manifest.version} as ${provider.providerId}")
+            Log.i(TAG, "registered ${provider.pkg.manifest.name} ${provider.pkg.manifest.version} as ${provider.providerId}")
         }
         // The playback tracker starts over only when no running script was kept; otherwise the
         // kept scripts would get a second `start` for the song they already heard about.
@@ -168,14 +188,16 @@ object OrpheonRuntime {
             val sources = startedProviders.toList()
             val sourceEngines = sources.map { it.providerId.removePrefix(PROVIDER_PREFIX) }.toSet()
             val others = started.filter { it.pkg.manifest.id !in sourceEngines }
-            Thread {
-                sources.forEach { runCatching { it.warm() } }
-                // Scripts register their event listeners when they first run, so extensions that
-                // only listen or add screens are started here too.
-                others.forEach { runCatching { it.ensureLoadedBlocking(LOAD_TIMEOUT_MS) } }
-                _revision.value++
-                startPolling()
-            }.apply { isDaemon = true }.start()
+            AppUse.whenUsed {
+                Thread {
+                    sources.forEach { runCatching { it.warm() } }
+                    // Scripts register their event listeners when they first run, so extensions that
+                    // only listen or add screens are started here too.
+                    others.forEach { runCatching { it.ensureLoadedBlocking(LOAD_TIMEOUT_MS) } }
+                    _revision.value++
+                    startPolling()
+                }.apply { isDaemon = true }.start()
+            }
         }
         startPolling()
     }
@@ -269,6 +291,9 @@ object OrpheonRuntime {
     fun streamProvider(idOrProviderId: String): OrpheonProvider? =
         providerFor(idOrProviderId)?.takeIf { isEnabled(idOrProviderId) }
 
+    /** Lets the next request reach servers of extensions that failed a moment ago (see [OrpheonProvider.retryNow]). */
+    fun retryNow() = providers.values.forEach { it.retryNow() }
+
     /** Delivers an isolated WebView auth result back to the extension's `auth` listener. */
     fun deliverAuth(extensionId: String, payload: Map<String, Any?>) {
         providerFor(extensionId)?.clearAuthCooldown()
@@ -286,8 +311,13 @@ object OrpheonRuntime {
      */
     fun install(zip: File, source: String = zip.name): Result<OrpheonPackage> {
         val result = store?.installZip(zip, source) ?: Result.failure(IllegalStateException("Not started"))
-        if (result.isSuccess) refresh()
-        return result
+        return result.onSuccess(::installed)
+    }
+
+    /** Loads a package that was just installed or updated. Songs its earlier version did not have are asked for again. */
+    private fun installed(pkg: OrpheonPackage) {
+        SpotishitPlugins.host?.dispatcher?.forgetTrackMisses("$PROVIDER_PREFIX${pkg.manifest.id}")
+        refresh()
     }
 
     /** The source recorded for a package installed from the signed catalog entry [entryId]. */
@@ -304,9 +334,7 @@ object OrpheonRuntime {
 
     /** Downloads and installs an extension from a GitHub/GitLab/Codeberg or `.zip` address. */
     fun installFromAddress(context: Context, address: String): Result<OrpheonPackage> = runCatching {
-        val pkg = OrpheonInstaller.install(context, address)
-        refresh()
-        pkg
+        OrpheonInstaller.install(context, address).also(::installed)
     }
 
     /** Removes an extension and unregisters its provider. */

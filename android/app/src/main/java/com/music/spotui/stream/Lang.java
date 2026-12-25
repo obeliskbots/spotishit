@@ -11,47 +11,49 @@
 
 package com.music.spotui.stream;
 
-import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.Dialog;
+import android.app.LocaleManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
+import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.os.Build;
 import android.os.LocaleList;
 import android.text.Spanned;
-import android.view.Gravity;
+import android.text.TextUtils;
+import android.view.ContextThemeWrapper;
 import android.view.View;
-import android.view.WindowInsets;
 import android.widget.EditText;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.io.ByteArrayOutputStream;
+import com.music.spotui.threads.Workers;
+import com.music.spotui.update.AppNotice;
+import java.io.File;
+import java.io.FileWriter;
 import java.io.InputStream;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.Iterator;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.regex.Pattern;
-import org.json.JSONObject;
 
-/** Applies the selected application language. */
+/**
+ * The app's language: which one is chosen, and the translation of every text on screen. The
+ * English text is the key of its translation; a text without one is shown as it is written.
+ */
 public final class Lang {
+    /** The language that the app's texts are written in. */
     static final String DEFAULT = "en-US";
-    static final String[][] LANGS = {
+
+    /** The languages of the app, each as {tag, its own name, its English name}. */
+    private static final String[][] LANGUAGES = {
         {"en-US", "English (US)", "English (US)"},
         {"es", "Español", "Spanish"},
         {"pt-BR", "Português (Brasil)", "Portuguese (Brazil)"},
@@ -75,33 +77,82 @@ public final class Lang {
         {"zh-CN", "简体中文", "Chinese (Simplified)"},
         {"zh-TW", "繁體中文", "Chinese (Traditional)"},
     };
-    static final String SEPARATOR = " · ";
 
-    static final class Template {
-        final Pattern pattern;
-        final String value;
-        Template(Pattern pattern, String value) { this.pattern = pattern; this.value = value; }
-    }
+    /** Names of the settings in {@link #prefs}. */
+    private static final String TAG = "tag";
+
+    private static final String CHOSEN = "chosen";
+
+    /** The most translations that are kept, and how deep a text within a text is looked up. */
+    private static final int CACHE_SIZE = 600;
+
+    private static final int DEEPEST = 3;
+
+    /**
+     * The entry that says how a language separates the parts of a list, such as "、" in Japanese.
+     */
+    static final String LIST = "{}, {}";
+
+    private static final String COMMA = ", ";
+
+    /** What stands between two texts that are translated on their own. */
+    private static final String[] SEPARATORS = {" · ", " • "};
+
+    /** Stands before a text that is a name; see {@link #name}. The character is never shown. */
+    private static final char NAME = '\u2060';
+
+    /** The left-to-right mark: it has a direction as a letter has, and is never shown. */
+    private static final char LEFT_TO_RIGHT = '\u200E';
+
+    /** The same mark for the other direction. */
+    private static final char RIGHT_TO_LEFT = '\u200F';
+
+    /** Stands before the texts of Compose in {@link #CACHE}, which are looked up differently. */
+    private static final char ANY_TEXT = '\u0001';
+
+    /**
+     * Names that come from the app, which are translated although they stand among names: its own
+     * lists, and what it calls the artist and the album of a file that does not name them.
+     */
+    private static final Set<String> OWN_NAMES = Set.of(
+            "Liked Songs",
+            "Downloaded",
+            "Cached",
+            "Local Files",
+            "Live radio",
+            "Now Playing",
+            "Unknown artist",
+            "Unknown album");
 
     private static volatile String tag = DEFAULT;
-    private static volatile Map<String, String> table = new HashMap<>();
-    private static volatile List<Template> templates = new ArrayList<>();
+    private static volatile TextTable table = TextTable.EMPTY;
+
+    /** Whether the current language is written from right to left. */
+    private static volatile boolean rightToLeft;
+
     private static volatile boolean ready;
+
     /**
-     * Serialises {@link #init} and {@link #load}, so only one of them decides the language state
-     * at a time: the saved tag is read and its table loaded in one step, and an older read cannot
+     * Serialises {@link #init} and {@link #load}, so only one of them decides the language state at
+     * a time: the saved tag is read and its table loaded in one step, and an older read cannot
      * replace the tag a newer load has just set.
      */
     private static final Object INIT = new Object();
 
-    /** Opens the string table of a language. */
-    interface TableOpener { InputStream open(Context c, String tag) throws Exception; }
+    /** Reads the string table of a language, which maps English text to its translation. */
+    interface TableReader {
+        TextTable read(Context c, String tag) throws Exception;
+    }
 
-    /** Opens the bundled string tables; tests replace it, because they run without the app's assets. */
-    static volatile TableOpener openTable = (c, next) -> c.getAssets().open("lang/" + next + ".json");
+    /**
+     * Reads the bundled string tables; tests replace it, because they run without the app's assets.
+     */
+    static volatile TableReader bundledTable = BundledTexts::read;
 
     /** Receives the application context after the language changed; see {@link #onScopeChanged}. */
-    public interface ScopeListener { void languageChanged(Context app); }
+    public interface ScopeListener {
+        void languageChanged(Context app);
+    }
 
     /**
      * Called after a load changed the language of an already initialised process, outside the
@@ -109,35 +160,43 @@ public final class Lang {
      * language is dropped at once rather than at the next catalog request.
      */
     public static volatile ScopeListener onScopeChanged;
-    private static final Map<String, String> CACHE = new LinkedHashMap<String, String>(256, 0.75f, true) {
-        protected boolean removeEldestEntry(Map.Entry<String, String> e) { return size() > 3000; }
-    };
-    private static Method header;
 
-    private Lang() { }
+    private static final Map<String, String> CACHE =
+            new LinkedHashMap<String, String>(256, 0.75f, true) {
+                protected boolean removeEldestEntry(Map.Entry<String, String> e) {
+                    return size() > CACHE_SIZE;
+                }
+            };
 
-    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("spotishit_language", 0); }
+    /**
+     * The file that collects texts without a translation, or null. It is used while a folder named
+     * "lang-collect" lies in the app's external files.
+     */
+    private static volatile File missesFile;
 
-    private static volatile java.io.File collect;
-    private static final java.util.Set<String> MISSES = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
-    private static final java.util.concurrent.ExecutorService WRITER = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final int MOST_MISSES = 5000;
+    private static final int LONGEST_MISS = 300;
+    private static final Set<String> MISSES = Collections.synchronizedSet(new HashSet<>());
+    private static final ExecutorService WRITER = Workers.single("spotishit-lang-misses");
 
-    static void miss(String s) {
-        java.io.File file = collect;
-        // The size is checked before adding, so the set stops growing at its limit.
-        if (file == null || s.length() > 300 || MISSES.size() >= 5000 || !MISSES.add(s)) return;
-        WRITER.execute(() -> {
-            try (java.io.FileWriter w = new java.io.FileWriter(file, true)) { w.write(s.replace("\n", "\\n") + "\n"); } catch (Throwable ignored) { }
-        });
+    private Lang() {}
+
+    // ---- The chosen language ----
+
+    static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences("spotishit_language", 0);
     }
 
+    private static Context appOf(Context c) {
+        Context app = c.getApplicationContext();
+        return app == null ? c : app;
+    }
+
+    /** Applies the saved language, unless it is the current one already. */
     public static void init(Context c) {
         if (c == null) return;
-        Context app = c.getApplicationContext() == null ? c : c.getApplicationContext();
-        try {
-            java.io.File dir = app.getExternalFilesDir(null);
-            collect = dir != null && new java.io.File(dir, "lang-collect").exists() ? new java.io.File(dir, "lang-misses.txt") : null;
-        } catch (Throwable ignored) { collect = null; }
+        Context app = appOf(c);
+        findMissesFile(app);
         boolean changed = false;
         synchronized (INIT) {
             // The saved tag is read under the lock, so a language saved and loaded by another
@@ -146,139 +205,113 @@ public final class Lang {
             if (!ready || !next.equals(tag)) changed = loadLocked(app, next);
         }
         if (changed) notifyScope(app);
-        try { Locale.setDefault(Locale.forLanguageTag(tag)); } catch (Throwable ignored) { }
+        setDefaultLocale(tag);
+    }
+
+    /**
+     * Makes the app's language the default for dates and numbers again. Android puts the phone's
+     * language in its place with every change of the configuration, such as a resized window.
+     */
+    public static void keepLocale() {
+        if (ready) setDefaultLocale(tag);
+    }
+
+    private static void setDefaultLocale(String tag) {
+        try {
+            Locale.setDefault(Locale.forLanguageTag(tag));
+        } catch (Throwable ignored) {
+            // The language of the phone stays the default for dates and numbers.
+        }
     }
 
     /** The saved language tag when it names a supported language, else the default language. */
     private static String savedTag(Context app) {
-        try { return supported(prefs(app).getString("tag", DEFAULT)); } catch (Throwable ignored) { return DEFAULT; }
+        try {
+            return supported(prefs(app).getString(TAG, DEFAULT));
+        } catch (Throwable ignored) {
+            return DEFAULT;
+        }
     }
 
     /** {@code code} when it names a supported language, else the default language. */
     private static String supported(String code) {
-        if (code != null) for (String[] l : LANGS) if (l[0].equals(code)) return code;
+        for (String[] language : LANGUAGES) {
+            if (language[0].equals(code)) return code;
+        }
         return DEFAULT;
     }
 
     private static void notifyScope(Context app) {
         ScopeListener listener = onScopeChanged;
         if (listener == null) return;
-        try { listener.languageChanged(app); } catch (Throwable ignored) { }
+        try {
+            listener.languageChanged(app);
+        } catch (Throwable ignored) {
+        }
     }
 
+    /** Reads the saved language when nothing has done so yet. */
     private static void ensure() {
         if (ready) return;
         Context c = SoundFx.context();
         if (c != null) init(c);
     }
 
+    /** Makes [next] the current language without saving it. */
     static void load(Context c, String next) {
         boolean changed;
-        synchronized (INIT) { changed = loadLocked(c, next); }
-        if (changed) notifyScope(c.getApplicationContext() == null ? c : c.getApplicationContext());
+        synchronized (INIT) {
+            changed = loadLocked(c, next);
+        }
+        if (changed) notifyScope(appOf(c));
     }
 
     /**
-     * Loads the string table of {@code next} (the default language when it is not supported or
-     * its table cannot be read) and makes it current. Runs under {@link #INIT}. Returns true when
-     * an initialised process changed its language, so the caller notifies
-     * {@link #onScopeChanged} once the lock is released.
+     * Loads the string table of {@code next} (the default language when it is not supported or its
+     * table cannot be read) and makes it current. Runs under {@link #INIT}. Returns true when an
+     * initialised process changed its language, so the caller notifies {@link #onScopeChanged} once
+     * the lock is released.
      */
     private static boolean loadLocked(Context c, String next) {
         boolean wasReady = ready;
         String previous = tag;
         next = supported(next);
-        Map<String, String> map = new HashMap<>();
-        List<Template> list = new ArrayList<>();
-        if (!readTable(c, next, map, list)) { next = DEFAULT; map.clear(); list.clear(); }
-        synchronized (CACHE) { CACHE.clear(); }
-        table = map; templates = list; tag = next; ready = true;
+        TextTable texts = readTable(c, next);
+        if (texts == null) {
+            next = DEFAULT;
+            texts = TextTable.EMPTY;
+        }
+        rightToLeft =
+                TextUtils.getLayoutDirectionFromLocale(Locale.forLanguageTag(next))
+                        == View.LAYOUT_DIRECTION_RTL;
+        synchronized (CACHE) {
+            CACHE.clear();
+            table = texts;
+        }
+        tag = next;
+        ready = true;
         return wasReady && !previous.equals(next);
     }
 
     /**
-     * Reads the string table of {@code next} into {@code map} and {@code list}. Returns false when
-     * the table is missing or cannot be read, in which case the default language applies. The
-     * default language has no table and always succeeds.
+     * The string table of {@code next}, or null when it is missing or cannot be read, in which case
+     * the default language applies. The default language has an empty table.
      */
-    private static boolean readTable(Context c, String next, Map<String, String> map, List<Template> list) {
-        if (DEFAULT.equals(next)) return true;
-        try (InputStream in = openTable.open(c, next)) {
-            read(new JSONObject(text(in)), map, list);
-            return true;
+    private static TextTable readTable(Context c, String next) {
+        if (DEFAULT.equals(next)) return TextTable.EMPTY;
+        try {
+            return bundledTable.read(c, next);
         } catch (Throwable error) {
-            return false;
+            return null;
         }
     }
 
-    static void read(JSONObject json, Map<String, String> map, List<Template> list) throws Exception {
-        for (Iterator<String> it = json.keys(); it.hasNext(); ) {
-            String key = it.next(), value = json.getString(key);
-            if (value.isEmpty()) continue;
-            if (key.equals(LIST)) map.put(COMMA, joiner(value));
-            else if (key.contains("{}")) list.add(template(key, value));
-            else map.put(key, value);
-        }
-        java.util.Collections.sort(list, (a, b) -> b.pattern.pattern().length() - a.pattern.pattern().length());
+    /** The tag of the current language, such as "pt-BR". */
+    public static String tag() {
+        ensure();
+        return tag;
     }
 
-    static final String LIST = "{}, {}";
-    static final String COMMA = "\u0002,";
-
-    static String joiner(String value) {
-        int start = value.indexOf("{}"), end = value.lastIndexOf("{}");
-        return start < 0 || end <= start ? ", " : value.substring(start + 2, end);
-    }
-
-    static String list(String s, int depth) {
-        String[] parts = s.split(", ", -1);
-        String first = translate(parts[0], depth + 1, false);
-        if (first == parts[0]) return s;
-        String comma = table.get(COMMA);
-        StringBuilder out = new StringBuilder(first);
-        for (int i = 1; i < parts.length; i++) out.append(comma == null ? ", " : comma).append(translate(parts[i], depth + 1, false));
-        return out.toString();
-    }
-
-    static Template template(String key, String value) {
-        StringBuilder regex = new StringBuilder("^");
-        String[] parts = key.split("\\{\\}", -1);
-        for (int i = 0; i < parts.length; i++) {
-            if (i > 0) regex.append("(.+?)");
-            regex.append(Pattern.quote(parts[i]));
-        }
-        regex.append("$");
-        return new Template(Pattern.compile(regex.toString(), Pattern.DOTALL), value);
-    }
-
-    static String fill(String value, Matcher m) {
-        StringBuilder out = new StringBuilder();
-        int next = 1;
-        for (int i = 0; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            if (ch == '{' && i + 1 < value.length()) {
-                int close = value.indexOf('}', i);
-                if (close > i) {
-                    String inside = value.substring(i + 1, close);
-                    int group = -1;
-                    if (inside.isEmpty()) group = next++;
-                    else if (inside.matches("[0-9]")) group = Integer.parseInt(inside) + 1;
-                    if (group > 0 && group <= m.groupCount()) { out.append(m.group(group)); i = close; continue; }
-                }
-            }
-            out.append(ch);
-        }
-        return out.toString();
-    }
-
-    static String text(InputStream in) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[8192];
-        for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
-        return new String(out.toByteArray(), "UTF-8");
-    }
-
-    public static String tag() { ensure(); return tag; }
     /**
      * Initialises the language from the saved choice (see {@link #init}) when nothing has done so
      * yet. A process started in the background (a widget, the media service or a scheduled job)
@@ -290,111 +323,21 @@ public final class Lang {
         if (ready || c == null) return;
         init(c);
     }
+
+    /**
+     * {@code identity} for the current language: data that a service gives in the listener's
+     * language is stored under a key of its own for each of them.
+     */
     public static String scope(String identity) {
         if (identity == null || identity.isEmpty()) return identity;
         String current = tag();
         return DEFAULT.equals(current) ? identity : identity + "-" + current;
     }
-    static boolean english() { return DEFAULT.equals(tag); }
 
-    public static String t(String s) {
-        if (s == null || s.isEmpty()) return s;
-        ensure();
-        if (table.isEmpty()) return s;
-        String key = "\u0001" + s, cached;
-        synchronized (CACHE) { cached = CACHE.get(key); }
-        if (cached != null) return cached;
-        String out = translate(s, 0, true);
-        if (out == s && collect != null) miss(s);
-        synchronized (CACHE) { CACHE.put(key, out); }
-        return out;
+    /** The chosen language as the value of an Accept-Language header. */
+    public static String acceptLanguage() {
+        return acceptLanguage(tag());
     }
-
-    static boolean numeric(String s) { return NUMBER.matcher(s).matches(); }
-    static final Pattern NUMBER = Pattern.compile("[0-9][0-9.,:×%+ -]*");
-    static final String[] SEPARATORS = {" · ", " • "};
-
-    static String exact(String s) {
-        String hit = table.get(s);
-        if (hit != null) return hit;
-        int start = 0, end = s.length();
-        while (start < end && Character.isWhitespace(s.charAt(start))) start++;
-        while (end > start && Character.isWhitespace(s.charAt(end - 1))) end--;
-        if (start == 0 && end == s.length()) return s;
-        hit = table.get(s.substring(start, end));
-        return hit == null ? s : s.substring(0, start) + hit + s.substring(end);
-    }
-
-    public static String view(String s) {
-        if (s == null || s.isEmpty()) return s;
-        ensure();
-        if (table.isEmpty() && templates.isEmpty()) return s;
-        String cached;
-        synchronized (CACHE) { cached = CACHE.get(s); }
-        if (cached != null) return cached;
-        String result = translate(s, 0, false);
-        if (result == s && collect != null) miss(s);
-        synchronized (CACHE) { CACHE.put(s, result); }
-        return result;
-    }
-
-    static String translate(String s, int depth) { return translate(s, depth, false); }
-
-    static String translate(String s, int depth, boolean compose) {
-        String hit = exact(s);
-        if (hit != s || depth > 3) return hit;
-        for (String separator : SEPARATORS) {
-            if (!s.contains(separator)) continue;
-            String[] parts = s.split(Pattern.quote(separator), -1);
-            StringBuilder out = new StringBuilder();
-            boolean changed = false;
-            for (int i = 0; i < parts.length; i++) {
-                String p = translate(parts[i], depth + 1, compose);
-                changed |= p != parts[i];
-                if (i > 0) out.append(separator);
-                out.append(p);
-            }
-            if (changed) return out.toString();
-        }
-        for (Template template : templates) {
-            Matcher m = template.pattern.matcher(s);
-            if (!m.matches()) continue;
-            boolean safe = true;
-            for (int g = 1; g <= m.groupCount() && compose; g++) safe &= numeric(m.group(g).trim());
-            if (!safe) continue;
-            String filled = fill(template.value, m);
-            for (int g = 1; g <= m.groupCount(); g++) {
-                String part = m.group(g), done = translate(part, depth + 1, compose);
-                if (done != part && !part.isEmpty()) filled = filled.replace(part, done);
-            }
-            return filled;
-        }
-        if (!compose && s.contains(", ")) return list(s, depth);
-        return s;
-    }
-
-    static CharSequence view(CharSequence s) {
-        if (!(s instanceof String)) return s;
-        return view((String) s);
-    }
-
-    public static void setText(TextView v, CharSequence s) {
-        if (v instanceof EditText || s instanceof Spanned) v.setText(s);
-        else v.setText(view(s));
-    }
-
-    public static void setHint(TextView v, CharSequence s) { v.setHint(view(s)); }
-
-    public static void describe(View v, CharSequence s) { v.setContentDescription(view(s)); }
-
-    /** Returns a toast whose show() posts the translated text to the app's notice pill. */
-    public static Toast toast(Context c, CharSequence s, int length) { return com.music.spotui.update.AppNotice.toast(c, view(s), length); }
-
-    public static AlertDialog.Builder title(AlertDialog.Builder b, CharSequence s) { return b.setTitle(view(s)); }
-    public static AlertDialog.Builder message(AlertDialog.Builder b, CharSequence s) { return b.setMessage(view(s)); }
-    public static AlertDialog.Builder positive(AlertDialog.Builder b, CharSequence s, DialogInterface.OnClickListener l) { return b.setPositiveButton(view(s), l); }
-    public static AlertDialog.Builder negative(AlertDialog.Builder b, CharSequence s, DialogInterface.OnClickListener l) { return b.setNegativeButton(view(s), l); }
-    public static AlertDialog.Builder neutral(AlertDialog.Builder b, CharSequence s, DialogInterface.OnClickListener l) { return b.setNeutralButton(view(s), l); }
 
     static String acceptLanguage(String tag) {
         if (DEFAULT.equals(tag)) return "en-US,en;q=0.9";
@@ -402,192 +345,426 @@ public final class Lang {
         return base.equals(tag) ? tag + ",en;q=0.5" : tag + "," + base + ";q=0.9,en;q=0.5";
     }
 
-    public static void headers(Object builder) {
-        try {
-            if (header == null) {
-                Class<?> message = Class.forName("io.ktor.http.HttpMessageBuilder");
-                header = Class.forName("io.ktor.client.request.UtilsKt").getMethod("header", message, String.class, Object.class);
-            }
-            header.invoke(null, builder, "Accept-Language", acceptLanguage(tag()));
-        } catch (Throwable ignored) { }
+    /** The tag of the default language. */
+    public static String defaultTag() {
+        return DEFAULT;
     }
 
-    static List<String[]> available(Context c) {
+    /** The languages with a bundled string table, as {tag, native name, English name}. */
+    public static List<String[]> languages(Context c) {
         List<String[]> out = new ArrayList<>();
-        for (String[] l : LANGS) {
-            if (DEFAULT.equals(l[0])) { out.add(l); continue; }
-            try (InputStream in = c.getAssets().open("lang/" + l[0] + ".json")) { out.add(l); } catch (Throwable ignored) { }
+        for (String[] language : LANGUAGES) {
+            if (DEFAULT.equals(language[0]) || hasTable(c, language[0])) out.add(language);
         }
         return out;
     }
 
-    static String[] info(String code) {
-        for (String[] l : LANGS) if (l[0].equals(code)) return l;
-        return LANGS[0];
-    }
-
-    static String suggested(Context c, List<String[]> list) {
-        try {
-            Locale system = android.content.res.Resources.getSystem().getConfiguration().getLocales().get(0);
-            String full = system.toLanguageTag(), base = system.getLanguage();
-            for (String[] l : list) if (l[0].equalsIgnoreCase(full)) return l[0];
-            for (String[] l : list) if (l[0].equalsIgnoreCase(base) || l[0].startsWith(base + "-")) return l[0];
-        } catch (Throwable ignored) { }
-        return null;
-    }
-
-    static void apply(Context c, String code, boolean restart) {
-        Context app = c.getApplicationContext() == null ? c : c.getApplicationContext();
-        prefs(app).edit().putString("tag", code).putBoolean("chosen", true).commit();
-        load(app, code);
-        try { Locale.setDefault(Locale.forLanguageTag(code)); } catch (Throwable ignored) { }
-        if (Build.VERSION.SDK_INT >= 33) {
-            try { app.getSystemService(android.app.LocaleManager.class).setApplicationLocales(LocaleList.forLanguageTags(code)); } catch (Throwable ignored) { }
+    private static boolean hasTable(Context c, String tag) {
+        try (InputStream in = c.getAssets().open("strings/" + tag)) {
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
-        if (!restart) return;
+    }
+
+    /** The entry of [code] in the list of languages, the default language when it has none. */
+    static String[] language(String code) {
+        for (String[] language : LANGUAGES) {
+            if (language[0].equals(code)) return language;
+        }
+        return LANGUAGES[0];
+    }
+
+    /** The language tag that matches the phone's own language, or null when none matches. */
+    public static String phoneLanguage(Context c) {
+        try {
+            return closest(phoneLocale(c), languages(c));
+        } catch (Throwable ignored) {
+            // Without the phone's language nothing is suggested.
+            return null;
+        }
+    }
+
+    /** The tag of the entry of {@code languages} that fits {@code phone}, or null. */
+    static String closest(Locale phone, List<String[]> languages) {
+        String tag = tagOf(phone);
+        // The language as the tag has it: Locale.getLanguage can give an older code, such as "in"
+        // for Indonesian.
+        String base = tag.split("-")[0];
+        String related = null;
+        for (String[] language : languages) {
+            String code = language[0];
+            if (code.equalsIgnoreCase(tag)) return code;
+            boolean fits = code.equalsIgnoreCase(base) || code.startsWith(base + "-");
+            if (fits && related == null) related = code;
+        }
+        return related;
+    }
+
+    /** The tag of {@code locale}; for Chinese the one of its script, as the app has a table each. */
+    private static String tagOf(Locale locale) {
+        String tag = locale.toLanguageTag();
+        if (!tag.startsWith("zh")) return tag;
+        String script = locale.getScript();
+        boolean traditional =
+                script.isEmpty()
+                        ? Set.of("TW", "HK", "MO").contains(locale.getCountry())
+                        : script.equals("Hant");
+        return traditional ? "zh-TW" : "zh-CN";
+    }
+
+    /**
+     * The phone's own language. From Android 13 the system resources follow the language chosen for
+     * the app.
+     */
+    private static Locale phoneLocale(Context c) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return c.getSystemService(LocaleManager.class).getSystemLocales().get(0);
+        }
+        return Resources.getSystem().getConfiguration().getLocales().get(0);
+    }
+
+    /** True once a language was chosen, on the first start or in Settings. */
+    public static boolean chosen(Context c) {
+        return prefs(c).getBoolean(CHOSEN, false);
+    }
+
+    /** The tag of the saved language as it is saved, English (US) when none was chosen. */
+    static String savedChoice(Context c) {
+        return prefs(c).getString(TAG, DEFAULT);
+    }
+
+    /** The saved language in its own words. */
+    static String currentName(Context c) {
+        return language(savedChoice(c))[1];
+    }
+
+    /**
+     * Saves [code] as the app language. A language other than the default needs a restart so every
+     * screen reloads its strings; [restart] restarts the app process when true.
+     */
+    public static void choose(Context c, String code, boolean restart) {
+        Context app = appOf(c);
+        prefs(app).edit().putString(TAG, code).putBoolean(CHOSEN, true).commit();
+        load(app, code);
+        setDefaultLocale(code);
+        tellAndroid(app, code);
+        if (restart) restart(app);
+    }
+
+    /** From Android 13 the system's own page for the app's language shows the same choice. */
+    private static void tellAndroid(Context app, String code) {
+        if (Build.VERSION.SDK_INT < 33) return;
+        try {
+            app.getSystemService(LocaleManager.class)
+                    .setApplicationLocales(LocaleList.forLanguageTags(code));
+        } catch (Throwable ignored) {
+            // The app reads its language from its own setting.
+        }
+    }
+
+    /**
+     * Lays {@code page} out in the reading direction of the app's language when the phone's language
+     * has the other one; a page calls it once it has its {@code base}. From Android 13 the system
+     * does the same when it was told the language, which a restored backup does not do.
+     */
+    public static void layOut(ContextThemeWrapper page, Context base) {
+        if (!chosen(base)) return;
+        Locale language = Locale.forLanguageTag(savedTag(base));
+        int direction = TextUtils.getLayoutDirectionFromLocale(language);
+        if (base.getResources().getConfiguration().getLayoutDirection() == direction) return;
+        Configuration change = new Configuration();
+        change.fontScale = 0; // No value of its own: the size of texts stays the phone's.
+        change.setLayoutDirection(language);
+        page.applyOverrideConfiguration(change);
+    }
+
+    private static void restart(Context app) {
         try {
             Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 app.startActivity(launch);
             }
-        } catch (Throwable ignored) { }
+        } catch (Throwable ignored) {
+            // The process still ends, and the next start uses the new language.
+        }
         Runtime.getRuntime().exit(0);
     }
 
-    /** Languages with a bundled string table, as {tag, native name, English name}. */
-    public static List<String[]> languages(Context c) { return available(c); }
-
-    /** The language tag that matches the phone's own language, or null when none matches. */
-    public static String phoneLanguage(Context c) { return suggested(c, available(c)); }
-
-    /** The saved language tag, English (US) when none was chosen. */
-    public static String currentTag(Context c) { return prefs(c).getString("tag", DEFAULT); }
-
-    /** True once a language was chosen, on the first start or in Settings. */
-    public static boolean chosen(Context c) { return prefs(c).getBoolean("chosen", false); }
-
-    /** The tag of the default language. */
-    public static String defaultTag() { return DEFAULT; }
+    // ---- Translation ----
 
     /**
-     * Saves [code] as the app language. A language other than the default needs a restart so
-     * every screen reloads its strings; [restart] restarts the app process when true.
+     * Marks {@code s} as a name: a song, an artist, a playlist or a line of lyrics. It is shown as
+     * it is written, also when it equals one of the app's own words, such as a song called "Home".
      */
-    public static void choose(Context c, String code, boolean restart) { apply(c, code, restart); }
+    public static String name(String s) {
+        if (s == null || s.isEmpty() || table.isEmpty() || OWN_NAMES.contains(s)) return s;
+        return NAME + s;
+    }
 
-    public static void welcome(Activity activity) {
+    private static boolean named(String s) {
+        return !s.isEmpty() && s.charAt(0) == NAME;
+    }
+
+    /** Whether the current language is written from right to left. */
+    public static boolean isRightToLeft() {
+        return rightToLeft;
+    }
+
+    /**
+     * {@code s} as it is shown within a language written from right to left. In a text without any
+     * letter of such a language, the exclamation mark of "Happy Hits!" and the number of "1.4 GB"
+     * would move to the other side of the letters; a mark at both ends keeps them in their places.
+     */
+    static String together(String s) {
+        if (!rightToLeft || s.isEmpty()) return s;
+        boolean letters = false;
+        for (int i = 0; i < s.length(); i += Character.charCount(s.codePointAt(i))) {
+            byte direction = Character.getDirectionality(s.codePointAt(i));
+            if (direction == Character.DIRECTIONALITY_RIGHT_TO_LEFT
+                    || direction == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC) return numbersApart(s);
+            letters |= direction == Character.DIRECTIONALITY_LEFT_TO_RIGHT;
+        }
+        return letters && !beginsAndEndsInWords(s) ? LEFT_TO_RIGHT + s + LEFT_TO_RIGHT : s;
+    }
+
+    /**
+     * {@code s} with a mark before every number that follows a separator. After a name in Latin
+     * letters, as in "Artist · 5 songs", the number would else run on in the direction of the name
+     * and stand on its other side.
+     */
+    private static String numbersApart(String s) {
+        StringBuilder out = null;
+        for (String separator : SEPARATORS) {
+            String text = out == null ? s : out.toString();
+            for (int i = text.lastIndexOf(separator); i >= 0; i = text.lastIndexOf(separator, i - 1)) {
+                int next = i + separator.length();
+                if (next == text.length() || !Character.isDigit(text.charAt(next))) continue;
+                if (out == null) out = new StringBuilder(s);
+                out.insert(next, RIGHT_TO_LEFT);
+            }
+        }
+        return out == null ? s : out.toString();
+    }
+
+    private static boolean beginsAndEndsInWords(String s) {
+        return Character.isLetter(s.codePointAt(0))
+                && Character.isLetterOrDigit(s.codePointBefore(s.length()));
+    }
+
+    /**
+     * The translation of {@code template} with {@code values} filled into its "{}" places as they
+     * are. Only the names that come from the app, such as "Liked Songs", are translated as well.
+     */
+    public static String format(String template, Object... values) {
+        String[] texts = new String[values.length];
+        for (int i = 0; i < texts.length; i++) {
+            String value = String.valueOf(values[i]);
+            texts[i] = OWN_NAMES.contains(value) ? t(value) : together(value);
+        }
+        return TextTemplate.fill(t(template), texts);
+    }
+
+    /**
+     * The translation of a text on screen. Compose passes every text through this method, song
+     * titles included, so a text with values is only recognised when it is certainly the app's own.
+     */
+    public static String t(String s) {
+        return onScreen(s, true);
+    }
+
+    /** The translation of one of the app's own texts, which may hold any values. */
+    public static String view(String s) {
+        return onScreen(s, false);
+    }
+
+    static CharSequence view(CharSequence s) {
+        return s instanceof String text ? view(text) : s;
+    }
+
+    /**
+     * What stands on screen for {@code s}.
+     *
+     * @param anyText whether {@code s} can be something else than a text of the app
+     */
+    private static String onScreen(String s, boolean anyText) {
+        if (s == null || s.isEmpty()) return s;
+        if (named(s)) return together(s.substring(1));
+        ensure();
+        TextTable texts = table;
+        if (texts.isEmpty() || !hasLetter(s)) return s;
+        String key = anyText ? ANY_TEXT + s : s;
+        String known;
+        synchronized (CACHE) {
+            known = CACHE.get(key);
+        }
+        if (known != null) return known;
+        String found = translate(s, 0, anyText);
+        if (found == s) noteMiss(s);
+        found = together(found);
+        synchronized (CACHE) {
+            // Another thread may have changed the language meanwhile.
+            if (table == texts) CACHE.put(key, found);
+        }
+        return found;
+    }
+
+    /**
+     * Whether {@code s} has anything to translate; times and numbers, which change often, do not.
+     */
+    private static boolean hasLetter(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isLetter(s.charAt(i))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Translates {@code s} as a whole, else its parts, else the values of the template that it was
+     * made from. Returns the same object when there is no translation.
+     */
+    private static String translate(String s, int depth, boolean anyText) {
+        if (named(s)) return s.substring(1);
+        String whole = entry(s);
+        if (whole != s || depth > DEEPEST) return whole;
+        for (String separator : SEPARATORS) {
+            if (!s.contains(separator)) continue;
+            String joined = translateParts(s, separator, depth, anyText);
+            if (joined != null) return joined;
+        }
+        String filled = translateFilled(s, depth, anyText);
+        if (filled != null) return filled;
+        return !anyText && s.contains(COMMA) ? translateList(s, depth) : s;
+    }
+
+    /** The entry of {@code s} in the table, with the spaces around it kept, or {@code s}. */
+    private static String entry(String s) {
+        String found = table.get(s);
+        if (found != null) return found;
+        int start = 0;
+        int end = s.length();
+        while (start < end && Character.isWhitespace(s.charAt(start))) start++;
+        while (end > start && Character.isWhitespace(s.charAt(end - 1))) end--;
+        if (start == 0 && end == s.length()) return s;
+        found = table.get(s.substring(start, end));
+        return found == null ? s : s.substring(0, start) + found + s.substring(end);
+    }
+
+    /** Translates what stands between the separators; null when no part has a translation. */
+    private static String translateParts(
+            String s, String separator, int depth, boolean anyText) {
+        String[] parts = s.split(Pattern.quote(separator), -1);
+        StringBuilder out = new StringBuilder();
+        boolean changed = false;
+        for (int i = 0; i < parts.length; i++) {
+            String part = together(translate(parts[i], depth + 1, anyText));
+            changed |= part != parts[i];
+            if (i > 0) out.append(separator);
+            out.append(part);
+        }
+        return changed ? out.toString() : null;
+    }
+
+    /** Translates a template whose values are filled in already; null when none matches. */
+    private static String translateFilled(String s, int depth, boolean anyText) {
+        for (TextTemplate template : table.templates()) {
+            String[] values = template.match(s);
+            if (values == null || anyText && !template.certain(values)) continue;
+            for (int i = 0; i < values.length; i++) {
+                if (named(values[i]) || !template.quoted(i)) {
+                    values[i] = translate(values[i], depth + 1, anyText);
+                }
+                values[i] = together(values[i]);
+            }
+            return template.fill(values);
+        }
+        return null;
+    }
+
+    /** Translates a list such as "Bass, Echo" when its first part has a translation. */
+    private static String translateList(String s, int depth) {
+        String[] parts = s.split(COMMA, -1);
+        String first = translate(parts[0], depth + 1, false);
+        if (first == parts[0]) return s;
+        String comma = commaOf(table.get(LIST));
+        StringBuilder out = new StringBuilder(first);
+        for (int i = 1; i < parts.length; i++) {
+            out.append(comma).append(translate(parts[i], depth + 1, false));
+        }
+        return out.toString();
+    }
+
+    /** The separator in {@code list}, the translation of {@link #LIST}. */
+    private static String commaOf(String list) {
+        if (list == null) return COMMA;
+        int start = list.indexOf("{}");
+        int end = list.lastIndexOf("{}");
+        return start < 0 || end <= start ? COMMA : list.substring(start + 2, end);
+    }
+
+    private static void findMissesFile(Context app) {
         try {
-            if (prefs(activity).getBoolean("chosen", false)) return;
-            picker(activity, true);
-        } catch (Throwable ignored) { }
+            File dir = app.getExternalFilesDir(null);
+            boolean wanted = dir != null && new File(dir, "lang-collect").exists();
+            missesFile = wanted ? new File(dir, "lang-misses.txt") : null;
+        } catch (Throwable ignored) {
+            missesFile = null;
+        }
     }
 
-    static int dp(Context c, float v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
-
-    static void picker(Activity activity, boolean first) {
-        List<String[]> list = available(activity);
-        String current = prefs(activity).getString("tag", DEFAULT);
-        String[] chosen = {first ? DEFAULT : current};
-        String suggestion = suggested(activity, list);
-        Dialog dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
-        dialog.setCancelable(!first);
-        FrameLayout frame = new FrameLayout(activity);
-        frame.setBackgroundColor(ThemeStore.map(PlaybackSetupUi.BACKGROUND));
-        LinearLayout root = new LinearLayout(activity); root.setOrientation(LinearLayout.VERTICAL);
-        frame.addView(root, new FrameLayout.LayoutParams(-1, -1));
-        LinearLayout head = new LinearLayout(activity); head.setOrientation(LinearLayout.VERTICAL);
-        head.setPadding(dp(activity, 24), dp(activity, 28), dp(activity, 24), dp(activity, 12));
-        FrameLayout badge = new FrameLayout(activity);
-        GradientDrawable circle = new GradientDrawable(); circle.setShape(GradientDrawable.OVAL); circle.setColor((ThemeStore.map(PlaybackSettingsUi.BRAND) & 0xffffff) | 0x2e000000);
-        badge.setBackground(circle);
-        ImageView globe = new ImageView(activity); globe.setScaleType(ImageView.ScaleType.CENTER);
-        globe.setImageDrawable(new SoundIcons(SoundIcons.ALL, ThemeStore.map(PlaybackSettingsUi.BRAND), dp(activity, 30)));
-        badge.addView(globe, new FrameLayout.LayoutParams(-1, -1));
-        head.addView(badge, new LinearLayout.LayoutParams(dp(activity, 60), dp(activity, 60)));
-        TextView title = PlaybackSettingsUi.text(activity, "Choose your language", 26, 2, ThemeStore.map(PlaybackSetupUi.TEXT));
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2); tp.topMargin = dp(activity, 18); head.addView(title, tp);
-        TextView sub = PlaybackSettingsUi.text(activity, "Spotishit and the music it shows from Spotify will use this language. You can change it any time in Settings.", 15, 0, ThemeStore.map(PlaybackSetupUi.MUTED));
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2); sp.topMargin = dp(activity, 8); head.addView(sub, sp);
-        root.addView(head);
-        ScrollView scroll = new ScrollView(activity); scroll.setVerticalScrollBarEnabled(false); scroll.setClipToPadding(false);
-        LinearLayout column = new LinearLayout(activity); column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(0, dp(activity, 4), 0, dp(activity, 12));
-        scroll.addView(column);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        TextView go = PlaybackSettingsUi.text(activity, "", 16, 1, SoundSettings.ink(ThemeStore.map(PlaybackSettingsUi.BRAND)));
-        go.setGravity(Gravity.CENTER); go.setMinHeight(dp(activity, 56));
-        go.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff), shape(activity, ThemeStore.map(PlaybackSettingsUi.BRAND), 28), null));
-        go.setFocusable(true); go.setClickable(true);
-        LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-1, -2); gp.setMargins(dp(activity, 20), dp(activity, 8), dp(activity, 20), dp(activity, 20));
-        root.addView(go, gp);
-        Runnable[] render = new Runnable[1];
-        render[0] = () -> {
-            column.removeAllViews();
-            List<String[]> ordered = new ArrayList<>(list);
-            if (suggestion != null && !DEFAULT.equals(suggestion)) {
-                for (int i = 0; i < ordered.size(); i++) if (ordered.get(i)[0].equals(suggestion)) { ordered.add(1, ordered.remove(i)); break; }
+    /** Writes a text without a translation to {@link #missesFile}, once. */
+    private static void noteMiss(String s) {
+        File file = missesFile;
+        if (file == null || s.length() > LONGEST_MISS) return;
+        // The size is checked before adding, so the set stops growing at its limit.
+        if (MISSES.size() >= MOST_MISSES || !MISSES.add(s)) return;
+        WRITER.execute(() -> {
+            try (FileWriter out = new FileWriter(file, true)) {
+                out.write(s.replace("\n", "\\n") + "\n");
+            } catch (Throwable ignored) {
+                // The file is only a help for translators.
             }
-            for (String[] l : ordered) {
-                boolean on = l[0].equals(chosen[0]);
-                String detail = detail(l, suggestion);
-                SoundSettings.radioRow(activity, column, -1, l[1], detail, on, true, () -> { chosen[0] = l[0]; render[0].run(); });
-            }
-            String[] pick = info(chosen[0]);
-            go.setText(first ? "Continue in " + pick[1] : chosen[0].equals(current) ? "Done" : "Switch to " + pick[1]);
-            go.setContentDescription(go.getText());
-        };
-        render[0].run();
-        go.setOnClickListener(v -> {
-            String pick = chosen[0];
-            if (first) {
-                if (DEFAULT.equals(pick)) { apply(activity, pick, false); dialog.dismiss(); } else apply(activity, pick, true);
-                return;
-            }
-            if (pick.equals(current)) { dialog.dismiss(); return; }
-            String[] info = info(pick);
-            new AlertDialog.Builder(activity).setTitle(info[1]).setMessage("Spotishit restarts to switch language. Your music stops for a moment.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Restart", (d, w) -> apply(activity, pick, true)).show();
-        });
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(frame, (view, insets) -> {
-            androidx.core.graphics.Insets bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom); return insets;
-        });
-        dialog.setContentView(frame);
-        android.view.Window window = dialog.getWindow();
-        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false); window.setStatusBarColor(ThemeStore.map(PlaybackSetupUi.BACKGROUND)); window.setNavigationBarColor(ThemeStore.map(PlaybackSetupUi.BACKGROUND));
-        dialog.show(); window.setLayout(-1, -1); frame.requestApplyInsets();
-    }
-
-    static GradientDrawable shape(Context c, int color, float radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(c, radius)); return d; }
-
-    static void settings(Context c, SoundSettings.Host host, String parent) {
-        host.open("Language", parent, () -> {
-            LinearLayout content = host.content();
-            String current = prefs(c).getString("tag", DEFAULT);
-            List<String[]> list = available(c);
-            String suggestion = suggested(c, list);
-            SoundSettings.group(c, content, "App language");
-            for (String[] l : list) {
-                boolean on = l[0].equals(current);
-                String detail = detail(l, suggestion);
-                SoundSettings.radioRow(c, content, -1, l[1], detail, on, true, () -> {
-                    if (on) return;
-                    new AlertDialog.Builder(c).setTitle(l[1]).setMessage("Spotishit restarts to switch language. Your music stops for a moment.")
-                            .setNegativeButton("Cancel", null).setPositiveButton("Restart", (d, w) -> apply(c, l[0], true)).show();
-                });
-            }
-            SoundSettings.hint(c, content, "Song and artist names stay as they are.");
         });
     }
 
-    static String detail(String[] l, String suggestion) {
-        List<String> parts = new ArrayList<>();
-        if (DEFAULT.equals(l[0])) parts.add("Default");
-        else if (!view(l[2]).equals(l[1])) parts.add(l[2]);
-        if (l[0].equals(suggestion) && !DEFAULT.equals(l[0])) parts.add("Your phone's language");
-        return android.text.TextUtils.join(SEPARATOR, parts);
+    // ---- Views and dialogs with translated texts ----
+
+    public static void setText(TextView v, CharSequence s) {
+        if (v instanceof EditText || s instanceof Spanned) v.setText(s);
+        else v.setText(view(s));
     }
 
-    static String currentName(Context c) { return info(prefs(c).getString("tag", DEFAULT))[1]; }
+    public static void setHint(TextView v, CharSequence s) {
+        v.setHint(view(s));
+    }
+
+    public static void describe(View v, CharSequence s) {
+        v.setContentDescription(view(s));
+    }
+
+    /**
+     * Returns a toast whose show() posts the text to the app's notice pill, which translates it.
+     */
+    public static Toast toast(Context c, CharSequence s, int length) {
+        return AppNotice.toast(c, s, length);
+    }
+
+    public static AlertDialog.Builder title(AlertDialog.Builder b, CharSequence s) {
+        return b.setTitle(view(s));
+    }
+
+    public static AlertDialog.Builder message(AlertDialog.Builder b, CharSequence s) {
+        return b.setMessage(view(s));
+    }
+
+    public static AlertDialog.Builder positive(
+            AlertDialog.Builder b, CharSequence s, DialogInterface.OnClickListener l) {
+        return b.setPositiveButton(view(s), l);
+    }
+
+    public static AlertDialog.Builder negative(
+            AlertDialog.Builder b, CharSequence s, DialogInterface.OnClickListener l) {
+        return b.setNegativeButton(view(s), l);
+    }
 }

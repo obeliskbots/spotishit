@@ -18,9 +18,12 @@
 
 package com.music.spotui.ui.screens
 
+import android.view.SurfaceView
 import android.view.TextureView
+import android.view.View
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,16 +47,19 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,10 +67,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import com.music.spotui.stream.LookUi
+import com.music.spotui.ui.components.choice
 import com.music.spotui.video.MusicVideoActivity
 import com.music.spotui.video.MusicVideoEngine
 import com.music.spotui.video.MusicVideoMode
 import com.music.spotui.video.VideoIcons
+import com.music.spotui.video.rememberHeldPicture
 
 /** The shortest and widest picture shapes laid out as they are; others are held to these. */
 private const val MIN_ASPECT = 1f
@@ -99,46 +107,82 @@ internal fun MusicVideoStage(active: MusicVideoMode.Active, modifier: Modifier =
     if (choosing) VideoQualityDialog(active) { choosing = false }
 }
 
+/** A place that shows the picture of [MusicVideoEngine]. */
+private class VideoPlace {
+    private var view by mutableStateOf<View?>(null)
+
+    /** Whether the engine has drawn a frame here. */
+    val shown: Boolean get() = view != null && MusicVideoEngine.shownView === view
+
+    /** Asks the engine to draw on [target]; the place with the highest [priority] gets the picture. */
+    fun <V : View> claim(target: V, priority: Int): V {
+        view = target
+        MusicVideoEngine.claim(target.context, this, target, priority)
+        return target
+    }
+
+    fun release() = MusicVideoEngine.release(this)
+
+    /** How far the picture has faded in; a [held] picture stands in for the video. */
+    @Composable
+    fun fade(held: Boolean = false): State<Float> = animateFloatAsState(if (shown || held) 1f else 0f, tween(320), label = "videoFade")
+
+    /** The picture to draw here until the player has drawn on the surface given back with the app, or null. */
+    @Composable
+    fun heldPicture(): ImageBitmap? = rememberHeldPicture(view as? SurfaceView, shown, MusicVideoEngine.turn)
+}
+
 /**
- * The picture of [MusicVideoEngine] on a surface of its own, claimed at [priority]. Black with a
- * spinner until the first frame is drawn here (clear instead when [spinner] is false); with [crop]
- * the picture fills the area and its edges are cut, else it fills the area as laid out by the caller.
+ * The picture claimed at [priority], filling the area as laid out by the caller. Black with a
+ * spinner until the first frame is drawn here.
+ *
+ * The picture has a surface below the app's window. The system shows the decoder's frames on it,
+ * so they are neither copied to the app's graphics memory nor drawn into its window. The surface
+ * has no transparency: the picture appears as the black above it fades out. When the app comes
+ * back into view, the last picture covers the new surface until the player has drawn on it.
  */
 @Composable
-internal fun MusicVideoSurface(priority: Int, modifier: Modifier = Modifier, crop: Boolean = false, spinner: Boolean = true) {
-    val context = LocalContext.current
-    val owner = remember { Any() }
-    var view by remember { mutableStateOf<TextureView?>(null) }
-    val shown = view != null && MusicVideoEngine.shownView === view
-    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(320), label = "videoFade")
-    DisposableEffect(owner) {
-        onDispose {
-            MusicVideoEngine.release(owner)
-        }
-    }
-    // Without the spinner (the mini player) the surface stays clear until it draws, so the cover shows.
-    BoxWithConstraints(modifier = if (spinner) modifier.background(Color.Black) else modifier, contentAlignment = Alignment.Center) {
-        val textureModifier = if (crop) {
-            val aspect = MusicVideoEngine.aspect.coerceAtLeast(0.1f)
-            val boxAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 1f
-            if (aspect > boxAspect) Modifier.requiredSize(width = maxHeight * aspect, height = maxHeight)
-            else Modifier.requiredSize(width = maxWidth, height = maxWidth / aspect)
-        } else {
-            Modifier.fillMaxSize()
-        }
+internal fun MusicVideoSurface(priority: Int, modifier: Modifier = Modifier) {
+    val place = remember { VideoPlace() }
+    val held = place.heldPicture()
+    val fade by place.fade(held != null)
+    Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).also { texture ->
-                    view = texture
-                    MusicVideoEngine.claim(context, owner, texture, priority)
-                }
-            },
-            modifier = textureModifier.alpha(alpha),
-            onRelease = { MusicVideoEngine.release(owner) },
+            factory = { ctx -> place.claim(SurfaceView(ctx), priority) },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { place.release() },
         )
-        if (!shown && spinner) {
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 1f - fade) })
+        if (held != null) {
+            Image(held, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+        } else if (!place.shown) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
         }
+    }
+}
+
+/**
+ * The picture over the mini player's cover: it fills the area, its edges are cut, and it is clear
+ * until the first frame is drawn here. It is drawn into the app's window, so that it can fade in
+ * over the cover.
+ */
+@Composable
+internal fun MiniMusicVideo(modifier: Modifier = Modifier) {
+    val place = remember { VideoPlace() }
+    val fade by place.fade()
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        val aspect = MusicVideoEngine.aspect.coerceAtLeast(0.1f)
+        val boxAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 1f
+        AndroidView(
+            factory = { ctx -> place.claim(TextureView(ctx), MusicVideoEngine.PRIORITY_MINI) },
+            modifier = Modifier
+                .then(
+                    if (aspect > boxAspect) Modifier.requiredSize(width = maxHeight * aspect, height = maxHeight)
+                    else Modifier.requiredSize(width = maxWidth, height = maxWidth / aspect),
+                )
+                .graphicsLayer { alpha = fade },
+            onRelease = { place.release() },
+        )
     }
 }
 
@@ -226,6 +270,7 @@ private fun QualityRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .choice(selected)
             .clickable(onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

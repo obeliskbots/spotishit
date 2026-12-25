@@ -107,6 +107,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bumptech.glide.Glide
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.create.EdgeToEdgeWindow
 import com.music.spotui.update.AppNotice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -265,7 +266,7 @@ private fun CodeSheet(item: SpotifyCodeState.Item, onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    item.title.ifBlank { Lang.t("Untitled") },
+                    if (item.title.isBlank()) Lang.t("Untitled") else Lang.name(item.title),
                     color = onCard,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -276,7 +277,7 @@ private fun CodeSheet(item: SpotifyCodeState.Item, onDismiss: () -> Unit) {
                 if (item.subtitle.isNotBlank()) {
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        item.subtitle,
+                        Lang.name(item.subtitle),
                         color = onCard.copy(alpha = 0.75f),
                         fontSize = 14.sp,
                         maxLines = 1,
@@ -326,7 +327,7 @@ private fun CodeSheet(item: SpotifyCodeState.Item, onDismiss: () -> Unit) {
                     scope.launch {
                         val ok = share(context, item, ready)
                         sharing = false
-                        if (!ok) AppNotice.error(Lang.t("Couldn't prepare the code picture"))
+                        if (!ok) AppNotice.error(Lang.t("Couldn't share the code"))
                     }
                 }
                 Pill(Lang.t("Scan a code"), filled = false) { SpotifyCodeState.scan() }
@@ -347,7 +348,7 @@ private suspend fun loadArt(context: Context, item: SpotifyCodeState.Item): Card
     val cover = item.cover.takeIf { it.isNotBlank() }?.let { url ->
         runCatching {
             Glide.with(context).asBitmap()
-                .load(com.music.spotui.stream.PlaybackArtwork.model(url, null))
+                .load(com.music.spotui.stream.PlaybackArtwork.model(url))
                 .submit(640, 640)
                 .get(15, TimeUnit.SECONDS)
         }.getOrNull()
@@ -547,7 +548,7 @@ private fun ScannerDialog(onDismiss: () -> Unit) {
                 resolve(reference)
             } else {
                 paused.set(state != ScanState.Looking)
-                AppNotice.warning(Lang.t("No Spotify Code found in this picture"))
+                AppNotice.warning(Lang.t("No Spotify Code found"))
             }
         }
     }
@@ -555,7 +556,11 @@ private fun ScannerDialog(onDismiss: () -> Unit) {
         picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        EdgeToEdgeWindow(resize = false, bottom = Color.Black)
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             val cameraOn = hasPermission && cameraError == null
             if (cameraOn) {
@@ -610,7 +615,7 @@ private fun ScannerDialog(onDismiss: () -> Unit) {
                         )
                     }
                     current is ScanState.Problem -> Panel {
-                        Text(current.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                        Text(Lang.name(current.title), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(6.dp))
                         Text(current.detail, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(16.dp))
@@ -770,7 +775,7 @@ private fun fillView(view: TextureView) {
  * A reference is reported only after two frames within [CONFIRM_MS] gave the same value, so a
  * single misread frame never opens anything.
  */
-private class CodeCamera(
+internal class CodeCamera(
     private val context: Context,
     private val paused: AtomicBoolean,
     private val onReference: (Long) -> Unit,
@@ -827,7 +832,10 @@ private class CodeCamera(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(device: CameraDevice) {
-                        camera = device
+                        if (!keep(device, worker)) {
+                            device.close()
+                            return
+                        }
                         runCatching {
                             val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                 addTarget(surface)
@@ -844,12 +852,12 @@ private class CodeCamera(
                                     }
 
                                     override fun onConfigureFailed(s: CameraCaptureSession) {
-                                        main.post { onError("Could not start the camera preview.") }
+                                        main.post { onError("Could not open camera.") }
                                     }
                                 },
                                 handler,
                             )
-                        }.onFailure { main.post { onError("Could not start the camera.") } }
+                        }.onFailure { main.post { onError("Could not open camera.") } }
                     }
 
                     override fun onDisconnected(device: CameraDevice) {
@@ -864,8 +872,13 @@ private class CodeCamera(
                 handler,
             )
         } catch (t: Throwable) {
-            onError("Could not open the camera.")
+            onError("Could not open camera.")
         }
+    }
+
+    /** Keeps [device], opened by [worker]; false when the scanner was left while the camera was being opened. */
+    private fun keep(device: CameraDevice, worker: HandlerThread): Boolean = synchronized(this) {
+        (thread === worker).also { if (it) camera = device }
     }
 
     /**
@@ -900,16 +913,23 @@ private class CodeCamera(
     fun close() {
         runCatching { session?.close() }
         session = null
-        runCatching { camera?.close() }
-        camera = null
-        runCatching { imageReader?.close() }
+        val worker = thread
+        val opened = synchronized(this) {
+            thread = null
+            camera.also { camera = null }
+        }
+        runCatching { opened?.close() }
+        val frames = imageReader
         imageReader = null
         runCatching { previewSurface?.release() }
         previewSurface = null
-        // The camera reports that it closed on the worker thread, so the thread is ended a
-        // little later instead of at once.
-        val worker = thread
-        thread = null
-        if (worker != null) main.postDelayed({ runCatching { worker.quitSafely() } }, 1_000L)
+        if (worker != null) {
+            // Closing the reader also closes the frame being read, so the worker thread closes it
+            // after that frame.
+            Handler(worker.looper).post { runCatching { frames?.close() } }
+            // The camera reports on the worker thread that it closed, or that it is open only now and
+            // is to be closed, so the thread is ended a little later instead of at once.
+            main.postDelayed({ runCatching { worker.quitSafely() } }, if (opened == null) 10_000L else 1_000L)
+        }
     }
 }

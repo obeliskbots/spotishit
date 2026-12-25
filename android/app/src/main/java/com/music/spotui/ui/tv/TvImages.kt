@@ -13,6 +13,7 @@
 
 package com.music.spotui.ui.tv
 
+import android.graphics.drawable.Drawable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
@@ -26,11 +27,17 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.bumptech.glide.load.DecodeFormat
 import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.music.spotui.stream.Lang
 
 /**
  * Artwork helpers for the TV interface.
@@ -64,6 +71,12 @@ object TvImages {
         return url
     }
 
+    /** Decodes a picture at [px] pixels, on low-end devices in RGB_565, which halves its memory. */
+    fun decodedAt(request: RequestBuilder<Drawable>, px: Int): RequestBuilder<Drawable> {
+        val sized = request.override(px, px).diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+        return if (TvPerf.lowEnd) sized.format(DecodeFormat.PREFER_RGB_565) else sized
+    }
+
     private fun rewrite(id: String, table: List<Pair<Int, String>>, px: Int): String? {
         val current = table.firstOrNull { id.startsWith(it.second) } ?: return null
         val wanted = table.firstOrNull { it.first >= px } ?: table.last()
@@ -92,23 +105,23 @@ fun TvImage(
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(32)
     val sizedModel = remember(model, px) { TvImages.sized(model, px) }
     val painter = remember(placeholderColor) { ColorPainter(placeholderColor) }
-    Box(modifier = modifier.clip(shape).background(placeholderColor)) {
+    // The name belongs to the place of the picture: a card whose picture is missing keeps it.
+    val named = if (contentDescription == null) Modifier else Modifier.semantics {
+        this.contentDescription = Lang.name(contentDescription)
+        role = Role.Image
+    }
+    Box(modifier = modifier.then(named).clip(shape).background(placeholderColor)) {
         if (sizedModel.isNotBlank()) {
             GlideImage(
                 model = sizedModel,
-                contentDescription = contentDescription,
+                contentDescription = null,
                 contentScale = contentScale,
                 alignment = alignment,
                 alpha = alpha,
                 loading = placeholder(painter),
                 failure = placeholder(painter),
                 modifier = Modifier.matchParentSize(),
-                requestBuilderTransform = { request ->
-                    val sized = request
-                        .override(px, px)
-                        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                    if (TvPerf.lowEnd) sized.format(DecodeFormat.PREFER_RGB_565) else sized
-                },
+                requestBuilderTransform = { TvImages.decodedAt(it, px) },
             )
         }
     }

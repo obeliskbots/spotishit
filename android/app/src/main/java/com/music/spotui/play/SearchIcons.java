@@ -18,21 +18,17 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.view.View;
 
 final class SearchIcons extends Drawable {
     static final int BACK = 0;
     static final int CLOSE = 1;
     static final int SEARCH = 2;
     static final int MORE = 3;
-    static final int ADD = 4;
-    static final int CHECK = 5;
-    static final int FILL = 6;
-    static final int CLEAR = 7;
-    static final int QUEUE = 8;
-    static final int ALBUM = 9;
-    static final int ARTIST = 10;
-    static final int SHARE = 11;
-    static final int RADIO = 12;
+    static final int FILL = 4;
+    static final int CLEAR = 5;
+    static final int ALBUM = 6;
+    static final int ARTIST = 7;
 
     private final int kind;
     private final int color;
@@ -84,7 +80,8 @@ final class SearchIcons extends Drawable {
         switch (kind) {
             case BACK: {
                 stroke(Math.max(1.5f, s / 12f));
-                float r = s * 0.33f;
+                // Back points to the right where the layout runs from right to left.
+                float r = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -s * 0.33f : s * 0.33f;
                 canvas.drawLine(cx + r, cy, cx - r, cy, paint);
                 path.reset();
                 path.moveTo(cx - r * 0.05f, cy - r * 0.95f);
@@ -118,29 +115,6 @@ final class SearchIcons extends Drawable {
                 canvas.drawCircle(cx, cy + s * 0.27f, r, paint);
                 break;
             }
-            case ADD: {
-                stroke(line);
-                float r = s * 0.31f;
-                canvas.drawCircle(cx, cy, r, paint);
-                float a = r * 0.48f;
-                canvas.drawLine(cx - a, cy, cx + a, cy, paint);
-                canvas.drawLine(cx, cy - a, cx, cy + a, paint);
-                break;
-            }
-            case CHECK: {
-                fill(color);
-                float r = s * 0.33f;
-                canvas.drawCircle(cx, cy, r, paint);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(Math.max(1.5f, s / 13f));
-                paint.setColor(second);
-                path.reset();
-                path.moveTo(cx - r * 0.42f, cy + r * 0.02f);
-                path.lineTo(cx - r * 0.1f, cy + r * 0.34f);
-                path.lineTo(cx + r * 0.46f, cy - r * 0.3f);
-                canvas.drawPath(path, paint);
-                break;
-            }
             case FILL: {
                 stroke(line);
                 float r = s * 0.25f;
@@ -164,19 +138,6 @@ final class SearchIcons extends Drawable {
                 canvas.drawLine(cx - a, cy + a, cx + a, cy - a, paint);
                 break;
             }
-            case QUEUE: {
-                stroke(line);
-                float l = cx - s * 0.32f;
-                canvas.drawLine(l, cy - s * 0.22f, cx + s * 0.32f, cy - s * 0.22f, paint);
-                canvas.drawLine(l, cy - s * 0.04f, cx + s * 0.32f, cy - s * 0.04f, paint);
-                canvas.drawLine(l, cy + s * 0.14f, cx - s * 0.02f, cy + s * 0.14f, paint);
-                float px = cx + s * 0.2f;
-                float py = cy + s * 0.2f;
-                float a = s * 0.12f;
-                canvas.drawLine(px - a, py, px + a, py, paint);
-                canvas.drawLine(px, py - a, px, py + a, paint);
-                break;
-            }
             case ALBUM: {
                 stroke(line);
                 canvas.drawCircle(cx, cy, s * 0.34f, paint);
@@ -188,34 +149,6 @@ final class SearchIcons extends Drawable {
                 canvas.drawCircle(cx, cy - s * 0.12f, s * 0.15f, paint);
                 oval.set(cx - s * 0.3f, cy + s * 0.08f, cx + s * 0.3f, cy + s * 0.62f);
                 canvas.drawArc(oval, 180f, 180f, false, paint);
-                break;
-            }
-            case SHARE: {
-                stroke(line);
-                float x1 = cx + s * 0.22f;
-                float y1 = cy - s * 0.24f;
-                float x2 = cx - s * 0.22f;
-                float y2 = cy;
-                float x3 = cx + s * 0.22f;
-                float y3 = cy + s * 0.24f;
-                canvas.drawLine(x2, y2, x1, y1, paint);
-                canvas.drawLine(x2, y2, x3, y3, paint);
-                fill(color);
-                float r = s * 0.085f;
-                canvas.drawCircle(x1, y1, r, paint);
-                canvas.drawCircle(x2, y2, r, paint);
-                canvas.drawCircle(x3, y3, r, paint);
-                break;
-            }
-            case RADIO: {
-                stroke(line);
-                canvas.drawCircle(cx, cy, s * 0.07f, paint);
-                oval.set(cx - s * 0.2f, cy - s * 0.2f, cx + s * 0.2f, cy + s * 0.2f);
-                canvas.drawArc(oval, 135f, 90f, false, paint);
-                canvas.drawArc(oval, -45f, 90f, false, paint);
-                oval.set(cx - s * 0.34f, cy - s * 0.34f, cx + s * 0.34f, cy + s * 0.34f);
-                canvas.drawArc(oval, 135f, 90f, false, paint);
-                canvas.drawArc(oval, -45f, 90f, false, paint);
                 break;
             }
             default:

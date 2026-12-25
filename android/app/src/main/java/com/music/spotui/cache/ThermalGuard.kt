@@ -11,13 +11,11 @@
 package com.music.spotui.cache
 
 import android.content.Context
+import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.music.spotui.stream.Lang
-import com.music.spotui.update.AppNotice
-import com.music.spotui.update.AppNoticeKind
 
 /**
  * Lets the app do less while Android reports that the phone is hot.
@@ -49,9 +47,6 @@ object ThermalGuard {
 
     private const val SNAPSHOT_MS = 5_000L
 
-    /** Shortest time between two "phone is warm" notices. */
-    private const val NOTICE_GAP_MS = 30 * 60_000L
-
     @Volatile
     private var cachedLevel = NONE
 
@@ -60,9 +55,6 @@ object ThermalGuard {
 
     @Volatile
     private var installed = false
-
-    @Volatile
-    private var noticeAtMs = -NOTICE_GAP_MS
 
     @Volatile
     private var lastLevel = NONE
@@ -93,10 +85,7 @@ object ThermalGuard {
         if (context == null) return floor
         val now = SystemClock.elapsedRealtime()
         if (now - cachedAtMs < SNAPSHOT_MS) return maxOf(cachedLevel, floor)
-        val status = runCatching {
-            context.applicationContext.getSystemService(PowerManager::class.java)?.currentThermalStatus
-        }.getOrNull() ?: PowerManager.THERMAL_STATUS_NONE
-        val value = level(status, enabled(context))
+        val value = level(status(context), enabled(context))
         cachedLevel = value
         cachedAtMs = now
         return maxOf(value, floor)
@@ -117,13 +106,21 @@ object ThermalGuard {
         BackgroundBudget.invalidate()
     }
 
+    /** The temperature the phone reports. It can be read since Android 10; before, it counts as normal. */
+    private fun status(context: Context): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return PowerManager.THERMAL_STATUS_NONE
+        return runCatching {
+            context.applicationContext.getSystemService(PowerManager::class.java)?.currentThermalStatus
+        }.getOrNull() ?: PowerManager.THERMAL_STATUS_NONE
+    }
+
     /**
      * Listens for thermal status changes for the life of the process. A change drops the cached
-     * level and, when the phone becomes warm, shows one notice at most every half hour.
+     * level.
      */
     @JvmStatic
     fun install(context: Context) {
-        if (installed) return
+        if (installed || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         synchronized(this) {
             if (installed) return
             installed = true
@@ -143,18 +140,5 @@ object ThermalGuard {
         val before = lastLevel
         lastLevel = value
         if (value != before) Log.i(TAG, "thermal status=$status level=$value")
-        if (shouldNotify(before, value, cachedAtMs, noticeAtMs)) {
-            noticeAtMs = cachedAtMs
-            AppNotice.show(
-                app,
-                Lang.t("Your phone is warm, so Spotishit is doing less in the background until it cools down"),
-                AppNoticeKind.INFO,
-                5_000L,
-            )
-        }
     }
-
-    /** Whether a change from [before] to [now] deserves a notice, given when the last one was shown. */
-    internal fun shouldNotify(before: Int, now: Int, atMs: Long, lastNoticeMs: Long): Boolean =
-        before == NONE && now >= WARM && atMs - lastNoticeMs >= NOTICE_GAP_MS
 }

@@ -25,11 +25,11 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.text.LineBreaker
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
-import androidx.core.content.res.ResourcesCompat
-import com.music.spotui.R
+import com.music.spotui.ui.theme.AppFonts
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -91,18 +91,16 @@ internal class CoverRenderer(context: Context) {
     /** The Android typeface for [font]. Families the system lacks fall back to its default. */
     fun typeface(font: CoverFont): Typeface = faces.getOrPut(font) {
         when (font) {
-            CoverFont.HEAVY -> resource(R.font.montserrat_black)
-            CoverFont.BOLD -> resource(R.font.montserrat_bold)
+            CoverFont.HEAVY -> AppFonts.montserrat(app, 900)
+            CoverFont.BOLD -> AppFonts.montserrat(app, 700)
             CoverFont.CLEAN -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
             CoverFont.CLASSIC -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
             CoverFont.NARROW -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
             CoverFont.MONO -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             CoverFont.LIGHT -> Typeface.create("sans-serif-light", Typeface.NORMAL)
             CoverFont.SCRIPT -> Typeface.create("cursive", Typeface.BOLD)
-        } ?: Typeface.DEFAULT_BOLD
+        }
     }
-
-    private fun resource(id: Int): Typeface? = runCatching { ResourcesCompat.getFont(app, id) }.getOrNull()
 
     /** The typeface each label style uses. */
     fun labelFont(style: LabelStyle): CoverFont = when (style) {
@@ -308,7 +306,7 @@ internal class CoverRenderer(context: Context) {
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
             .setAlignment(alignment)
             .setIncludePad(false)
-            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+            .setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
             .setLineSpacing(0f, 1f)
             .build()

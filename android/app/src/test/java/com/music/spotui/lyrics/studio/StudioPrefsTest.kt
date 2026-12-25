@@ -56,7 +56,7 @@ class StudioPrefsTest {
     @Test
     fun quickLooksOnlySetKnownOptionsWithinTheirRanges() {
         val options = StudioPrefs.LOOK_OPTIONS.associateBy { it.key }
-        assertEquals(StudioPrefs.LOOKS.size, StudioPrefs.lookNames().toSet().size)
+        assertEquals(StudioPrefs.LOOKS.size, StudioPrefs.LOOKS.map { it.name }.toSet().size)
         for (look in StudioPrefs.LOOKS) {
             for ((key, value) in look.values) {
                 val option = options[key]
@@ -125,7 +125,6 @@ class StudioPrefsTest {
         assertFalse(prefs.contains("spicy_lyrics_size"))
         assertEquals(100, StudioPrefs.getInt(prefs, "size"))
         assertEquals(100, StudioPrefs.getInt(prefs, "classic_size"))
-        assertEquals("classic_size", StudioPrefs.sizeKey(studio = false))
     }
 
     @Test

@@ -104,7 +104,7 @@ class RefusedPickTest {
 
     @Test
     fun refusedPickAppliesNoSeekOrPauseToALaterStartOfTheSameSong() {
-        coordinator.initialize(control, initialScreenInteractive = true)
+        coordinator.initialize(control)
         drain()
 
         coordinator.onMirrorFollow(

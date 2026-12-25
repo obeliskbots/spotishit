@@ -49,7 +49,7 @@ class ListeningSignalsRecoveryTest {
     fun setUp() {
         ListeningSignals.clear()
         dir = Files.createTempDirectory("signals-recovery").toFile()
-        target = File(dir, "cache-signals.json")
+        target = File(dir, "cache-signals.bin")
     }
 
     @After
@@ -99,7 +99,7 @@ class ListeningSignalsRecoveryTest {
             // Reported to the caller, which tries again later.
         }
         assertArrayEquals(stored, target.readBytes())
-        assertFalse(File(dir, "cache-signals.json.tmp").exists())
+        assertFalse(File(dir, "cache-signals.bin.tmp").exists())
 
         // Clearing the history on purpose allows the file to be replaced.
         ListeningSignals.clear()
@@ -164,10 +164,46 @@ class ListeningSignalsRecoveryTest {
 
     @Test
     fun damagedHistoryIsSetAsideAndStartsEmpty() {
-        target.writeText("{\"v\":1,\"tracks\":[{\"i\":\"t1\",")
+        ListeningSignals.remember((0 until 10).map(::song))
+        ListeningSignals.writeForTest(target)
+        target.writeBytes(target.readBytes().also { it[it.size / 2]++ })
+        ListeningSignals.clear()
         assertTrue(ListeningSignals.readStoredForTest(target))
         assertFalse(ListeningSignals.loadPendingForTest())
         assertFalse(target.exists())
+        assertTrue(File(dir, "cache-signals.bin.corrupt").isFile())
+        assertEquals(0, ListeningSignals.size().first)
+    }
+
+    @Test
+    fun historyStoredAsJsonByAnEarlierVersionIsReadAndReplaced() {
+        val json = File(dir, "cache-signals.json")
+        val id = song(7).spotifyTrackId
+        json.writeText(
+            """{"v":1,"tracks":[{"i":"$id","ps":2.5,"pa":1000,"ss":0.5,"sa":2000,"n":4,"c":3,"k":1,"lp":1000,"ls":2000,"x":["playlist:a"],""" +
+                """"m":{"id":7,"t":"Song 7","al":"Album","a":"Artist","c":"","u":"spotify:track:$id","e":true,"d":180000}}],""" +
+                """"contexts":[{"i":"playlist:a","vs":2,"va":1000,"ps":1,"pa":1000,"lv":1000,"lp":1000,"t":["$id"]}],""" +
+                """"recent":["playlist:a"],"lastCtx":"playlist:a","lastTrack":"$id"}""",
+        )
+        assertTrue(ListeningSignals.readStoredForTest(target))
+        assertEquals(song(7).copy(explicit = true, durationMs = 180_000), ListeningSignals.song(id))
+        val affinity = ListeningSignals.affinity(id, 3_000L)
+        assertTrue(affinity > 2.5)
+
+        ListeningSignals.writeForTest(target)
+        assertFalse("the JSON file is replaced", json.exists())
+        ListeningSignals.clear()
+        ListeningSignals.readForTest(target)
+        assertEquals(affinity, ListeningSignals.affinity(id, 3_000L), 0.0)
+        assertEquals(listOf("playlist:a"), ListeningSignals.frequentPlaylists(3_000L).map { "playlist:$it" })
+    }
+
+    @Test
+    fun damagedJsonOfAnEarlierVersionIsSetAsideAndStartsEmpty() {
+        val json = File(dir, "cache-signals.json")
+        json.writeText("{\"v\":1,\"tracks\":[{\"i\":\"t1\",")
+        assertTrue(ListeningSignals.readStoredForTest(target))
+        assertFalse(json.exists())
         assertTrue(File(dir, "cache-signals.json.corrupt").isFile())
         assertEquals(0, ListeningSignals.size().first)
     }
@@ -185,7 +221,7 @@ class ListeningSignalsRecoveryTest {
         } catch (expected: IOException) {
             // Reported to the caller, which tries again later.
         }
-        assertFalse(File(dir, "cache-signals.json.tmp").exists())
+        assertFalse(File(dir, "cache-signals.bin.tmp").exists())
         assertArrayEquals(stored, target.readBytes())
     }
 

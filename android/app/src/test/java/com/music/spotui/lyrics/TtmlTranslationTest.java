@@ -52,6 +52,26 @@ public final class TtmlTranslationTest {
     }
 
     @Test
+    public void lrcBackingVocalsAreKeptWithTheirLine() throws Exception {
+        String lrc = "[bg:(before any line)]\n[ti:Praise]\n[00:18.20]<00:18.20>Praise <00:18.90>the Lord\n"
+                + "[bg:<00:19.29><00:19.29>(Let <00:19.584><00:19.584>eve<00:19.822><00:19.822>ry<00:20.10>)]\n"
+                + "[00:21.00]Next\n[00:25.00][00:45.00]Chorus\n[bg:(Oh)]\n[bg:<00:46.00>(Yeah)]\n[00:50.00]Last\n";
+        JSONArray lines = TtmlLyrics.parseLrc(lrc, "Test").getJSONArray("lines");
+        assertEquals(5, lines.length());
+        JSONObject first = lines.getJSONObject(0);
+        assertEquals("Praise the Lord", first.getString("text"));
+        JSONObject backing = first.getJSONArray("background").getJSONObject(0);
+        assertEquals("a word sung in syllables stays one word", "(Let every)", backing.getString("text"));
+        assertEquals(19_290L, backing.getLong("start"));
+        assertEquals(21_000L, backing.getLong("end"));
+        assertFalse(lines.getJSONObject(1).has("background"));
+        assertEquals("(Oh)", lines.getJSONObject(2).getJSONArray("background").getJSONObject(0).getString("text"));
+        assertEquals(1, lines.getJSONObject(2).getJSONArray("background").length());
+        assertEquals("the timed one belongs to the second chorus", 2, lines.getJSONObject(3).getJSONArray("background").length());
+        assertEquals("(Yeah)", lines.getJSONObject(3).getJSONArray("background").getJSONObject(1).getString("text"));
+    }
+
+    @Test
     public void bilingualLrcKeepsTheSecondLineAsTranslation() throws Exception {
         String lrc = "[00:01.00]Hola\n[00:01.00]Hello\n[00:03.00]Amor\n[00:03.00]Love\n[00:05.00]Adiós\n[00:05.00]Goodbye\n";
         JSONArray lines = TtmlLyrics.parseLrc(lrc, "Test").getJSONArray("lines");

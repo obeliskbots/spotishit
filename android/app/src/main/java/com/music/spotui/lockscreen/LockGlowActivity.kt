@@ -11,7 +11,6 @@
 
 package com.music.spotui.lockscreen
 
-import android.app.AlertDialog
 import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -24,6 +23,8 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.music.spotui.stream.AppAlert
+import com.music.spotui.stream.Lang
 
 /**
  * Setup steps for lock screen glow, shown over Settings without a window of its own.
@@ -41,22 +42,15 @@ class LockGlowActivity : ComponentActivity() {
         if (uri == null) {
             finishSetup()
         } else if (savePicked(uri)) {
-            if (step == ACTION_PICK) finishSetup("Background saved") else turnOn()
+            if (step == ACTION_PICK) finishSetup() else turnOn()
         } else {
-            toast("That picture could not be opened")
+            toast("Couldn't open that picture")
             finishSetup()
         }
     }
 
-    private val chooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (step == ACTION_PREVIEW) {
-            finishSetup()
-        } else if (LockGlow.activeOnLockScreen(this)) {
-            finishSetup("Lock screen glow is on")
-        } else {
-            finishSetup("Not set yet. Apply it to the lock screen (or home and lock screens) to finish.")
-        }
-    }
+    // The settings page says whether the wallpaper is set.
+    private val chooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { finishSetup() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,7 +82,7 @@ class LockGlowActivity : ComponentActivity() {
     /** Reads the current wallpaper when Android allows it; otherwise offers the alternatives. */
     private fun capture(thenTurnOn: Boolean) {
         if (LockGlow.canReadWallpaper() && LockGlow.rememberCurrentWallpaper(this)) {
-            if (thenTurnOn) turnOn() else finishSetup("Background saved")
+            if (thenTurnOn) turnOn() else finishSetup()
             return
         }
         if (LockGlow.canReadWallpaper() && LockGlow.lockPicture(this) != null && thenTurnOn) {
@@ -101,16 +95,22 @@ class LockGlowActivity : ComponentActivity() {
 
     private fun askForPicture() {
         val canAsk = Build.VERSION.SDK_INT >= 30
-        val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Remember your background")
+        val builder = AppAlert.builder(this)
+            .setTitle(Lang.t("Remember your background"))
             .setMessage(
-                "Spotishit puts your own lock screen picture back whenever music stops. " +
-                    (if (canAsk) "Android only lets apps read the current wallpaper with \"All files access\". You can allow it, or pick the picture yourself." else "Pick the picture you use on your lock screen."),
+                Lang.format(
+                    "Spotishit puts your own lock screen picture back whenever music stops. {}",
+                    if (canAsk) {
+                        Lang.t("Android only lets apps read the current wallpaper with \"All files access\". You can allow it, or pick the picture yourself.")
+                    } else {
+                        Lang.t("Pick the picture you use on your lock screen.")
+                    },
+                ),
             )
-            .setPositiveButton("Choose picture") { _, _ -> openPicker() }
-            .setNegativeButton("Cancel") { _, _ -> finishSetup() }
+            .setPositiveButton(Lang.t("Choose picture")) { _, _ -> openPicker() }
+            .setNegativeButton(Lang.t("Cancel")) { _, _ -> finishSetup() }
             .setOnCancelListener { finishSetup() }
-        if (canAsk) builder.setNeutralButton("Allow access") { _, _ -> openAccessSettings() }
+        if (canAsk) builder.setNeutralButton(Lang.t("Allow access")) { _, _ -> openAccessSettings() }
         builder.show()
     }
 
@@ -153,11 +153,7 @@ class LockGlowActivity : ComponentActivity() {
     /** Turns the feature on and opens the wallpaper screen unless Spotishit is already shown. */
     private fun turnOn() {
         LockGlow.setEnabled(this, true)
-        if (LockGlow.activeOnLockScreen(this)) {
-            finishSetup("Lock screen glow is on")
-        } else {
-            openChooser()
-        }
+        if (LockGlow.activeOnLockScreen(this)) finishSetup() else openChooser()
     }
 
     private fun openChooser() {
@@ -166,12 +162,14 @@ class LockGlowActivity : ComponentActivity() {
         } catch (_: ActivityNotFoundException) {
             runCatching { chooser.launch(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)) }
                 .onSuccess { toast("Choose \"Spotishit lock screen\"") }
-                .onFailure { finishSetup("This phone has no live wallpaper screen") }
+                .onFailure {
+                    toast("Not available on this phone")
+                    finishSetup()
+                }
         }
     }
 
-    private fun finishSetup(message: String? = null) {
-        if (message != null) toast(message)
+    private fun finishSetup() {
         LockGlow.changed()
         finish()
     }

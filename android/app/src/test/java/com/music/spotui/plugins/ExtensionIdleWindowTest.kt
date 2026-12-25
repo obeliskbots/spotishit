@@ -24,7 +24,8 @@ class ExtensionIdleWindowTest {
         hiddenPauseMs: Long = 0L,
         playing: Boolean = true,
         saving: Boolean = false,
-    ) = SpotishitPlugins.idleWindowMs(sourceAtMs, now, shown, hiddenPauseMs, playing, saving)
+        copySinceMs: Long? = null,
+    ) = SpotishitPlugins.idleWindowMs(sourceAtMs, now, shown, hiddenPauseMs, playing, saving, copySinceMs)
 
     @Test
     fun theCurrentPlaybackSourceKeepsTheFullWindow() {
@@ -40,6 +41,16 @@ class ExtensionIdleWindowTest {
         assertEquals(60_000L, window(sourceAtMs = null, shown = false))
         // A source from more than 15 minutes ago is not serving any more.
         assertEquals(60_000L, window(sourceAtMs = now - 16 * 60_000L))
+    }
+
+    /** The extension of the song before stayed for minutes while songs played from Google Drive. */
+    @Test
+    fun aSongThatPlaysFromACopyEndsTheFullWindow() {
+        val began = now - 30_000L
+        assertEquals(60_000L, window(sourceAtMs = began - 1L, copySinceMs = began))
+        assertEquals(60_000L, window(sourceAtMs = began - 1L, shown = false, copySinceMs = began))
+        // It has prepared the next song meanwhile.
+        assertNull(window(sourceAtMs = began + 5_000L, copySinceMs = began))
     }
 
     @Test

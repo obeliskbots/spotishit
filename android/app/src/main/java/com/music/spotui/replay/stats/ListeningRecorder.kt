@@ -14,6 +14,7 @@
 package com.music.spotui.replay.stats
 
 import android.content.Context
+import com.music.spotui.replay.PlaybackObserver
 import com.music.spotui.replay.compat.Song
 import com.music.spotui.replay.compat.durationMillis
 
@@ -141,15 +142,17 @@ object ListeningRecorder {
      * far as [TrackFacts] knows them.
      *
      * A queue entry carries the album name but not the album or artist ids, which the album chart
-     * and the artist rows need. Unknown tracks are queued for one batched catalog request, and the
-     * song is returned unchanged meanwhile rather than holding the sample back. Files on the
-     * device are never looked up, because the catalog does not know their ids.
+     * and the artist rows need. An unknown track is looked up together with the ones that play after
+     * it, because a request for every song would keep the radio of the phone awake longer each time. The
+     * song is returned unchanged meanwhile rather than holding the sample back. Files on the device
+     * are never looked up, because the catalog does not know their ids.
      */
     private fun enriched(song: Song): Song {
         if (song.localUri != null || !TrackFacts.isTrackId(song.videoId)) return song
         val facts = TrackFacts.known(song.videoId)
         if (facts == null) {
-            appContext?.let { TrackFacts.request(it, song.videoId) }
+            val ahead = PlaybackObserver.songsAhead(LOOKED_UP_AHEAD).map { it.spotifyTrackId }
+            appContext?.let { TrackFacts.request(it, ahead + song.videoId) }
             return song
         }
         return song.copy(
@@ -157,6 +160,7 @@ object ListeningRecorder {
             albumId = song.albumId ?: facts.albumId,
             albumName = song.albumName ?: facts.albumName,
             thumbnailUrl = song.thumbnailUrl ?: facts.art,
+            leadArtist = facts.artistName,
         )
     }
 
@@ -166,6 +170,9 @@ object ListeningRecorder {
      */
     private const val MAX_STEP_MS = 8_000L
 
+    /** How many of the songs that play next are looked up with an unknown one: about an hour of music. */
+    private const val LOOKED_UP_AHEAD = 19
+
     /** A backward jump of more than this much, to [RESTART_WINDOW_MS] or earlier, is a restart. */
     private const val RESTART_JUMP_MS = 10_000L
 
@@ -173,11 +180,10 @@ object ListeningRecorder {
     private const val RESTART_WINDOW_MS = 15_000L
 
     /**
-     * Twenty-four ticks, about two minutes of listening between disk writes. Each write copies the
-     * whole open month on the sampler's thread and serialises it to a file, so it is kept rare.
-     * A play is written as soon as it counts, pausing or stopping writes at once (see
-     * [onStopped]), and the Replay page writes before it reads, so if the process ends only the
-     * listening minutes of the last two minutes can be lost.
+     * Twenty-four ticks, about two minutes of listening between disk writes. A play is written as
+     * soon as it counts, pausing or stopping writes at once (see [onStopped]), and the Replay page
+     * writes before it reads, so if the process ends only the listening minutes of the last two
+     * minutes can be lost.
      */
     private const val FLUSH_EVERY = 24
 

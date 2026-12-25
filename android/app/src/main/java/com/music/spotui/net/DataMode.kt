@@ -22,10 +22,12 @@ import kotlinx.coroutines.flow.asStateFlow
  * How much mobile data Spotishit may use, chosen by the listener.
  *
  * - [NORMAL]: everything works as usual.
- * - [SAVER]: on a metered connection (mobile data, or a hotspot Android marks as metered) songs
- *   stream at the Data saver quality, nothing is cached ahead apart from the next song, Canvas
- *   videos and other extras wait for Wi-Fi, and the hidden "Count plays on Spotify" page runs
- *   only on Wi-Fi, where it catches up on the plays it missed. On Wi-Fi Spotishit works as usual.
+ * - [SAVER]: on a metered connection (mobile data, or a hotspot Android marks as metered) a song
+ *   plays from any whole copy on the phone and otherwise streams at the smallest size its sources
+ *   have. Only the start of the next song is fetched ahead, so it begins at once. Canvas videos,
+ *   saving songs by itself and other extras wait for Wi-Fi, and the hidden "Count plays on
+ *   Spotify" page runs only on Wi-Fi, where it catches up on the plays it missed. On Wi-Fi
+ *   Spotishit works as usual.
  * - [OFFLINE]: Spotishit uses no internet connection at all, even when one is available. Saved
  *   songs, cached pages and everything on the phone keep working. Requests fail at once instead
  *   of being sent: [com.music.spotui.update.NetworkNotice.isOffline] reports offline, so every
@@ -101,9 +103,13 @@ object DataMode {
     @JvmStatic
     fun savingNow(context: Context?): Boolean = when (mode()) {
         OFFLINE -> true
-        SAVER -> context?.let { metered(it) } ?: true
+        SAVER -> context?.let { MeteredNetwork.isMetered(it) } ?: true
         else -> false
     }
+
+    /** True in [SAVER] while the connection is metered. Cheap; read while the screen is drawn. */
+    @JvmStatic
+    fun saverNow(context: Context): Boolean = mode() == SAVER && MeteredNetwork.isMetered(context)
 
     /** Chooses [value] for this run and as the stored mode. */
     @JvmStatic
@@ -135,10 +141,14 @@ object DataMode {
     @JvmStatic
     fun metered(context: Context): Boolean = runCatching {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
-        val network = manager.activeNetwork ?: return@runCatching false
-        val caps = manager.getNetworkCapabilities(network) ?: return@runCatching false
+        val caps = ActiveNetwork.capabilities(manager) ?: return@runCatching false
         !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED)
+    }.getOrDefault(false)
+
+    private fun vpnAlone(context: Context): Boolean = runCatching {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
+        manager.getNetworkCapabilities(manager.activeNetwork)?.let(ActiveNetwork::isVpnAlone) ?: false
     }.getOrDefault(false)
 
     /** True when Android's own Data Saver is on and limits this app on metered connections. */
@@ -151,11 +161,12 @@ object DataMode {
 
     /**
      * Whether to suggest Data saver now: the app is in [NORMAL], the connection is metered, and
-     * the suggestion was not answered in the last three weeks or shown twice already.
+     * the suggestion was not answered in the last three weeks or shown twice already. A VPN that
+     * no network carries is reported as metered too, but it says nothing about mobile data.
      */
     @JvmStatic
     fun shouldSuggest(context: Context, now: Long = System.currentTimeMillis()): Boolean {
-        if (mode() != NORMAL || !metered(context)) return false
+        if (mode() != NORMAL || !metered(context) || vpnAlone(context)) return false
         val prefs = prefs(context)
         return suggestionDue(prefs.getLong(KEY_PROMPTED, 0L), prefs.getInt(KEY_PROMPT_COUNT, 0), now)
     }
@@ -180,6 +191,14 @@ object DataMode {
         SAVER -> "Data saver"
         OFFLINE -> "Offline"
         else -> "Online"
+    }
+
+    /** What the "Data saver" rows of Settings and the profile panel say about [mode]. */
+    @JvmStatic
+    fun saverState(mode: Int): String = when (mode) {
+        SAVER -> "On"
+        OFFLINE -> "Offline"
+        else -> "Off"
     }
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

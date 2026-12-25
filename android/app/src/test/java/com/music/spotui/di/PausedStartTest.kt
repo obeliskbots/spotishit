@@ -64,6 +64,8 @@ class PausedStartTest {
         SongPlayer.registerSongs(listOf(song))
         SongPlayer.currentRequest = song.url
         field("currentRequestToken").setLong(null, token)
+        // The player is one object for all tests of the process; an earlier test may have left it starting.
+        for (state in listOf("awaitingStart", "networkRecoveryActive", "holdingFailedTrack")) field(state).setBoolean(null, false)
     }
 
     @After

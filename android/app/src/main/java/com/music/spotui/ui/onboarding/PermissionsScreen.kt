@@ -12,12 +12,10 @@
 package com.music.spotui.ui.onboarding
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +36,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,12 +48,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -76,10 +78,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -89,14 +93,13 @@ import androidx.navigation.NavController
 import com.music.spotui.accounts.SpotifyAccountsActivity
 import com.music.spotui.local.LocalLibraryStore
 import com.music.spotui.modes.AppModes
+import com.music.spotui.power.BackgroundUse
 import com.music.spotui.stream.DownloadRecognition
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.rememberPermissionQuestion
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.theme.AppTitle
 import kotlinx.coroutines.delay
-
-/** One item on the permissions screen. */
-private enum class Perm { NOTIFICATIONS, BATTERY, FILES }
 
 /** Progress from the permissions screen through the optional accounts screen. */
 private enum class PermissionsStep { REQUESTS, ACCOUNTS, SETUP }
@@ -105,14 +108,15 @@ private enum class PermissionsStep { REQUESTS, ACCOUNTS, SETUP }
  * Permissions step of the first start, shown after sign-in and before the setup screen.
  *
  * Two short groups, each item a single line with a toggle:
- * - Recommended: notifications (playback controls on the lock screen; Android 13 and later only).
- *   Background playback runs as a media playback service, which Android keeps running without
- *   an exemption from battery optimization, so that exemption is not requested.
+ * - Recommended: notifications (playback controls on the lock screen; Android 13 and later only)
+ *   and background use (see [BackgroundUse]). Android ends the music of an app whose background
+ *   use is restricted as soon as the listener leaves it.
  * - Optional: music files (needed for Local; otherwise used to find saved songs).
  * Spotify listeners are offered extra accounts after leaving the permissions screen.
  *
  * "Turn on recommended" asks for the recommended items one after another; nothing is required to
- * continue. A permission the system no longer shows a dialog for opens the app's system settings.
+ * continue. A permission the system no longer shows a dialog for opens the app's system settings,
+ * and so does a restriction of background use that the dialog of the phone's Android cannot lift.
  * Turning a toggle on lights its icon with a short pulse.
  */
 @Composable
@@ -123,7 +127,6 @@ fun PermissionsScreen(navController: NavController) {
 
     // Bumped whenever the screen resumes or a request returns, so every toggle re-reads its state.
     var revision by remember { mutableIntStateOf(0) }
-    val denied = remember { mutableStateOf(setOf<Perm>()) }
     var step by rememberSaveable { mutableStateOf(PermissionsStep.REQUESTS) }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -140,40 +143,45 @@ fun PermissionsScreen(navController: NavController) {
         !needsNotificationAsk ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
+    val backgroundOn = remember(revision) { BackgroundUse.allowed(context) }
     val filesOn = remember(revision) { LocalLibraryStore.hasAudioPermission(context) }
     val accountsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         step = PermissionsStep.SETUP
     }
 
-    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) denied.value = denied.value + Perm.NOTIFICATIONS
-        revision++
-    }
-    val filesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    // Only shown, and so only asked, from Android 13 on.
+    @SuppressLint("InlinedApi")
+    val notifications = rememberPermissionQuestion(Manifest.permission.POST_NOTIFICATIONS) { revision++ }
+    val files = rememberPermissionQuestion(LocalLibraryStore.audioPermission()) { granted ->
         if (granted) {
             DownloadRecognition.scheduleRefresh(context)
             if (local) LocalLibraryStore.ensureStarted(context)
-        } else {
-            denied.value = denied.value + Perm.FILES
         }
         revision++
     }
 
-    val askNotifications: () -> Unit = {
-        if (Perm.NOTIFICATIONS in denied.value) openAppSettings(context)
-        else notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
-    val askFiles: () -> Unit = {
-        if (Perm.FILES in denied.value) openAppSettings(context)
-        else filesLauncher.launch(LocalLibraryStore.audioPermission())
+    // Background use follows the answer about notifications when both are asked for at once.
+    var backgroundNext by rememberSaveable { mutableStateOf(false) }
+    // What was opened for background use; the listener comes back from it.
+    var backgroundStep by rememberSaveable { mutableStateOf<BackgroundUse.Step?>(null) }
+    val askBackground: () -> Unit = { backgroundStep = BackgroundUse.request(context) }
+    LaunchedEffect(revision) {
+        if (backgroundNext) {
+            backgroundNext = false
+            if (!backgroundOn) askBackground()
+        } else {
+            backgroundStep?.let { BackgroundUse.complete(context, it) }
+            backgroundStep = null
+        }
     }
 
-    val recommendedMissing = needsNotificationAsk && !notificationsOn
+    val recommendedMissing = !notificationsOn || !backgroundOn
     val turnOnRecommended: () -> Unit = {
-        if (needsNotificationAsk && !notificationsOn && Perm.NOTIFICATIONS !in denied.value) {
-            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else if (needsNotificationAsk && !notificationsOn) {
-            openAppSettings(context)
+        if (!notificationsOn && (backgroundOn || !notifications.blocked)) {
+            backgroundNext = !backgroundOn
+            notifications.ask(settingsInstead = !backgroundNext)
+        } else {
+            askBackground()
         }
     }
 
@@ -215,53 +223,50 @@ fun PermissionsScreen(navController: NavController) {
                 Spacer(Modifier.height(if (side) 0.dp else 8.dp))
                 // Beside the content the ball shrinks on very short screens so the title and
                 // subtitle stay in view.
-                DiscoBall(size = if (side) (height * 0.22f).coerceIn(56.dp, 88.dp) else 74.dp)
-                Text(
-                    text = Lang.t("Almost there"),
-                    color = Color.White,
-                    fontFamily = AppTitle,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.riseIn(60),
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = Lang.t("Turn on what you like. Change it anytime."),
-                    color = BrandMuted,
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.riseIn(130),
-                )
+                val ball = if (side) (height * 0.22f).coerceIn(56.dp, 88.dp) else ballBeside(74.dp, PAGE_HEIGHT, height)
+                if (ball > 0.dp) DiscoBall(size = ball) else Spacer(Modifier.height(topWithoutBall() - 8.dp))
+                if (side || !headingScrolls(height)) Heading()
                 Spacer(Modifier.height(if (side) 0.dp else 24.dp))
             },
-        ) { side, _ ->
+        ) { side, height ->
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-                if (side) Spacer(Modifier.height(16.dp))
+                if (side) {
+                    Spacer(Modifier.height(16.dp))
+                } else if (headingScrolls(height)) {
+                    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) { Heading() }
+                }
                 GroupLabel(Lang.t("Recommended"), Modifier.riseIn(190))
                 if (needsNotificationAsk) {
                     ToggleRow(
                         title = Lang.t("Notifications"),
                         caption = Lang.t("Controls on your lock screen"),
                         on = notificationsOn,
-                        onTurnOn = askNotifications,
+                        onTurnOn = { notifications.ask() },
                         icon = { Icon(Icons.Filled.Notifications, null, tint = Color.White, modifier = Modifier.size(22.dp)) },
                         modifier = Modifier.riseIn(240, 16.dp),
                     )
                     Spacer(Modifier.height(10.dp))
                 }
-                Spacer(Modifier.height(12.dp))
+                ToggleRow(
+                    title = Lang.t("Background use"),
+                    caption = Lang.t("Keeps music playing"),
+                    on = backgroundOn,
+                    onTurnOn = askBackground,
+                    icon = { Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(24.dp)) },
+                    modifier = Modifier.riseIn(300, 16.dp),
+                )
+                Spacer(Modifier.height(22.dp))
                 GroupLabel(Lang.t("Optional"), Modifier.riseIn(360))
                 ToggleRow(
                     title = Lang.t("Music files"),
                     caption = if (local) Lang.t("Play songs stored on this phone") else Lang.t("Find songs you saved"),
                     on = filesOn,
-                    onTurnOn = askFiles,
+                    onTurnOn = { files.ask() },
                     icon = { NoteGlyph() },
                     modifier = Modifier.riseIn(410, 16.dp),
                 )
@@ -296,14 +301,29 @@ fun PermissionsScreen(navController: NavController) {
     }
 }
 
-/** Opens this app's page in the system settings, for permissions the dialog no longer offers. */
-private fun openAppSettings(context: Context) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-    }
+/** The height of the whole page at the usual text size. */
+private val PAGE_HEIGHT = 660.dp
+
+/** The title of the page and the line under it, below each other in a column. */
+@Composable
+private fun Heading() {
+    Text(
+        text = Lang.t("Almost there"),
+        color = Color.White,
+        fontFamily = AppTitle,
+        fontSize = 30.sp,
+        fontWeight = FontWeight.Black,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.riseIn(60),
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = Lang.t("Turn on what you like. Change it anytime."),
+        color = BrandMuted,
+        fontSize = 14.sp,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.riseIn(130),
+    )
 }
 
 /** Small spaced capitals above a group of toggles. */
@@ -321,16 +341,18 @@ private fun GroupLabel(text: String, modifier: Modifier = Modifier) {
 
 /**
  * One permission on a single line: a round icon, a title with a short caption, and a toggle.
- * When [on] turns true the icon lights red and a ring pulses out from it.
+ * When [on] turns true the icon lights red and a ring pulses out from it. Without [onTurnOff] it
+ * stays on, as a permission does.
  */
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
     title: String,
     caption: String,
     on: Boolean,
     onTurnOn: () -> Unit,
     icon: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    onTurnOff: () -> Unit = {},
 ) {
     val interaction = remember { MutableInteractionSource() }
     val light by animateFloatAsState(if (on) 1f else 0f, tween(360, easing = FastOutSlowInEasing), label = "row-light")
@@ -344,57 +366,70 @@ private fun ToggleRow(
         wasOn = on
     }
     val shape = RoundedCornerShape(22.dp)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    val titleStyle = LocalTextStyle.current.copy(fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .pressScale(interaction, 0.98f)
             .clip(shape)
             .background(Color.White.copy(alpha = 0.045f + 0.03f * light))
             .border(1.dp, androidx.compose.ui.graphics.lerp(Color.White.copy(alpha = 0.08f), BrandRed.copy(alpha = 0.55f), light), shape)
-            .clickable(interactionSource = interaction, indication = null) { if (!on) onTurnOn() }
+            .toggleable(on, interactionSource = interaction, indication = null, role = Role.Switch) { if (it) onTurnOn() else onTurnOff() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(44.dp)
-                .drawBehind {
-                    if (pulse.value < 1f) {
-                        drawCircle(
-                            color = BrandRedHot.copy(alpha = 0.5f * (1f - pulse.value)),
-                            radius = size.minDimension / 2f * (1f + pulse.value * 0.9f),
-                            style = Stroke(2.dp.toPx()),
-                        )
-                    }
-                    if (light > 0f) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                listOf(BrandRed.copy(alpha = 0.5f * light), Color.Transparent),
-                                radius = size.minDimension * 0.9f,
-                            ),
-                            radius = size.minDimension * 0.9f,
-                        )
-                    }
-                }
-                .clip(CircleShape)
-                .background(androidx.compose.ui.graphics.lerp(Color.White.copy(alpha = 0.08f), BrandRed, light)),
-        ) { icon() }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(text = title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-            Text(
-                text = caption,
-                color = BrandMuted,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        // Without room for the longest word of the title beside it, the icon is left out.
+        val word = title.split(' ').maxBy(String::length)
+        val room = with(LocalDensity.current) { (maxWidth - ICON - ICON_GAP - TOGGLE_GAP - TOGGLE_WIDTH).toPx() }
+        val withIcon = remember(word, room, titleStyle) { measurer.measure(word, titleStyle).size.width <= room }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (withIcon) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(ICON)
+                        .drawBehind {
+                            if (pulse.value < 1f) {
+                                drawCircle(
+                                    color = BrandRedHot.copy(alpha = 0.5f * (1f - pulse.value)),
+                                    radius = size.minDimension / 2f * (1f + pulse.value * 0.9f),
+                                    style = Stroke(2.dp.toPx()),
+                                )
+                            }
+                            if (light > 0f) {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        listOf(BrandRed.copy(alpha = 0.5f * light), Color.Transparent),
+                                        radius = size.minDimension * 0.9f,
+                                    ),
+                                    radius = size.minDimension * 0.9f,
+                                )
+                            }
+                        }
+                        .clip(CircleShape)
+                        .background(androidx.compose.ui.graphics.lerp(Color.White.copy(alpha = 0.08f), BrandRed, light)),
+                ) { icon() }
+                Spacer(Modifier.width(ICON_GAP))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(text = title, color = Color.White, style = titleStyle)
+                Text(
+                    text = caption,
+                    color = BrandMuted,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+            Spacer(Modifier.width(TOGGLE_GAP))
+            GlowToggle(on = on, light = light)
         }
-        Spacer(Modifier.width(10.dp))
-        GlowToggle(on = on, light = light)
     }
 }
+
+private val ICON = 44.dp
+private val ICON_GAP = 14.dp
+private val TOGGLE_GAP = 10.dp
+private val TOGGLE_WIDTH = 50.dp
 
 /** A pill toggle whose knob slides right and lights red when [on]. */
 @Composable
@@ -407,7 +442,7 @@ private fun GlowToggle(on: Boolean, light: Float) {
     Box(
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier
-            .size(width = 50.dp, height = 30.dp)
+            .size(width = TOGGLE_WIDTH, height = 30.dp)
             .clip(RoundedCornerShape(50))
             .background(androidx.compose.ui.graphics.lerp(Color.White.copy(alpha = 0.12f), BrandRed, light)),
     ) {

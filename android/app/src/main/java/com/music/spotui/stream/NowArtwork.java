@@ -11,6 +11,8 @@
 
 package com.music.spotui.stream;
 
+import com.bumptech.glide.Priority;
+import com.bumptech.glide.RequestBuilder;
 import java.net.URI;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,11 +24,6 @@ public final class NowArtwork {
     private static final String[] ALBUM_SIZES = {"0000b273", "00001e02", "00004851"};
 
     private NowArtwork() { }
-
-    /** Returns the 640 px Spotify album cover URL when [model] is a recognized Spotify album cover, or null. */
-    public static String highQualityUrl(Object model) {
-        return large(model);
-    }
 
     /** Returns equivalent album covers that may already be cached under a different size. */
     public static java.util.List<String> cacheUrls(String model) {
@@ -50,6 +47,7 @@ public final class NowArtwork {
         return model;
     }
 
+    /** The 640 px address of a Spotify album cover, or null when [model] is not one. */
     static String large(Object model) {
         if (!(model instanceof String) && !(model instanceof android.net.Uri)) return null;
         try {
@@ -69,23 +67,16 @@ public final class NowArtwork {
      * cached 640 px artwork before falling back to the cached list URL so already-cached high-res
      * covers never fail to appear.
      */
-    public static Function1<Object, Object> request(Object model) {
+    public static <T> Function1<RequestBuilder<T>, RequestBuilder<T>> request(Object model) {
         String url = large(model);
         return builder -> {
-            com.bumptech.glide.RequestBuilder base =
-                    (com.bumptech.glide.RequestBuilder) PlaybackArtwork.configureForCompose(builder);
-            if (url == null || (model != null && url.equals(model.toString()))) {
+            RequestBuilder<T> base = PlaybackArtwork.configureForCompose(builder);
+            if (url == null || url.equals(model.toString())) {
                 return withCachedVariants(base, model);
             }
-            try {
-                com.bumptech.glide.RequestBuilder thumb =
-                        (com.bumptech.glide.RequestBuilder) base.clone().dontAnimate();
-                com.bumptech.glide.RequestBuilder fullSize =
-                        (com.bumptech.glide.RequestBuilder) PlaybackArtwork.configureForCompose(base.clone().load(url));
-                return fullSize.thumbnail(thumb).error(withCachedVariants(base, model));
-            } catch (Exception unavailable) {
-                return base;
-            }
+            RequestBuilder<T> thumb = base.clone().dontAnimate();
+            RequestBuilder<T> fullSize = PlaybackArtwork.configureForCompose(base.clone().load(url));
+            return fullSize.thumbnail(thumb).error(withCachedVariants(base, model));
         };
     }
 
@@ -94,42 +85,60 @@ public final class NowArtwork {
      * 640 px copy as an immediate cache-only thumbnail and as an error fallback so tracks whose
      * artwork is already cached in high quality still display even when the smaller URL misses
      * cache or hits a transient fetch error.
+     *
+     * <p>The error fallbacks are part of the request only with {@code copies}, as they are the usual
+     * way offline. A row that asks its address first and rarely fails leaves them out and asks for
+     * {@link #cachedCopies} after a failure, since building them costs more than the request itself.
      */
-    public static Function1<Object, Object> requestThumbnail(Object model) {
+    public static <T> Function1<RequestBuilder<T>, RequestBuilder<T>> requestThumbnail(Object model, boolean copies) {
         String hiRes = large(model);
         return builder -> {
-            com.bumptech.glide.RequestBuilder base =
-                    (com.bumptech.glide.RequestBuilder) PlaybackArtwork.configureForCompose(builder);
-            if (hiRes == null || (model != null && hiRes.equals(model.toString()))) {
-                return withCachedVariants(base, model);
+            RequestBuilder<T> base = PlaybackArtwork.configureForCompose(builder);
+            if (hiRes == null || hiRes.equals(model.toString())) {
+                return copies ? withCachedVariants(base, model) : base;
             }
-            try {
-                com.bumptech.glide.RequestBuilder cachedHiRes =
-                        (com.bumptech.glide.RequestBuilder) PlaybackArtwork.configureForCompose(base.clone().load(hiRes));
-                // The stand-in is only needed when the list-size copy is not on disk. At low
-                // priority it is read after the list-size copies queued with it, so a row whose
-                // own copy is cached shows it without first decoding the larger file.
-                cachedHiRes = (com.bumptech.glide.RequestBuilder) cachedHiRes.onlyRetrieveFromCache(true).dontAnimate()
-                        .priority(com.bumptech.glide.Priority.LOW);
-                return withCachedVariants(base.thumbnail(cachedHiRes), model);
-            } catch (Exception unavailable) {
-                return base;
-            }
+            // The stand-in is only needed when the list-size copy is not on disk. At low
+            // priority it is read after the list-size copies queued with it, so a row whose
+            // own copy is cached shows it without first decoding the larger file.
+            RequestBuilder<T> cachedHiRes = PlaybackArtwork.configureForCompose(base.clone().load(hiRes))
+                    .onlyRetrieveFromCache(true).dontAnimate().priority(Priority.LOW);
+            RequestBuilder<T> request = base.thumbnail(cachedHiRes);
+            return copies ? withCachedVariants(request, model) : request;
         };
     }
 
-    private static com.bumptech.glide.RequestBuilder withCachedVariants(
-            com.bumptech.glide.RequestBuilder request, Object model) {
-        if (!(model instanceof String) && !(model instanceof android.net.Uri)) return request;
+    /** Whether the cover at {@code model} exists in other sizes, so {@link #cachedCopies} can help. */
+    public static boolean hasCopies(Object model) {
+        return large(model) != null;
+    }
+
+    /**
+     * Request transform for a cover whose own address failed: the first of its other sizes that is
+     * already on this phone.
+     */
+    public static <T> Function1<RequestBuilder<T>, RequestBuilder<T>> cachedCopies(Object model) {
+        return builder -> {
+            RequestBuilder<T> copies = cachedVariants(PlaybackArtwork.configureForCompose(builder), model);
+            return copies == null ? builder : copies;
+        };
+    }
+
+    private static <T> RequestBuilder<T> withCachedVariants(RequestBuilder<T> request, Object model) {
+        RequestBuilder<T> fallback = cachedVariants(request, model);
+        return fallback == null ? request : request.error(fallback);
+    }
+
+    /** The other sizes of a cover, each asked for after the one before failed, or null without any. */
+    private static <T> RequestBuilder<T> cachedVariants(RequestBuilder<T> request, Object model) {
+        if (!(model instanceof String) && !(model instanceof android.net.Uri)) return null;
         java.util.List<String> urls = cacheUrls(model.toString());
-        com.bumptech.glide.RequestBuilder fallback = null;
+        RequestBuilder<T> fallback = null;
         for (int i = urls.size() - 1; i > 0; i--) {
-            com.bumptech.glide.RequestBuilder cached = (com.bumptech.glide.RequestBuilder)
-                    PlaybackArtwork.configureForCompose(request.clone().load(urls.get(i)));
-            cached = (com.bumptech.glide.RequestBuilder) cached.onlyRetrieveFromCache(true).dontAnimate();
+            RequestBuilder<T> cached = PlaybackArtwork.configureForCompose(request.clone().load(urls.get(i)))
+                    .onlyRetrieveFromCache(true).dontAnimate();
             fallback = fallback == null ? cached : cached.error(fallback);
         }
-        return fallback == null ? request : request.error(fallback);
+        return fallback;
     }
 
     /**
@@ -154,7 +163,7 @@ public final class NowArtwork {
                 for (Object model : models) {
                     if (model == null) continue;
                     String raw = model.toString();
-                    if (raw.isEmpty()) continue;
+                    if (!isWorthLoading(raw)) continue;
                     preload(manager, raw);
                     String hiRes = large(model);
                     if (unmetered && hiRes != null && !hiRes.equals(raw)) {
@@ -168,6 +177,11 @@ public final class NowArtwork {
         } else {
             new android.os.Handler(android.os.Looper.getMainLooper()).post(task);
         }
+    }
+
+    /** Whether there is a picture at {@code url}, as far as is known. The image loader tries a missing one in several ways. */
+    public static boolean isWorthLoading(String url) {
+        return !url.isEmpty() && !com.music.spotui.ui.notification.PhoneCovers.INSTANCE.isMissing(url);
     }
 
     /**

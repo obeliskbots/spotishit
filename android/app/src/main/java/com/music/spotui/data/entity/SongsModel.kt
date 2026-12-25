@@ -41,3 +41,14 @@ data class SongsModel @JvmOverloads constructor(
 ) {
     constructor() : this(-1, "", "", "", "", "", "")
 }
+
+/**
+ * These songs, each as the object [known] holds when it has an equal one, or [known] itself when
+ * nothing changed. A list that was read again then takes up memory only for the songs that are new.
+ */
+fun List<SongsModel>.sharedWith(known: List<SongsModel>?): List<SongsModel> {
+    if (known == null) return this
+    if (this == known) return known
+    val held = known.associateBy { it }
+    return map { held[it] ?: it }
+}

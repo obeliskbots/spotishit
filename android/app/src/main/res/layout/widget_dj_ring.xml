@@ -26,12 +26,13 @@
         android:indeterminateBehavior="repeat"
         android:indeterminateDrawable="@drawable/wgt_dj_halo"
         android:indeterminateDuration="2600"
-        android:indeterminateOnly="true"
+        android:indeterminateOnly="false"
         android:interpolator="@android:anim/linear_interpolator"
         android:maxWidth="2000dp"
         android:maxHeight="2000dp"
         android:minWidth="0dp"
         android:minHeight="0dp"
+        android:progressDrawable="@drawable/wgt_dj_halo"
         android:visibility="gone" />
 
     <ImageView

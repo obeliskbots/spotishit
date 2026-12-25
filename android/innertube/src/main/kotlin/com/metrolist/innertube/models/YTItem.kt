@@ -48,7 +48,9 @@ data class SongItem(
     val libraryRemoveToken: String? = null,
     val historyRemoveToken: String? = null,
     val isEpisode: Boolean = false,
-    val uploadEntityId: String? = null
+    val uploadEntityId: String? = null,
+    /** Spotishit: how often a video was watched, or null when the row does not say. */
+    val views: Long? = null,
 ) : YTItem() {
     val isVideoSong: Boolean
         get() = musicVideoType != null && musicVideoType != MUSIC_VIDEO_TYPE_ATV
@@ -121,19 +123,6 @@ data class PodcastItem(
         get() = false
     override val shareLink: String
         get() = "https://music.youtube.com/playlist?list=$id"
-
-    fun asPlaylistItem() = PlaylistItem(
-        id = id,
-        title = title,
-        author = author,
-        songCountText = episodeCountText,
-        thumbnail = thumbnail,
-        playEndpoint = playEndpoint,
-        shuffleEndpoint = shuffleEndpoint,
-        radioEndpoint = null,
-        isEditable = false,
-        isPodcast = true
-    )
 }
 
 data class EpisodeItem(
@@ -153,18 +142,4 @@ data class EpisodeItem(
 ) : YTItem() {
     override val shareLink: String
         get() = "https://music.youtube.com/watch?v=$id"
-
-    fun asSongItem() = SongItem(
-        id = id,
-        title = title,
-        artists = listOfNotNull(author),
-        album = podcast,
-        duration = duration,
-        thumbnail = thumbnail,
-        explicit = explicit,
-        endpoint = endpoint,
-        isEpisode = true,
-        libraryAddToken = libraryAddToken,
-        libraryRemoveToken = libraryRemoveToken,
-    )
 }

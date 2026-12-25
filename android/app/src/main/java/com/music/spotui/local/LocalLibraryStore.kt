@@ -20,8 +20,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import com.music.spotui.data.preferences.bumpRecognitionRevision
+import com.music.spotui.lyrics.LyricsText
+import com.music.spotui.lyrics.SpicyPerformance
+import com.music.spotui.ui.notification.PhoneCovers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +47,13 @@ import java.util.Locale
  * paths for sibling `.lrc` lyric lookups.
  */
 object LocalLibraryStore {
+    /** One change to a file is told several times within this time. */
+    private const val SETTLE_MS = 350L
+
+    /** Between two readings lie this many times the time that one takes, up to [MAX_REST_MS]. */
+    private const val REST = 9L
+    private const val MAX_REST_MS = 10_000L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _snapshot = MutableStateFlow(LocalLibrarySnapshot())
     val snapshot: StateFlow<LocalLibrarySnapshot> = _snapshot.asStateFlow()
@@ -53,6 +65,25 @@ object LocalLibraryStore {
     private var pathByContentUri: Map<String, String> = emptyMap()
 
     private var refreshJob: Job? = null
+
+    /** The wait after a change until the library is read again. */
+    private var changeJob: Job? = null
+
+    /** Whether the library was read since the app started. */
+    @Volatile
+    private var read = false
+
+    /** Whether files changed while the app was hidden, which are read when somebody asks for them. */
+    @Volatile
+    internal var outdated = false
+
+    /** When the library may be read again after a change, so that a row of changes costs little. */
+    @Volatile
+    private var nextReadAt = 0L
+
+    /** Whether rows of a playlist depend on the files, so lists on screen are told when these change. */
+    @Volatile
+    private var askedByPlaylists = false
 
     /** Returns the runtime permission required to read local audio on this Android version. */
     @JvmStatic
@@ -75,10 +106,32 @@ object LocalLibraryStore {
         registerObserver(appCtx)
         val granted = hasAudioPermission(appCtx)
         val current = _snapshot.value
-        if (current.hasPermission != granted || (granted && current.songs.isEmpty() && !current.loading)) {
+        if (current.hasPermission != granted || (granted && (outdated || current.songs.isEmpty() && !current.loading))) {
             refresh(appCtx)
         }
     }
+
+    /**
+     * The songs on this phone, for matching the local files of a playlist. The first call reads the
+     * library; on the main thread it only starts that and returns what is known so far.
+     */
+    internal fun songs(context: Context): List<LocalSong> {
+        val appCtx = context.applicationContext
+        if (!hasAudioPermission(appCtx)) return emptyList()
+        askedByPlaylists = true
+        if (!read || outdated) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                if (refreshJob?.isActive != true) refresh(appCtx)
+            } else {
+                registerObserver(appCtx)
+                synchronized(scope) { if (!read || outdated) readFiles(appCtx) }
+            }
+        }
+        return _snapshot.value.songs
+    }
+
+    /** The song whose MediaStore address is [contentUri], or null when the library read so far has none. */
+    fun find(contentUri: String): LocalSong? = _snapshot.value.songs.firstOrNull { it.contentUri.toString() == contentUri }
 
     /** Schedules an asynchronous MediaStore rescan. */
     @JvmStatic
@@ -94,9 +147,23 @@ object LocalLibraryStore {
                 return@launch
             }
             _snapshot.value = _snapshot.value.copy(hasPermission = true, loading = _snapshot.value.songs.isEmpty())
-            val loaded = scanMediaStore(appCtx)
-            _snapshot.value = loaded
+            readFiles(appCtx)
         }
+    }
+
+    private fun readFiles(appCtx: Context) = synchronized(scope) {
+        val startedAt = SystemClock.elapsedRealtime()
+        outdated = false
+        publish(scanMediaStore(appCtx))
+        val endedAt = SystemClock.elapsedRealtime()
+        nextReadAt = endedAt + (REST * (endedAt - startedAt)).coerceAtMost(MAX_REST_MS)
+    }
+
+    private fun publish(loaded: LocalLibrarySnapshot) {
+        val changed = loaded.songs != _snapshot.value.songs
+        _snapshot.value = loaded
+        read = true
+        if (changed && askedByPlaylists) bumpRecognitionRevision()
     }
 
     /**
@@ -119,9 +186,12 @@ object LocalLibraryStore {
             val lrcFile = File(parent, "$baseName.lrc")
             if (!lrcFile.isFile || !lrcFile.canRead()) return@runCatching null
             if (lrcFile.length() > 4L * 1024L * 1024L) return@runCatching null
-            lrcFile.readText(Charsets.UTF_8)
+            LyricsText.decode(lrcFile.readBytes())
         }.getOrNull()
     }
+
+    /** Has [context] notice changes of the phone's music from now on. */
+    internal fun watchFiles(context: Context) = registerObserver(context.applicationContext)
 
     private fun registerObserver(appCtx: Context) {
         if (observerRegistered) return
@@ -129,7 +199,7 @@ object LocalLibraryStore {
             if (observerRegistered) return
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean) {
-                    scheduleDebouncedRefresh(appCtx)
+                    filesChanged(appCtx)
                 }
             }
             runCatching {
@@ -143,18 +213,24 @@ object LocalLibraryStore {
         }
     }
 
-    private fun scheduleDebouncedRefresh(appCtx: Context) {
-        refreshJob?.cancel()
-        refreshJob = scope.launch {
-            delay(350L)
-            if (hasAudioPermission(appCtx)) {
-                _snapshot.value = scanMediaStore(appCtx)
-            } else {
-                pathByContentUri = emptyMap()
-                _snapshot.value = LocalLibrarySnapshot(hasPermission = false, loading = false)
-            }
+    /**
+     * Reads the library soon after a change. While many files change one after another, such as
+     * during a download of songs, the reading takes at most a small part of the time, and while the
+     * app is hidden it waits until somebody asks.
+     */
+    private fun filesChanged(appCtx: Context) {
+        outdated = true
+        PhoneCovers.askAgain()
+        if (!SpicyPerformance.inFront() || changeJob?.isActive == true) return
+        changeJob = scope.launch {
+            delay(maxOf(SETTLE_MS, nextReadAt - SystemClock.elapsedRealtime()))
+            if (outdated && SpicyPerformance.inFront()) refresh(appCtx)
         }
     }
+
+    /** The songs of one album by disc and track; those without a number follow by title. */
+    internal fun inAlbumOrder(songs: List<LocalSong>): List<LocalSong> =
+        songs.sortedWith(compareBy({ it.track <= 0 }, { it.track }, { it.title.lowercase(Locale.ROOT) }))
 
     private fun scanMediaStore(appCtx: Context): LocalLibrarySnapshot {
         val songs = mutableListOf<LocalSong>()
@@ -170,6 +246,7 @@ object LocalLibraryStore {
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.DATE_ADDED,
             MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.TRACK,
         )
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 0"
         val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
@@ -190,14 +267,15 @@ object LocalLibraryStore {
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val addedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
                 val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Unknown title"
                     val rawArtist = cursor.getString(artistCol).orEmpty()
-                    val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "Unknown artist" else rawArtist
+                    val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") LocalSong.UNKNOWN_ARTIST else rawArtist
                     val rawAlbum = cursor.getString(albumCol).orEmpty()
-                    val album = if (rawAlbum.isBlank() || rawAlbum == "<unknown>") "Unknown album" else rawAlbum
+                    val album = if (rawAlbum.isBlank() || rawAlbum == "<unknown>") LocalSong.UNKNOWN_ALBUM else rawAlbum
                     val albumId = cursor.getLong(albumIdCol)
                     val durationMs = cursor.getLong(durationCol)
                     val dateAdded = cursor.getLong(addedCol)
@@ -227,6 +305,7 @@ object LocalLibraryStore {
                             dateAddedSec = dateAdded,
                             folderPath = folderPath,
                             folderName = folderName,
+                            track = if (trackCol >= 0) cursor.getInt(trackCol) else 0,
                         )
                     )
                 }
@@ -243,9 +322,10 @@ object LocalLibraryStore {
                 LocalAlbum(
                     id = first.albumId,
                     name = first.album,
-                    artist = first.artist,
+                    // A song with a guest names both artists, so the name that most songs carry counts.
+                    artist = group.groupingBy { it.artist }.eachCount().maxBy { it.value }.key,
                     artUri = group.firstNotNullOfOrNull { it.albumArtUri },
-                    songs = group.sortedBy { it.title.lowercase(Locale.ROOT) },
+                    songs = inAlbumOrder(group),
                 )
             }
             .sortedBy { it.name.lowercase(Locale.ROOT) }

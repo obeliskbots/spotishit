@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.ui.components.PreloadGridArtwork
 import com.music.spotui.ui.extensions.DragHandle
@@ -54,8 +55,14 @@ import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.columnsOnPage
+import com.music.spotui.ui.window.pageSide
+import com.music.spotui.vibes.PageStyles
 
-/** Displays and reorders the same Library items in the one-column list or three-column grid. */
+/**
+ * Displays and reorders the same Library items in the one-column list or the grid. [shelf] holds
+ * pinned entries shown as a line of large covers above the others; they are not part of [items].
+ */
 @Composable
 internal fun LibraryCollection(
     items: List<LibraryUiItem>,
@@ -64,7 +71,10 @@ internal fun LibraryCollection(
     onOpen: (LibraryUiItem) -> Unit,
     onLongPress: (LibraryUiItem) -> Unit,
     onMove: ((String, String) -> Unit)?,
+    shelf: List<LibraryUiItem> = emptyList(),
 ) {
+    val style = PageStyles.current
+    val motion = rememberEnterMotion()
     val state = rememberLazyGridState()
     val latestMove by rememberUpdatedState(onMove)
     val latestItems by rememberUpdatedState(items)
@@ -72,8 +82,8 @@ internal fun LibraryCollection(
     var draggedKey by remember { mutableStateOf<String?>(null) }
     var dragCenter by remember { mutableStateOf(Offset.Zero) }
     val edgeSize = with(LocalDensity.current) { 48.dp.toPx() }
-    val headerItems = if (pinnedHeader != null) 1 else 0
-    PreloadGridArtwork(state, size = if (grid) null else LibraryListArtworkSize) { index ->
+    val headerItems = (if (pinnedHeader != null) 1 else 0) + (if (shelf.isNotEmpty()) 1 else 0)
+    PreloadGridArtwork(state, size = if (grid) null else rowSizes(style.rows).art) { index ->
         latestItems.getOrNull(index - headerItems)?.libraryCover()
     }
 
@@ -110,16 +120,29 @@ internal fun LibraryCollection(
     }
 
     val side = if (grid) 15.dp else 13.dp
+    val beside = if (grid) side else side + pageSide()
     LazyVerticalGrid(
         state = state,
-        columns = GridCells.Fixed(if (grid) 3 else 1),
+        columns = GridCells.Fixed(if (grid) columnsOnPage(style.columns) else 1),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = side, top = 4.dp, end = side, bottom = bottomChromeInset()),
-        verticalArrangement = Arrangement.spacedBy(if (grid) 16.dp else 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = beside, top = 4.dp, end = beside, bottom = bottomChromeInset()),
+        flingBehavior = com.music.spotui.vibes.rememberStageFling(),
+        verticalArrangement = Arrangement.spacedBy(
+            when {
+                !grid -> rowSizes(style.rows).gap
+                style.names -> 16.dp
+                else -> if (style.columns >= 4) 8.dp else 12.dp
+            },
+        ),
+        horizontalArrangement = Arrangement.spacedBy(if (style.columns >= 4) 8.dp else 12.dp),
     ) {
         if (pinnedHeader != null) {
             item(key = "pinned-group", contentType = "pinned-header", span = { GridItemSpan(maxLineSpan) }) { pinnedHeader() }
+        }
+        if (shelf.isNotEmpty()) {
+            item(key = "pinned-shelf", contentType = "pinned-shelf", span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.enters(motion) { 0 }) { PinnedShelf(shelf, beside, onOpen, onLongPress) }
+            }
         }
         itemsIndexed(
             items = items,
@@ -133,7 +156,7 @@ internal fun LibraryCollection(
             } else {
                 Modifier
             }
-            val motion = if (dragging) {
+            val drag = if (dragging) {
                 Modifier.zIndex(1f)
                     .graphicsLayer {
                         val position = state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.center
@@ -146,11 +169,12 @@ internal fun LibraryCollection(
             } else {
                 Modifier
             }
-            Box(modifier = placement.fillMaxWidth().then(motion)) {
+            val entering = Modifier.enters(motion) { index + headerItems - state.firstVisibleItemIndex }
+            Box(modifier = placement.fillMaxWidth().then(entering).then(drag)) {
                 if (grid) {
-                    LibraryGridCard(item, onClick = { onOpen(item) }, onLongClick = { onLongPress(item) }, editing = editing)
+                    LibraryGridCard(item, onClick = { onOpen(item) }, onLongClick = { onLongPress(item) }, editing = editing, first = index == 0)
                 } else {
-                    LibraryListRow(item, onClick = { onOpen(item) }, onLongClick = { onLongPress(item) }, editing = editing)
+                    LibraryListRow(item, onClick = { onOpen(item) }, onLongClick = { onLongPress(item) }, editing = editing, first = index == 0)
                 }
                 if (editing) {
                     Box(
@@ -158,16 +182,16 @@ internal fun LibraryCollection(
                             .align(if (grid) Alignment.TopEnd else Alignment.CenterEnd)
                             .size(48.dp)
                             .semantics {
-                                contentDescription = "Drag to move ${item.title}"
+                                contentDescription = Lang.format("Drag to move {}", item.title)
                                 customActions = buildList {
                                     items.getOrNull(index - 1)?.let { previous ->
-                                        add(CustomAccessibilityAction("Move earlier") {
+                                        add(CustomAccessibilityAction(Lang.t("Move earlier")) {
                                             move(key, previous.stableKey)
                                             true
                                         })
                                     }
                                     items.getOrNull(index + 1)?.let { next ->
-                                        add(CustomAccessibilityAction("Move later") {
+                                        add(CustomAccessibilityAction(Lang.t("Move later")) {
                                             move(key, next.stableKey)
                                             true
                                         })

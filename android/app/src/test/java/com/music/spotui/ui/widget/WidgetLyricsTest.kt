@@ -23,24 +23,27 @@ class WidgetLyricsTest {
         WidgetLyrics.Line(20_000, 22_000, "after the break"),
     )
 
+    private fun lineAt(lines: List<WidgetLyrics.Line>, positionMs: Long): String? =
+        WidgetLyrics.frame(lines, positionMs)?.takeIf { !it.pause }?.text
+
     @Test
     fun nothingBeforeTheFirstLine() {
-        assertNull(WidgetLyrics.lineAt(lines, 0))
+        assertNull(lineAt(lines, 0))
     }
 
     @Test
     fun linesAppearSlightlyBeforeTheyAreSung() {
-        assertEquals("first", WidgetLyrics.lineAt(lines, 900))
-        assertEquals("first", WidgetLyrics.lineAt(lines, 2_700))
-        assertEquals("second", WidgetLyrics.lineAt(lines, 3_100))
+        assertEquals("first", lineAt(lines, 900))
+        assertEquals("first", lineAt(lines, 2_700))
+        assertEquals("second", lineAt(lines, 3_100))
     }
 
     @Test
     fun longPausesClearTheLine() {
-        assertEquals("second", WidgetLyrics.lineAt(lines, 5_100))
-        assertNull(WidgetLyrics.lineAt(lines, 9_000))
-        assertEquals("after the break", WidgetLyrics.lineAt(lines, 19_900))
-        assertNull(WidgetLyrics.lineAt(lines, 30_000))
+        assertEquals("second", lineAt(lines, 5_100))
+        assertNull(lineAt(lines, 9_000))
+        assertEquals("after the break", lineAt(lines, 19_900))
+        assertNull(lineAt(lines, 30_000))
     }
 
     private val worded = WidgetLyrics.Line(

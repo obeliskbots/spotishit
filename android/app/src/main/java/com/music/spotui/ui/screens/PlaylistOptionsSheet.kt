@@ -35,7 +35,7 @@ internal typealias PlaylistOption = com.music.spotui.ui.components.MenuOption
  * the layout of the official app's: the cover with the name and owner, a divider, then one row
  * per action with a grey outline mark. The sheet opens to about three fifths of the screen and
  * rises to the top when pulled ([com.music.spotui.ui.components.OptionsMenuSheet]); actions
- * offered by extensions follow the app's own.
+ * offered by extensions for this [kind] of list follow the app's own.
  */
 @Composable
 internal fun PlaylistOptionsSheet(
@@ -45,6 +45,7 @@ internal fun PlaylistOptionsSheet(
     options: List<PlaylistOption>,
     extensionUri: String,
     onDismiss: () -> Unit,
+    kind: String = "playlist",
 ) {
     com.music.spotui.ui.components.OptionsMenuSheet(
         onDismiss = onDismiss,
@@ -52,7 +53,7 @@ internal fun PlaylistOptionsSheet(
     ) {
         com.music.spotui.ui.components.MenuOptionRows(options, onDismiss)
         com.music.spotui.ui.extensions.OrpheonMenuEntries(
-            kind = "playlist",
+            kind = kind,
             uri = extensionUri,
             title = title,
             subtitle = subtitle,

@@ -29,6 +29,8 @@ data class LocalSong(
     val dateAddedSec: Long,
     val folderPath: String,
     val folderName: String,
+    /** The disc times 1000 plus the track number, as MediaStore gives it; 0 when the file names none. */
+    val track: Int = 0,
 ) {
     /** Converts this device track into a [SongsModel] backed by its MediaStore content URI. */
     fun toSongsModel(): SongsModel {
@@ -46,6 +48,14 @@ data class LocalSong(
             addedAt = if (dateAddedSec > 0L) dateAddedSec * 1000L else null,
             spotifyPlayable = true,
         )
+    }
+
+    companion object {
+        /** Stands in for the artist of a file that names none. */
+        const val UNKNOWN_ARTIST = "Unknown artist"
+
+        /** The same for its album. */
+        const val UNKNOWN_ALBUM = "Unknown album"
     }
 }
 
@@ -81,4 +91,7 @@ data class LocalLibrarySnapshot(
     val albums: List<LocalAlbum> = emptyList(),
     val artists: List<LocalArtist> = emptyList(),
     val folders: List<LocalFolder> = emptyList(),
-)
+) {
+    /** Whether the phone's music has been read and there is none. Nothing is said while it is still being read. */
+    val nothingFound: Boolean get() = hasPermission && !loading && songs.isEmpty()
+}

@@ -11,22 +11,26 @@
 
 package com.music.spotui.ui.screens
 
-import com.music.spotui.ui.navigation.bottomChromeInset
 import android.annotation.SuppressLint
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
@@ -54,8 +58,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -69,26 +77,35 @@ import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistOverviewModel
 import com.music.spotui.data.entity.ArtistTrackUi
 import com.music.spotui.data.entity.ArtistsModel
-import com.music.spotui.data.api.SpotifySync
-import com.music.spotui.data.preferences.LikeToggle
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.isSongLiked
+import com.music.spotui.library.FollowedArtists
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.play.LikeBus
-import com.music.spotui.stream.ArtistUi
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.NativePrefetch
-import com.music.spotui.stream.PlaybackArtists
+import com.music.spotui.ui.components.choice
+import com.music.spotui.ui.components.opensArtistsOf
 import com.music.spotui.ui.components.BeatReactiveTrackTitle
-import com.music.spotui.ui.components.offlineUnavailableContent
 import com.music.spotui.ui.components.Loader
-import com.music.spotui.ui.extensions.langFormat
+import com.music.spotui.ui.components.SaveButton
+import com.music.spotui.ui.components.SaveSheet
+import com.music.spotui.ui.components.SongOptionsSheet
+import com.music.spotui.ui.components.offlineUnavailableContent
+import com.music.spotui.ui.components.themedBackground
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistReleasesRoute
 import com.music.spotui.ui.navigation.artistRoute
+import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
+import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.viewmodel.ArtistViewModel
+import com.music.spotui.ui.window.acrossPage
+import com.music.spotui.ui.window.insidePage
+import com.music.spotui.ui.window.pagePadding
+import com.music.spotui.ui.window.pictureAlignment
 
 private val SpotifyGreen = AppPalette
 
@@ -103,20 +120,15 @@ fun ArtistScreen(navController: NavController, artistName: String, artistId: Str
     LaunchedEffect(artistName, artistId) { artistViewModel.loadArtistOverview(artistName, artistId) }
 
     Surface(
-        modifier = LookUi.bgd(
-            Modifier.fillMaxSize(),
-            Color(AppBackground.toArgb()).value.toLong(),
-            null,
-            2,
-            null,
-        )
+        modifier = Modifier.fillMaxSize().themedBackground(AppBackground)
     ) {
         when (val state = overview) {
             is Response.Loading -> Loader()
-            is Response.Error -> ArtistOverviewContent(
-                navController, artistViewModel,
-                ArtistOverviewModel(name = artistName), artistName,
-            )
+            is Response.Error -> {
+                val reload = { artistViewModel.reloadArtistOverview(artistName, artistId) }
+                com.music.spotui.update.RefreshCatalogOnConnectionChange(reload)
+                com.music.spotui.update.CatalogUnavailable("Couldn't load this artist", Modifier.fillMaxSize(), reload)
+            }
             is Response.Success -> ArtistOverviewContent(
                 navController, artistViewModel, state.data, artistName,
             )
@@ -144,16 +156,19 @@ private fun ArtistOverviewContent(
         }
     }
 
-    // Followed = known locally OR followed on the real Spotify account.
-    val followedIds by artistViewModel.followedArtistIds.collectAsState()
-    var following by remember(overview.id, followedIds) {
-        mutableStateOf(
-            com.music.spotui.data.preferences.isArtistFollowed(context, overview.id) ||
-                overview.id in followedIds
-        )
-    }
+    val following by remember(overview.id) { FollowedArtists.followed(overview.id) }
+        .collectAsState(FollowedArtists.follows(overview.id))
+    LaunchedEffect(overview.id) { FollowedArtists.look(context, listOf(overview.id)) }
 
     val popularSongs = remember(tracks) { tracks.map { it.song } }
+    var menuOpen by remember { mutableStateOf(false) }
+    if (menuOpen) {
+        ArtistMenuSheet(ArtistsModel(displayName, overview.avatarImage, overview.id), following) { menuOpen = false }
+    }
+    var menuSong by remember { mutableStateOf<SongsModel?>(null) }
+    menuSong?.let { song ->
+        SongOptionsSheet(song = song, navController = navController, context = context, onDismiss = { menuSong = null })
+    }
     val offlineUnavailableIds = com.music.spotui.ui.components.rememberOfflineUnavailableTrackIds(popularSongs)
 
     fun playTrackAt(index: Int) {
@@ -161,24 +176,19 @@ private fun ArtistOverviewContent(
         val songs = tracks.map { it.song }
         artistViewModel.updateQueue(songs)
         val s = songs[index]
-        SongPlayer.playSong(s.url, context)
+        SongPlayer.playChosen(s.url, context)
         NativePrefetch.row(s)
         artistViewModel.updateSongState(s.coverUri, s.title, s.singer, true, s.id, index)
     }
 
     LazyColumn(
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomChromeInset()),
-        modifier = LookUi.bgd(
-            Modifier.fillMaxSize(),
-            Color(AppBackground.toArgb()).value.toLong(),
-            null,
-            2,
-            null,
-        )
+        contentPadding = pagePadding(bottom = bottomChromeInset()),
+        modifier = Modifier.fillMaxSize().themedBackground(AppBackground)
     ) {
         // ── Header: big artist image with scrim + name ──
         item {
             Box(modifier = Modifier
+                .acrossPage()
                 .fillMaxWidth()
                 .height(340.dp)
             ) {
@@ -187,6 +197,7 @@ private fun ArtistOverviewContent(
                     modifier = Modifier.fillMaxSize(),
                     model = overview.headerImage.ifBlank { overview.avatarImage },
                     contentScale = ContentScale.Crop,
+                    alignment = pictureAlignment(),
                     failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
                     loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                     contentDescription = "",
@@ -205,10 +216,11 @@ private fun ArtistOverviewContent(
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "",
+                    contentDescription = "Back",
                     tint = Color.White,
                     modifier = Modifier
-                        .padding(16.dp, 40.dp)
+                        .belowStatusBar(40.dp)
+                        .padding(horizontal = 16.dp)
                         .size(26.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -216,14 +228,16 @@ private fun ArtistOverviewContent(
                         ) { navController.navigateUp() },
                 )
                 Text(
-                    text = displayName,
+                    text = Lang.name(displayName),
                     color = Color.White,
-                    fontSize = java.lang.Float.intBitsToFloat(ArtistUi.nameSize(displayName).toInt()).sp,
+                    fontSize = artistNameSp(displayName).sp,
                     fontWeight = FontWeight.ExtraBold,
-                    lineHeight = java.lang.Float.intBitsToFloat(ArtistUi.nameLine(ArtistUi.nameSize(displayName)).toInt()).sp,
+                    lineHeight = (artistNameSp(displayName) * 1.08f).sp,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
+                        .insidePage()
                         .padding(16.dp, 0.dp, 16.dp, 12.dp),
                 )
             }
@@ -236,23 +250,9 @@ private fun ArtistOverviewContent(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 4.dp),
                 ) {
-                    Box(modifier = ArtistUi.badge(
-                        LookUi.bgd(
-                            Modifier
-                                .size(18.dp)
-                                .clip(CircleShape),
-                            Color(0xFF4A90E2).value.toLong(),
-                            CircleShape,
-                            2,
-                            null,
-                        ),
-                    ) as Modifier,
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
+                    VerifiedBadge()
                     Spacer(Modifier.width(6.dp))
-                    Text("Verified Artist", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("Verified Artist", color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
             overview.monthlyListeners?.let {
@@ -281,37 +281,37 @@ private fun ArtistOverviewContent(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) {
-                            following = !following
-                            // Persist locally and mirror the follow to the real
-                            // Spotify account.
-                            if (following) com.music.spotui.data.preferences.addFollowedArtist(context, overview.id, displayName)
-                            else com.music.spotui.data.preferences.removeFollowedArtist(context, overview.id)
-                            com.music.spotui.data.api.SpotifySync.setArtistFollowed(context, overview.id, following)
-                        }
+                        ) { FollowedArtists.set(context, overview.id, displayName, !following) }
                         .padding(16.dp, 7.dp),
                     ) {
                         Text(
-                            text = if (following) "Following" else "Follow",
-                            color = Color.White,
+                            text = Lang.t(if (following) "Following" else "Follow"),
+                            color = ZiroTextPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    Spacer(Modifier.width(16.dp))
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_dots),
-                        contentDescription = "",
-                        tint = Color.Gray,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    // An artist found by name alone has no address to share and nothing else to offer.
+                    if (overview.id.isNotBlank()) {
+                        Spacer(Modifier.width(7.dp))
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_dots),
+                            contentDescription = "More options",
+                            tint = Color.Gray,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) { menuOpen = true }
+                                .padding(9.dp),
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_player_shuffle),
-                        contentDescription = "",
-                        tint = Color.White,
+                        contentDescription = "Shuffle",
+                        tint = ZiroTextPrimary,
                         modifier = Modifier
                             .size(26.dp)
                             .clickable(
@@ -320,15 +320,10 @@ private fun ArtistOverviewContent(
                             ) { if (tracks.isNotEmpty()) playTrackAt(tracks.indices.random()) },
                     )
                     Spacer(Modifier.width(20.dp))
-                    Box(modifier = LookUi.bgd(
-                        Modifier
-                            .size(56.dp)
-                            .clip(CircleShape),
-                        SpotifyGreen.value.toLong(),
-                        null,
-                        2,
-                        null,
-                    )
+                    Box(modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .themedBackground(SpotifyGreen)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -337,7 +332,7 @@ private fun ArtistOverviewContent(
                     ) {
                         Icon(
                             painter = painterResource(id = R.drawable.play_svgrepo_com),
-                            contentDescription = "",
+                            contentDescription = "Play",
                             tint = Color.Black,
                             modifier = Modifier.size(26.dp),
                         )
@@ -351,7 +346,7 @@ private fun ArtistOverviewContent(
             item {
                 Text(
                     text = "Popular",
-                    color = Color.White,
+                    color = ZiroTextPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(16.dp, 8.dp, 16.dp, 4.dp),
@@ -364,13 +359,14 @@ private fun ArtistOverviewContent(
                     index = index,
                     artistViewModel = artistViewModel,
                     offlineUnavailable = popular[index].song.id in offlineUnavailableIds,
+                    onMenu = { menuSong = popular[index].song },
                 ) { playTrackAt(index) }
             }
             items(
-                count = ArtistUi.first(popular.size),
+                count = popular.size.coerceAtMost(POPULAR_COLLAPSED),
                 itemContent = rowContent,
             )
-            ArtistUi.more(this, popular, rowContent)
+            morePopularTracks(popular, rowContent)
         }
 
         // ── Popular releases (discography) — vertical list, first few + "Show all" ──
@@ -378,7 +374,7 @@ private fun ArtistOverviewContent(
             item { SectionHeader("Popular releases") }
             itemsIndexed(overview.popularReleases.take(4)) { _, album ->
                 ReleaseRow(album) {
-                    navController.navigate(albumRoute(album.name, album.artists.ifBlank { displayName }, album.time.take(4)))
+                    navController.navigate(albumRoute(album.name, album.artists.ifBlank { displayName }, album.time.take(4), album.spotifyId))
                 }
             }
             // The full discography arrives after the overview; "Show all" opens it whenever it
@@ -394,18 +390,13 @@ private fun ArtistOverviewContent(
 
         // ── About ──
         if (!overview.biography.isNullOrBlank()) {
-            item { SectionHeader("About") }
+            item { SectionHeader("About the artist") }
             item {
-                Box(modifier = LookUi.bgd(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp, 4.dp)
-                        .clip(LookUi.round(10f)),
-                    Color.White.copy(alpha = 0.06f).value.toLong(),
-                    null,
-                    2,
-                    null,
-                )
+                Box(modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp, 4.dp)
+                    .clip(LookUi.round(10f))
+                    .themedBackground(Color.White.copy(alpha = 0.06f))
                 ) {
                     Column {
                         if (overview.avatarImage.isNotBlank()) {
@@ -423,7 +414,7 @@ private fun ArtistOverviewContent(
                         overview.monthlyListeners?.let {
                             Text(
                                 text = "${grouped(it)} monthly listeners",
-                                color = Color.White,
+                                color = ZiroTextPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(14.dp, 12.dp, 14.dp, 4.dp),
@@ -445,7 +436,8 @@ private fun ArtistOverviewContent(
             item { SectionHeader("Fans also like") }
             item {
                 LazyRow(
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp, 0.dp),
+                    modifier = Modifier.acrossPage(),
+                    contentPadding = pagePadding(side = 12.dp),
                 ) {
                     items(overview.relatedArtists.size) { i ->
                         RelatedArtistCard(overview.relatedArtists[i]) {
@@ -461,11 +453,13 @@ private fun ArtistOverviewContent(
             item { SectionHeader("Appears on") }
             item {
                 LazyRow(
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp, 0.dp),
+                    modifier = Modifier.acrossPage(),
+                    contentPadding = pagePadding(side = 12.dp),
                 ) {
                     items(overview.appearsOn.size) { i ->
-                        ReleaseCard(overview.appearsOn[i]) {
-                            navController.navigate(albumRoute(overview.appearsOn[i].name, overview.appearsOn[i].artists))
+                        val album = overview.appearsOn[i]
+                        ReleaseCard(album) {
+                            navController.navigate(albumRoute(album.name, album.artists, id = album.spotifyId))
                         }
                     }
                 }
@@ -476,20 +470,23 @@ private fun ArtistOverviewContent(
     }
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
+@OptIn(ExperimentalGlideComposeApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun PopularTrackRow(
     item: ArtistTrackUi,
     index: Int,
     artistViewModel: ArtistViewModel,
     offlineUnavailable: Boolean = false,
+    onMenu: () -> Unit,
     onPlay: () -> Unit,
 ) {
     val context = LocalContext.current
     val song = item.song
-    var isLiked by remember { mutableStateOf(LikeBus.expect(context, song.id.toString())) }.also { LikeBus.bind(it) }
+    var isLiked by remember(song.id) {
+        mutableStateOf(LikeBus.expect(context, song.id.toString())).also { LikeBus.bind(it) }
+    }
     val likeState = artistViewModel.likeState.value
-    LaunchedEffect(likeState) { isLiked = isSongLiked(context, song.id.toString()) }
+    LaunchedEffect(song.id, likeState) { isLiked = isSongLiked(context, song.id.toString()) }
     val currentSongId = artistViewModel.currentSongId.value
     val playingState = artistViewModel.currentSongPlayingState.value
 
@@ -498,10 +495,12 @@ private fun PopularTrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(16.dp, 6.dp)
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { onPlay() },
+                onLongClick = onMenu,
+                onClick = onPlay,
+            ),
     ) {
         Text(
             text = "${index + 1}",
@@ -536,39 +535,29 @@ private fun PopularTrackRow(
                 subtitle = song.spotifyTrackId,
                 isCurrent = song.id == currentSongId,
                 isPlaying = playingState,
-                color = Color.White,
+                color = ZiroTextPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
             )
             item.playcount?.let {
                 Text(text = grouped(it), color = Color.Gray, fontSize = 12.sp, maxLines = 1)
             } ?: Text(
-                text = song.singer,
+                text = Lang.name(song.singer),
                 color = Color.Gray,
                 fontSize = 12.sp,
                 maxLines = 1,
-                modifier = PlaybackArtists.singer(song, Modifier) as Modifier,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.opensArtistsOf(song),
             )
         }
-        Icon(
-            painter = if (isLiked) painterResource(id = R.drawable.added) else painterResource(id = R.drawable.ic_add),
-            contentDescription = "",
-            tint = (if (isLiked) Color.White else Color.Gray).copy(
-                alpha = if (SpotifySync.isLikePending(song.id.toString())) 0.4f else 1f,
-            ),
-            modifier = Modifier
-                .size(20.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    // The heart changes only after Spotify confirms the change.
-                    val target = LikeToggle.target(isLiked)
-                    SpotifySync.setLiked(context, song.id, song.spotifyTrackId, target) { ok ->
-                        if (ok) artistViewModel.updateLikeState(!artistViewModel.likeState.value)
-                    }
-                },
-        )
+        val saveView = LocalView.current
+        SaveButton(
+            saved = isLiked,
+            item = song.id,
+            size = 20.dp,
+            touch = 36.dp,
+            off = Color.Gray,
+        ) { SaveSheet.tap(context, saveView, song) }
     }
 }
 
@@ -576,7 +565,7 @@ private fun PopularTrackRow(
 private fun SectionHeader(title: String) {
     Text(
         text = title,
-        color = Color.White,
+        color = ZiroTextPrimary,
         fontSize = 20.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 8.dp),
@@ -607,12 +596,13 @@ private fun ReleaseCard(album: AlbumsModel, onClick: () -> Unit) {
             contentDescription = "",
         )
         Spacer(Modifier.height(6.dp))
-        Text(text = album.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(text = Lang.name(album.name), color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            text = album.time.ifBlank { album.artists }.let { if (album.time.isNotBlank()) "${album.time} • Album" else it },
+            text = album.time.ifBlank { album.artists }.let { if (album.time.isNotBlank()) "${album.time} • Album" else Lang.name(it) },
             color = Color.Gray,
             fontSize = 11.sp,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -643,7 +633,7 @@ private fun ReleaseRow(album: AlbumsModel, onClick: () -> Unit) {
         )
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = album.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(text = Lang.name(album.name), color = ZiroTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val kind = if (album.type.equals("ep", ignoreCase = true)) "EP" else album.type.replaceFirstChar { it.uppercase() }
             val year = releaseYear(album)
             Text(
@@ -651,6 +641,7 @@ private fun ReleaseRow(album: AlbumsModel, onClick: () -> Unit) {
                 color = Color.Gray,
                 fontSize = 13.sp,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
@@ -669,7 +660,7 @@ private fun ShowAllButton(onClick: () -> Unit) {
         ) { onClick() }
         .padding(20.dp, 8.dp),
     ) {
-        Text(text = "Show all", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(text = "Show all", color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -685,13 +676,7 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
     LaunchedEffect(artistName, artistId) { artistViewModel.loadArtistOverview(artistName, artistId) }
 
     Surface(
-        modifier = LookUi.bgd(
-            Modifier.fillMaxSize(),
-            Color(AppBackground.toArgb()).value.toLong(),
-            null,
-            2,
-            null,
-        )
+        modifier = Modifier.fillMaxSize().themedBackground(AppBackground)
     ) {
         val data = (overview as? Response.Success)?.data
         // The complete discography replaces the overview's first page as soon as it arrives.
@@ -708,30 +693,26 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
         var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") } // "" | "albums" | "singles" | "featured"
 
         fun openAlbum(album: AlbumsModel) {
-            navController.navigate(albumRoute(album.name, album.artists.ifBlank { artistName }, album.time.take(4)))
+            navController.navigate(albumRoute(album.name, album.artists.ifBlank { artistName }, album.time.take(4), album.spotifyId))
         }
 
         LazyColumn(
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomChromeInset()),
-            modifier = LookUi.bgd(
-                Modifier.fillMaxSize(),
-                Color(AppBackground.toArgb()).value.toLong(),
-                null,
-                2,
-                null,
-            )
+            contentPadding = pagePadding(bottom = bottomChromeInset()),
+            modifier = Modifier.fillMaxSize().themedBackground(AppBackground)
         ) {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .acrossPage()
                         .fillMaxWidth()
-                        .padding(16.dp, 40.dp, 16.dp, 12.dp),
+                        .belowStatusBar(40.dp)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "",
-                        tint = Color.White,
+                        contentDescription = "Back",
+                        tint = ZiroTextPrimary,
                         modifier = Modifier
                             .size(26.dp)
                             .clickable(
@@ -743,23 +724,24 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
                     Column {
                         Text(
                             text = Lang.t("Discography"),
-                            color = Color.White,
+                            color = ZiroTextPrimary,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         val subtitle = when {
                             loadingAll -> Lang.t("Loading all releases")
-                            releases.isNotEmpty() -> langFormat("{} releases", releases.size)
+                            releases.size == 1 -> Lang.t("1 release")
+                            releases.isNotEmpty() -> Lang.format("{} releases", releases.size)
                             else -> ""
                         }
                         if (subtitle.isNotEmpty()) {
-                            Text(text = subtitle, color = Color.Gray, fontSize = 12.sp, maxLines = 1)
+                            Text(text = subtitle, color = Color.Gray, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (loadingAll) {
                         Spacer(Modifier.weight(1f))
                         androidx.compose.material3.CircularProgressIndicator(
-                            color = Color.White,
+                            color = ZiroTextPrimary,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(18.dp),
                         )
@@ -820,7 +802,7 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
 private fun ReleaseSectionHeader(title: String) {
     Text(
         text = title,
-        color = Color.White,
+        color = ZiroTextPrimary,
         fontSize = 22.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(16.dp, 18.dp, 16.dp, 8.dp),
@@ -830,13 +812,8 @@ private fun ReleaseSectionHeader(title: String) {
 @Composable
 private fun ReleaseFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
-        modifier = LookUi.bgd(
-            Modifier.clip(LookUi.round(20f)),
-            (if (selected) Color.White else Color(0xFF2A2A2A)).value.toLong(),
-            null,
-            2,
-            null,
-        )
+        modifier = Modifier.clip(LookUi.round(20f)).themedBackground(if (selected) Color.White else Color(0xFF2A2A2A))
+            .choice(selected)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -877,7 +854,12 @@ private fun RelatedArtistCard(artist: ArtistsModel, onClick: () -> Unit) {
             contentDescription = "",
         )
         Spacer(Modifier.height(6.dp))
-        Text(text = artist.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(text = Lang.name(artist.name), color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(text = "Artist", color = Color.Gray, fontSize = 11.sp)
     }
 }
+
+/** Starts this [usual] below the window's edge, or just below the status bar where a camera makes that higher. */
+@Composable
+private fun Modifier.belowStatusBar(usual: Dp): Modifier =
+    padding(top = maxOf(usual, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 4.dp))

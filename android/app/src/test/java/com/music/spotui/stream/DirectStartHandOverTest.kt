@@ -551,6 +551,8 @@ class DirectStartHandOverTest {
         playerField().set(null, null)
         songPlayerField("previousSongItem").set(null, null)
         songPlayerField("keepStartTargetFor").set(null, null)
+        // A test of the end of a list leaves its first song cued.
+        songPlayerField("listEndCue").set(null, null)
         webOwns(false)
         prefs.edit().remove(RestorePoint.QUERY_KEY).remove(RestorePoint.POSITION_KEY).commit()
     }

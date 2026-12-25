@@ -11,6 +11,7 @@
 
 package com.music.spotui.stream;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -20,132 +21,332 @@ import android.os.Looper;
 import android.view.KeyEvent;
 import android.widget.Toast;
 import androidx.compose.foundation.gestures.DragGestureDetectorKt;
+import androidx.compose.foundation.gestures.PressGestureScope;
 import androidx.compose.foundation.gestures.TapGestureDetectorKt;
 import androidx.compose.ui.Modifier;
+import androidx.compose.ui.geometry.Offset;
+import androidx.compose.ui.input.pointer.PointerInputChange;
 import androidx.compose.ui.input.pointer.PointerInputEventHandler;
-import androidx.compose.ui.input.pointer.PointerInputScope;
 import androidx.compose.ui.input.pointer.SuspendingPointerInputFilterKt;
-import java.lang.reflect.Field;
+import androidx.media3.session.CommandButton;
+import androidx.media3.session.SessionCommand;
+import androidx.media3.session.SessionCommands;
+import androidx.media3.session.SessionError;
+import androidx.media3.session.SessionResult;
+import com.music.spotui.R;
+import com.music.spotui.extensions.ExtensionOverlays;
+import com.music.spotui.podcast.PodcastExtras;
+import com.music.spotui.ui.components.Haptics;
+import com.music.spotui.ui.navigation.Routes;
+import java.util.ArrayList;
+import java.util.List;
 import kotlin.Unit;
 import kotlin.coroutines.Continuation;
 import kotlin.jvm.functions.Function0;
 import kotlin.jvm.functions.Function1;
 import kotlin.jvm.functions.Function2;
 import kotlin.jvm.functions.Function3;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
 import org.json.JSONArray;
 
-/** Framework component for controls. */
+/**
+ * What the listener's gestures and buttons do: swipes and taps on the cover and the mini player,
+ * the buttons of a headset, the two free buttons of the notification, and the tabs of the bottom
+ * bar. {@link TuneUi} shows the settings for them.
+ */
 public final class Controls {
-    static final String PREFIX = "com.music.spotishit.DO_";
-    static final String[] ACTIONS = {"none", "toggle", "next", "previous", "restart", "back10", "forward10", "like", "shuffle", "sleep", "effects"};
-    static final String[] ACTION_NAMES = {"Do nothing", "Play or pause", "Next song", "Previous song", "Restart song", "Back 10 seconds", "Forward 10 seconds", "Like or unlike", "Shuffle on or off", "Sleep timer on or off", "Sound effects on or off"};
-    static final String[] GESTURES = {"art_left", "art_right", "art_double", "art_hold", "mini_left", "mini_right", "head_1", "head_2", "head_3", "head_next", "head_previous"};
-    static final String[] GESTURE_NAMES = {"Swipe left on the cover", "Swipe right on the cover", "Double tap the cover", "Press and hold the cover", "Swipe left on the mini player", "Swipe right on the mini player", "Press once", "Press twice", "Press three times", "Next button", "Previous button"};
-    static final String[] GESTURE_DEFAULTS = {"next", "previous", "like", "none", "next", "previous", "toggle", "next", "previous", "next", "previous"};
-    static final String[] BUTTONS = {"shuffle", "like", "smart", "sleep", "effects", "back10", "forward10", "none"};
-    static final String[] BUTTON_NAMES = {"Shuffle", "Like", "Smart shuffle", "Sleep timer", "Sound effects", "Back 10 seconds", "Forward 10 seconds", "Nothing"};
-    static final String[] TABS = {"home", "search", "library", "liked", "downloads", "history", "settings"};
-    static final String[] TAB_NAMES = {"Home", "Search", "Library", "Liked Songs", "Downloads", "History", "Settings"};
-    static final String[] TAB_TYPES = {"Home", "Search", "Library", "Liked", "Downloads", "History", "Settings"};
-    static final String[] TAB_ICONS = {null, null, null, "spotishit_tab_liked", "spotishit_tab_downloads", "spotishit_tab_history", "spotishit_tab_settings"};
+    /** Stands before an action's id in the name of its media session command. */
+    private static final String PREFIX = "com.music.spotishit.DO_";
+
+    private static final String NONE = "none";
+    private static final String NEXT = "next";
+    private static final String PREVIOUS = "previous";
+    private static final String SLEEP = "sleep";
+    private static final String EFFECTS = "effects";
+    private static final String BACK_10 = "back10";
+    private static final String FORWARD_10 = "forward10";
+    private static final String LIKE = "like";
+    private static final String SHUFFLE = "shuffle";
+
+    /**
+     * Previous by a swipe, which goes to the song before and never starts the current one again.
+     */
+    private static final String PREVIOUS_SONG = "previous_song";
+
+    /** What a gesture can do, by id; {@link #ACTION_NAMES} has the same order. */
+    static final String[] ACTIONS = {
+        NONE,
+        "toggle",
+        NEXT,
+        PREVIOUS,
+        "restart",
+        BACK_10,
+        FORWARD_10,
+        LIKE,
+        SHUFFLE,
+        SLEEP,
+        EFFECTS
+    };
+
+    static final String[] ACTION_NAMES = {
+        "Do nothing",
+        "Play or pause",
+        "Next song",
+        "Previous song",
+        "Restart song",
+        "Back 10 seconds",
+        "Forward 10 seconds",
+        "Like or unlike",
+        "Shuffle on or off",
+        "Sleep timer on or off",
+        "Sound effects on or off"
+    };
+
+    /** The gestures; the names and the actions they have at first stand in the same order. */
+    static final String[] GESTURES = {
+        "art_left",
+        "art_right",
+        "art_double",
+        "art_hold",
+        "mini_left",
+        "mini_right",
+        "head_1",
+        "head_2",
+        "head_3",
+        "head_next",
+        "head_previous"
+    };
+
+    static final String[] GESTURE_NAMES = {
+        "Swipe left on the cover",
+        "Swipe right on the cover",
+        "Double tap the cover",
+        "Press and hold the cover",
+        "Swipe left on the mini player",
+        "Swipe right on the mini player",
+        "Press once",
+        "Press twice",
+        "Press three times",
+        "Next button",
+        "Previous button"
+    };
+
+    private static final String[] GESTURE_DEFAULTS = {
+        NEXT, PREVIOUS, LIKE, NONE, NEXT, PREVIOUS, "toggle", NEXT, PREVIOUS, NEXT, PREVIOUS
+    };
+
+    /** What the two free buttons of the notification can be. */
+    static final String[] BUTTONS = {
+        SHUFFLE, LIKE, "smart", SLEEP, EFFECTS, BACK_10, FORWARD_10, NONE
+    };
+
+    static final String[] BUTTON_NAMES = {
+        "Shuffle",
+        "Like",
+        "Smart shuffle",
+        "Sleep timer",
+        "Sound effects",
+        "Back 10 seconds",
+        "Forward 10 seconds",
+        "Nothing"
+    };
+
+    private static final String HOME = "home";
+
+    /** The pages that can be a tab of the bottom bar. */
+    static final String[] TABS = {
+        HOME, "search", "library", "liked", "downloads", "history", "settings"
+    };
+
+    static final String[] TAB_NAMES = {
+        "Home", "Search", "Library", "Liked Songs", "Downloads", "History", "Settings"
+    };
+
+    private static final Routes[] TAB_ROUTES = {
+        Routes.Home.INSTANCE,
+        Routes.Search.INSTANCE,
+        Routes.Library.INSTANCE,
+        Routes.Liked.INSTANCE,
+        Routes.Downloads.INSTANCE,
+        Routes.History.INSTANCE,
+        Routes.Settings.INSTANCE
+    };
+    private static final List<String> USUAL_TABS = List.of(HOME, "search", "library");
+    private static final String TABS_CHOSEN = "tabs";
+    private static final String START_TAB = "start";
+    private static final int MOST_TABS = 5;
+    private static final int FEWEST_TABS = 2;
+
+    // The settings are named by a prefix and the gesture or the place of the button.
+    private static final String GESTURE_KEY = "g_";
+    private static final String BUTTON_KEY = "notif_";
+
+    /** How long after a press of the headset button another one counts with it. */
+    private static final int PRESS_PAUSE_MS = 420;
+
+    private static final int MOST_PRESSES = 3;
+
+    /** How far a finger has to move for a swipe, in dp. */
+    private static final float SWIPE_DP = 64;
+
+    private static final int JUMP_MS = 10000;
+
+    private static final Swipe ART = new Swipe("art");
+    private static final Swipe MINI = new Swipe("mini");
+    private static final Runnable COUNTED = Controls::pressesCounted;
     private static Handler main;
     private static int presses;
-    private static final Runnable FIRE = Controls::fire;
-    private static final Swipe ART = new Swipe("art"), MINI = new Swipe("mini");
 
-    private Controls() { }
+    private Controls() {}
 
     private static synchronized Handler main() {
         if (main == null) main = new Handler(Looper.getMainLooper());
         return main;
     }
 
-    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("spotishit_controls", 0); }
+    static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences("spotishit_controls", 0);
+    }
 
-    static int index(String[] list, String value) { for (int i = 0; i < list.length; i++) if (list[i].equals(value)) return i; return -1; }
+    /** The place of {@code value} in {@code list}, or -1. */
+    static int index(String[] list, String value) {
+        for (int i = 0; i < list.length; i++) {
+            if (list[i].equals(value)) return i;
+        }
+        return -1;
+    }
 
+    // ---- Actions of the gestures ----
+
+    /** The id of the action that a gesture has. */
     static String action(Context c, String gesture) {
         int at = index(GESTURES, gesture);
-        String saved = prefs(c).getString("g_" + gesture, at < 0 ? "none" : GESTURE_DEFAULTS[at]);
-        return index(ACTIONS, saved) < 0 ? "none" : saved;
+        String first = at < 0 ? NONE : GESTURE_DEFAULTS[at];
+        String saved = prefs(c).getString(GESTURE_KEY + gesture, first);
+        return index(ACTIONS, saved) < 0 ? NONE : saved;
     }
 
-    static String actionName(String action) { int at = index(ACTIONS, action); return ACTION_NAMES[at < 0 ? 0 : at]; }
-
-    static void setAction(Context c, String gesture, String action) { prefs(c).edit().putString("g_" + gesture, action).apply(); }
-
-    static boolean changed(Context c) {
-        SharedPreferences p = prefs(c);
-        for (String k : p.getAll().keySet()) if (k.startsWith("g_") || k.startsWith("notif_")) return true;
-        return false;
+    static String actionName(String action) {
+        return ACTION_NAMES[Math.max(0, index(ACTIONS, action))];
     }
 
+    static void setAction(Context c, String gesture, String action) {
+        prefs(c).edit().putString(GESTURE_KEY + gesture, action).apply();
+    }
+
+    /** Gives every gesture and notification button what it had at first. */
     static void reset(Context c) {
-        SharedPreferences p = prefs(c);
-        SharedPreferences.Editor e = p.edit();
-        for (String k : p.getAll().keySet()) if (k.startsWith("g_") || k.startsWith("notif_")) e.remove(k);
-        e.apply(); refreshButtons();
+        SharedPreferences prefs = prefs(c);
+        SharedPreferences.Editor edit = prefs.edit();
+        for (String key : prefs.getAll().keySet()) {
+            if (key.startsWith(GESTURE_KEY) || key.startsWith(BUTTON_KEY)) edit.remove(key);
+        }
+        edit.apply();
+        refreshButtons();
     }
 
-    static void toast(Context c, String text) { try { Lang.toast(c, text, Toast.LENGTH_SHORT).show(); } catch (Throwable ignored) { } }
+    static void toast(Context c, String text) {
+        try {
+            Lang.toast(c, text, Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {
+            // The action itself is done.
+        }
+    }
 
+    /** Does what the action with the id {@code action} stands for, on the main thread. */
     static void run(Context c, String action) {
         if (c == null || action == null) return;
         Runnable work = () -> {
             try {
-                Object service = Tune.service();
-                switch (action) {
-                    case "toggle": Tune.toggle(); break;
-                    case "next": if (!Tune.step(true)) toast(c, "Play something first"); break;
-                    case "previous": if (!Tune.step(false)) toast(c, "Play something first"); break;
-                    case "restart": Tune.seek(0); break;
-                    case "back10": Tune.seek(Tune.position() - 10000); break;
-                    case "forward10": { long dur = Tune.duration(), pos = Tune.position(); if (pos >= 0) Tune.seek(dur > 0 ? Math.min(dur - 1000, pos + 10000) : pos + 10000); break; }
-                    case "like": if (service != null) Tune.invoke(service, "handleSystemLike"); break;
-                    case "shuffle": if (service != null) Tune.invoke(service, "handleSystemShuffle", Boolean.FALSE); break;
-                    case "sleep":
-                        if (Tune.sleepMode != Tune.SLEEP_OFF) { Tune.sleep(c, Tune.SLEEP_OFF, 0); toast(c, "Sleep timer off"); }
-                        else {
-                            int last = Tune.prefs(c).getInt("sleep_last", 30);
-                            if (last < 0) { Tune.sleep(c, Tune.SLEEP_SONG, 0); toast(c, "Music stops when this song ends"); }
-                            else { Tune.sleep(c, Tune.SLEEP_TIMER, last); toast(c, "Sleep timer: " + last + " minutes"); }
-                        }
-                        break;
-                    case "effects": {
-                        boolean on = !SoundFx.fxOn(c);
-                        SoundFx.setFx(c, on, SoundFx.fxValues(c));
-                        toast(c, on ? "Sound effects on" : "Sound effects off");
-                        break;
-                    }
-                    default: break;
-                }
-                if (action.equals("sleep") || action.equals("effects")) refreshButtons();
-            } catch (Throwable ignored) { }
+                perform(c, action);
+                if (action.equals(SLEEP) || action.equals(EFFECTS)) refreshButtons();
+            } catch (Throwable ignored) {
+                // A button that cannot act now must not end the app.
+            }
         };
-        if (Looper.myLooper() == Looper.getMainLooper()) work.run(); else main().post(work);
+        if (Looper.myLooper() == Looper.getMainLooper()) work.run();
+        else main().post(work);
     }
 
-    static void refreshButtons() {
-        try { Object service = Tune.service(); if (service != null) Tune.invoke(service, "refreshSystemMediaButtons"); } catch (Throwable ignored) { }
+    private static void perform(Context c, String action) {
+        PlaybackCommands service = Tune.service();
+        switch (action) {
+            case "toggle" -> Tune.toggle();
+            case NEXT -> sayWhenNothingPlays(c, Tune.step(true));
+            case PREVIOUS -> sayWhenNothingPlays(c, Tune.step(false));
+            case PREVIOUS_SONG -> sayWhenNothingPlays(c, Tune.previousSong());
+            case "restart" -> Tune.seek(0);
+            case BACK_10 -> Tune.seek(Tune.position() - JUMP_MS);
+            case FORWARD_10 -> jumpForward();
+            case LIKE -> {
+                sayWhenNothingPlays(c, service != null);
+                if (service != null) service.handleSystemLike();
+            }
+            case SHUFFLE -> {
+                sayWhenNothingPlays(c, service != null);
+                if (service != null) service.handleSystemShuffle(false);
+            }
+            case SLEEP -> switchSleepTimer(c);
+            case EFFECTS -> {
+                boolean on = !SpeedsAndEffects.fxOn(c);
+                SpeedsAndEffects.setFx(c, on, SpeedsAndEffects.fxValues(c));
+                toast(c, on ? "Sound effects on" : "Sound effects off");
+            }
+            default -> {}
+        }
     }
 
-    private static void fire() {
-        int count = Math.min(3, presses);
+    private static void sayWhenNothingPlays(Context c, boolean done) {
+        if (!done) toast(c, "Play something first");
+    }
+
+    private static void jumpForward() {
+        long duration = Tune.duration();
+        long position = Tune.position();
+        if (position < 0) return;
+        long goal = position + JUMP_MS;
+        Tune.seek(duration > 0 ? Math.min(duration - 1000, goal) : goal);
+    }
+
+    /** Ends the sleep timer, or starts it as it was used last. */
+    private static void switchSleepTimer(Context c) {
+        if (Tune.sleepMode != Tune.SLEEP_OFF) {
+            Tune.sleep(c, Tune.SLEEP_OFF, 0);
+            toast(c, "Sleep timer off");
+            return;
+        }
+        int minutes = Tune.prefs(c).getInt("sleep_last", 30);
+        if (minutes < 0) {
+            Tune.sleep(c, Tune.SLEEP_SONG, 0);
+            toast(c, "Music stops when this song ends");
+        } else {
+            Tune.sleep(c, Tune.SLEEP_TIMER, minutes);
+            toast(c, "Sleep timer: " + minutes + " minutes");
+        }
+    }
+
+    // ---- Buttons of a headset, a car or a watch ----
+
+    /** Runs when no further press followed: does what one, two or three presses stand for. */
+    private static void pressesCounted() {
+        int count = Math.min(MOST_PRESSES, presses);
         presses = 0;
         Context c = SoundFx.context();
         if (c == null || count <= 0) return;
         String action = action(c, "head_" + count);
         // While a podcast episode plays, presses set to next or previous skip within it.
-        if ((action.equals("next") || action.equals("previous")) && com.music.spotui.podcast.PodcastExtras.skipsInstead(c)) {
-            com.music.spotui.podcast.PodcastExtras.skip(c, action.equals("next"));
-            return;
+        boolean changesSong = action.equals(NEXT) || action.equals(PREVIOUS);
+        if (changesSong && PodcastExtras.skipsInstead(c)) {
+            PodcastExtras.skip(c, action.equals(NEXT));
+        } else {
+            run(c, action);
         }
-        run(c, action);
     }
 
+    /**
+     * Takes a media button when the listener gave it another meaning. Returns false to leave it to
+     * the media session. {@code SongPlayer} reads this method's name on the call stack to tell
+     * what started a song, so it has to keep it.
+     */
     public static boolean mediaButton(Intent intent) {
         try {
             Context c = SoundFx.context();
@@ -154,250 +355,359 @@ public final class Controls {
             if (event == null) return false;
             int code = event.getKeyCode();
             if (code == KeyEvent.KEYCODE_HEADSETHOOK || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    presses++;
-                    main().removeCallbacks(FIRE);
-                    main().postDelayed(FIRE, presses >= 3 ? 0 : 420);
-                }
+                if (isPress(event)) countPress();
                 return true;
             }
-            // Headset, Bluetooth and car buttons skip within a podcast episode when that option is on.
-            boolean skipKey = code == KeyEvent.KEYCODE_MEDIA_NEXT || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS
-                    || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD || code == KeyEvent.KEYCODE_MEDIA_REWIND
-                    || code == KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD || code == KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD;
-            if (skipKey && com.music.spotui.podcast.PodcastExtras.skipsInstead(c)) {
-                boolean forward = code == KeyEvent.KEYCODE_MEDIA_NEXT || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
-                        || code == KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD;
-                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    com.music.spotui.podcast.PodcastExtras.skip(c, forward);
-                }
+            // Headset, Bluetooth and car buttons skip within a podcast episode when that option is
+            // on.
+            boolean forward = isForward(code);
+            if ((forward || isBackward(code)) && PodcastExtras.skipsInstead(c)) {
+                if (isPress(event)) PodcastExtras.skip(c, forward);
                 return true;
             }
             if (code == KeyEvent.KEYCODE_MEDIA_NEXT || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
-                boolean next = code == KeyEvent.KEYCODE_MEDIA_NEXT;
-                String action = action(c, next ? "head_next" : "head_previous");
-                if (action.equals(next ? "next" : "previous")) return false;
-                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) run(c, action);
+                String action = action(c, forward ? "head_next" : "head_previous");
+                if (action.equals(forward ? NEXT : PREVIOUS)) return false;
+                if (isPress(event)) run(c, action);
                 return true;
             }
-        } catch (Throwable ignored) { }
+        } catch (Throwable ignored) {
+            // The media session handles the button as usual.
+        }
         return false;
     }
 
-    private static final class Swipe {
-        final String kind;
-        float total;
-        Object horizontal, taps;
-        String tapKey = "";
-        Swipe(String kind) { this.kind = kind; }
+    /** Whether the button goes down, and not because it is held. */
+    private static boolean isPress(KeyEvent event) {
+        return event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0;
+    }
 
-        Object horizontal() throws Exception {
-            if (horizontal != null) return horizontal;
-            Object start = PlaybackReflect.function("Function1", (self, method, args) -> { total = 0; return PlaybackReflect.unit(); });
-            Object end = PlaybackReflect.function("Function0", (self, method, args) -> { finish(); return PlaybackReflect.unit(); });
-            Object cancel = PlaybackReflect.function("Function0", (self, method, args) -> { total = 0; return PlaybackReflect.unit(); });
-            Object move = PlaybackReflect.function("Function2", (self, method, args) -> { total += ((Number) args[1]).floatValue(); return PlaybackReflect.unit(); });
-            horizontal = new PointerInputEventHandler() {
-                @Override public Object invoke(PointerInputScope scope, Continuation<? super Unit> continuation) {
-                    return DragGestureDetectorKt.detectHorizontalDragGestures(scope, (Function1) start, (Function0) end, (Function0) cancel, (Function2) move, continuation);
-                }
-            };
+    private static void countPress() {
+        presses++;
+        main().removeCallbacks(COUNTED);
+        main().postDelayed(COUNTED, presses >= MOST_PRESSES ? 0 : PRESS_PAUSE_MS);
+    }
+
+    private static boolean isForward(int code) {
+        return code == KeyEvent.KEYCODE_MEDIA_NEXT
+                || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+                || code == KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD;
+    }
+
+    private static boolean isBackward(int code) {
+        return code == KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                || code == KeyEvent.KEYCODE_MEDIA_REWIND
+                || code == KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD;
+    }
+
+    // ---- Swipes and taps on the cover and the mini player ----
+
+    /** The cover, with every gesture the listener gave an action. */
+    public static Modifier artwork(Modifier modifier) {
+        return attach(modifier, ART, true);
+    }
+
+    /** The mini player, with the swipes the listener gave an action. */
+    public static Modifier mini(Modifier modifier) {
+        return attach(modifier, MINI, false);
+    }
+
+    private static Modifier attach(Modifier modifier, Swipe swipe, boolean tappable) {
+        Context c = SoundFx.context();
+        if (c == null) return modifier;
+        Modifier out = modifier;
+        if (swipe.used(c, "left") || swipe.used(c, "right")) {
+            out = SuspendingPointerInputFilterKt.pointerInput(
+                    out, "spotishit-swipe-" + swipe.kind, swipe.horizontal());
+        }
+        if (tappable && (swipe.used(c, "double") || swipe.used(c, "hold"))) {
+            out = SuspendingPointerInputFilterKt.pointerInput(
+                    out, "spotishit-tap-" + swipe.kind, swipe.taps());
+        }
+        return out;
+    }
+
+    /** The gestures on one part of the player. Compose gets the same handlers every time. */
+    private static final class Swipe {
+        /** The first part of the names of its gestures, such as "art" of "art_left". */
+        final String kind;
+
+        private float distance;
+        private PointerInputEventHandler horizontal;
+        private PointerInputEventHandler taps;
+
+        Swipe(String kind) {
+            this.kind = kind;
+        }
+
+        boolean used(Context c, String gesture) {
+            return !action(c, kind + "_" + gesture).equals(NONE);
+        }
+
+        PointerInputEventHandler horizontal() {
+            if (horizontal == null) {
+                Function1<Offset, Unit> start = at -> begin();
+                Function0<Unit> end = this::finish;
+                Function0<Unit> cancel = this::begin;
+                Function2<PointerInputChange, Float, Unit> move = (change, amount) -> {
+                    distance += amount;
+                    return Unit.INSTANCE;
+                };
+                horizontal = (scope, continuation) ->
+                        DragGestureDetectorKt.detectHorizontalDragGestures(
+                                scope, start, end, cancel, move, continuation);
+            }
             return horizontal;
         }
 
-        Object taps() throws Exception {
-            if (taps != null) return taps;
-            Object twice = PlaybackReflect.function("Function1", (self, method, args) -> { act("double"); return PlaybackReflect.unit(); });
-            Object hold = PlaybackReflect.function("Function1", (self, method, args) -> { act("hold"); return PlaybackReflect.unit(); });
-            Object press = PlaybackReflect.function("Function3", (self, method, args) -> PlaybackReflect.unit());
-            taps = new PointerInputEventHandler() {
-                @Override public Object invoke(PointerInputScope scope, Continuation<? super Unit> continuation) {
-                    return TapGestureDetectorKt.detectTapGestures(scope, (Function1) twice, (Function1) hold, (Function3) press, null, continuation);
-                }
-            };
+        PointerInputEventHandler taps() {
+            if (taps == null) {
+                Function1<Offset, Unit> twice = at -> act("double");
+                Function1<Offset, Unit> hold = at -> act("hold");
+                Function3<PressGestureScope, Offset, Continuation<? super Unit>, Object> press =
+                        (scope, at, continuation) -> Unit.INSTANCE;
+                taps = (scope, continuation) ->
+                        TapGestureDetectorKt.detectTapGestures(
+                                scope, twice, hold, press, null, continuation);
+            }
             return taps;
         }
 
-        void finish() {
-            Context c = SoundFx.context();
-            float distance = total; total = 0;
-            if (c == null) return;
-            float threshold = 64f * c.getResources().getDisplayMetrics().density;
-            if (Math.abs(distance) >= threshold) act(distance < 0 ? "left" : "right");
+        private Unit begin() {
+            distance = 0;
+            return Unit.INSTANCE;
         }
 
-        void act(String gesture) {
+        private Unit finish() {
             Context c = SoundFx.context();
-            if (c == null) return;
+            float moved = distance;
+            begin();
+            if (c == null) return Unit.INSTANCE;
+            float enough = SWIPE_DP * c.getResources().getDisplayMetrics().density;
+            if (Math.abs(moved) >= enough) act(moved < 0 ? "left" : "right");
+            return Unit.INSTANCE;
+        }
+
+        private Unit act(String gesture) {
+            Context c = SoundFx.context();
+            if (c == null || !used(c, gesture)) return Unit.INSTANCE;
             String action = action(c, kind + "_" + gesture);
-            if (action.equals("none")) return;
-            try { PlaybackSwipe.feedback(); } catch (Throwable ignored) { }
-            run(c, action);
+            Haptics.buzz(c);
+            boolean swiped = gesture.equals("left") || gesture.equals("right");
+            run(c, swiped && action.equals(PREVIOUS) ? PREVIOUS_SONG : action);
+            return Unit.INSTANCE;
         }
     }
 
-    private static Object attach(Object modifier, Swipe swipe, boolean tappable) {
-        try {
-            Context c = SoundFx.context();
-            if (c == null || modifier == null) return modifier;
-            Object out = modifier;
-            boolean left = !action(c, swipe.kind + "_left").equals("none"), right = !action(c, swipe.kind + "_right").equals("none");
-            if (left || right) out = SuspendingPointerInputFilterKt.pointerInput((Modifier) out, "spotishit-swipe-" + swipe.kind, (PointerInputEventHandler) swipe.horizontal());
-            if (tappable && (!action(c, swipe.kind + "_double").equals("none") || !action(c, swipe.kind + "_hold").equals("none")))
-                out = SuspendingPointerInputFilterKt.pointerInput((Modifier) out, "spotishit-tap-" + swipe.kind, (PointerInputEventHandler) swipe.taps());
-            return out;
-        } catch (Throwable error) {
-            return modifier;
-        }
+    // ---- The buttons of the notification ----
+
+    /** Asks the service to build its notification buttons again. */
+    static void refreshButtons() {
+        PlaybackCommands service = Tune.service();
+        if (service != null) service.refreshSystemMediaButtons();
     }
 
-    public static Object artwork(Object modifier) { return attach(modifier, ART, true); }
-    public static Object mini(Object modifier) { return attach(modifier, MINI, false); }
-
+    /** What the first (0) or the second (1) free button is. */
     static String button(Context c, int slot) {
-        String saved = prefs(c).getString("notif_" + slot, slot == 0 ? "shuffle" : "like");
-        return index(BUTTONS, saved) < 0 ? "none" : saved;
+        String saved = prefs(c).getString(BUTTON_KEY + slot, slot == 0 ? SHUFFLE : LIKE);
+        return index(BUTTONS, saved) < 0 ? NONE : saved;
     }
 
+    /** Sets a free button; when the other one is the same, that one takes the place of this. */
     static void setButton(Context c, int slot, String value) {
-        SharedPreferences.Editor e = prefs(c).edit().putString("notif_" + slot, value);
-        if (!value.equals("none") && button(c, 1 - slot).equals(value)) e.putString("notif_" + (1 - slot), button(c, slot));
-        e.apply(); refreshButtons();
+        int other = 1 - slot;
+        SharedPreferences.Editor edit = prefs(c).edit().putString(BUTTON_KEY + slot, value);
+        if (!value.equals(NONE) && button(c, other).equals(value)) {
+            edit.putString(BUTTON_KEY + other, button(c, slot));
+        }
+        edit.apply();
+        refreshButtons();
     }
 
-    private static Object field(Object target, String name) throws Exception {
-        Field field = target.getClass().getField(name);
-        return field.get(target);
-    }
-
-    private static String custom(Object button) throws Exception {
-        Object command = field(button, "sessionCommand");
-        return command == null ? "" : String.valueOf(field(command, "customAction"));
-    }
-
-    private static Object build(int icon, int custom, String name, Object command, Bundle extras, int... slots) throws Exception {
-        androidx.media3.session.CommandButton.Builder builder =
-                new androidx.media3.session.CommandButton.Builder(icon)
-                        .setDisplayName(name)
-                        .setSessionCommand((androidx.media3.session.SessionCommand) command)
-                        .setSlots(slots);
-        if (custom != 0) builder.setCustomIconResId(custom);
+    @SuppressLint("WrongConstant")
+    private static CommandButton build(
+            int icon,
+            int customIcon,
+            CharSequence name,
+            SessionCommand command,
+            Bundle extras,
+            int... slots) {
+        CommandButton.Builder builder =
+                new CommandButton.Builder(icon).setDisplayName(name).setSlots(slots);
+        if (command != null) builder.setSessionCommand(command);
+        if (customIcon != 0) builder.setCustomIconResId(customIcon);
         if (extras != null) builder.setExtras(extras);
         return builder.build();
     }
 
-    private static Object placed(Object button, int... slots) throws Exception {
-        return build((Integer) field(button, "icon"), (Integer) field(button, "iconResId"), String.valueOf(field(button, "displayName")), field(button, "sessionCommand"), (Bundle) field(button, "extras"), slots);
+    /** A copy of {@code button} for other places. */
+    private static CommandButton placed(CommandButton button, int... slots) {
+        return build(
+                button.icon,
+                button.iconResId,
+                button.displayName,
+                button.sessionCommand,
+                button.extras,
+                slots);
     }
 
-    private static Object created(Context c, String id) throws Exception {
-        Object command = new androidx.media3.session.SessionCommand(PREFIX + id, Bundle.EMPTY);
-        if (id.equals("back10")) return build(0xe059, 0, "Back 10 seconds", command, null, 6);
-        if (id.equals("forward10")) return build(0xe056, 0, "Forward 10 seconds", command, null, 6);
-        boolean sleep = id.equals("sleep");
-        String icon = sleep ? (Tune.sleepMode != Tune.SLEEP_OFF ? "spotishit_np_sleep_on" : "spotishit_np_sleep") : SoundFx.fxOn(c) ? "spotishit_np_fx_on" : "spotishit_np_fx";
-        int res = c.getResources().getIdentifier(icon, "drawable", c.getPackageName());
-        if (res == 0) return null;
-        return build(0, res, sleep ? "Sleep timer" : "Sound effects", command, null, 6);
+    /** A button that the player itself does not have. */
+    private static CommandButton created(Context c, String id) {
+        return switch (id) {
+            case BACK_10 -> created(
+                    id, CommandButton.ICON_SKIP_BACK_10, 0, Lang.t("Back 10 seconds"));
+            case FORWARD_10 -> created(
+                    id, CommandButton.ICON_SKIP_FORWARD_10, 0, Lang.t("Forward 10 seconds"));
+            case SLEEP -> created(
+                    id,
+                    CommandButton.ICON_UNDEFINED,
+                    Tune.sleepMode != Tune.SLEEP_OFF
+                            ? R.drawable.spotishit_np_sleep_on
+                            : R.drawable.spotishit_np_sleep,
+                    Lang.t("Sleep timer"));
+            default -> created(
+                    id,
+                    CommandButton.ICON_UNDEFINED,
+                    SpeedsAndEffects.fxOn(c) ? R.drawable.spotishit_np_fx_on : R.drawable.spotishit_np_fx,
+                    Lang.t("Sound effects"));
+        };
     }
 
-    public static List<?> buttons(List<?> buttons, Context c) {
-        if (buttons == null || c == null) return buttons;
-        try {
-            String first = button(c, 0), second = button(c, 1);
-            if (first.equals("shuffle") && second.equals("like")) return buttons;
-            List<Object> pool = new ArrayList<>(buttons), out = new ArrayList<>();
-            int[][] slots = {{4, 6}, {5, 6}};
-            String[] picks = {first, second};
-            for (int i = 0; i < 2; i++) {
-                String id = picks[i];
-                if (id.equals("none")) continue;
-                String wanted = id.equals("like") ? PlaybackButtons.LIKE : id.equals("shuffle") ? PlaybackButtons.SHUFFLE : id.equals("smart") ? PlaybackButtons.SMART : null;
-                Object found = null;
-                if (wanted != null) { for (Object b : pool) if (wanted.equals(custom(b))) { found = b; break; } if (found != null) pool.remove(found); }
-                else found = created(c, id);
-                if (found != null) out.add(placed(found, slots[i]));
-            }
-            for (Object rest : pool) out.add(placed(rest, 6));
-            return out;
-        } catch (Throwable error) {
-            return buttons;
+    private static CommandButton created(String id, int icon, int customIcon, String name) {
+        SessionCommand command = new SessionCommand(PREFIX + id, Bundle.EMPTY);
+        return build(icon, customIcon, name, command, null, CommandButton.SLOT_OVERFLOW);
+    }
+
+    /** The notification buttons [buttons] with the two the listener chose in front. */
+    public static List<CommandButton> buttons(List<CommandButton> buttons, Context c) {
+        String first = button(c, 0);
+        String second = button(c, 1);
+        if (first.equals(SHUFFLE) && second.equals(LIKE)) return buttons;
+        List<CommandButton> rest = new ArrayList<>(buttons);
+        List<CommandButton> out = new ArrayList<>();
+        place(c, first, CommandButton.SLOT_BACK_SECONDARY, rest, out);
+        place(c, second, CommandButton.SLOT_FORWARD_SECONDARY, rest, out);
+        for (CommandButton button : rest) {
+            out.add(placed(button, CommandButton.SLOT_OVERFLOW));
         }
-    }
-
-    public static void commands(Object builder) {
-        try {
-            Class<?> type = Class.forName("androidx.media3.session.SessionCommand");
-            for (String id : new String[] {"sleep", "effects", "back10", "forward10"})
-                builder.getClass().getMethod("add", type).invoke(builder, new androidx.media3.session.SessionCommand(PREFIX + id, Bundle.EMPTY));
-        } catch (Throwable ignored) { }
-    }
-
-    public static int command(String action) {
-        if (action == null || !action.startsWith(PREFIX)) return -6;
-        Context c = SoundFx.context();
-        if (c == null) return -6;
-        run(c, action.substring(PREFIX.length()));
-        return 0;
-    }
-
-    static List<String> clean(List<String> saved) {
-        List<String> out = new ArrayList<>();
-        for (String s : saved) if (index(TABS, s) >= 0 && !out.contains(s) && out.size() < 5) out.add(s);
-        if (out.size() < 2) return new ArrayList<>(Arrays.asList("home", "search", "library"));
         return out;
     }
 
+    /** Moves the button with the id {@code id} from {@code rest}, or a new one, to a slot. */
+    private static void place(
+            Context c, String id, int slot, List<CommandButton> rest, List<CommandButton> out) {
+        if (id.equals(NONE)) return;
+        String command = switch (id) {
+            case LIKE -> PlaybackButtons.LIKE;
+            case SHUFFLE -> PlaybackButtons.SHUFFLE;
+            case "smart" -> PlaybackButtons.SMART;
+            default -> null;
+        };
+        CommandButton button = command == null ? created(c, id) : withCommand(rest, command);
+        if (button == null) return;
+        rest.remove(button);
+        out.add(placed(button, slot, CommandButton.SLOT_OVERFLOW));
+    }
+
+    private static CommandButton withCommand(List<CommandButton> buttons, String command) {
+        for (CommandButton button : buttons) {
+            SessionCommand own = button.sessionCommand;
+            if (own != null && command.equals(own.customAction)) return button;
+        }
+        return null;
+    }
+
+    /** Adds the commands of the buttons that the player itself does not have. */
+    public static void commands(SessionCommands.Builder builder) {
+        for (String id : List.of(SLEEP, EFFECTS, BACK_10, FORWARD_10)) {
+            builder.add(new SessionCommand(PREFIX + id, Bundle.EMPTY));
+        }
+    }
+
+    /** Runs a command of {@link #commands}; the result is a code of Media3's SessionResult. */
+    public static int command(String action) {
+        Context c = SoundFx.context();
+        if (action == null || !action.startsWith(PREFIX) || c == null) {
+            return SessionError.ERROR_NOT_SUPPORTED;
+        }
+        run(c, action.substring(PREFIX.length()));
+        return SessionResult.RESULT_SUCCESS;
+    }
+
+    // ---- The tabs of the bottom bar ----
+
+    /** Two to five different tabs, or the usual three when fewer remain. */
+    private static List<String> clean(List<String> saved) {
+        List<String> out = new ArrayList<>();
+        for (String tab : saved) {
+            boolean known = index(TABS, tab) >= 0 && !out.contains(tab);
+            if (known && out.size() < MOST_TABS) out.add(tab);
+        }
+        return out.size() < FEWEST_TABS ? new ArrayList<>(USUAL_TABS) : out;
+    }
+
+    /**
+     * The ids of the tabs in the bar, in their order: those the listener chose, or the usual three.
+     * An extension with a look of its own may arrange the usual three, but not what was chosen.
+     */
     static List<String> tabNames(Context c) {
+        if (!prefs(c).contains(TABS_CHOSEN)) {
+            List<String> arranged = ExtensionOverlays.navTabOrder();
+            return arranged.size() == USUAL_TABS.size() ? clean(arranged) : clean(USUAL_TABS);
+        }
         List<String> saved = new ArrayList<>();
-        try { JSONArray a = new JSONArray(prefs(c).getString("tabs", "[\"home\",\"search\",\"library\"]")); for (int i = 0; i < a.length(); i++) saved.add(a.getString(i)); } catch (Exception ignored) { }
+        try {
+            JSONArray tabs = new JSONArray(prefs(c).getString(TABS_CHOSEN, "[]"));
+            for (int i = 0; i < tabs.length(); i++) {
+                saved.add(tabs.getString(i));
+            }
+        } catch (Exception ignored) {
+            // What was read so far counts.
+        }
         return clean(saved);
     }
 
-    static void setTabs(Context c, List<String> tabs) { prefs(c).edit().putString("tabs", new JSONArray(clean(tabs)).toString()).apply(); }
+    static void setTabs(Context c, List<String> tabs) {
+        prefs(c).edit().putString(TABS_CHOSEN, new JSONArray(clean(tabs)).toString()).apply();
+        Restyle.changed();
+    }
 
+    /** Puts back the usual tabs and opens the app with Home again. */
+    static void resetTabs(Context c) {
+        prefs(c).edit().remove(TABS_CHOSEN).remove(START_TAB).apply();
+        Restyle.changed();
+    }
+
+    static void setStartTab(Context c, String tab) {
+        prefs(c).edit().putString(START_TAB, tab).apply();
+    }
+
+    /** The id of the tab that the app opens with. */
     static String startTab(Context c) {
-        String saved = prefs(c).getString("start", "home");
-        return tabNames(c).contains(saved) ? saved : "home";
+        String saved = prefs(c).getString(START_TAB, HOME);
+        return tabNames(c).contains(saved) ? saved : HOME;
     }
 
-    private static Object route(Context c, String name) throws Exception {
-        int at = index(TABS, name);
-        Object route = Class.forName("com.music.spotui.ui.navigation.Routes$" + TAB_TYPES[at]).getField("INSTANCE").get(null);
-        if (TAB_ICONS[at] != null) {
-            int res = c.getResources().getIdentifier(TAB_ICONS[at], "drawable", c.getPackageName());
-            Field icon = Class.forName("com.music.spotui.ui.navigation.Routes").getDeclaredField("icon");
-            icon.setAccessible(true);
-            if (res != 0 && icon.getInt(route) != res) icon.setInt(route, res);
-            if (res == 0) return null;
+    private static Routes route(String name) {
+        return TAB_ROUTES[index(TABS, name)];
+    }
+
+    /** The tabs of the bar in their order, or [original] while they are the usual three. */
+    public static List<Routes> tabs(List<Routes> original) {
+        Context c = SoundFx.context();
+        if (c == null) return original;
+        List<String> names = tabNames(c);
+        if (names.equals(USUAL_TABS)) return original;
+        List<Routes> out = new ArrayList<>();
+        for (String name : names) {
+            out.add(route(name));
         }
-        return route;
+        return out;
     }
 
-    public static List<?> tabs(List<?> original) {
-        try {
-            Context c = SoundFx.context();
-            if (c == null) return original;
-            List<String> names = tabNames(c);
-            if (names.equals(Arrays.asList("home", "search", "library"))) return original;
-            List<Object> out = new ArrayList<>();
-            for (String name : names) { Object route = route(c, name); if (route != null) out.add(route); }
-            return out.size() < 2 ? original : out;
-        } catch (Throwable error) {
-            return original;
-        }
-    }
-
+    /** The route of the tab the app opens with, in place of Home's [route]. */
     public static String start(String route) {
-        try {
-            Context c = SoundFx.context();
-            if (c == null || !"home".equals(route)) return route;
-            String start = startTab(c);
-            if (start.equals("home")) return route;
-            Object target = route(c, start);
-            return target == null ? route : String.valueOf(SoundFx.call(target, "getRoute"));
-        } catch (Throwable error) {
-            return route;
-        }
+        Context c = SoundFx.context();
+        return c == null || !HOME.equals(route) ? route : route(startTab(c)).getRoute();
     }
 }

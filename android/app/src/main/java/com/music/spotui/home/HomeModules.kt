@@ -13,6 +13,7 @@ package com.music.spotui.home
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.music.spotui.data.entity.HomeItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,21 +29,21 @@ import org.json.JSONArray
  *
  * The choices are kept in the existing `spotishit_home_layout` preferences, so the older Home
  * layout settings page and this editor stay in step: the greeting is the `greeting` switch, the
- * shortcut pills are `grid` and `grid_size`, and the per-section order of Spotify's own rows is
+ * shortcut pills are `grid`, `grid_size` and `grid_liked`, and the per-section order of Spotify's own rows is
  * still kept by [com.music.spotui.stream.HomeLayout]. New keys: `modules` (order), `modules_hidden`
  * and `layout`.
  */
 object HomeModules {
-    /** A block on Home. [id] is stored; [title] and [blurb] are shown in the editor. */
-    enum class Module(val id: String, val title: String, val blurb: String) {
-        GREETING("greeting", "Greeting", "Good morning, good evening"),
-        SHORTCUTS("shortcuts", "Pinned playlists", "Your playlists as pills, two to a row"),
-        NOW_PLAYING("now_playing", "Now playing", "The song that is playing, with its controls"),
-        SPOTIFY_TOP("spotify_top", "Spotify's first row", "The first row of Spotify's Home, such as Made for you"),
-        NEW_RELEASES("new_releases", "New releases", "New songs and albums from artists you follow"),
-        SPOTIFY("spotify", "More Spotify rows", "Jump back in and the rest of Spotify's Home"),
-        EXTENSIONS("extensions", "Extension rows", "Rows that your extensions add"),
-        ORPHEON("orpheon", "Lossless picks", "Rows from the Orpheon extension"),
+    /** A block on Home. [id] is stored and [title] is shown in the editor. */
+    enum class Module(val id: String, val title: String) {
+        GREETING("greeting", "Greeting"),
+        SHORTCUTS("shortcuts", "Pinned playlists"),
+        NOW_PLAYING("now_playing", "Now playing"),
+        SPOTIFY_TOP("spotify_top", "Spotify's first row"),
+        NEW_RELEASES("new_releases", "New releases"),
+        SPOTIFY("spotify", "More Spotify rows"),
+        EXTENSIONS("extensions", "Extension rows"),
+        ORPHEON("orpheon", "Lossless picks"),
         ;
 
         companion object {
@@ -56,12 +57,13 @@ object HomeModules {
         MINIMAL("minimal", "Minimal"),
     }
 
-    /** Everything that decides how Home looks. */
+    /** Everything that decides how Home looks. [tiles] is how many pinned playlists show, [liked] whether Liked Songs is one of them. */
     data class Arrangement(
         val layout: Layout,
         val order: List<Module>,
         val hidden: Set<Module>,
         val tiles: Int,
+        val liked: Boolean = true,
     ) {
         /** The blocks Home shows, in order. */
         val shown: List<Module> get() = order.filter { it !in hidden }
@@ -71,17 +73,31 @@ object HomeModules {
         /** True when Home shows its own player, so the mini player is not needed there. */
         val ownPlayer: Boolean get() = layout == Layout.MINIMAL
 
+        /**
+         * The tiles to show from [items], Spotify's own row of them. Liked Songs keeps the place it
+         * has there, or takes the last tile when that place is not shown, and comes first when the
+         * row does not hold it.
+         */
+        fun pinned(items: List<HomeItem>): List<HomeItem> {
+            val others = items.filter { it != HomeItem.LikedSongs }
+            if (!liked) return others.take(tiles)
+            val shown = others.take(tiles - 1).toMutableList()
+            shown.add(items.indexOf(HomeItem.LikedSongs).coerceIn(0, shown.size), HomeItem.LikedSongs)
+            return shown
+        }
+
         /** The arrangement as text, for the Customize editor's Undo and Cancel. */
         fun encode(): String = listOf(
             layout.id,
             order.joinToString(",") { it.id },
             hidden.joinToString(",") { it.id },
             tiles.toString(),
+            if (liked) "liked" else "",
         ).joinToString("|")
     }
 
     /** A ready-made arrangement. */
-    data class Preset(val name: String, val blurb: String, val arrangement: Arrangement)
+    data class Preset(val name: String, val arrangement: Arrangement)
 
     /** The order of a new install: New releases comes right after Spotify's first row. */
     val DEFAULT_ORDER = listOf(
@@ -95,15 +111,13 @@ object HomeModules {
     val TILE_COUNTS = intArrayOf(2, 4, 6, 8)
 
     val PRESETS = listOf(
-        Preset("Spotishit", "Everything, in the usual order", DEFAULT),
+        Preset("Spotishit", DEFAULT),
         Preset(
             "Minimal",
-            "Your pinned playlists and the player, nothing else",
             Arrangement(Layout.MINIMAL, DEFAULT_ORDER, setOf(Module.NOW_PLAYING), 8),
         ),
         Preset(
             "Listener",
-            "What's playing first, then your music",
             Arrangement(
                 Layout.FEED,
                 listOf(
@@ -116,7 +130,6 @@ object HomeModules {
         ),
         Preset(
             "Discover",
-            "New music at the top",
             Arrangement(
                 Layout.FEED,
                 listOf(
@@ -129,7 +142,6 @@ object HomeModules {
         ),
         Preset(
             "Clean",
-            "Pills and Spotify's rows only",
             Arrangement(
                 Layout.FEED,
                 DEFAULT_ORDER,
@@ -146,6 +158,7 @@ object HomeModules {
     private const val KEY_GREETING = "greeting"
     private const val KEY_GRID = "grid"
     private const val KEY_GRID_SIZE = "grid_size"
+    private const val KEY_GRID_LIKED = "grid_liked"
 
     private val flow = MutableStateFlow(DEFAULT)
 
@@ -184,6 +197,7 @@ object HomeModules {
             .putBoolean(KEY_GREETING, Module.GREETING !in hidden)
             .putBoolean(KEY_GRID, Module.SHORTCUTS !in hidden)
             .putInt(KEY_GRID_SIZE, arrangement.tiles.coerceIn(2, 8))
+            .putBoolean(KEY_GRID_LIKED, arrangement.liked)
             .apply()
         flow.value = arrangement
         com.music.spotui.stream.HomeLayout.changed()
@@ -212,17 +226,18 @@ object HomeModules {
         if (!p.getBoolean(KEY_GREETING, true)) hidden += Module.GREETING
         if (!p.getBoolean(KEY_GRID, true)) hidden += Module.SHORTCUTS
         val layout = Layout.entries.firstOrNull { it.id == p.getString(KEY_LAYOUT, null) } ?: Layout.FEED
-        return Arrangement(layout, order, hidden, p.getInt(KEY_GRID_SIZE, 8).coerceIn(2, 8))
+        return Arrangement(layout, order, hidden, p.getInt(KEY_GRID_SIZE, 8).coerceIn(2, 8), p.getBoolean(KEY_GRID_LIKED, true))
     }
 
     internal fun decode(encoded: String): Arrangement? = runCatching {
         val parts = encoded.split('|')
-        if (parts.size != 4) return null
+        // Text written before Liked Songs could be hidden has no fifth part.
+        if (parts.size !in 4..5) return null
         val layout = Layout.entries.firstOrNull { it.id == parts[0] } ?: return null
         val saved = parts[1].split(',').mapNotNull(Module::of)
         val order = normalise(saved)
         val hidden = splitSpotify(saved, parts[2].split(',').mapNotNull(Module::of)).toSet()
-        Arrangement(layout, order, hidden, parts[3].toInt().coerceIn(2, 8))
+        Arrangement(layout, order, hidden, parts[3].toInt().coerceIn(2, 8), liked = parts.getOrNull(4) != "")
     }.getOrNull()
 
     /**

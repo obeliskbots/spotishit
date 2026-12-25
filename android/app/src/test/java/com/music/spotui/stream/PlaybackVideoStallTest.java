@@ -25,7 +25,7 @@ public class PlaybackVideoStallTest {
     private static PlaybackVideoState playing() {
         PlaybackVideoState state = new PlaybackVideoState();
         state.state(3);
-        state.firstFrame();
+        state.firstFrame(0L);
         return state;
     }
 
@@ -61,6 +61,33 @@ public class PlaybackVideoStallTest {
         state.state(2);
         state.stall();
         assertFalse(state.stalled);
+    }
+
+    /** Shows the picture at {@code from}, lets it fail at {@code to}, and tells whether it is tried again. */
+    private static boolean triedAfter(PlaybackVideoState state, long from, long to) {
+        state.firstFrame(from);
+        state.error(to);
+        return state.retry();
+    }
+
+    @Test
+    public void aVideoThatPlayedWellIsTriedAgainAsOften() {
+        PlaybackVideoState state = new PlaybackVideoState();
+        long well = PlaybackVideoState.PLAYED_WELL_MS;
+        assertTrue(triedAfter(state, 0L, 10L));
+        assertTrue(triedAfter(state, 20L, 30L));
+        assertTrue(triedAfter(state, 40L, 40L + well));
+        assertTrue(triedAfter(state, 0L, 10L));
+        assertFalse(triedAfter(state, 20L, 30L));
+    }
+
+    @Test
+    public void aVideoThatFailsAgainAndAgainGivesWayToTheCover() {
+        PlaybackVideoState state = new PlaybackVideoState();
+        assertTrue(triedAfter(state, 0L, 10L));
+        assertTrue(triedAfter(state, 20L, 30L));
+        assertFalse(triedAfter(state, 40L, 50L));
+        assertFalse("it is not failed any less", state.retry());
     }
 
     @Test

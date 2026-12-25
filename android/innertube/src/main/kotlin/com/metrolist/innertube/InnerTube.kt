@@ -17,26 +17,24 @@ import com.metrolist.innertube.models.YouTubeLocale
 import com.metrolist.innertube.models.body.*
 import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.innertube.utils.sha1
-import io.ktor.client.*
-import io.ktor.client.engine.okhttp.*
-import io.ktor.client.plugins.*
-import io.ktor.client.plugins.compression.*
-import io.ktor.client.plugins.contentnegotiation.*
-import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.request.*
-import io.ktor.http.*
-import io.ktor.serialization.kotlinx.json.*
+import com.metrolist.http.HttpClient
+import com.metrolist.http.HttpRequestBuilder
+import com.metrolist.http.HttpResponse
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import java.net.Proxy
 import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
-import java.util.*
 import kotlin.io.encoding.ExperimentalEncodingApi
+
+/** Spotishit: YouTube answered a request with the HTTP status [code] instead of a result. */
+class InnerTubeStatusException(val code: Int, text: String) : IllegalStateException("InnerTube HTTP $code: $text")
 
 /**
  * Provide access to InnerTube endpoints.
- * For making HTTP requests, not parsing response.
+ * For making HTTP requests, not parsing response: every request returns the text of its answer.
  */
 @OptIn(ExperimentalEncodingApi::class)
 class InnerTube {
@@ -48,6 +46,27 @@ class InnerTube {
         @JvmStatic
         @Volatile
         var networkAllowed: () -> Boolean = { true }
+
+        /** Spotishit: looks up the names of the servers; the host may choose among their addresses. */
+        @JvmStatic
+        @Volatile
+        var dns: okhttp3.Dns = okhttp3.Dns.SYSTEM
+
+        /** Spotishit: the connections of every client, kept in one place so the host can close idle ones. */
+        @JvmStatic
+        val connections = okhttp3.ConnectionPool(
+            10, // maxIdleConnections
+            5, // keepAliveDuration
+            java.util.concurrent.TimeUnit.MINUTES
+        )
+
+        /** Writes the requests and reads the answers. */
+        @OptIn(ExperimentalSerializationApi::class)
+        internal val json = Json {
+            ignoreUnknownKeys = true
+            explicitNulls = false
+            encodeDefaults = true
+        }
     }
 
     private var httpClient = createClient()
@@ -68,7 +87,6 @@ class InnerTube {
     var proxy: Proxy? = null
         set(value) {
             field = value
-            httpClient.close()
             httpClient = createClient()
         }
     
@@ -76,83 +94,27 @@ class InnerTube {
 
     var useLoginForBrowse: Boolean = false
 
-    @OptIn(ExperimentalSerializationApi::class)
-    private fun createClient() = HttpClient(OkHttp) {
-        expectSuccess = true
-
-        install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-                explicitNulls = false
-                encodeDefaults = true
-            })
-        }
-
-        install(ContentEncoding) {
-            gzip(0.9F)
-            deflate(0.8F)
-        }
-
-        // Enhanced network configuration for better performance
-        engine {
-            addInterceptor { chain ->
-                if (!networkAllowed()) throw java.io.IOException("Offline mode")
+    private fun createClient(): HttpClient {
+        val client = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                if (!networkAllowed()) throw IOException("Offline mode")
                 chain.proceed(chain.request())
             }
-            config {
-                // Connection pool settings for better connection reuse
-                connectionPool(
-                    okhttp3.ConnectionPool(
-                        10, // maxIdleConnections
-                        5, // keepAliveDuration
-                        java.util.concurrent.TimeUnit.MINUTES
-                    )
-                )
-                
-                // Timeout configurations
-                connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                
-                // Enable HTTP/2 for better performance
-                protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
-                
-                // Retry on connection failure
-                retryOnConnectionFailure(true)
-                
-                // Cache configuration for better performance
-                cache(
-                    okhttp3.Cache(
-                        directory = java.io.File(System.getProperty("java.io.tmpdir"), "http_cache"),
-                        maxSize = 50L * 1024L * 1024L // 50 MB
-                    )
-                )
-                
-                // Apply proxy configuration
-                this@InnerTube.proxy?.let { proxyConfig ->
-                    proxy(proxyConfig)
-                }
-                
-                // Apply proxy authentication
-                this@InnerTube.proxyAuth?.let { auth ->
-                    proxyAuthenticator { _, response ->
-                        response.request.newBuilder()
-                            .header("Proxy-Authorization", auth)
-                            .build()
-                    }
-                }
+            .connectionPool(connections)
+            .dns { host -> dns.lookup(host) }
+            .callTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .proxy(proxy)
+        proxyAuth?.let { auth ->
+            client.proxyAuthenticator { _, response ->
+                response.request.newBuilder()
+                    .header("Proxy-Authorization", auth)
+                    .build()
             }
         }
-
-        // Request timeout configuration
-        install(HttpTimeout) {
-            requestTimeoutMillis = 60000
-            connectTimeoutMillis = 30000
-            socketTimeoutMillis = 60000
-        }
-
-        defaultRequest {
-            url(YouTubeClient.API_URL_YOUTUBE_MUSIC)
+        return HttpClient(client.build(), YouTubeClient.API_URL_YOUTUBE_MUSIC) {
             header("Accept", "application/json")
             // Use the user's locale instead of hardcoding en-US so region-specific
             // catalogs and language-matched recommendations are returned.
@@ -162,26 +124,29 @@ class InnerTube {
     }
 
     private fun HttpRequestBuilder.ytClient(client: YouTubeClient, setLogin: Boolean = false) {
-        contentType(ContentType.Application.Json)
-        headers {
-            append("X-Goog-Api-Format-Version", "1")
-            append("X-YouTube-Client-Name", client.clientId /* Not a typo. The Client-Name header does contain the client id. */)
-            append("X-YouTube-Client-Version", client.clientVersion)
-            append("X-Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
-            append("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
-            visitorData?.let { append("X-Goog-Visitor-Id", it) }
-            if (setLogin && client.loginSupported) {
-                cookie?.let { cookie ->
-                    append("cookie", cookie)
-                    if ("SAPISID" !in cookieMap) return@let
-                    val currentTime = System.currentTimeMillis() / 1000
-                    val sapisidHash = sha1("$currentTime ${cookieMap["SAPISID"]} ${YouTubeClient.ORIGIN_YOUTUBE_MUSIC}")
-                    append("Authorization", "SAPISIDHASH ${currentTime}_${sapisidHash}")
-                }
+        header("X-Goog-Api-Format-Version", "1")
+        header("X-YouTube-Client-Name", client.clientId /* Not a typo. The Client-Name header does contain the client id. */)
+        header("X-YouTube-Client-Version", client.clientVersion)
+        header("X-Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
+        header("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
+        header("User-Agent", client.userAgent)
+        visitorData?.let { header("X-Goog-Visitor-Id", it) }
+        if (setLogin && client.loginSupported) {
+            cookie?.let { cookie ->
+                header("cookie", cookie)
+                if ("SAPISID" !in cookieMap) return@let
+                val currentTime = System.currentTimeMillis() / 1000
+                val sapisidHash = sha1("$currentTime ${cookieMap["SAPISID"]} ${YouTubeClient.ORIGIN_YOUTUBE_MUSIC}")
+                header("Authorization", "SAPISIDHASH ${currentTime}_${sapisidHash}")
             }
         }
-        userAgent(client.userAgent)
         parameter("prettyPrint", false)
+    }
+
+    /** The text of a successful answer; any other status throws. */
+    private fun HttpResponse.text(): String {
+        if (status.value !in 200..299) throw InnerTubeStatusException(status.value, bodyAsText().take(200))
+        return bodyAsText()
     }
 
     /**
@@ -217,7 +182,7 @@ class InnerTube {
     ) = withRetry {
         httpClient.post("search") {
             ytClient(client, setLogin = useLoginForBrowse)
-            setBody(
+            setJson(json.encodeToString(
                 SearchBody(
                     context = client.toContext(
                         locale,
@@ -227,10 +192,10 @@ class InnerTube {
                     query = query,
                     params = params
                 )
-            )
+            ))
             parameter("continuation", continuation)
             parameter("ctoken", continuation)
-        }
+        }.text()
     }
 
     suspend fun player(
@@ -242,7 +207,7 @@ class InnerTube {
     ) = withRetry {
         httpClient.post("player") {
             ytClient(client, setLogin = true)
-            setBody(
+            setJson(json.encodeToString(
                 PlayerBody(
                     context = client.toContext(locale, visitorData, dataSyncId).let {
                         if (client.isEmbedded) {
@@ -266,12 +231,9 @@ class InnerTube {
                         PlayerBody.ServiceIntegrityDimensions(poToken)
                     } else null,
                 )
-            )
-        }
+            ))
+        }.text()
     }
 
-    suspend fun getSwJsData() = withRetry { httpClient.get("https://music.youtube.com/sw.js_data") }
-
-
-
+    suspend fun getSwJsData() = withRetry { httpClient.get("https://music.youtube.com/sw.js_data").text() }
 }

@@ -55,15 +55,15 @@ class ClientTokenClient(
 
     fun cached(requireFresh: Boolean): String? {
         val current = token ?: return null
-        if (requireFresh && clockEpochMs() >= refreshAtEpochMs) return null
+        if (requireFresh && !fresh(clockEpochMs())) return null
         return current
     }
 
     fun getOrFetch(): String? = synchronized(lock) {
         val now = clockEpochMs()
         val current = token
-        if (current != null && now < refreshAtEpochMs) return current
-        if (now < retryAtEpochMs) return current
+        if (current != null && fresh(now)) return current
+        if (retryAtEpochMs - now in 1..HTTP_RETRY_COOLDOWN_MS) return current
 
         return try {
             val payload = buildRequestPayload(store.getOrCreateClientDeviceId())
@@ -78,7 +78,7 @@ class ClientTokenClient(
                 return current
             }
             val (grantedToken, refreshSeconds) = parsed
-            val refreshMs = refreshSeconds.coerceAtLeast(MIN_REFRESH_SECONDS) * 1000L
+            val refreshMs = refreshSeconds.coerceIn(MIN_REFRESH_SECONDS, MAX_REFRESH_SECONDS) * 1000L
             token = grantedToken
             refreshAtEpochMs = now + refreshMs
             store.saveToken(grantedToken, refreshAtEpochMs)
@@ -88,6 +88,9 @@ class ClientTokenClient(
             current
         }
     }
+
+    /** Whether the token lasts beyond [now]. A renewal set for later than any token lasts was noted under a wrong date. */
+    private fun fresh(now: Long): Boolean = refreshAtEpochMs - now in 1..MAX_REFRESH_SECONDS * 1000L
 
     internal fun buildRequestPayload(deviceId: String): ByteArray {
         val sdkData = JsonCodec.obj(
@@ -112,6 +115,7 @@ class ClientTokenClient(
         const val ANDROID_CLIENT_ID: String = "9a8d2f0ce77a4e248bb71fefcb557637"
         private const val CLIENT_TOKEN_URL: String = "https://clienttoken.spotify.com/v1/clienttoken"
         private const val MIN_REFRESH_SECONDS: Long = 3_600L
+        private const val MAX_REFRESH_SECONDS: Long = 1_209_600L
         private const val DEFAULT_REFRESH_SECONDS: Long = 86_400L
         private const val HTTP_RETRY_COOLDOWN_MS: Long = 300_000L
         private const val NETWORK_RETRY_COOLDOWN_MS: Long = 60_000L

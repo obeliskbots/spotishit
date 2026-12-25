@@ -41,7 +41,8 @@ class WearActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PhoneLink.start(this)
-        requested.value = intent?.getStringExtra(EXTRA_ROUTE)
+        // An activity that comes back has its pages already; the one of the tile would open a second time.
+        if (savedInstanceState == null) requested.value = intent?.getStringExtra(EXTRA_ROUTE)
         setContent {
             WearTheme {
                 val nav = rememberSwipeDismissableNavController()
@@ -65,7 +66,7 @@ class WearActivity : ComponentActivity() {
                     }
                     composable("more") {
                         MoreScreen(
-                            onLibrary = { nav.navigate(libraryRoute(WearProtocol.ROOT, "Your library")) },
+                            onLibrary = { nav.navigate(libraryRoute(WearProtocol.ROOT, getString(R.string.your_library))) },
                             onRecognize = { nav.navigate("recognize?auto=true") },
                             onOutput = { nav.navigate("output") },
                         )

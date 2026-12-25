@@ -11,30 +11,31 @@
 
 package com.music.spotui.ui.screens
 
-import android.content.Context
 import android.view.View
-
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalContext
 import com.music.spotui.stream.NowLayout
 import com.music.spotui.stream.PlaybackTrackInfo
 import com.music.spotui.stream.SpeedCard
+import com.music.spotui.ui.components.PartialAndroidView
+import com.music.spotui.update.findActivity
+import kotlinx.coroutines.delay
 
 /**
  * Full-screen lyrics page. The lyrics are rendered by the Spicy lyrics view
@@ -50,39 +51,34 @@ fun LyricsScreen(
     accentColor: Color,
     onClose: () -> Unit,
 ) {
-    AndroidView(
-        factory = SpicyHook.create(SpicyHook.MODE_CREATE, false, title, artist, album, onClose) as (Context) -> View,
-        modifier = Modifier.fillMaxSize().behindNavigationButtons(),
-        update = SpicyHook.create(SpicyHook.MODE_BIND, false, title, artist, album, onClose) as (View) -> Unit,
-    )
+    // An embedded view shares its touches with whatever Compose has drawn under it, so a tap on a
+    // lyric line would also press the button at that place on Now Playing. The box keeps them here.
+    Box(Modifier.fillMaxSize().belowStatusBarThatStays().pointerInput(Unit) {}) {
+        PartialAndroidView(
+            factory = SpicyHook.create(false, title, artist, album, onClose),
+            modifier = Modifier.fillMaxSize(),
+            update = SpicyHook.bind(title, artist, album, onClose),
+        )
+    }
 }
 
 /**
- * Lets the full-screen lyrics reach behind the system's navigation buttons. Now Playing keeps its
- * content clear of two- and three-button navigation, and the lyrics page is shown inside it, so
- * without this its background would stop above the buttons. The lyrics view keeps its own
- * controls above the buttons (SpicyLyrics.updateButtonSpace). With gesture navigation the
- * tappable inset is zero and nothing changes.
+ * Leaves room for a status bar that stays on screen, as it does in split screen. The lyrics hide the bar when they
+ * open; they do not wait below it, so nothing moves while it leaves.
  */
 @Composable
-private fun Modifier.behindNavigationButtons(): Modifier {
-    val buttons = WindowInsets.tappableElement
-    val density = LocalDensity.current
-    val direction = LocalLayoutDirection.current
-    return layout { measurable, constraints ->
-        val left = buttons.getLeft(density, direction)
-        val right = buttons.getRight(density, direction)
-        val bottom = buttons.getBottom(density)
-        if (left == 0 && right == 0 && bottom == 0 || !constraints.hasBoundedWidth || !constraints.hasBoundedHeight) {
-            val placeable = measurable.measure(constraints)
-            return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-        }
-        val width = constraints.maxWidth + left + right
-        val height = constraints.maxHeight + bottom
-        val placeable = measurable.measure(Constraints.fixed(width, height))
-        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-left, 0) }
+private fun Modifier.belowStatusBarThatStays(): Modifier {
+    val activity = LocalContext.current.findActivity()
+    var stays by remember { mutableStateOf(activity?.isInMultiWindowMode == true) }
+    LaunchedEffect(Unit) {
+        delay(STATUS_BAR_LEAVES_MS)
+        stays = true
     }
+    return if (stays) statusBarsPadding() else this
 }
+
+/** How long the system takes at most to move the status bar away. */
+private const val STATUS_BAR_LEAVES_MS = 600L
 
 /**
  * Inline lyrics card for the Now Playing scroll. The Spicy lyrics view is wrapped by the
@@ -97,22 +93,17 @@ fun InlineLyrics(
     onExpand: () -> Unit,
 ) {
     val shown = remember { arrayOfNulls<View>(1) }
-    @Suppress("UNCHECKED_CAST")
     val create = SpeedCard.factory(
-        PlaybackTrackInfo.factory(
-            SpicyHook.create(SpicyHook.MODE_CREATE, true, title, artist, album, onExpand),
-        ),
-    ) as (Context) -> View
-    AndroidView(
+        PlaybackTrackInfo.factory(SpicyHook.create(true, title, artist, album, onExpand)),
+    )
+    PartialAndroidView(
         factory = { context -> create(context).also { shown[0] = it } },
         modifier = Modifier
             .fillMaxWidth()
             .tapsTakenByTheList { at -> NowLayout.tapHeaderAt(shown[0], at.x, at.y) },
         update = SpeedCard.update(
-            PlaybackTrackInfo.update(
-                SpicyHook.create(SpicyHook.MODE_BIND, true, title, artist, album, onExpand),
-            ),
-        ) as (View) -> Unit,
+            PlaybackTrackInfo.update(SpicyHook.bind(title, artist, album, onExpand), title),
+        ),
     )
 }
 

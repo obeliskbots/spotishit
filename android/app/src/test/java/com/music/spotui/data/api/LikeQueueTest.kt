@@ -29,6 +29,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -97,9 +98,9 @@ class LikeQueueTest {
         }
         SpotifySync.librarySender = { uri, liked -> record(uri, liked) }
         ProfileCache.profileSource = { profileRequests.incrementAndGet(); Result.failure(IOException("no profile in this test")) }
-        Api.HomeCache.forgetCatalogForTest()
+        HomeCache.forgetCatalogForTest()
         SpotifySession.changeSession(context, "", "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
         NetworkNoticeStore.publish(NetworkBannerState())
     }
 
@@ -115,7 +116,7 @@ class LikeQueueTest {
         LikeQueue.startOwner = ""
         NetworkNoticeStore.publish(NetworkBannerState())
         SpotifySession.changeSession(context, "", "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
         Spotify.accessToken = null
         LikeQueue.forgetForTest()
         LikeQueue.workerEnabled = true
@@ -131,7 +132,7 @@ class LikeQueueTest {
     /** Signs in with [cookie] and returns the session's stable key, the account of its taps. */
     private fun signIn(cookie: String): String {
         SpotifySession.changeSession(context, cookie, "")
-        return Api.HomeCache.accountOwner(context)
+        return HomeCache.accountOwner(context)
     }
 
     /** Waits until every write submitted so far ran, then runs what they posted to the main thread. */
@@ -177,6 +178,30 @@ class LikeQueueTest {
         assertEquals(listOf("t1=true", "t2=true"), requests)
         assertEquals(2, result.sent.size)
         assertEquals(0, LikeQueue.count(context))
+    }
+
+    @Test
+    fun aLikeMadeOfflineIsListedAtOnceAndAfterItWasSent() = runBlocking {
+        fun song(n: Int) = SongsModel(n, "Song $n", "Album", "Artist", "", "spotify:track:t$n", "t$n")
+        signIn("cookie-a")
+        val key = HomeCache.accountCacheKey(context)
+        val api = Api(context)
+        val catalog = HomeCache.persistent(context)
+        assertTrue(catalog.saveLikedSongs(key, listOf(song(1), song(2))))
+        suspend fun listed() = (api.getLikedSongs().first() as Response.Success).data.map { it.id }
+
+        goOffline()
+        assertTrue(SpotifySync.setLiked(context, 3, "t3", true, song(3)))
+        assertTrue(SpotifySync.setLiked(context, 2, "t2", false, song(2)))
+        settleWriter()
+        assertEquals(listOf(3, 1), listed())
+        LikeQueue.forgetForTest()
+        assertEquals("a restart keeps the row of a waiting like", listOf(3, 1), listed())
+
+        goOnline()
+        LikeQueue.pass(context)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(3, 1), catalog.likedSongs(key).map { it.id })
     }
 
     @Test
@@ -474,7 +499,7 @@ class LikeQueueTest {
         // although the queue is empty now.
         LikeQueue.forgetForTest()
         signIn("cookie-b")
-        LikeQueue.migrate(context, Api.HomeCache.accountOwner(context))
+        LikeQueue.migrate(context, HomeCache.accountOwner(context))
         assertEquals(0, LikeQueue.count(context))
         assertTrue(old.contains("queue"))
 
@@ -534,7 +559,7 @@ class LikeQueueTest {
     @Test
     fun logOutChosenForASessionThatWasReplacedOrEnteredAgainChangesNothing() {
         signIn("cookie-a")
-        val shownA = Api.HomeCache.scope(context)
+        val shownA = HomeCache.scope(context)
         // A paired phone installs B before the click is handled; B has a waiting change.
         val ownerB = signIn("cookie-b")
         LikeQueue.admit(context, ownerB, "9", "t9", true)
@@ -548,7 +573,7 @@ class LikeQueueTest {
             assertFalse(removals.list()?.isNotEmpty() == true)
 
             // B is shown, then signs out and in again before the click is handled.
-            val shownB = Api.HomeCache.scope(context)
+            val shownB = HomeCache.scope(context)
             SpotifySession.changeSession(context, "", "")
             signIn("cookie-b")
             assertNull(SpotifySession.logOut(context, "", shownB))
@@ -556,7 +581,7 @@ class LikeQueueTest {
             assertEquals(1, LikeQueue.count(context))
 
             // The card of the session signed in now logs it out.
-            assertEquals(ownerB, SpotifySession.logOut(context, "", Api.HomeCache.scope(context)))
+            assertEquals(ownerB, SpotifySession.logOut(context, "", HomeCache.scope(context)))
         } finally {
             SpotifySession.authChanged = connect
         }
@@ -597,7 +622,7 @@ class LikeQueueTest {
     @Test
     fun tapThatReachesTheWriterAfterTheLogOutRemovalIsNotStored() {
         val ownerA = signIn("cookie-a")
-        val atTap = Api.HomeCache.scope(context)
+        val atTap = HomeCache.scope(context)
         val connect = SpotifySession.authChanged
         SpotifySession.authChanged = {}
         try { SpotifySession.logOut(context) } finally { SpotifySession.authChanged = connect }
@@ -607,7 +632,7 @@ class LikeQueueTest {
 
         // Taps after the same login signed in again are stored.
         signIn("cookie-a")
-        val again = Api.HomeCache.scope(context)
+        val again = HomeCache.scope(context)
         assertTrue(LikeQueue.admit(context, ownerA, "7", "t1", true, false, again.generation).first)
         assertEquals(1, LikeQueue.count(context))
     }
@@ -641,7 +666,7 @@ class LikeQueueTest {
         LikeQueue.admit(context, ownerA, "8", "t2", true)
         signIn("cookie-b")
         now += LikeQueue.KEEP_OTHER_MS + 1
-        LikeQueue.dropOld(context, Api.HomeCache.accountOwner(context))
+        LikeQueue.dropOld(context, HomeCache.accountOwner(context))
         assertEquals(0, LikeQueue.count(context))
     }
 
@@ -720,7 +745,7 @@ class LikeQueueTest {
     @Test
     fun refusalSettledBeforeASwitchStillClearsTheAccountsRecord() = runBlocking {
         signIn("cookie-a")
-        val keyA = Api.HomeCache.accountCacheKey(context)
+        val keyA = HomeCache.accountCacheKey(context)
         val yStarted = CompletableDeferred<Unit>()
         val releaseY = CompletableDeferred<Unit>()
         SpotifySync.librarySender = { uri, liked ->
@@ -755,7 +780,7 @@ class LikeQueueTest {
     @Test
     fun confirmedUnlikeIsShownAfterAListReadDuringALongWait() = runBlocking {
         signIn("cookie-a")
-        val key = Api.HomeCache.accountCacheKey(context)
+        val key = HomeCache.accountCacheKey(context)
         addLikedSongId(context, "7")
         var reachable = false
         SpotifySync.librarySender = { uri, liked -> if (reachable) record(uri, liked) else Result.failure(IOException("no connection")) }
@@ -788,9 +813,9 @@ class LikeQueueTest {
     @Test
     fun tvReadsTheSameLikedValueAsTheOtherControls() = runBlocking {
         signIn("cookie-a")
-        val key = Api.HomeCache.accountCacheKey(context)
+        val key = HomeCache.accountCacheKey(context)
         // The loaded Liked Songs list does not hold the song yet.
-        Api.HomeCache.likedSongs = emptyList()
+        HomeCache.likedSongs = emptyList()
         val song = SongsModel(7, "Song 7", "Album", "Artist", "", "spotify:track:t7", "t7")
         SpotifySync.librarySender = { _, _ -> Result.failure(Spotify.SpotifyException(400, "not accepted")) }
         goOffline()

@@ -1,14 +1,19 @@
 package com.metrolist.music.utils.potoken
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.annotation.MainThread
 import androidx.collection.ArrayMap
 import com.metrolist.innertube.YouTube
 import com.music.spotui.BuildConfig
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -17,29 +22,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Headers.Companion.toHeaders
-import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import timber.log.Timber
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Collections
-import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class PoTokenWebView private constructor(
     context: Context,
     // to be used exactly once only during initialization!
-    private val continuation: Continuation<PoTokenWebView>,
+    private val continuation: CancellableContinuation<PoTokenWebView>,
 ) {
     private val webView = WebView(context)
     private val scope = MainScope()
     private val poTokenContinuations =
-        Collections.synchronizedMap(ArrayMap<String, Continuation<String>>())
+        Collections.synchronizedMap(ArrayMap<String, CancellableContinuation<String>>())
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
         onInitializationErrorCloseAndCancel(t)
     }
     private lateinit var expirationInstant: Instant
+    private var closed = false
 
     //region Initialization
     init {
@@ -68,9 +72,20 @@ class PoTokenWebView private constructor(
                     Timber.tag(TAG).e("This WebView implementation is broken: $fmt")
 
                     onInitializationErrorCloseAndCancel(exception)
-                    popAllPoTokenContinuations().forEach { (_, cont) -> cont.resumeWithException(exception) }
+                    popAllPoTokenContinuations().forEach { (_, cont) -> cont.cancel(exception) }
                 }
                 return super.onConsoleMessage(m)
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            // The renderer is shared by all pages of the app and ends when memory is low or when
+            // another page releases it. Android ends the app as well unless every page handles that.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                val exception = PoTokenException("The page's renderer ended")
+                onInitializationErrorCloseAndCancel(exception)
+                popAllPoTokenContinuations().forEach { (_, cont) -> cont.cancel(exception) }
+                return true
             }
         }
     }
@@ -195,6 +210,7 @@ class PoTokenWebView private constructor(
     //region Obtaining poTokens
     suspend fun generatePoToken(identifier: String): String {
         return withContext(Dispatchers.Main) {
+            if (closed) throw PoTokenException("The page is closed")
             suspendCancellableCoroutine { cont ->
                 Timber.tag(TAG).d("generatePoToken() called with identifier $identifier")
                 addPoTokenEmitter(identifier, cont)
@@ -253,15 +269,15 @@ class PoTokenWebView private constructor(
     //endregion
 
     //region Handling multiple emitters
-    private fun addPoTokenEmitter(identifier: String, continuation: Continuation<String>) {
+    private fun addPoTokenEmitter(identifier: String, continuation: CancellableContinuation<String>) {
         poTokenContinuations[identifier] = continuation
     }
 
-    private fun popPoTokenContinuation(identifier: String): Continuation<String>? {
+    private fun popPoTokenContinuation(identifier: String): CancellableContinuation<String>? {
         return poTokenContinuations.remove(identifier)
     }
 
-    private fun popAllPoTokenContinuations(): Map<String, Continuation<String>> {
+    private fun popAllPoTokenContinuations(): Map<String, CancellableContinuation<String>> {
         val result = poTokenContinuations.toMap()
         poTokenContinuations.clear()
         return result
@@ -300,13 +316,20 @@ class PoTokenWebView private constructor(
         }
     }
 
+    /** Closes the page on the main thread. Its creator receives [error] when it still waits for the page to be ready. */
     private fun onInitializationErrorCloseAndCancel(error: Throwable) {
-        close()
-        continuation.resumeWithException(error)
+        continuation.cancel(error)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            close()
+        } else {
+            Handler(Looper.getMainLooper()).post { close() }
+        }
     }
 
     @MainThread
     fun close() {
+        if (closed) return
+        closed = true
         scope.cancel()
 
         webView.clearHistory()

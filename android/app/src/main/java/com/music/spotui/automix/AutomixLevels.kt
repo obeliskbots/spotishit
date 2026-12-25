@@ -65,7 +65,10 @@ object AutomixLevels {
         var total = 0
         for (i in from.coerceAtLeast(0) until to.coerceAtMost(levels.size)) {
             val q = levels[i].toInt() and 0xff
-            if (q != 0) { bins[q]++; total++ }
+            if (q != 0) {
+                bins[q]++
+                total++
+            }
         }
         if (total == 0) return Float.NaN
         val target = floor((total - 1) * fraction).toInt()

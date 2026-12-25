@@ -21,6 +21,10 @@ import androidx.lifecycle.compose.currentStateAsState
 import com.music.spotui.lyrics.MiniPlayerDelay
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
 
 /**
  * Waits [millis] like [delay], then, if the app is not visible on an interactive screen, keeps
@@ -36,12 +40,26 @@ suspend fun visibleDelay(millis: Long) {
 }
 
 /**
+ * Waits like [visibleDelay], but until the step of the shared clock closest to [millis] from now: what
+ * changes then is drawn in the same display frame as the other moving parts of the page.
+ */
+suspend fun visibleStep(millis: Long) {
+    awaitStepAfter(millis)
+    awaitVisible()
+}
+
+/**
  * Returns at once when the app is visible on an interactive screen, and otherwise suspends until
  * it is. Animation loops call it instead of polling with [delay] while the app is hidden, so a
  * hidden app is not woken several times a second to check whether it is visible again.
  */
 suspend fun awaitVisible() {
     suspendCoroutineUninterceptedOrReturn<Any?> { continuation -> MiniPlayerDelay.awaitShown(continuation) }
+}
+
+/** Waits like [awaitVisible], but no longer than until [other] is true. */
+suspend fun awaitVisibleOr(other: Flow<Boolean>) {
+    merge(flow { awaitVisible(); emit(true) }, other).first { it }
 }
 
 /**

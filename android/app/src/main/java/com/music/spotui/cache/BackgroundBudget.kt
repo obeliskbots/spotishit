@@ -20,7 +20,8 @@ import android.os.SystemClock
  * Decides how much speculative background work (stream lookups and audio intros fetched ahead of
  * a tap) the app may do under the current device conditions.
  *
- * Work that the user is certain to need, such as the next song in the queue, is always allowed.
+ * Work that the user is certain to need, such as the next song in the queue, is always allowed;
+ * while Data Saver is on, only the start of that song is fetched and the songs after it wait.
  * Work that only helps a possible future tap is limited:
  *
  * - Rows on screen and opened pages are prefetched with the screen on, Data Saver off, and
@@ -93,7 +94,8 @@ object BackgroundBudget {
     @JvmStatic
     fun allows(conditions: Conditions, work: Work): Boolean = when (work) {
         Work.NEXT -> true
-        Work.QUEUE -> (!conditions.lowEnd || conditions.screenOn) && conditions.heat < ThermalGuard.CRITICAL
+        Work.QUEUE -> !conditions.dataSaver && (!conditions.lowEnd || conditions.screenOn) &&
+            conditions.heat < ThermalGuard.CRITICAL
         Work.VISIBLE, Work.CONTEXT -> conditions.screenOn && !conditions.lowBattery && !conditions.dataSaver &&
             !conditions.appSaver && conditions.heat < ThermalGuard.HOT
         // Songs predicted from history are fetched while nothing asks for them, so a phone with

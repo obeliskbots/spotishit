@@ -22,7 +22,23 @@ final class PlaybackVideoState {
      * and falls back to the cover if the video does not play again. Cleared when it plays again.
      */
     boolean stalled;
-    void firstFrame() { frame = true; ready = true; }
+    /** How often a failed video may be tried again before it has played well. */
+    static final int MAX_RETRIES = 2;
+    /** A picture that was there this long played well, and its failures are counted anew. */
+    static final long PLAYED_WELL_MS = 300_000L;
+    private int retries;
+    private long frameAt;
+    /** The picture is there since {@code now}, on the clock of the time since the phone started. */
+    void firstFrame(long now) { if (!frame) { frameAt = now; } frame = true; ready = true; }
+    /** Whether the failed video may be prepared once more, which is counted. */
+    boolean retry() {
+        if (!failed || retries >= MAX_RETRIES) { return false; }
+        retries++;
+        failed = false;
+        frame = false;
+        ready = false;
+        return true;
+    }
     /** Marks a rendered video that is still buffering as stalled; see {@link #stalled}. */
     void stall() { if (frame) { stalled = true; } }
     void state(int state) {
@@ -42,7 +58,12 @@ final class PlaybackVideoState {
             }
         }
     }
-    void error() { failed = true; frame = false; ready = false; }
+    void error(long now) {
+        if (frame && now - frameAt >= PLAYED_WELL_MS) { retries = 0; }
+        failed = true;
+        frame = false;
+        ready = false;
+    }
     void detach() { attached = false; frame = false; ready = false; }
     /** The video output was removed; readiness of the player itself is unchanged. */
     void outputLost() { frame = false; }

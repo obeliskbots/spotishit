@@ -12,20 +12,17 @@ package com.music.spotui.queue
 
 import android.content.Context
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.PlaybackTransitionGuard
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.dj.AiPlaylistBuilder
+import com.music.spotui.library.FindText
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.PlaybackQueue
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.update.AppNotice
-import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Queue actions that work on many songs at once: Play next and Add to queue for a whole
- * playlist, album or Liked Songs, searching inside the queue, and saving the queue as a
- * playlist in the listener's library.
+ * playlist, album or Liked Songs, and searching inside the queue.
  */
 object QueueTools {
 
@@ -72,18 +69,10 @@ object QueueTools {
             startPlaying(context, vm, playable)
             return playable.size
         }
-        val updated = insertAfter(queue, current, playable)
-        // Nothing to place (for example only the playing song): the queue is left as it is.
-        if (updated == queue) return 0
-        // An insertion edits the current queue; it does not start a new list.
-        vm.editQueue(updated)
-        return playedNextCount(queue, current, playable)
-    }
-
-    /** How many of [songs] [insertAfter] places after index [current] of [queue]. */
-    internal fun playedNextCount(queue: List<SongsModel>, current: Int, songs: List<SongsModel>): Int {
-        val playingId = queue.getOrNull(current)?.id
-        return songs.filter { it.id != playingId }.distinctBy { it.id }.size
+        // The song that is playing stays where it is instead of playing twice.
+        val placed = playable.filter { it.id != currentId }.distinctBy { it.id }
+        if (placed.isNotEmpty()) vm.playNext(placed)
+        return placed.size
     }
 
     /**
@@ -98,7 +87,7 @@ object QueueTools {
             startPlaying(context, vm, playable)
             return playable.size
         }
-        return PlaybackQueue.enqueueAll(vm, playable)
+        return vm.enqueueAll(playable)
     }
 
     /** Shows the result of a whole-list action in the notice pill. */
@@ -118,63 +107,24 @@ object QueueTools {
         vm.updateSongState(first.coverUri, first.title, first.singer, true, first.id, 0, first.album)
     }
 
-    /**
-     * [queue] with [songs] placed after index [current]. Songs that already appear later in the
-     * queue move up instead of playing twice; the song that is playing stays where it is.
-     */
-    internal fun insertAfter(queue: List<SongsModel>, current: Int, songs: List<SongsModel>): List<SongsModel> {
-        val playingId = queue.getOrNull(current)?.id
-        val adding = songs.filter { it.id != playingId }.distinctBy { it.id }
-        val ids = adding.mapTo(HashSet()) { it.id }
-        val before = queue.subList(0, current + 1)
-        val after = queue.subList(current + 1, queue.size).filter { it.id !in ids }
-        return before + adding + after
-    }
-
-    /** Songs that can be queued: a title and an address, without blank placeholder rows. */
+    /** Songs that can be queued: a title, an address and something that can play them. */
     internal fun playableOf(songs: List<SongsModel>): List<SongsModel> =
         songs.asSequence()
-            .filter { it.title.isNotBlank() && it.url.isNotBlank() && it.spotifyPlayable != false }
+            .filter { it.title.isNotBlank() && it.url.isNotBlank() && (it.spotifyPlayable != false || !PlaybackTransitionGuard.unavailable(it)) }
             .take(MAX_SONGS)
             .toList()
 
     /** Whether [song] matches the queue search [query]: every word in its title, artist or album. */
-    fun matches(song: SongsModel, query: String): Boolean {
-        val words = query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return true
-        val text = (song.title + " " + song.singer + " " + song.album).lowercase(Locale.ROOT)
-        return words.all { it in text }
-    }
+    fun matches(song: SongsModel, query: String): Boolean = matches(song, FindText(query))
+
+    /** The same for a search over many songs. */
+    internal fun matches(song: SongsModel, search: FindText): Boolean =
+        search.wordsIn(song.title + " " + song.singer + " " + song.album)
 
     /** The catalog track id of [song], or null for a file or a song without one. */
     fun trackIdOf(song: SongsModel): String? =
         song.spotifyTrackId.takeIf { SPOTIFY_ID.matches(it) }
             ?: SPOTIFY_URL.find(song.url)?.groupValues?.get(1)
-
-    /** A name for a saved queue: the context it came from, or the date. */
-    fun suggestedName(contextTitle: String): String {
-        val date = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())
-        return if (contextTitle.isBlank()) Lang.t("Queue") + " · " + date
-        else contextTitle.trim().take(60) + " · " + Lang.t("queue")
-    }
-
-    /** The outcome of saving the queue. */
-    data class SaveResult(val playlistId: String?, val saved: Int, val leftOut: Int, val error: String? = null)
-
-    /**
-     * Creates a playlist named [name] with the catalog songs of [songs], in order and without
-     * repeats. Files on the phone cannot be added to a catalog playlist; they are counted in
-     * [SaveResult.leftOut].
-     */
-    suspend fun saveAsPlaylist(context: Context, name: String, songs: List<SongsModel>): SaveResult {
-        val ids = songs.mapNotNull { trackIdOf(it) }.distinct()
-        val leftOut = songs.size - songs.count { trackIdOf(it) != null }
-        if (ids.isEmpty()) return SaveResult(null, 0, leftOut, Lang.t("None of these songs can be added to a playlist."))
-        return AiPlaylistBuilder.save(context, name.trim().ifBlank { suggestedName("") }, "", ids).fold(
-            onSuccess = { SaveResult(it, ids.size, leftOut) },
-            onFailure = { SaveResult(null, 0, leftOut, it.message ?: Lang.t("The playlist could not be saved.")) },
-        )
-    }
 
     private val SPOTIFY_ID = Regex("[0-9A-Za-z]{22}")
     private val SPOTIFY_URL = Regex("spotify:track:([0-9A-Za-z]{22})")

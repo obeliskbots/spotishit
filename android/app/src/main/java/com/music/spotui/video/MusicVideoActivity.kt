@@ -61,6 +61,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +71,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.screens.MusicVideoSurface
 import com.music.spotui.ui.screens.VideoCornerControls
 import com.music.spotui.ui.screens.VideoQualityDialog
@@ -78,6 +81,11 @@ import com.music.spotui.ui.screens.VideoQualityDialog
  * (the shared [MusicVideoEngine]) and closes when video mode ends or the listener leaves it.
  */
 class MusicVideoActivity : ComponentActivity() {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Lang.layOut(this, base)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -158,8 +166,8 @@ private fun FullscreenVideo(onExit: () -> Unit) {
                     verticalAlignment = Alignment.Top,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(active.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(active.artist, color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(Lang.name(active.title), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(Lang.name(active.artist), color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.width(16.dp))
                     VideoCornerControls(
@@ -205,6 +213,7 @@ private fun FullscreenVideo(onExit: () -> Unit) {
                             dragging = false
                             touched()
                         },
+                        modifier = Modifier.semantics { contentDescription = "Seek bar" },
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White,
                             activeTrackColor = Color.White,

@@ -13,6 +13,7 @@ package com.music.spotui.lyrics;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.util.Locale;
 
 /**
  * Lyrics timing chosen by the listener for one song, in milliseconds. A positive value shows
@@ -38,18 +39,32 @@ public final class LyricsTrackOffsets {
         return "o:" + (id.isEmpty() ? track : id);
     }
 
-    /** The saved offset for [track], or zero. */
+    /**
+     * What a song's timing is kept under: its catalog track, or its title and artist when it has
+     * none, as with the listener's own files. Empty when nothing is known about the song.
+     */
+    public static String song(String track, String title, String artist) {
+        if (track != null && !track.isEmpty()) return track;
+        if (title == null || title.trim().isEmpty()) return "";
+        return (title + "|" + (artist == null ? "" : artist)).toLowerCase(Locale.ROOT);
+    }
+
+    /** The saved offset for [track], a value of {@link #song}, or zero. */
     public static int get(Context context, String track) {
         if (context == null || track == null || track.isEmpty()) return 0;
         return prefs(context).getInt(key(track), 0);
     }
 
-    /** Saves [offsetMs] for [track]; zero removes the entry. Returns the stored value. */
+    /** Saves [offsetMs] for [track], a value of {@link #song}; zero removes the entry. Returns the stored value. */
     public static int set(Context context, String track, int offsetMs) {
         if (context == null || track == null || track.isEmpty()) return 0;
         int value = Math.max(-LIMIT_MS, Math.min(LIMIT_MS, offsetMs));
         SharedPreferences.Editor editor = prefs(context).edit();
-        if (value == 0) editor.remove(key(track)); else editor.putInt(key(track), value);
+        if (value == 0) {
+            editor.remove(key(track));
+        } else {
+            editor.putInt(key(track), value);
+        }
         editor.apply();
         return value;
     }

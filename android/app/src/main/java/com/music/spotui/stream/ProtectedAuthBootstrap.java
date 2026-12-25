@@ -23,6 +23,7 @@ import android.os.Looper;
 import android.os.ResultReceiver;
 import android.os.SystemClock;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -324,6 +325,13 @@ final class ProtectedAuthBootstrap {
                 } catch (Throwable unused) {
                     return null;
                 }
+            }
+
+            /** Android ends the app with the page's renderer unless the page handles its loss. */
+            @Override
+            public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
+                Job.this.finish(false, "authentication page renderer ended");
+                return true;
             }
 
             /* synthetic */ void m14x9838dd26() {

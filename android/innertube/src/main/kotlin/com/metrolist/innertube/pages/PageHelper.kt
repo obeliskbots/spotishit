@@ -12,8 +12,6 @@
 package com.metrolist.innertube.pages
 
 import com.metrolist.innertube.models.Menu
-import com.metrolist.innertube.models.MusicResponsiveListItemRenderer.FlexColumn
-import com.metrolist.innertube.models.Run
 
 object PageHelper {
     // Icon types for library management (YouTube changed these in Feb 2026)
@@ -55,25 +53,6 @@ object PageHelper {
      */
     fun isSavedLibraryIcon(iconType: String?): Boolean {
         return iconType in LIBRARY_SAVED_ICONS
-    }
-
-    fun extractRuns(columns: List<FlexColumn>, typeLike: String): List<Run> {
-        val filteredRuns = mutableListOf<Run>()
-        for (column in columns) {
-            val runs = column.musicResponsiveListItemFlexColumnRenderer.text?.runs
-                ?: continue
-
-            for (run in runs) {
-                val typeStr = run.navigationEndpoint?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType
-                    ?: run.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType
-                    ?: continue
-
-                if (typeLike in typeStr) {
-                    filteredRuns.add(run)
-                }
-            }
-        }
-        return filteredRuns
     }
 
     /**
@@ -128,51 +107,5 @@ object PageHelper {
         }
 
         return LibraryFeedbackTokens(addToken, removeToken)
-    }
-
-    /**
-     * Extract feedback token for library operations.
-     *
-     * YouTube's new icon system (Feb 2026):
-     * - BOOKMARK_BORDER: Song NOT in library -> defaultToken = ADD, toggledToken = REMOVE
-     * - BOOKMARK: Song IS in library -> defaultToken = REMOVE, toggledToken = ADD
-     *
-     * @param menu The toggle menu renderer containing the feedback tokens
-     * @param type "LIBRARY_ADD" to get the add token, "LIBRARY_REMOVE" to get the remove token
-     * @return The appropriate feedback token, or null if not found
-     */
-    fun extractFeedbackToken(menu: Menu.MenuRenderer.Item.ToggleMenuServiceRenderer?, type: String): String? {
-        if (menu == null) return null
-        val defaultToken = menu.defaultServiceEndpoint.feedbackEndpoint?.feedbackToken
-        val toggledToken = menu.toggledServiceEndpoint?.feedbackEndpoint?.feedbackToken
-        val iconType = menu.defaultIcon.iconType
-
-        // Determine if the current icon indicates song is NOT in library
-        // BOOKMARK_BORDER or LIBRARY_ADD = song is NOT in library (default action is ADD)
-        val songNotInLibrary = iconType in LIBRARY_ADD_ICONS
-
-        return when (type) {
-            "LIBRARY_ADD" -> {
-                // We want the ADD token
-                if (songNotInLibrary) {
-                    // Icon shows "add" state, default action adds to library
-                    defaultToken
-                } else {
-                    // Icon shows "saved" state, toggled action would add back
-                    toggledToken
-                }
-            }
-            "LIBRARY_REMOVE", "LIBRARY_SAVED" -> {
-                // We want the REMOVE token
-                if (songNotInLibrary) {
-                    // Icon shows "add" state, toggled action would remove
-                    toggledToken
-                } else {
-                    // Icon shows "saved" state, default action removes from library
-                    defaultToken
-                }
-            }
-            else -> if (iconType == type) defaultToken else toggledToken
-        }
     }
 }

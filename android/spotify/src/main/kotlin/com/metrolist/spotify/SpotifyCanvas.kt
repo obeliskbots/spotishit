@@ -11,14 +11,8 @@
 
 package com.metrolist.spotify
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.request.header
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.readBytes
-import io.ktor.http.ContentType
-import io.ktor.http.content.ByteArrayContent
+import com.metrolist.http.HttpClient
+import okhttp3.MediaType.Companion.toMediaType
 
 /**
  * Fetches Spotify Canvas — the short looping videos that play behind a track on
@@ -39,18 +33,11 @@ object SpotifyCanvas {
     fun setLogger(l: (String, String) -> Unit) { logger = l }
     private fun log(level: String, msg: String) = logger?.invoke(level, "SpotifyCanvas: $msg")
 
-    private val client by lazy {
-        HttpClient(OkHttp) {
-            engine {
-                // Fails at once while the host does not allow network use (offline mode).
-                addInterceptor { chain ->
-                    if (!Spotify.hooks.networkAllowed()) throw java.io.IOException("Offline mode")
-                    chain.proceed(chain.request())
-                }
-                config { retryOnConnectionFailure(true) }
-            }
-            expectSuccess = false
-        }
+    internal val PROTOBUF = "application/protobuf".toMediaType()
+
+    /** Also sends the requests of [SpotifyTags] and [SpotifyWatchFeed]. The services know them by this name. */
+    internal val client by lazy {
+        HttpClient(SpotifyRequests.connections) { header("User-Agent", "ktor-client") }
     }
 
     /**
@@ -70,13 +57,13 @@ object SpotifyCanvas {
             val resp = client.post(ENDPOINT) {
                 header("Authorization", "Bearer $accessToken")
                 header("Accept", "application/protobuf")
-                setBody(ByteArrayContent(body, ContentType("application", "protobuf")))
+                setBody(body, PROTOBUF)
             }
             Spotify.hooks.recordNetworkRequest("canvas", trackId, resp.status.value)
             if (resp.status.value !in 200..299) {
                 throw java.io.IOException("canvas($trackId) HTTP ${resp.status.value}")
             }
-            val url = decodeFirstUrl(resp.readBytes())
+            val url = decodeFirstUrl(resp.readRawBytes())
             log("D", "canvas($trackId) -> ${url ?: "none"}")
             url
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
@@ -87,98 +74,24 @@ object SpotifyCanvas {
         }
     }
 
-    // ── Minimal protobuf wire encode/decode ─────────────────────────────────
-
     /** EntityCanvazRequest with a single Entity{entity_uri}. */
-    private fun encodeRequest(uri: String): ByteArray {
-        val uriBytes = uri.toByteArray(Charsets.UTF_8)
-        // Entity: field 1 (entity_uri), wire type 2 (length-delimited).
-        val entity = ByteArrayBuilder().apply {
-            writeTag(1, 2); writeVarint(uriBytes.size.toLong()); write(uriBytes)
-        }.toByteArray()
-        // EntityCanvazRequest: field 1 (entities), wire type 2.
-        return ByteArrayBuilder().apply {
-            writeTag(1, 2); writeVarint(entity.size.toLong()); write(entity)
-        }.toByteArray()
-    }
+    private fun encodeRequest(uri: String): ByteArray =
+        ProtoWriter().bytes(1, ProtoWriter().string(1, uri).toByteArray()).toByteArray()
 
-    /** Walk EntityCanvazResponse → first Canvaz → its url (field 2). */
+    /** Walks EntityCanvazResponse to the first Canvaz that has an address (field 2). */
     private fun decodeFirstUrl(data: ByteArray): String? {
-        val r = Reader(data)
-        while (r.hasMore()) {
-            val (field, wire) = r.readTag()
-            if (field == 1 && wire == 2) {
-                // canvases[i] — a nested Canvaz message.
-                val canvaz = r.readBytes()
-                val url = readCanvazUrl(canvaz)
-                if (url != null) return url
-            } else {
-                r.skip(wire)
+        val response = ProtoReader(data)
+        while (response.next()) {
+            if (response.field != 1 || !response.isBytes) {
+                response.skip()
+                continue
+            }
+            val canvaz = ProtoReader(response.bytes())
+            while (canvaz.next()) {
+                if (canvaz.field == 2 && canvaz.isBytes) return canvaz.string()
+                canvaz.skip()
             }
         }
         return null
-    }
-
-    private fun readCanvazUrl(canvaz: ByteArray): String? {
-        val r = Reader(canvaz)
-        while (r.hasMore()) {
-            val (field, wire) = r.readTag()
-            if (field == 2 && wire == 2) {
-                return String(r.readBytes(), Charsets.UTF_8)
-            }
-            r.skip(wire)
-        }
-        return null
-    }
-
-    private class ByteArrayBuilder {
-        private val out = java.io.ByteArrayOutputStream()
-        fun write(b: ByteArray) = out.write(b)
-        fun writeByte(b: Int) = out.write(b)
-        fun writeTag(field: Int, wire: Int) = writeVarint(((field shl 3) or wire).toLong())
-        fun writeVarint(value: Long) {
-            var v = value
-            while (true) {
-                val bits = (v and 0x7F).toInt()
-                v = v ushr 7
-                if (v != 0L) writeByte(bits or 0x80) else { writeByte(bits); break }
-            }
-        }
-        fun toByteArray(): ByteArray = out.toByteArray()
-    }
-
-    private class Reader(private val data: ByteArray) {
-        private var pos = 0
-        fun hasMore() = pos < data.size
-        fun readTag(): Pair<Int, Int> {
-            val v = readVarint().toInt()
-            return (v ushr 3) to (v and 0x7)
-        }
-        fun readVarint(): Long {
-            var result = 0L; var shift = 0
-            while (true) {
-                val b = data[pos++].toInt() and 0xFF
-                result = result or ((b and 0x7F).toLong() shl shift)
-                if (b and 0x80 == 0) break
-                shift += 7
-            }
-            return result
-        }
-        fun readBytes(): ByteArray {
-            val len = readVarint().toInt()
-            val out = data.copyOfRange(pos, pos + len)
-            pos += len
-            return out
-        }
-        /** Skip a field's value given its wire type. */
-        fun skip(wire: Int) {
-            when (wire) {
-                0 -> readVarint()
-                1 -> pos += 8
-                2 -> { val len = readVarint().toInt(); pos += len }
-                5 -> pos += 4
-                else -> pos = data.size
-            }
-        }
     }
 }

@@ -12,15 +12,18 @@
 package com.music.spotui.di
 
 import com.music.spotui.data.entity.SongsModel
+import java.lang.ref.WeakReference
 
 /**
  * The songs the player can look up by playback query (url) or Spotify track id, with a bounded
  * memory footprint:
  *
  *  - the active queue and the queue before it are indexed as a whole, so every queued song is
- *    always found;
+ *    always found; the queue before it is let go by [releaseClosedLists] once the song that plays
+ *    is in the active queue;
  *  - the last [listLimit] large lists registered by screens (an opened playlist, Liked Songs)
- *    are indexed by reference, so re-registering the same list costs nothing;
+ *    are indexed by reference, so re-registering the same list costs nothing. They are found
+ *    for as long as a page holds them, and let go by [releaseClosedLists] after that;
  *  - single songs and small batches are kept in [SongRegistry] tables of the most recently
  *    registered entries.
  *
@@ -29,17 +32,51 @@ import com.music.spotui.data.entity.SongsModel
  */
 internal class SongLookups(private val listLimit: Int = 3) {
 
-    /** One list indexed by url and by Spotify track id; later entries win, as with map writes. */
-    class Indexed(val songs: List<SongsModel>) {
-        val byUrl: HashMap<String, SongsModel> = HashMap(songs.size * 4 / 3 + 1)
-        val bySpotifyId: HashMap<String, SongsModel> = HashMap(songs.size * 4 / 3 + 1)
+    /** The songs of a list by url and by Spotify track id; later entries win, as with map writes. */
+    open class Index(songs: List<SongsModel>) {
+        private val all = songs.toTypedArray()
+        private val urls = Table { it.url }
+        private val spotifyIds = Table { it.spotifyTrackId }
 
-        init {
-            for (song in songs) {
-                byUrl[song.url] = song
-                if (song.spotifyTrackId.isNotBlank()) bySpotifyId[song.spotifyTrackId] = song
+        fun byUrl(url: String): SongsModel? = urls.find(url)
+
+        fun bySpotifyId(id: String): SongsModel? = spotifyIds.find(id)
+
+        fun all(): Sequence<SongsModel> = all.asSequence()
+
+        /**
+         * The places of the songs in [all], plus one, by the hash of their [key]; a taken field moves
+         * a song to the next free one. A list of 10,000 songs takes a tenth of what a map takes.
+         */
+        private inner class Table(private val key: (SongsModel) -> String) {
+            private val places = IntArray(Integer.highestOneBit(all.size * 4 / 3 + 1) * 2)
+
+            init {
+                for ((place, song) in all.withIndex()) if (key(song).isNotBlank()) places[field(key(song))] = place + 1
+            }
+
+            fun find(wanted: String): SongsModel? = places[field(wanted)].let { if (it == 0) null else all[it - 1] }
+
+            /** The field that holds the song named [wanted], or the free one where it belongs. */
+            private fun field(wanted: String): Int {
+                val last = places.size - 1
+                var field = wanted.hashCode().let { it xor (it ushr 16) } and last
+                while (places[field] != 0 && key(all[places[field] - 1]) != wanted) field = field + 1 and last
+                return field
             }
         }
+    }
+
+    /** The index of a queue, which it holds. */
+    class Indexed(val songs: List<SongsModel>) : Index(songs)
+
+    /** The index of a list that a page holds; it only knows whether the list still exists. */
+    private class PageIndex(songs: List<SongsModel>) : Index(songs) {
+        private val list = WeakReference(songs)
+
+        fun isOf(songs: List<SongsModel>): Boolean = list.get() === songs
+
+        fun isClosed(): Boolean = list.get() == null
     }
 
     @Volatile
@@ -47,10 +84,10 @@ internal class SongLookups(private val listLimit: Int = 3) {
     @Volatile
     private var previousQueue: Indexed? = null
     @Volatile
-    private var lists: List<Indexed> = emptyList()
+    private var lists: List<PageIndex> = emptyList()
     private val registries = java.util.concurrent.CopyOnWriteArrayList<SongRegistry<*>>()
 
-    /** Replaces the indexed queue. The previous queue stays findable until the next change. */
+    /** Replaces the indexed queue. The previous queue stays findable for now (see [releaseClosedLists]). */
     fun setQueue(songs: List<SongsModel>) {
         val current = queue
         if (current != null && current.songs === songs) return
@@ -78,35 +115,52 @@ internal class SongLookups(private val listLimit: Int = 3) {
     /** Indexes a list shown by a screen; the same list object is indexed only once. */
     fun addList(songs: List<SongsModel>) {
         synchronized(this) {
-            val existing = lists.firstOrNull { it.songs === songs }
+            val existing = lists.firstOrNull { it.isOf(songs) }
             lists = if (existing != null) {
                 listOf(existing) + lists.filter { it !== existing }
             } else {
-                (listOf(Indexed(songs)) + lists).take(listLimit)
+                (listOf(PageIndex(songs)) + lists).take(listLimit)
             }
         }
     }
 
-    fun queueByUrl(url: String): SongsModel? = queue?.byUrl?.get(url) ?: previousQueue?.byUrl?.get(url)
+    /**
+     * Lets go of the songs of lists that no page holds any more, and of the queue before the active
+     * one when nothing plays or the active queue holds the song that does, whose url is [playing].
+     */
+    fun releaseClosedLists(playing: String = "") {
+        synchronized(this) {
+            lists = lists.filterNot { it.isClosed() }
+            if (playing.isEmpty() || queue?.byUrl(playing) != null) previousQueue = null
+        }
+    }
+
+    fun queueByUrl(url: String): SongsModel? = queue?.byUrl(url) ?: previousQueue?.byUrl(url)
 
     fun byUrl(url: String): SongsModel? {
         queueByUrl(url)?.let { return it }
-        for (list in lists) list.byUrl[url]?.let { return it }
+        for (list in lists) list.byUrl(url)?.let { return it }
         return null
     }
 
     fun bySpotifyId(id: String): SongsModel? {
-        queue?.bySpotifyId?.get(id)?.let { return it }
-        previousQueue?.bySpotifyId?.get(id)?.let { return it }
-        for (list in lists) list.bySpotifyId[id]?.let { return it }
+        queue?.bySpotifyId(id)?.let { return it }
+        previousQueue?.bySpotifyId(id)?.let { return it }
+        for (list in lists) list.bySpotifyId(id)?.let { return it }
         return null
     }
 
     /** Every indexed song, queue first. */
     fun allSongs(): Sequence<SongsModel> =
-        (listOfNotNull(queue, previousQueue) + lists).asSequence().flatMap { it.songs.asSequence() }
+        (listOfNotNull(queue, previousQueue) + lists).asSequence().flatMap { it.all() }
 
     fun queueSize(): Int = queue?.songs?.size ?: 0
+
+    /** These [songs], each as the object the active queue holds when it has an equal one: they then take up memory once. */
+    fun asQueued(songs: List<SongsModel>): List<SongsModel> {
+        val queue = queue ?: return songs
+        return songs.map { song -> queue.bySpotifyId(song.spotifyTrackId)?.takeIf { it == song } ?: song }
+    }
 
     internal fun attach(registry: SongRegistry<*>) {
         registries += registry

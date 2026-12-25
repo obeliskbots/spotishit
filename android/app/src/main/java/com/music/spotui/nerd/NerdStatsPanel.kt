@@ -53,7 +53,7 @@ import com.music.spotui.cast.SpeakerCast
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.stream.Lang
 import com.music.spotui.tvsync.TvCast
-import com.music.spotui.update.AppNotice
+import com.music.spotui.ui.components.rememberCopyLabel
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 
@@ -83,6 +83,7 @@ fun NerdStatsPanel(onClose: () -> Unit) {
         }
     }
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val copyLabel = rememberCopyLabel("Copy")
     Popup(
         alignment = Alignment.TopCenter,
         offset = with(density) { IntOffset(0, 96.dp.roundToPx()) },
@@ -107,11 +108,11 @@ fun NerdStatsPanel(onClose: () -> Unit) {
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    Lang.t("Copy"),
+                    Lang.t(copyLabel.text),
                     color = Color(0xFF8AB4F8), fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { copy(context, rows) }
+                        .clickable { if (copy(context, rows)) copyLabel.confirm() }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
                 Box(
@@ -154,10 +155,10 @@ private fun currentRows(context: Context): List<NerdStats.Row> {
     return NerdStats.rows(context, player, source, remote, saved, playingSaved)
 }
 
-private fun copy(context: Context, rows: List<NerdStats.Row>) {
+/** Puts [rows] on the clipboard. Returns whether it worked. */
+private fun copy(context: Context, rows: List<NerdStats.Row>): Boolean {
     val text = rows.joinToString("\n") { "${it.label}: ${it.value}" }
-    runCatching {
-        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Stats for nerds", text))
-        AppNotice.success(Lang.t("Copied"))
-    }
+    return runCatching {
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Stats for nerds", text))
+    }.isSuccess
 }

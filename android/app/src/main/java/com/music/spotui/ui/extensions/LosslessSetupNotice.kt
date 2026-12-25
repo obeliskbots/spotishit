@@ -12,9 +12,11 @@ package com.music.spotui.ui.extensions
 
 import android.content.Context
 import com.music.spotui.extensions.ExtensionSetups
+import com.music.spotui.extensions.ExtensionTexts
 import com.music.spotui.extensions.LosslessSources
 import com.music.spotui.plugin.host.bundle.ExtensionSetup
 import com.music.spotui.plugins.SpotishitPlugins
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.plugins.PluginsActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,11 +39,18 @@ object LosslessSetupNotice {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             val pending = withContext(Dispatchers.Default) {
                 runCatching {
-                    ExtensionSetups.pending(host, LosslessSources.active(LosslessSources.Use.PLAYBACK))
+                    ExtensionSetups.pending(host, LosslessSources.active(LosslessSources.Use.PLAYBACK)).map { inAppLanguage(context, it) }
                 }.getOrDefault(emptyList())
             }
             if (pending.isNotEmpty()) show(context, pending)
         }
+    }
+
+    /** [pending] with its own texts translated, as far as the store's pages have translated them already. */
+    private fun inAppLanguage(context: Context, pending: ExtensionSetups.Pending): ExtensionSetups.Pending {
+        val setup = pending.setup
+        val translated = ExtensionTranslations(ExtensionTexts.stored(context, setup.steps + setup.summary))
+        return pending.copy(setup = setup.copy(summary = translated.of(setup.summary), steps = setup.steps.map(translated::of)))
     }
 
     private fun show(context: Context, pending: List<ExtensionSetups.Pending>) {
@@ -50,20 +59,20 @@ object LosslessSetupNotice {
             BitNotice.show(
                 context,
                 title = when (first.setup.kind) {
-                    ExtensionSetup.Kind.API_KEY -> "${first.name} needs an API key"
-                    ExtensionSetup.Kind.ACCOUNT -> "${first.name} needs an account"
-                    ExtensionSetup.Kind.OTHER -> "${first.name} needs setting up"
+                    ExtensionSetup.Kind.API_KEY -> Lang.format("{} needs an API key", first.name)
+                    ExtensionSetup.Kind.ACCOUNT -> Lang.format("{} needs an account", first.name)
+                    ExtensionSetup.Kind.OTHER -> Lang.format("{} needs setting up", first.name)
                 },
                 body = first.setup.summary + " Until then, your other sources play your songs.",
                 points = first.setup.steps,
-                primary = "Set up ${first.name}",
+                primary = Lang.format("Set up {}", first.name),
                 secondary = "Later",
                 onPrimary = { PluginsActivity.openPlugin(context, first.id) },
             )
         } else {
             BitNotice.show(
                 context,
-                title = "${pending.size} lossless sources need setting up",
+                title = Lang.format("{} lossless sources need setting up", pending.size),
                 body = "Lossless is on. These sources play only after you set them up; until then, your other sources play your songs.",
                 points = pending.map { it.setup.summary },
                 primary = "Show them",

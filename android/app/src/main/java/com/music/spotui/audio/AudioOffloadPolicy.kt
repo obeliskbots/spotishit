@@ -12,6 +12,7 @@
 package com.music.spotui.audio
 
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 
@@ -32,16 +33,24 @@ object AudioOffloadPolicy {
         soundFxActive: Boolean,
         speedOrPitchChanged: Boolean,
         crossfadeActive: Boolean,
-        djAudioEnabled: Boolean,
         liveVisualizerActive: Boolean,
     ): Boolean {
         return !directOwned &&
             !soundFxActive &&
             !speedOrPitchChanged &&
             !crossfadeActive &&
-            !djAudioEnabled &&
             !liveVisualizerActive
     }
+
+    /**
+     * Whether [item] is a Direct song, which is decoded in the app. Direct names the disk cache
+     * entry of its items after the asset, in `ProtectedSpotify` and `StandbyDirect`.
+     */
+    @JvmStatic
+    fun isDirectItem(item: MediaItem?): Boolean =
+        item?.localConfiguration?.customCacheKey?.startsWith(DIRECT_CACHE_KEY) == true
+
+    private const val DIRECT_CACHE_KEY = "spotishit-protected:"
 
     /**
      * Builds the Media3 [TrackSelectionParameters.AudioOffloadPreferences] corresponding to
@@ -71,11 +80,12 @@ object AudioOffloadPolicy {
      * - Idle standby players hold no wake or Wi-Fi lock until promoted.
      * - Local files and fully cached tracks hold only a local wake lock (which ExoPlayer releases
      *   automatically while sleeping for hardware audio offload) and never hold a Wi-Fi lock.
-     * - Active network streams hold both CPU and Wi-Fi locks so playback continues with screen off.
+     * - Active network streams hold both CPU and Wi-Fi locks while they load, so playback continues
+     *   with the screen off, and only the CPU lock while they play from their buffer.
      */
     @JvmStatic
-    fun recommendedWakeMode(isActivePlayer: Boolean, isLocalSource: Boolean): Int {
+    fun recommendedWakeMode(isActivePlayer: Boolean, isLocalSource: Boolean, isLoading: Boolean): Int {
         if (!isActivePlayer) return C.WAKE_MODE_NONE
-        return if (isLocalSource) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
+        return if (isLocalSource || !isLoading) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
     }
 }

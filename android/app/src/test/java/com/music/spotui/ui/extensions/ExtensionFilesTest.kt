@@ -22,6 +22,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
@@ -83,6 +84,21 @@ class ExtensionFilesTest {
         assertEquals(ExtensionFileKind.Unknown, ExtensionFiles.kindOf(photos, "photos.zip"))
     }
 
+    /** Android's own text for a refused file names classes and permissions. */
+    @Test
+    fun aFileThatMayNotBeReadGetsAShortSentence() {
+        val context = RuntimeEnvironment.getApplication()
+        val refused = Uri.parse("content://com.example.files/1")
+        shadowOf(context.contentResolver).registerInputStreamSupplier(refused) {
+            throw SecurityException("Permission Denial: reading com.example.files requires that you obtain access")
+        }
+        for (uri in listOf(refused, Uri.fromFile(File(temp.root, "gone.sxt")))) {
+            val failure = runCatching { ExtensionFiles.stage(context, uri) }.exceptionOrNull()
+            assertTrue("$failure", failure is IOException)
+            assertEquals("Couldn't read that file", failure?.message)
+        }
+    }
+
     @Test
     fun stagingCopiesTheFileAndRefusesOneThatIsTooLarge() {
         val context = RuntimeEnvironment.getApplication()
@@ -96,7 +112,7 @@ class ExtensionFilesTest {
             ExtensionFiles.stage(context, Uri.fromFile(source), maxBytes = 1024)
             fail("a file over the limit was copied")
         } catch (e: IOException) {
-            assertEquals("Extension file is too large.", e.message)
+            assertEquals("That file is too large", e.message)
         }
         val after = File(context.cacheDir, "external-install").listFiles().orEmpty().size
         assertEquals(before, after)

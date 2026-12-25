@@ -22,14 +22,16 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.Cache
 import com.music.spotui.cache.PlaybackCache
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.threads.Workers
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -69,6 +71,9 @@ object InsertedAds {
     private const val RESULTS_PREFS = "spotishit_inserted_ad_results"
     private const val KEY_ON = "on"
     private const val KEY_COMPARE = "compare_copy"
+
+    /** The player's names for an episode that plays from the publisher's file, streamed or downloaded. */
+    private val FILE_SOURCES = setOf("Podcast", "Downloaded")
 
     /** The category of the segments this class publishes. */
     const val CATEGORY = "inserted_ad"
@@ -134,9 +139,9 @@ object InsertedAds {
     /** How long the second copy may still take after the first one was read. */
     private const val COMPARE_WAIT_MS = 4L * 60_000L
 
-    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "SpotishitAds").apply { isDaemon = true } }
-    private val copyWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "SpotishitAdsCopy").apply { isDaemon = true } }
-    private val keepWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "SpotishitAdsKeep").apply { isDaemon = true } }
+    private val worker = Workers.single("SpotishitAds")
+    private val copyWorker = Workers.single("SpotishitAdsCopy")
+    private val keepWorker = Workers.single("SpotishitAdsKeep")
     private val storeLock = Any()
 
     private val found = ConcurrentHashMap<String, List<LongRange>>()
@@ -211,12 +216,27 @@ object InsertedAds {
     @JvmStatic
     fun start(context: Context, episodeId: String, url: String, expectedMs: Long) {
         if (episodeId.isBlank() || !url.startsWith("http", ignoreCase = true) || !enabled(context)) return
+        begin(context, episodeId, url, expectedMs, null)
+    }
+
+    /**
+     * Starts looking for inserted advertisements in the downloaded [file] of [episodeId], which is
+     * read from the phone. As for a streamed episode, a second copy is requested only on an
+     * unmetered network. Called on the main thread when the episode starts; never waits.
+     */
+    @JvmStatic
+    fun startSaved(context: Context, episodeId: String, file: File, expectedMs: Long) {
+        if (episodeId.isBlank() || !enabled(context)) return
+        begin(context, episodeId, file.path, expectedMs, file)
+    }
+
+    private fun begin(context: Context, episodeId: String, url: String, expectedMs: Long, file: File?) {
         val running = current
         if (running != null && !running.cancelled && !running.finished && running.episodeId == episodeId && running.url == url) return
         running?.cancel()
         keptNow.remove(episodeId)
         if (found.remove(episodeId) != null) versionCounter.incrementAndGet()
-        val job = Job(context.applicationContext, episodeId, url, expectedMs)
+        val job = Job(context.applicationContext, episodeId, url, expectedMs, file)
         current = job
         worker.execute(job)
     }
@@ -243,8 +263,10 @@ object InsertedAds {
      * empty list when the episode plays the catalog copy (which has none) or nothing was found.
      */
     private fun currentRanges(): List<LongRange> {
+        // Another device plays its own copy, and its positions are not those of a file here.
+        if (com.music.spotui.connect.RemoteFollow.active) return emptyList()
         val query = com.music.spotui.di.SongPlayer.currentRequest
-        if (!query.startsWith("episode:") || com.music.spotui.di.SongPlayer.currentSource != "Podcast") return emptyList()
+        if (!query.startsWith("episode:") || com.music.spotui.di.SongPlayer.currentSource !in FILE_SOURCES) return emptyList()
         return found[query.removePrefix("episode:").substringBefore('?')].orEmpty()
     }
 
@@ -259,6 +281,15 @@ object InsertedAds {
     /** Converts a catalog time (a transcript line or a chapter) to the position in the playing file. */
     @JvmStatic
     fun toFileMs(catalogMs: Long): Long = toFileMs(catalogMs, currentRanges())
+
+    /**
+     * The catalog time of [positionMs] in [episodeId], the episode that plays, or null while it
+     * plays from the publisher's file and the parts added to that file are not known.
+     */
+    internal fun catalogPlace(episodeId: String, positionMs: Long): Long? {
+        if (SongPlayer.currentSource !in FILE_SOURCES) return positionMs
+        return found[episodeId]?.let { toCatalogMs(positionMs, it) }
+    }
 
     internal fun toCatalogMs(fileMs: Long, ranges: List<LongRange>): Long {
         var removed = 0L
@@ -305,7 +336,14 @@ object InsertedAds {
 
     // ---- one episode ----------------------------------------------------------------------
 
-    private class Job(val app: Context, val episodeId: String, val url: String, val expectedMs: Long) : Runnable {
+    private class Job(
+        val app: Context,
+        val episodeId: String,
+        val url: String,
+        val expectedMs: Long,
+        /** The downloaded file the player plays, or null when it streams from [url]. */
+        val file: File?,
+    ) : Runnable {
         @Volatile
         var cancelled = false
 
@@ -355,14 +393,14 @@ object InsertedAds {
             Log.i(
                 TAG,
                 "$episodeId: checking (${if (unmetered) "whole file" else "cached bytes only"}, file ${playerMs / 1000} s, " +
-                    "listed ${expectedMs / 1000} s, second copy ${if (compare) "yes" else "no"})",
+                    "listed ${expectedMs / 1000} s, second copy ${if (compare) "yes" else "no"}${if (file != null) ", downloaded" else ""})",
             )
             val library = library(app)
             var second = if (compare) SecondCopy(this).also { copyWorker.execute(it) } else null
             var complete: Boolean
             try {
-                complete = if (unmetered) readNetwork(cache, library) else readCache(cache, library)
-                if (unmetered && !cancelled && !frames.unsupported && frames.count > 0 && !verifyAgainstPlayer(cache, finalCheck = true)) {
+                complete = if (unmetered && file == null) readNetwork(cache, library) else readCache(cache, library)
+                if (unmetered && file == null && !cancelled && !frames.unsupported && frames.count > 0 && !verifyAgainstPlayer(cache, finalCheck = true)) {
                     // The player plays another copy (for example one cached on an earlier day):
                     // only that copy's cached bytes count.
                     Log.w(TAG, "$episodeId: the player's copy differs from the file read; using its cached bytes")
@@ -461,7 +499,7 @@ object InsertedAds {
         private fun reuseStored(cache: Cache): Boolean {
             val stored = readStored(app, episodeId) ?: return false
             val ok = waitFor(10_000L) {
-                val length = PlaybackCache.contentLength(app, url)
+                val length = playerLength()
                 when {
                     length > 0L && length != stored.fileLength -> false
                     else -> samplesMatch(cache, stored.samples)
@@ -479,7 +517,7 @@ object InsertedAds {
             val buffer = ByteArray(2_048)
             var matched = 0
             for ((offset, hash) in samples) {
-                if (!cache.isCached(url, offset, buffer.size.toLong())) continue
+                if (file == null && !cache.isCached(url, offset, buffer.size.toLong())) continue
                 val read = readCached(source, offset, buffer, buffer.size)
                 val size = Mp3FrameHashes.rawFrameSize(buffer, 0)
                 if (read <= 0 || size <= 0 || size > read) continue
@@ -530,14 +568,15 @@ object InsertedAds {
             var nextPass = PASS_BYTES
             var nextCross = CROSS_PASS_BYTES
             while (active()) {
-                val total = PlaybackCache.contentLength(app, url)
+                val total = playerLength()
                 if (total > 0L && position >= total) {
                     frames.finish()
                     pass(cache, library, network = false, cross = true)
                     return true
                 }
-                val cached = cache.getCachedLength(url, position, Long.MAX_VALUE)
+                val cached = if (file != null) total - position else cache.getCachedLength(url, position, Long.MAX_VALUE)
                 if (cached <= 0L) {
+                    if (file != null) break
                     // The player has not cached the next bytes yet. When it plays far beyond them
                     // (after a seek), they are not coming and the reading ends.
                     if (observedEpisode == episodeId && observedPositionMs > frames.durationMs() + 15L * 60_000L) break
@@ -559,7 +598,11 @@ object InsertedAds {
             return false
         }
 
+        /** The length of the file the player plays, or a value of 0 or less while it is not known. */
+        private fun playerLength(): Long = file?.length() ?: PlaybackCache.contentLength(app, url)
+
         private fun readCached(source: CacheDataSource, position: Long, buffer: ByteArray, length: Int): Int {
+            if (file != null) return readFile(file, position, buffer, length)
             val spec = DataSpec.Builder().setUri(Uri.parse(url)).setKey(url).setPosition(position).setLength(length.toLong()).build()
             var read = 0
             try {
@@ -576,6 +619,20 @@ object InsertedAds {
             }
             return read
         }
+
+        /** Reads up to [length] bytes of the downloaded [saved] at [position]; returns how many, or -1. */
+        private fun readFile(saved: File, position: Long, buffer: ByteArray, length: Int): Int = runCatching {
+            RandomAccessFile(saved, "r").use { input ->
+                input.seek(position)
+                var read = 0
+                while (read < length) {
+                    val n = input.read(buffer, read, length - read)
+                    if (n < 0) break
+                    read += n
+                }
+                read
+            }
+        }.getOrDefault(-1)
 
         /**
          * Matches the library (and with [cross] the earlier episodes) against what was read so
@@ -799,7 +856,9 @@ object InsertedAds {
         override fun run() {
             try {
                 if (stopped || job.cancelled) return
-                val request = Request.Builder().url(job.url)
+                // A downloaded episode is compared with the file its publisher serves now.
+                val address = if (job.file == null) job.url else runBlocking { Podcasts.audioUrl(job.app, job.episodeId) }?.first ?: return
+                val request = Request.Builder().url(address)
                     .header("User-Agent", "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME} (Android; podcast comparison)")
                     .header("Accept-Encoding", "identity")
                     .build()

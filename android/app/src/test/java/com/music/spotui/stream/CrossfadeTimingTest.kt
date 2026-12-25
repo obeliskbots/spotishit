@@ -101,4 +101,32 @@ class CrossfadeTimingTest {
             CrossfadeTiming.nextPlayingDelayMs(5_000, 174_600L, 5_400L, 45_000L, true, true, true),
         )
     }
+
+    @Test
+    fun aBlendEndsWhenTheListenerGoesBackOrRepeatsTheSong() {
+        assertFalse(CrossfadeTiming.shouldAbortFadeForStayingOutgoing(12_000, 188_000, 188_000, false))
+        assertFalse(CrossfadeTiming.shouldAbortFadeForStayingOutgoing(12_000, 188_000, 195_000, false))
+        assertTrue(CrossfadeTiming.shouldAbortFadeForStayingOutgoing(12_000, 188_000, 0, false))
+        assertTrue(CrossfadeTiming.shouldAbortFadeForStayingOutgoing(12_000, 188_000, 195_000, true))
+        // A handover without a blend is never ended here.
+        assertFalse(CrossfadeTiming.shouldAbortFadeForStayingOutgoing(0, 200_000, 0, true))
+    }
+
+    @Test
+    fun aBlendIntoAShortSongTakesAtMostHalfOfIt() {
+        assertEquals(4_000, CrossfadeTiming.fadeInto(12_000, 8_000))
+        assertEquals(12_000, CrossfadeTiming.fadeInto(12_000, 180_000))
+        assertEquals("an unknown length", 12_000, CrossfadeTiming.fadeInto(12_000, 0))
+        assertEquals(12_000, CrossfadeTiming.fadeInto(12_000, androidx.media3.common.C.TIME_UNSET))
+        assertEquals("blends off", 0, CrossfadeTiming.fadeInto(0, 8_000))
+    }
+
+    @Test
+    fun aSongAtAnotherSpeedIsWaitedForByTheClock() {
+        assertEquals(20_000L, CrossfadeTiming.clockTime(40_000L, 2f))
+        assertEquals(80_000L, CrossfadeTiming.clockTime(40_000L, 0.5f))
+        assertEquals(40_000L, CrossfadeTiming.clockTime(40_000L, 1f))
+        assertEquals(24_000L, CrossfadeTiming.songTime(12_000L, 2f))
+        assertEquals(6_000L, CrossfadeTiming.songTime(12_000L, 0.5f))
+    }
 }

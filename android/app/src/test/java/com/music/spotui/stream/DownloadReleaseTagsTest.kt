@@ -50,6 +50,14 @@ class DownloadReleaseTagsTest {
     }
 
     @Test
+    fun onlyCatalogSongsAreAskedForAgain() {
+        assertTrue(DownloadTrackInfo.isCatalogId("4Do4JWdvKWwIAuR0e931Zb"))
+        assertFalse(DownloadTrackInfo.isCatalogId(""))
+        assertFalse(DownloadTrackInfo.isCatalogId("yt:dQw4w9WgXcQ"))
+        assertFalse(DownloadMetadata.Prepared(File("a.m4a"), DownloadMetadata.Prepared.Status.PARTLY).tagged())
+    }
+
+    @Test
     fun missingDetailsAreLeftOut() {
         val partial = DownloadTrackInfo.Info(7, null, null, null, null)
         val command = DownloadMetadata.command(song, File("in.m4a"), null, File("out.m4a"), null, partial)

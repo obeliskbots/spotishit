@@ -22,7 +22,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        minSdk = 29
+        minSdk = 26
         consumerProguardFiles("consumer-rules.pro")
     }
 
@@ -56,7 +56,7 @@ tasks.withType<Test>().configureEach {
 }
 
 dependencies {
-    api("com.music.spotui:spotishit-plugin-api:1.6.0")
+    api("com.music.spotui:spotishit-plugin-api:1.6.1")
     api("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     api("androidx.media3:media3-common:1.10.1")
     api("androidx.media3:media3-datasource:1.10.1")

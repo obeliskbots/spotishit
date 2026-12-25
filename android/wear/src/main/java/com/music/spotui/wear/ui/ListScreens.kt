@@ -25,9 +25,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.items
 import com.music.spotui.wear.PhoneLink
+import com.music.spotui.wear.R
 import com.music.spotui.wear.playback.WatchSpeaker
 import com.music.spotui.wear.shared.WearProtocol
 import kotlinx.coroutines.launch
@@ -41,9 +43,9 @@ fun QueueScreen(onPicked: () -> Unit) {
     val speaker by WatchSpeaker.state.collectAsState()
     val current = if (now.onWatch && speaker.active && speaker.row >= 0) speaker.row else now.row
     val tone = WearColors.coverTone(now.accent)
-    ListScreen("Up next") {
+    ListScreen(stringResource(R.string.up_next)) {
         if (now.queue.isEmpty()) {
-            item { Message("The queue is empty", WearIcons.Queue) }
+            item { Message(stringResource(R.string.queue_empty), WearIcons.Queue) }
         }
         items(now.queue) { entry ->
             val playingRow = entry.row == current
@@ -109,16 +111,16 @@ fun LibraryScreen(id: String, title: String, onOpen: (String, String) -> Unit, o
         val shown = entries
         when {
             failed -> item {
-                Message("Couldn't load this from your phone", WearIcons.Phone, "Try again") { attempt++ }
+                Message(stringResource(R.string.load_failed), WearIcons.Phone, stringResource(R.string.try_again)) { attempt++ }
             }
             shown == null -> item {
                 Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { Spinner() }
             }
-            shown.isEmpty() -> item { Message("Nothing here yet", WearIcons.Folder) }
+            shown.isEmpty() -> item { Message(stringResource(R.string.nothing_here), WearIcons.Folder) }
             else -> items(shown) { entry ->
                 ListRow(
                     title = entry.title,
-                    subtitle = if (starting == entry.id) "Starting on your phone…" else entry.subtitle,
+                    subtitle = if (starting == entry.id) stringResource(R.string.starting_on_phone) else entry.subtitle,
                     icon = if (entry.browsable) WearIcons.Folder else WearIcons.Note,
                 ) {
                     if (entry.browsable) {
@@ -142,32 +144,32 @@ fun MoreScreen(onLibrary: () -> Unit, onRecognize: () -> Unit, onOutput: () -> U
     val context = LocalContext.current
     val now by PhoneLink.now.collectAsState()
     ListScreen("Spotishit") {
-        item { ListRow("Your library", "Home, playlists, albums", WearIcons.Library, onClick = onLibrary) }
-        item { ListRow("What's this song?", "Listen and find it", WearIcons.Mic, onClick = onRecognize) }
+        item { ListRow(stringResource(R.string.your_library), stringResource(R.string.library_detail), WearIcons.Library, onClick = onLibrary) }
+        item { ListRow(stringResource(R.string.whats_this_song), stringResource(R.string.recognize_detail), WearIcons.Mic, onClick = onRecognize) }
         item {
             ListRow(
-                title = "Play on",
-                subtitle = if (now.onWatch) "This watch" else "Your phone",
+                title = stringResource(R.string.play_on),
+                subtitle = if (now.onWatch) stringResource(R.string.this_watch) else stringResource(R.string.your_phone),
                 icon = if (now.onWatch) WearIcons.Watch else WearIcons.Phone,
                 onClick = onOutput,
             )
         }
         item {
             ListRow(
-                title = "Shuffle",
-                subtitle = if (now.shuffle) "On" else "Off",
+                title = stringResource(R.string.shuffle),
+                subtitle = if (now.shuffle) stringResource(R.string.on) else stringResource(R.string.off),
                 icon = WearIcons.Shuffle,
                 selected = now.shuffle,
             ) { PhoneLink.command(context, WearProtocol.Command.SHUFFLE) }
         }
         item {
             ListRow(
-                title = "Repeat",
+                title = stringResource(R.string.repeat),
                 subtitle = when (now.repeat) {
-                    1 -> "List"
-                    2 -> "Once"
-                    3 -> "Track"
-                    else -> "Off"
+                    1 -> stringResource(R.string.repeat_list)
+                    2 -> stringResource(R.string.repeat_once)
+                    3 -> stringResource(R.string.repeat_track)
+                    else -> stringResource(R.string.off)
                 },
                 icon = WearIcons.Repeat,
                 selected = now.repeat != 0,
@@ -182,11 +184,11 @@ fun OutputScreen(onDone: () -> Unit) {
     val context = LocalContext.current
     val now by PhoneLink.now.collectAsState()
     val speaker by WatchSpeaker.state.collectAsState()
-    ListScreen("Play on") {
+    ListScreen(stringResource(R.string.play_on)) {
         item {
             ListRow(
-                title = "Your phone",
-                subtitle = "Spotishit on the phone plays",
+                title = stringResource(R.string.your_phone),
+                subtitle = stringResource(R.string.your_phone_detail),
                 icon = WearIcons.Phone,
                 selected = !now.onWatch,
             ) {
@@ -202,8 +204,8 @@ fun OutputScreen(onDone: () -> Unit) {
         }
         item {
             ListRow(
-                title = "This watch",
-                subtitle = "Speaker or Bluetooth headphones",
+                title = stringResource(R.string.this_watch),
+                subtitle = stringResource(R.string.this_watch_detail),
                 icon = WearIcons.Watch,
                 selected = now.onWatch,
             ) {
@@ -212,7 +214,7 @@ fun OutputScreen(onDone: () -> Unit) {
             }
         }
         item {
-            Message("The phone sends each song to the watch. Songs that only play through Direct stay on the phone.")
+            Message(stringResource(R.string.output_note))
         }
     }
 }

@@ -13,9 +13,9 @@ package com.music.spotui.podcast
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Handler
-import android.os.Looper
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.replay.PlaybackObserver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -30,13 +30,26 @@ import kotlinx.coroutines.flow.StateFlow
  */
 object PodcastProgress {
     private const val PREFS = "spotishit_podcast_progress"
-    private const val TICK_MS = 5_000L
     private const val END_MARGIN_MS = 30_000L
     private const val MIN_RESUME_MS = 10_000L
     private const val REWIND_MS = 3_000L
 
-    /** One episode's stored state. [durationMs] is 0 when the length is not known yet. */
-    data class Entry(val positionMs: Long, val durationMs: Long, val played: Boolean, val updatedAt: Long) {
+    /** Two positions closer together than this are the same place, read at different moments. */
+    private const val SAME_PLACE_MS = 20_000L
+
+    /**
+     * One episode's stored state. [positionMs] and [durationMs] (0 when not known yet) are those of
+     * the audio that played. The publisher's file can hold advertisements its host added, so
+     * [catalogMs] names the same place in the episode without them, which is the time of the
+     * service's copy; it equals [positionMs] when none are known.
+     */
+    data class Entry(
+        val positionMs: Long,
+        val durationMs: Long,
+        val played: Boolean,
+        val updatedAt: Long,
+        val catalogMs: Long = positionMs,
+    ) {
         /** How much of the episode was heard, from 0 to 1. */
         val fraction: Float
             get() = when {
@@ -51,9 +64,7 @@ object PodcastProgress {
     /** Increases whenever any episode's progress changes, so screens can redraw. */
     val revision: StateFlow<Int> = _revision
 
-    private val main = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
-    private var ticking = false
     private var lastQuery = ""
     private var lastPosition = -1L
 
@@ -66,17 +77,22 @@ object PodcastProgress {
         val raw = prefs(context).getString(episodeId, null) ?: return null
         val parts = raw.split(',')
         if (parts.size < 4) return null
+        val position = parts[0].toLongOrNull() ?: 0L
         return Entry(
-            positionMs = parts[0].toLongOrNull() ?: 0L,
+            positionMs = position,
             durationMs = parts[1].toLongOrNull() ?: 0L,
             played = parts[2] == "1",
             updatedAt = parts[3].toLongOrNull() ?: 0L,
+            catalogMs = parts.getOrNull(4)?.toLongOrNull() ?: position,
         )
     }
 
     private fun write(context: Context, episodeId: String, entry: Entry) {
         prefs(context).edit()
-            .putString(episodeId, "${entry.positionMs},${entry.durationMs},${if (entry.played) 1 else 0},${entry.updatedAt}")
+            .putString(
+                episodeId,
+                "${entry.positionMs},${entry.durationMs},${if (entry.played) 1 else 0},${entry.updatedAt},${entry.catalogMs}",
+            )
             .apply()
         _revision.value = _revision.value + 1
     }
@@ -92,15 +108,24 @@ object PodcastProgress {
         write(context, episodeId, Entry(positionMs, durationMs, played, 0L))
     }
 
-    /** Saves the position of [episodeId] and marks it played when it is near the end. */
+    /**
+     * Saves the position of [episodeId] and marks it played when it is near the end. [catalogMs] is
+     * the same place in the service's copy, or null while the parts added to the file that plays
+     * are not known: what was added before the place stored last for this file then still counts.
+     */
     @JvmStatic
-    fun save(context: Context, episodeId: String, positionMs: Long, durationMs: Long) {
+    @JvmOverloads
+    fun save(context: Context, episodeId: String, positionMs: Long, durationMs: Long, catalogMs: Long? = positionMs) {
         if (episodeId.isBlank() || positionMs < 0L) return
         val previous = entry(context, episodeId)
         val length = if (durationMs > 0L) durationMs else previous?.durationMs ?: 0L
         val finished = length > 0L && (length - positionMs <= END_MARGIN_MS || positionMs >= length * 0.97)
         val played = finished || (previous?.played == true && positionMs < MIN_RESUME_MS)
-        write(context, episodeId, Entry(positionMs, length, played, System.currentTimeMillis()))
+        val addedBefore = previous
+            ?.takeIf { it.durationMs == length && positionMs >= it.positionMs - SAME_PLACE_MS }
+            ?.let { it.positionMs - it.catalogMs } ?: 0L
+        val place = (catalogMs ?: (positionMs - addedBefore)).coerceAtLeast(0L)
+        write(context, episodeId, Entry(positionMs, length, played, System.currentTimeMillis(), place))
     }
 
     /** Marks [episodeId] as played or not played. Marking it not played starts it from the top. */
@@ -113,15 +138,40 @@ object PodcastProgress {
 
     /**
      * Where playback of [episodeId] should start: the saved position minus a few seconds, or 0
-     * when it was finished, barely started or the position is past the end.
+     * when it was finished, barely started or the position is past the end. [durationMs] is the
+     * length the catalog lists. [inFile] is true when the publisher's file plays next, and false
+     * for the service's copy.
      */
     @JvmStatic
-    fun resumePosition(context: Context, episodeId: String, durationMs: Long): Long {
+    @JvmOverloads
+    fun resumePosition(context: Context, episodeId: String, durationMs: Long, inFile: Boolean = false): Long {
         val e = entry(context, episodeId) ?: return 0L
         if (e.played || e.positionMs < MIN_RESUME_MS) return 0L
-        val length = if (durationMs > 0L) durationMs else e.durationMs
-        if (length > 0L && e.positionMs >= length - END_MARGIN_MS) return 0L
-        return (e.positionMs - REWIND_MS).coerceAtLeast(0L)
+        val listed = if (durationMs > 0L) durationMs else e.durationMs
+        val length = if (inFile) maxOf(listed, e.durationMs) else listed
+        val end = length - END_MARGIN_MS
+        var place = if (inFile) e.positionMs else e.catalogMs
+        // The place lies past the end of a copy that is shorter than the file it was reached in:
+        // as much of the episode is left as was left in the file.
+        if (length > 0L && place >= end) place -= (e.durationMs - length).coerceAtLeast(0L)
+        if (length > 0L && place >= end) return 0L
+        return (place - REWIND_MS).coerceAtLeast(0L)
+    }
+
+    /**
+     * Where a start of [episodeId] begins: at [keptMs], the position kept for this start (a seek
+     * made meanwhile, a restored session, a handover), or where the listener stopped when it is 0.
+     * A kept position at the place stored here is converted when it was reached in the other copy;
+     * any other one is used as it is. See [resumePosition] for [durationMs] and [inFile].
+     */
+    fun startPosition(context: Context, episodeId: String, keptMs: Long, durationMs: Long, inFile: Boolean): Long {
+        if (keptMs <= 0L) return resumePosition(context, episodeId, durationMs, inFile)
+        val e = entry(context, episodeId) ?: return keptMs
+        val fromFile = kotlin.math.abs(keptMs - e.positionMs)
+        val fromCopy = kotlin.math.abs(keptMs - e.catalogMs)
+        if (minOf(fromFile, fromCopy) > SAME_PLACE_MS || (fromFile < fromCopy) == inFile) return keptMs
+        val added = e.positionMs - e.catalogMs
+        return (if (inFile) keptMs + added else keptMs - added).coerceAtLeast(1L)
     }
 
     /**
@@ -138,35 +188,31 @@ object PodcastProgress {
     }
 
     /**
-     * Starts saving the position of the episode that is playing. Runs on the main thread every
-     * [TICK_MS] and stops by itself once something other than an episode is playing.
+     * Starts saving the position of the episode that is playing: with the samples [PlaybackObserver]
+     * takes while audio plays, and once when it stops. Nothing runs while playback is paused.
      */
     @JvmStatic
     fun track(context: Context) {
         appContext = context.applicationContext
-        if (ticking) return
-        ticking = true
-        main.postDelayed(tick, TICK_MS)
+        PlaybackObserver.addListener(listener)
     }
 
-    private val tick: Runnable = object : Runnable {
-        override fun run() {
-            val context = appContext
-            val query = SongPlayer.currentRequest
-            val id = progressKey(query)
-            if (context == null || id == null) {
-                ticking = false
-                lastQuery = ""
-                return
-            }
-            val position = SongPlayer.getCurrentPosition()
-            val duration = SongPlayer.getDuration()
-            if (position > 0L && (query != lastQuery || position != lastPosition)) {
-                save(context, id, position, duration)
-                lastQuery = query
-                lastPosition = position
-            }
-            main.postDelayed(this, TICK_MS)
-        }
+    private val listener = object : PlaybackObserver.Listener {
+        override fun onSample(song: SongsModel, positionMs: Long, durationMs: Long) = saveNow()
+        override fun onStopped() = saveNow()
+    }
+
+    /** Saves the place in the episode that is loaded, if one is and its place changed. Main thread. */
+    internal fun saveNow() {
+        val context = appContext ?: return
+        val query = SongPlayer.currentRequest
+        val id = progressKey(query) ?: return
+        val position = SongPlayer.getCurrentPosition()
+        // While another device's song is shown, the position is not that of the episode here.
+        if (com.music.spotui.connect.RemoteFollow.active || position <= 0L) return
+        if (query == lastQuery && position == lastPosition) return
+        save(context, id, position, SongPlayer.getDuration(), InsertedAds.catalogPlace(id, position))
+        lastQuery = query
+        lastPosition = position
     }
 }

@@ -14,10 +14,11 @@ package com.music.spotui.playcount
 import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
+import com.music.spotui.threads.Workers
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.Executors
+import java.io.FileNotFoundException
 
 /**
  * The saved state of Spotify Catchup: the plays waiting to be sent, the listen in progress (so a
@@ -28,7 +29,21 @@ import java.util.concurrent.Executors
  * memory is changed on the main thread only; the file is written on a background thread in the
  * order of the changes.
  */
-class CatchupStore internal constructor(context: Context) {
+class CatchupStore internal constructor(private val disk: Disk) {
+    internal constructor(context: Context) : this(PrivateFiles(context))
+
+    /** Where the state is kept. */
+    internal interface Disk {
+        /** The text saved as [name], or null when there is none or it cannot be read. */
+        fun read(name: String): String?
+
+        /** Saves [text] as [name], or removes it when null, after everything saved before. */
+        fun write(name: String, text: String?)
+
+        /** Waits until everything is saved, at most [timeoutMs]. */
+        fun flush(timeoutMs: Long)
+    }
+
     /** A play Spotify missed, waiting to be sent. */
     data class Entry(
         val id: String,
@@ -93,13 +108,6 @@ class CatchupStore internal constructor(context: Context) {
         val introduced: Boolean = false,
     )
 
-    private val folder = File(context.filesDir, "spotify_catchup")
-    private val file = AtomicFile(File(folder, "state.json"))
-    private val draftFile = AtomicFile(File(folder, "listen.json"))
-    private val writer = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "SpotishitCatchupStore").apply { isDaemon = true }
-    }
-
     var state: State = read()
         private set
 
@@ -115,8 +123,7 @@ class CatchupStore internal constructor(context: Context) {
         val next = change(state)
         if (next == state) return
         state = next
-        val text = encode(next).toString()
-        writer.execute { write(file, text) }
+        disk.write(STATE_FILE, encode(next).toString())
     }
 
     /**
@@ -126,44 +133,57 @@ class CatchupStore internal constructor(context: Context) {
     fun saveDraft(value: Draft?) {
         if (value == draft) return
         draft = value
-        if (value == null) {
-            writer.execute { runCatching { draftFile.delete() } }
-        } else {
-            val text = draftJson(value).toString()
-            writer.execute { write(draftFile, text) }
-        }
+        disk.write(DRAFT_FILE, value?.let { draftJson(it).toString() })
     }
 
     /** Saves the current state now and waits for the file to be written, at most [timeoutMs]. */
-    fun flush(timeoutMs: Long = 1_000L) {
-        runCatching { writer.submit {}.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
-    }
+    fun flush(timeoutMs: Long = 1_000L) = disk.flush(timeoutMs)
 
-    private fun read(): State = runCatching {
-        if (!file.baseFile.exists()) return@runCatching State()
-        decode(JSONObject(String(file.readFully(), Charsets.UTF_8)))
-    }.onFailure { Log.w(TAG, "catch-up state unreadable; starting empty", it) }.getOrDefault(State())
+    private fun read(): State = runCatching { disk.read(STATE_FILE)?.let { decode(JSONObject(it)) } }
+        .onFailure { Log.w(TAG, "catch-up state unreadable; starting empty", it) }.getOrNull() ?: State()
 
-    private fun readDraft(): Draft? = runCatching {
-        if (!draftFile.baseFile.exists()) return@runCatching null
-        draftOf(JSONObject(String(draftFile.readFully(), Charsets.UTF_8)))
-    }.getOrNull()
+    private fun readDraft(): Draft? = runCatching { disk.read(DRAFT_FILE)?.let { draftOf(JSONObject(it)) } }.getOrNull()
 
-    private fun write(target: AtomicFile, text: String) {
-        folder.mkdirs()
-        var stream: java.io.FileOutputStream? = null
-        try {
-            stream = target.startWrite()
-            stream.write(text.toByteArray(Charsets.UTF_8))
-            target.finishWrite(stream)
-        } catch (error: Throwable) {
-            if (stream != null) target.failWrite(stream)
-            Log.w(TAG, "catch-up state not saved", error)
+    /** The app's private files. */
+    private class PrivateFiles(context: Context) : Disk {
+        private val folder = File(context.filesDir, "spotify_catchup")
+        private val writer = Workers.single("SpotishitCatchupStore")
+
+        private fun file(name: String) = AtomicFile(File(folder, name))
+
+        // After a write that was cut off only the backup may be there, which AtomicFile finds itself.
+        override fun read(name: String): String? = try {
+            String(file(name).readFully(), Charsets.UTF_8)
+        } catch (_: FileNotFoundException) {
+            null
+        }
+
+        override fun write(name: String, text: String?) = writer.execute {
+            if (text == null) runCatching { file(name).delete() } else write(file(name), text)
+        }
+
+        override fun flush(timeoutMs: Long) {
+            runCatching { writer.submit {}.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        }
+
+        private fun write(target: AtomicFile, text: String) {
+            folder.mkdirs()
+            var stream: java.io.FileOutputStream? = null
+            try {
+                stream = target.startWrite()
+                stream.write(text.toByteArray(Charsets.UTF_8))
+                target.finishWrite(stream)
+            } catch (error: Throwable) {
+                if (stream != null) target.failWrite(stream)
+                Log.w(TAG, "catch-up state not saved", error)
+            }
         }
     }
 
     companion object {
         private const val TAG = "SpotishitCatchup"
+        private const val STATE_FILE = "state.json"
+        private const val DRAFT_FILE = "listen.json"
         private const val VERSION = 1
         private const val MAX_RECENT = 60
         private const val MAX_KEYS = 3_000

@@ -47,6 +47,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -65,14 +66,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.rememberCopyLabel
+import com.music.spotui.ui.window.DialogNavigationButtonsOver
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
 
 /** Most lines a shared quote can hold, like a lyric card. */
 private const val MAX_SHARED_LINES = 5
+
+/** How long the copy button reads "Copied!" before the sheet closes. */
+private const val COPIED_BEFORE_CLOSE_MS = 700L
 
 /**
  * Actions for one lyric line, opened by a long press: play from the line, copy it, share it as
@@ -93,30 +101,48 @@ internal fun LineMenu(line: StudioLine, state: StudioUiState, highlight: Color, 
         sung.subList(start, (start + count).coerceAtMost(sung.size)).joinToString("\n") { it.text }.ifEmpty { line.text }
     }
     val synced = sung.any { it.timeMs > 0 }
+    val copyLabel = rememberCopyLabel("Copy")
+    // Copying closes the sheet once its button has said so.
+    LaunchedEffect(copyLabel.copies) {
+        if (copyLabel.copies == 0) return@LaunchedEffect
+        delay(COPIED_BEFORE_CLOSE_MS)
+        onDismiss()
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-        containerColor = Color(0xFF211B2B),
+        containerColor = Color(0xFF1F1F1F),
         scrimColor = Color.Black.copy(alpha = 0.45f),
     ) {
+        DialogNavigationButtonsOver(Color(0xFF1F1F1F))
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 18.dp).navigationBarsPadding()) {
             Text(
-                quote,
+                Lang.name(quote),
                 style = TextStyle(fontFamily = lineFont, fontWeight = FontWeight.Bold, fontSize = fixedSp(20f), lineHeight = fixedSp(25f)),
                 color = Color.White, maxLines = 6, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                listOf(state.title, state.artist).filter { it.isNotBlank() }.joinToString(" · "),
+                Lang.name(listOf(state.title, state.artist).filter { it.isNotBlank() }.joinToString(" · ")),
                 style = TextStyle(fontFamily = font, fontSize = fixedSp(13f)),
                 color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 8.dp),
             )
             if (available > 1) {
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Lines", style = TextStyle(fontFamily = font, fontSize = fixedSp(14f), fontWeight = FontWeight.Bold), color = Color.White, modifier = Modifier.weight(1f))
+                    Text(
+                        "Lines",
+                        style = TextStyle(fontFamily = font, fontSize = fixedSp(14f), fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        modifier = Modifier.weight(1f),
+                    )
                     Stepper("Fewer lines", "−", enabled = count > 1) { count-- }
-                    Text("$count", style = TextStyle(fontFamily = font, fontSize = fixedSp(15f), fontWeight = FontWeight.Bold), color = Color.White, modifier = Modifier.padding(horizontal = 14.dp))
+                    Text(
+                        "$count",
+                        style = TextStyle(fontFamily = font, fontSize = fixedSp(15f), fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                    )
                     Stepper("More lines", "+", enabled = count < available) { count++ }
                 }
             }
@@ -131,10 +157,9 @@ internal fun LineMenu(line: StudioLine, state: StudioUiState, highlight: Color, 
                         onDismiss()
                     }
                 }
-                MenuPill("Copy", null) {
+                MenuPill(copyLabel.text, null) {
                     copyLyrics(context, quote)
-                    actions.note("Lyrics copied")
-                    onDismiss()
+                    copyLabel.confirm()
                 }
                 MenuPill("Share", null) {
                     shareLyricsText(context, quote, state.title, state.artist)
@@ -289,17 +314,22 @@ internal object LyricCard {
         }
         val headWidth = WIDTH - MARGIN - textLeft
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFFFFFFF.toInt(); textSize = 46f; typeface = StudioPrefs.typeface(context, StudioPrefs.FONT_LYRICS, true)
+            color = 0xFFFFFFFF.toInt()
+            textSize = 46f
+            typeface = StudioPrefs.typeface(context, StudioPrefs.FONT_LYRICS, true)
         }
         val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xB3FFFFFF.toInt(); textSize = 36f; typeface = StudioPrefs.typeface(context, StudioPrefs.FONT_LYRICS, false)
+            color = 0xB3FFFFFF.toInt()
+            textSize = 36f
+            typeface = StudioPrefs.typeface(context, StudioPrefs.FONT_LYRICS, false)
         }
         val middle = MARGIN + thumb / 2f
         canvas.drawText(TextUtils.ellipsize(title, titlePaint, headWidth, TextUtils.TruncateAt.END).toString(), textLeft, middle - 8f, titlePaint)
         canvas.drawText(TextUtils.ellipsize(artist, artistPaint, headWidth, TextUtils.TruncateAt.END).toString(), textLeft, middle + 44f, artistPaint)
 
         val lyricPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFFFFFFF.toInt(); typeface = StudioPrefs.typeface(context, font, true)
+            color = 0xFFFFFFFF.toInt()
+            typeface = StudioPrefs.typeface(context, font, true)
         }
         val width = (WIDTH - MARGIN * 2).toInt()
         val top = MARGIN + thumb + 90f

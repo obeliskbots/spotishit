@@ -13,11 +13,13 @@ package com.music.spotui.play
 import android.app.Application
 import android.os.Looper
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.forgetEarlierSong
 import java.time.Duration
 import org.junit.After
-import org.junit.Before
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -41,6 +43,7 @@ class PlayHistoryIdleTest {
         // Earlier tests in the same sandbox may have left a sample planned on a looper that
         // Robolectric has since emptied.
         PlayHistory.resetForTest()
+        forgetEarlierSong()
     }
 
     @After
@@ -73,5 +76,21 @@ class PlayHistoryIdleTest {
         assertTrue(PlayHistory.sampling())
         advance(10_000)
         assertTrue(PlayHistory.sampling())
+    }
+
+    /** The first song waits, paused, after the end of a list; hours later it counted as heard to its end. */
+    @Test
+    fun aSongThatOnlyWaitedIsNoPlay() {
+        PlayHistory.active = java.util.function.BooleanSupplier { active }
+        val waited = "0tSrQ0P2CeT5ueFUw4VeCS"
+        val played = "1tSrQ0P2CeT5ueFUw4VeCS"
+        active = false
+        PlayHistory.started(Song.of(SongsModel(1, "Song", "Album", "Artist", "", "spotify:track:$waited", waited, durationMs = 200_000)))
+        advance(60 * 60_000L)
+        active = true
+        PlayHistory.started(Song.of(SongsModel(2, "Song", "Album", "Artist", "", "spotify:track:$played", played, durationMs = 200_000)))
+        advance(30_000L)
+        PlayHistory.started(null)
+        assertEquals(listOf(played), PlayHistory.recent(10).map { it.sid })
     }
 }

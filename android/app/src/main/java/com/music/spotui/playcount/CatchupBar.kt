@@ -40,10 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,11 +51,11 @@ import com.music.spotui.ui.components.CatchupPink
 import com.music.spotui.ui.components.CatchupViolet
 import com.music.spotui.ui.components.GlyphCircle
 import com.music.spotui.ui.components.ResilientArtworkImage
+import com.music.spotui.ui.navigation.MiniFrame
+import com.music.spotui.ui.theme.AppFonts
 import com.music.spotui.ui.theme.GridBackground
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
-import com.music.spotui.update.AppNotice
-import com.music.spotui.update.AppNoticeKind
 
 /**
  * Takes the mini player's place while Spotify Catchup sends a play (see
@@ -69,7 +67,7 @@ import com.music.spotui.update.AppNoticeKind
  * from Catchup redraw the line without recomposing the row.
  */
 @Composable
-fun CatchupBar(snapshot: SpotifyCatchup.Snapshot, onOpen: () -> Unit) {
+fun CatchupBar(snapshot: SpotifyCatchup.Snapshot, frame: MiniFrame = MiniFrame.ofLook(), onOpen: () -> Unit) {
     val running = snapshot.running
     val title = running?.title?.takeIf { it.isNotBlank() } ?: "Spotify Catchup"
     val number = running?.number ?: snapshot.sessionNumber
@@ -89,13 +87,12 @@ fun CatchupBar(snapshot: SpotifyCatchup.Snapshot, onOpen: () -> Unit) {
     // Catchup publishes about once a second; a linear second-long move keeps the line steady.
     val progress by animateFloatAsState(target, tween(durationMillis = 1_000, easing = LinearEasing), label = "catchup")
 
-    val shape = LookUi.miniShape(LookUi.round(10f)) as Shape
-    val side = LookUi.miniSide(13f).dp
+    val shape = LookUi.miniShape(LookUi.round(10f))
     Box(
         modifier = Modifier
-            .padding(start = side, end = side, bottom = LookUi.miniBottom(8f).dp)
+            .padding(start = frame.side.dp, end = frame.side.dp, bottom = frame.bottom.dp)
             .fillMaxWidth()
-            .height(LookUi.miniHeight(56f).dp)
+            .height(frame.height.dp)
             .clip(shape)
             .background(GridBackground)
             .drawBehind {
@@ -153,7 +150,7 @@ fun CatchupBar(snapshot: SpotifyCatchup.Snapshot, onOpen: () -> Unit) {
                     color = ZiroTextPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = AppFonts.compact,
                     lineHeight = 18.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -169,7 +166,7 @@ fun CatchupBar(snapshot: SpotifyCatchup.Snapshot, onOpen: () -> Unit) {
                         text = line,
                         color = ZiroTextSecondary,
                         fontSize = 12.sp,
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = AppFonts.compact,
                         lineHeight = 16.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -183,26 +180,15 @@ fun CatchupBar(snapshot: SpotifyCatchup.Snapshot, onOpen: () -> Unit) {
                 color = ZiroTextPrimary,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.SansSerif,
+                fontFamily = AppFonts.compact,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
-                    .clickable(role = Role.Button) { stop() }
+                    .clickable(role = Role.Button) { SpotifyCatchup.pause() }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             )
         }
     }
 }
 
-/** Stops the catch-up now and says when Catchup tries again. */
-private fun stop() {
-    SpotifyCatchup.pause()
-    AppNotice.show(
-        "Spotify Catchup stopped. It tries again in a few hours.",
-        AppNoticeKind.INFO,
-        5_000L,
-        "Open",
-        Runnable { SpotifyCatchup.open() },
-    )
-}

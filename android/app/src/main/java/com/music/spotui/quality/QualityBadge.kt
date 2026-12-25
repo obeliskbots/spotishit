@@ -44,19 +44,38 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.drive.driveGlyph
+
+/** Where the song of a badge lies. */
+enum class QualityPlace(internal val label: String) {
+    /** It comes from its source. */
+    STREAM(""),
+
+    /** It comes from the listener's Google Drive. */
+    DRIVE("Google Drive"),
+
+    /** It is downloaded. */
+    PHONE("Downloaded"),
+}
+
+/** What a badge shows; a change of it slides the new badge in. */
+private data class BadgeFace(val tier: QualityTier, val source: String, val place: QualityPlace)
 
 /**
  * Now Playing's quality badge: a glyph and the [tier]'s word, then the [source], all in the
  * source's [color]. A lower tier shows a dot and the source alone. The lossless check's [mark]
  * adds a seal after a verified tier's word, or a warning and "Lossy" when the audio came from a
- * lossy source: after the tier's word, or in place of the dot. A change of tier or source slides
- * the new badge in.
+ * lossy source: after the tier's word, or in place of the dot. A mark before the source shows that
+ * the song lies in Google Drive or on the phone ([place]). A change of tier, source or place slides
+ * the new badge in; nothing else moves.
  */
 @Composable
 fun QualityBadge(
@@ -66,10 +85,11 @@ fun QualityBadge(
     color: Color,
     modifier: Modifier = Modifier,
     fontSize: TextUnit = 11.5.sp,
+    place: QualityPlace = QualityPlace.STREAM,
 ) {
     val shown by animateColorAsState(color, tween(320), label = "qualityBadgeColor")
     AnimatedContent(
-        targetState = tier to source,
+        targetState = BadgeFace(tier, source, place),
         transitionSpec = {
             (fadeIn(tween(260, delayMillis = 70)) + slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 2 }) togetherWith
                 (fadeOut(tween(150)) + slideOutVertically(tween(220)) { -it / 2 }) using SizeTransform(clip = false)
@@ -77,7 +97,7 @@ fun QualityBadge(
         contentAlignment = Alignment.CenterStart,
         label = "qualityBadge",
         modifier = modifier,
-    ) { (shownTier, shownSource) ->
+    ) { (shownTier, shownSource, shownPlace) ->
         val markSize = with(LocalDensity.current) { (fontSize * 1.1f).toDp() }
         val separator: @Composable () -> Unit = {
             Text(
@@ -99,16 +119,16 @@ fun QualityBadge(
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (shownTier == QualityTier.NONE) {
-                if (mark == QualityMark.LOSSY) {
-                    QualityMarkIcon(QualityMark.LOSSY, shown, Modifier.size(markSize))
-                } else {
-                    Spacer(Modifier.size(6.dp).clip(CircleShape).background(shown))
-                }
-            } else {
+            if (shownTier != QualityTier.NONE) {
                 QualityGlyph(shownTier, shown, Modifier.size(width = 15.dp, height = 11.dp))
+                Spacer(Modifier.width(6.dp))
+            } else if (mark == QualityMark.LOSSY) {
+                QualityMarkIcon(QualityMark.LOSSY, shown, Modifier.size(markSize))
+                Spacer(Modifier.width(4.dp))
+            } else if (shownPlace == QualityPlace.STREAM) {
+                Spacer(Modifier.size(6.dp).clip(CircleShape).background(shown))
+                Spacer(Modifier.width(6.dp))
             }
-            Spacer(Modifier.width(if (shownTier == QualityTier.NONE && mark == QualityMark.LOSSY) 4.dp else 6.dp))
             if (shownTier == QualityTier.NONE && mark == QualityMark.LOSSY) {
                 lossyWord()
                 separator()
@@ -134,6 +154,10 @@ fun QualityBadge(
                 }
                 separator()
             }
+            if (shownPlace != QualityPlace.STREAM) {
+                PlaceIcon(shownPlace, shown, Modifier.size(markSize * 1.1f))
+                Spacer(Modifier.width(5.dp))
+            }
             Text(
                 text = shownSource,
                 color = if (shownTier == QualityTier.NONE) shown else shown.copy(alpha = 0.8f),
@@ -146,7 +170,7 @@ fun QualityBadge(
     }
 }
 
-/** The glyph of [tier]: waveform bars for lossless tiers, headphones for High, arcs for Atmos. */
+/** The glyph of [tier]: waveform bars for lossless tiers, headphones for lossy ones, arcs for Atmos. */
 @Composable
 fun QualityGlyph(tier: QualityTier, color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) { drawQualityGlyph(tier, color) }
@@ -171,7 +195,7 @@ private fun DrawScope.drawQualityGlyph(tier: QualityTier, color: Color) {
                 drawLine(color, Offset(x, h / 2f - half), Offset(x, h / 2f + half), strokeWidth = stroke, cap = StrokeCap.Round)
             }
         }
-        QualityTier.HIGH -> {
+        QualityTier.HIGH, QualityTier.NORMAL -> {
             val s = minOf(w, h)
             val left = (w - s) / 2f
             val stroke = s * 0.13f
@@ -196,6 +220,33 @@ private fun DrawScope.drawQualityGlyph(tier: QualityTier, color: Color) {
         }
         QualityTier.NONE -> drawCircle(color, radius = minOf(w, h) * 0.3f)
     }
+}
+
+/** The icon of [place] in [color]. It is drawn once and does not animate. */
+@Composable
+private fun PlaceIcon(place: QualityPlace, color: Color, modifier: Modifier) {
+    val description = Lang.t(place.label)
+    Canvas(
+        modifier
+            .semantics { contentDescription = description }
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
+        if (place == QualityPlace.DRIVE) driveGlyph(center, size.width, color, size.width * 0.105f) else drawDownloaded(color)
+    }
+}
+
+/** A disc with an arrow to the ground cut out of it, as downloads have it everywhere. */
+private fun DrawScope.drawDownloaded(color: Color) {
+    val s = size.minDimension
+    drawCircle(color, radius = s * 0.47f)
+    val stroke = s * 0.105f
+    fun cut(from: Offset, to: Offset) =
+        drawLine(Color.Black, from, to, strokeWidth = stroke, cap = StrokeCap.Round, blendMode = BlendMode.Clear)
+    val tip = Offset(center.x, center.y + s * 0.21f)
+    val wing = s * 0.17f
+    cut(Offset(center.x, center.y - s * 0.22f), tip)
+    cut(Offset(tip.x - wing, tip.y - wing), tip)
+    cut(Offset(tip.x + wing, tip.y - wing), tip)
 }
 
 /** What the lossless check adds to a quality label: nothing, a verified seal or a lossy-source warning. */

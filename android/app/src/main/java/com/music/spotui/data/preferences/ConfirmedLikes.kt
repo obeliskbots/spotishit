@@ -48,9 +48,9 @@ object ConfirmedLikeRules {
      */
     const val EXPIRY_MS: Long = 5L * 60L * 1000L
 
-    /** Drops the entries that are older than [EXPIRY_MS] at [now]. */
+    /** Drops the entries that are older than [EXPIRY_MS] at [now], or were noted while the device had a later date. */
     fun live(entries: Map<String, ConfirmedLike>, now: Long): Map<String, ConfirmedLike> =
-        entries.filterValues { now - it.at < EXPIRY_MS }
+        entries.filterValues { now - it.at in 0 until EXPIRY_MS }
 
     /**
      * The song ids whose change the fresh library list already reflects: an

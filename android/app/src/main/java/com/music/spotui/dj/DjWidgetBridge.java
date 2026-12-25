@@ -105,10 +105,10 @@ public final class DjWidgetBridge {
         engine.start(mood);
     }
 
-    /** True while the DJ is talking between songs. */
+    /** True while the DJ is talking between songs; not while its line waits for the paused music. */
     public static boolean talking() {
         DjEngine engine = DjEngine.peek();
-        return engine != null && (engine.active || engine.starting) && engine.talking;
+        return engine != null && (engine.active || engine.starting) && engine.talking && !DjVoice.waits();
     }
 
     /** What the DJ says now, or an empty string. */

@@ -49,8 +49,16 @@ internal fun Modifier.offlineUnavailableContent(unavailable: Boolean): Modifier 
 internal object TrackStateMemo {
     private const val SIZE = 12
 
-    /** What a remembered answer is for. */
-    internal data class Key(val kind: String, val ids: List<Int>, val downloads: Int, val cache: Int)
+    /** What a remembered answer is for: the songs with [ids], in the state of these revisions. */
+    internal class Key(private val kind: String, private val ids: IntArray, private val downloads: Int, private val cache: Int) {
+        private val hash = 31 * (31 * (31 * kind.hashCode() + ids.contentHashCode()) + downloads) + cache
+
+        override fun hashCode(): Int = hash
+
+        override fun equals(other: Any?): Boolean = this === other ||
+            other is Key && hash == other.hash && kind == other.kind && downloads == other.downloads &&
+            cache == other.cache && ids.contentEquals(other.ids)
+    }
 
     private val answers = object : LinkedHashMap<Key, Set<Int>>(SIZE, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Set<Int>>?): Boolean = size > SIZE
@@ -68,14 +76,34 @@ internal object TrackStateMemo {
     fun clear() = answers.clear()
 }
 
+/**
+ * An answer about a list that grows at its end, as a long playlist does while its pages load. Only the
+ * songs that were added are asked about; a list that changed otherwise is asked about as a whole.
+ */
+internal class GrowingAnswer {
+    private var known = emptyList<SongsModel>()
+    private var ids = emptySet<Int>()
+
+    @Synchronized
+    fun of(songs: List<SongsModel>, ask: (List<SongsModel>) -> Set<Int>): Set<Int> {
+        val grown = songs.size >= known.size && known.indices.all { songs[it] === known[it] }
+        ids = if (grown) ids + ask(songs.subList(known.size, songs.size)) else ask(songs)
+        known = songs
+        return ids
+    }
+}
+
+private fun idsOf(songs: List<SongsModel>) = IntArray(songs.size) { songs[it].id }
+
 @Composable
 internal fun rememberDownloadedTrackIds(songs: List<SongsModel>): Set<Int>? {
     val context = LocalContext.current.applicationContext
     val revision by recognitionRevision().collectAsState()
-    val key = remember(songs, revision) { TrackStateMemo.Key("saved", songs.map { it.id }, revision, 0) }
+    val key = remember(songs, revision) { TrackStateMemo.Key("saved", idsOf(songs), revision, 0) }
+    val answer = remember(revision) { GrowingAnswer() }
     val saved by produceState(TrackStateMemo.get(key), key, context) {
         TrackStateMemo.get(key)?.let { value = it; return@produceState }
-        val read = withContext(Dispatchers.IO) { downloadedTrackIds(context, songs) }
+        val read = withContext(Dispatchers.IO) { answer.of(songs) { downloadedTrackIds(context, it) } }
         TrackStateMemo.put(key, read)
         value = read
     }
@@ -98,7 +126,7 @@ internal fun rememberOfflineUnavailableTrackIdsState(
     val cacheRevision by PlaybackCache.cacheRevision.collectAsState()
     val offline = network.offline
     val key = remember(songs, downloadRevision, cacheRevision) {
-        TrackStateMemo.Key("offline", songs.map { it.id }, downloadRevision, cacheRevision)
+        TrackStateMemo.Key("offline", idsOf(songs), downloadRevision, cacheRevision)
     }
     return produceState(
         initialValue = if (offline) TrackStateMemo.get(key) ?: emptySet() else emptySet(),

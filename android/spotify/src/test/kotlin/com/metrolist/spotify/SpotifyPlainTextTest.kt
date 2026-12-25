@@ -11,6 +11,10 @@
 
 package com.metrolist.spotify
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -20,14 +24,30 @@ class SpotifyPlainTextTest {
     fun blockTagsAndABoldLeadInStartNewLines() {
         assertEquals(
             "Read by Dan Stevens\nThe most widely read mystery.",
-            Spotify.plainText("<b>Read by Dan Stevens</b>The most widely read mystery.").trim(),
+            plainText("<b>Read by Dan Stevens</b>The most widely read mystery.").trim(),
         )
         assertEquals(
             "Read by Dan Stevens\nThe most widely read mystery.",
-            Spotify.plainText("Read by Dan Stevens<p>The most widely read mystery.</p>").trim(),
+            plainText("Read by Dan Stevens<p>The most widely read mystery.</p>").trim(),
         )
-        assertEquals("One\nTwo", Spotify.plainText("<p>One</p><p>Two</p>").trim())
+        assertEquals("One\nTwo", plainText("<p>One</p><p>Two</p>").trim())
         // Bold words later in the text stay in their sentence.
-        assertEquals("A test with bold words.", Spotify.plainText("A test with <b>bold</b> words.").trim())
+        assertEquals("A test with bold words.", plainText("A test with <b>bold</b> words.").trim())
+    }
+
+    @Test
+    fun anArtistsBiographyIsReadWithoutItsMarks() = runBlocking {
+        Spotify.hooks = object : SpotifyHooks {
+            override suspend fun catalogQuery(operationName: String, variables: JsonObject, uncached: suspend () -> JsonObject): JsonObject =
+                Json.parseToJsonElement(
+                    """{"data":{"artistUnion":{"profile":{"name":"Singer","biography":{"text":
+                    "R&amp;B singer, known from <a href=\"spotify:artist:a2\">Others</a>.<br>It&#39;s true."}}}}}""",
+                ).jsonObject
+        }
+        try {
+            assertEquals("R&B singer, known from Others.\nIt's true.", Spotify.artistOverview("a1").getOrThrow().biography)
+        } finally {
+            Spotify.hooks = SpotifyHooks.None
+        }
     }
 }

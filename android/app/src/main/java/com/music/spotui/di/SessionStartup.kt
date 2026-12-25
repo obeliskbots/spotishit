@@ -17,6 +17,8 @@ import android.util.Log
 import com.music.spotui.data.preferences.RestoredPlaybackSession
 import com.music.spotui.data.preferences.hasStoredPlaybackSession
 import com.music.spotui.data.preferences.loadLastPlaybackSession
+import com.music.spotui.stream.PlaybackQueue
+import java.util.concurrent.FutureTask
 
 /**
  * The start-up restore of the stored playback session. The playback service (and with it the
@@ -32,10 +34,24 @@ import com.music.spotui.data.preferences.loadLastPlaybackSession
  * When the queue file cannot be read, nothing is restored and the stored record and its queue
  * file stay in place for the next start (see [loadLastPlaybackSession]).
  *
- * All members are used on the main thread.
+ * All members are used on the main thread; only the reading that [begin] starts runs on another one.
  */
 internal object SessionStartup {
     private const val TAG = "SessionStartup"
+
+    /**
+     * Begins to read the stored session on another thread and returns what restores it into [state].
+     * The activity begins early and restores right before it composes its first page, so the mini
+     * player has its song in the first picture and is not composed a second time for it. When the
+     * read fails, nothing is restored here, and the page asks [restore] again.
+     */
+    fun begin(context: Context, state: CurrentSongState): () -> Unit {
+        if (state.title.value.isNotBlank()) return {}
+        val app = context.applicationContext
+        val read = FutureTask { loadLastPlaybackSession(app) }
+        Thread(read, "spotishit-session").start()
+        return { restore(app, state) { read.get() } }
+    }
 
     /** Restores the stored session into [state] when nothing is selected. */
     @JvmStatic
@@ -105,6 +121,7 @@ internal object SessionStartup {
             restored.shuffle,
             restored.trackRepeat,
             fromSavedSession = true,
+            details = restored.details,
         )
         state.updateSongState(
             restored.song.coverUri,
@@ -115,6 +132,7 @@ internal object SessionStartup {
             index,
             restored.song.album,
         )
+        PlaybackQueue.restored(state, restored.details.addedByHand)
         SongPlayer.setRestorePoint(restored.song.url, restored.positionMs)
     }
 }

@@ -12,86 +12,10 @@
 package com.music.spotui.play;
 
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 /** Framework component for search boost. */
 public final class SearchBoost {
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final Map<String, Object[]> JOBS = new HashMap<String, Object[]>();
-    private static Runnable pending;
-
     private SearchBoost() {
-    }
-
-    public static void start(final String query) {
-        if (query == null || query.trim().length() == 0) {
-            return;
-        }
-        synchronized (JOBS) {
-            if (pending != null) {
-                MAIN.removeCallbacks(pending);
-            }
-            pending = new Runnable() {
-                public void run() {
-                    launch(query);
-                }
-            };
-            MAIN.postDelayed(pending, 30);
-        }
-    }
-
-    private static void launch(final String query) {
-        final Object[] job;
-        synchronized (JOBS) {
-            if (JOBS.containsKey(query)) {
-                return;
-            }
-            if (JOBS.size() > 24) {
-                JOBS.clear();
-            }
-            job = new Object[] {new CountDownLatch(1), null};
-            JOBS.put(query, job);
-        }
-        Thread thread = new Thread(new Runnable() {
-            public void run() {
-                try {
-                    Object spotify = Refl.staticField("com.metrolist.spotify.Spotify", "INSTANCE");
-                    if (spotify != null) {
-                        job[1] = Refl.suspendN(spotify, "searchPodcastsForHost", new Object[] {query, Integer.valueOf(12)}, 15000);
-                    }
-                } finally {
-                    ((CountDownLatch) job[0]).countDown();
-                }
-            }
-        }, "NbPlay-search");
-        thread.setDaemon(true);
-        thread.start();
-    }
-
-    public static Object[] take(String query, int limit) {
-        if (query == null || limit != 12) {
-            return null;
-        }
-        Object[] job;
-        synchronized (JOBS) {
-            job = JOBS.get(query);
-        }
-        if (job == null) {
-            return null;
-        }
-        try {
-            if (!((CountDownLatch) job[0]).await(15, TimeUnit.SECONDS)) {
-                return null;
-            }
-        } catch (InterruptedException interrupted) {
-            return null;
-        }
-        return new Object[] {job[1]};
     }
 
     /**

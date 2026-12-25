@@ -196,7 +196,7 @@ private fun Found(request: SongMeanings.Request, meaning: SongMeaning, lines: Li
             if (!showAll && rest.size > visible.size) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                        Pill(Lang.t("Show all {}").replace("{}", rest.size.toString()), filled = false) { showAll = true }
+                        Pill(Lang.format("Show all {}", rest.size), filled = false) { showAll = true }
                     }
                 }
             }
@@ -243,8 +243,8 @@ private fun Header(request: SongMeanings.Request, art: String?) {
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(Lang.t("Meaning"), color = MeaningYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Text(request.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(request.artist, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(request.title), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(request.artist), color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

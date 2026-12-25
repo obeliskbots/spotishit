@@ -91,9 +91,13 @@ import androidx.navigation.NavController
 import com.metrolist.spotify.Spotify
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.stream.HomeGlow
+import com.music.spotui.ui.components.CoversWindowsBelow
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.AppTitle
 import com.music.spotui.ui.theme.ZiroRed
+import com.music.spotui.ui.window.DialogNavigationButtonsOver
+import com.music.spotui.ui.window.insideWindow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -107,6 +111,9 @@ object CreateFlow {
     var ai by mutableStateOf(false)
     var defaultName by mutableStateOf("My playlist")
 
+    /** The Library folder the new playlist or folder goes into, or null for the top level. */
+    var folder by mutableStateOf<String?>(null)
+
     /** The playlist file being imported, or null when the import screen is closed. */
     var importUri by mutableStateOf<android.net.Uri?>(null)
 
@@ -117,8 +124,9 @@ object CreateFlow {
      * Opens the choice overlay. [existingNames] are the names in the Library, used to number the
      * suggested name the way the official clients do ("My playlist #6").
      */
-    fun openMenu(existingNames: List<String>) {
+    fun openMenu(existingNames: List<String>, folder: String? = null) {
         defaultName = suggestedName(existingNames)
+        this.folder = folder
         menu = true
     }
 
@@ -129,9 +137,17 @@ object CreateFlow {
         return "My playlist #${(highest ?: existingNames.size) + 1}"
     }
 
+    /** Files the created playlist [id] under the folder the flow was opened for, if any. */
+    internal fun created(context: android.content.Context, id: String) {
+        folder?.let { com.music.spotui.library.LibraryFolders.movePlaylist(context, id, it) }
+        folder = null
+        revision++
+    }
+
     /** Opens the AI playlist screen directly, for example from the DJ sheet. */
     @JvmStatic
     fun openAi() {
+        folder = null
         ai = true
     }
 }
@@ -150,6 +166,10 @@ fun CreateFlowHost(navController: NavController) {
                 CreateFlow.menu = false
                 CreateFlow.naming = true
             },
+            onFolder = {
+                CreateFlow.menu = false
+                com.music.spotui.ui.screens.FolderFlow.newFolder(into = CreateFlow.folder)
+            },
             onAi = {
                 CreateFlow.menu = false
                 CreateFlow.ai = true
@@ -157,27 +177,27 @@ fun CreateFlowHost(navController: NavController) {
             onImport = {
                 CreateFlow.menu = false
                 runCatching { pickFile.launch(ImportMimeTypes) }.onFailure {
-                    com.music.spotui.update.AppNotice.error(Lang.t("No file picker is available on this device."))
+                    com.music.spotui.update.AppNotice.error(Lang.t("No file picker available"))
                 }
             },
             onDismiss = { CreateFlow.menu = false },
         )
     }
+    val context = LocalContext.current
     CreateFlow.importUri?.let { uri ->
-        val context = LocalContext.current
         val player: com.music.spotui.ui.viewmodel.PlayerViewModel = androidx.hilt.navigation.compose.hiltViewModel()
         ImportPlaylistScreen(
             uri = uri,
             onSaved = { id, name ->
                 CreateFlow.importUri = null
-                CreateFlow.revision++
+                CreateFlow.created(context, id)
                 navController.navigate(playlistRoute(id, name))
             },
             onPlay = { songs, index ->
                 val song = songs[index]
                 player.updateQueue(songs)
                 player.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)
-                com.music.spotui.di.SongPlayer.playSong(song.url, context)
+                com.music.spotui.di.SongPlayer.playChosen(song.url, context)
             },
             onDismiss = { CreateFlow.importUri = null },
         )
@@ -187,19 +207,18 @@ fun CreateFlowHost(navController: NavController) {
             initial = CreateFlow.defaultName,
             onCreated = { id, name ->
                 CreateFlow.naming = false
-                CreateFlow.revision++
+                CreateFlow.created(context, id)
                 navController.navigate(playlistRoute(id, name))
             },
             onDismiss = { CreateFlow.naming = false },
         )
     }
     if (CreateFlow.ai) {
-        val context = LocalContext.current
         val player: com.music.spotui.ui.viewmodel.PlayerViewModel = androidx.hilt.navigation.compose.hiltViewModel()
         AiPlaylistScreen(
             onSaved = { id, name ->
                 CreateFlow.ai = false
-                CreateFlow.revision++
+                CreateFlow.created(context, id)
                 navController.navigate(playlistRoute(id, name))
             },
             // Plays the draft as the queue, starting at the tapped row, without saving it.
@@ -207,7 +226,7 @@ fun CreateFlowHost(navController: NavController) {
                 val song = songs[index]
                 player.updateQueue(songs)
                 player.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)
-                com.music.spotui.di.SongPlayer.playSong(song.url, context)
+                com.music.spotui.di.SongPlayer.playChosen(song.url, context)
             },
             onDismiss = { CreateFlow.ai = false },
         )
@@ -231,9 +250,10 @@ private val ImportMimeTypes = arrayOf(
     "application/octet-stream",
 )
 
-/** Makes a full-screen dialog window draw edge to edge without the platform dim. */
+/** Makes a full-screen dialog window draw edge to edge without the platform dim. Its bottom has the colour [bottom]. */
 @Composable
-internal fun EdgeToEdgeWindow(resize: Boolean) {
+internal fun EdgeToEdgeWindow(resize: Boolean, bottom: Color = AppBackground) {
+    DialogNavigationButtonsOver(bottom)
     val view = LocalView.current
     LaunchedEffect(view) {
         (view.parent as? DialogWindowProvider)?.window?.let { window ->
@@ -286,7 +306,7 @@ internal fun BottomCardDialog(
         onDismissRequest = { close(onDismiss) },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        EdgeToEdgeWindow(resize = false)
+        EdgeToEdgeWindow(resize = false, bottom = containerColor)
         Box(
             Modifier
                 .fillMaxSize()
@@ -303,6 +323,7 @@ internal fun BottomCardDialog(
             ) {
                 Column(
                     Modifier
+                        .insideWindow()
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
@@ -326,13 +347,26 @@ internal fun BottomCardDialog(
  * create a playlist. The page behind stays as it is; a tap anywhere outside the card closes it.
  */
 @Composable
-private fun CreateMenu(onPlaylist: () -> Unit, onAi: () -> Unit, onImport: () -> Unit, onDismiss: () -> Unit) {
+private fun CreateMenu(onPlaylist: () -> Unit, onFolder: () -> Unit, onAi: () -> Unit, onImport: () -> Unit, onDismiss: () -> Unit) {
     BottomCardDialog(containerColor = CardColor, shadowElevation = 28.dp, onDismiss = onDismiss) { close ->
         MenuRow(
             title = "Playlist",
             subtitle = "Create a playlist with songs",
             icon = { NoteGlyph(Modifier.size(30.dp)) },
             onClick = { close(onPlaylist) },
+        )
+        MenuRow(
+            title = Lang.t("Folder"),
+            subtitle = Lang.t("Organize your playlists"),
+            icon = {
+                androidx.compose.material3.Icon(
+                    com.music.spotui.ui.components.MenuGlyphs.Folder,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp),
+                )
+            },
+            onClick = { close(onFolder) },
         )
         MenuRow(
             title = "AI playlist",
@@ -512,7 +546,6 @@ internal fun NamePlaylistScreen(initial: String, onCreated: (String, String) -> 
                 error = "Couldn't create the playlist. Check your connection and try again."
             } else {
                 keyboard?.hide()
-                com.music.spotui.update.AppNotice.success(Lang.t("Playlist created"))
                 onCreated(id, name)
                 if (designCover) {
                     // The cover art editor opens over the new playlist's page and uploads on Save.
@@ -528,7 +561,8 @@ internal fun NamePlaylistScreen(initial: String, onCreated: (String, String) -> 
         onDismissRequest = { if (!creating) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        EdgeToEdgeWindow(resize = true)
+        EdgeToEdgeWindow(resize = true, bottom = Color(0xFF121212))
+        CoversWindowsBelow()
         Box(
             Modifier
                 .fillMaxSize()
@@ -543,6 +577,7 @@ internal fun NamePlaylistScreen(initial: String, onCreated: (String, String) -> 
             Column(
                 Modifier
                     .fillMaxSize()
+                    .insideWindow()
                     .statusBarsPadding()
                     .imePadding()
                     .padding(horizontal = 32.dp),
@@ -565,6 +600,7 @@ internal fun NamePlaylistScreen(initial: String, onCreated: (String, String) -> 
                     cursorBrush = SolidColor(Color.White),
                     textStyle = TextStyle(
                         color = Color.White,
+                        fontFamily = AppTitle,
                         fontSize = 36.sp,
                         fontWeight = FontWeight.Black,
                         textAlign = TextAlign.Center,

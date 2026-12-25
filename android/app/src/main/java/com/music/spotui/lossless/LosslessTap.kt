@@ -130,6 +130,23 @@ object LosslessTap {
         }.getOrNull()
     }
 
+    /** Reads up to [length] bytes from [tap] starting at [position] into [into], or -1 at end. */
+    internal fun readRange(tap: Tap, position: Long, into: ByteArray, dstOff: Int, length: Int): Int {
+        if (tap.released || position >= tap.bytes || length <= 0) return -1
+        val readable = minOf(length.toLong(), tap.bytes - position).toInt()
+        if (readable <= 0) return -1
+        return runCatching {
+            RandomAccessFile(tap.file, "r").use { raf ->
+                val max = minOf(raf.length(), tap.bytes)
+                if (position >= max) return@use -1
+                val take = minOf(readable.toLong(), max - position).toInt()
+                raf.seek(position)
+                raf.readFully(into, dstOff, take)
+                take
+            }
+        }.getOrDefault(-1)
+    }
+
     /** Deletes the copy kept for [tap]; called on the check's worker thread once it has a result. */
     internal fun release(tap: Tap) {
         tap.released = true

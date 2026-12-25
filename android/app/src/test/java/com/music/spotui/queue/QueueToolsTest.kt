@@ -17,7 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Checks the list logic behind Play next, Add to queue, queue search and Save as playlist. */
+/** Checks the list logic behind Play next, Add to queue and queue search. */
 class QueueToolsTest {
 
     private fun song(
@@ -31,34 +31,6 @@ class QueueToolsTest {
     ) = SongsModel(id, title, album, singer, "", url, trackId, spotifyPlayable = playable)
 
     private fun ids(list: List<SongsModel>) = list.map { it.id }
-
-    @Test
-    fun insertAfterPlacesSongsRightAfterTheCurrentOne() {
-        val queue = listOf(song(1), song(2), song(3))
-        val result = QueueTools.insertAfter(queue, 0, listOf(song(10), song(11)))
-        assertEquals(listOf(1, 10, 11, 2, 3), ids(result))
-    }
-
-    @Test
-    fun insertAfterMovesSongsThatComeLaterInsteadOfRepeatingThem() {
-        val queue = listOf(song(1), song(2), song(3), song(4))
-        val result = QueueTools.insertAfter(queue, 1, listOf(song(4), song(9)))
-        assertEquals(listOf(1, 2, 4, 9, 3), ids(result))
-    }
-
-    @Test
-    fun insertAfterKeepsThePlayingSongAndEarlierSongsInPlace() {
-        val queue = listOf(song(1), song(2), song(3))
-        val result = QueueTools.insertAfter(queue, 1, listOf(song(1), song(2), song(2), song(5)))
-        // Song 1 was already played and stays before the current song; song 2 is playing.
-        assertEquals(listOf(1, 2, 1, 5, 3), ids(result))
-    }
-
-    @Test
-    fun insertAfterAtTheEndOfTheQueueAppends() {
-        val queue = listOf(song(1), song(2))
-        assertEquals(listOf(1, 2, 7), ids(QueueTools.insertAfter(queue, 1, listOf(song(7)))))
-    }
 
     @Test
     fun playableOfDropsBlankAndUnplayableRows() {

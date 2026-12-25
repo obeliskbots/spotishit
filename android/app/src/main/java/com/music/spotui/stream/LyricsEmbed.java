@@ -13,32 +13,38 @@ package com.music.spotui.stream;
 
 import android.content.Context;
 import android.media.MediaMetadataRetriever;
+import android.os.Handler;
 import android.os.Looper;
 import android.util.AtomicFile;
 import android.util.Log;
+import com.music.spotui.data.entity.SongsModel;
+import com.music.spotui.di.SongPlayer;
 import com.music.spotui.lyrics.LyricsImport;
+import com.music.spotui.lyrics.PlayingTrack;
 import com.music.spotui.lyrics.SpicyData;
 import com.music.spotui.lyrics.TtmlLyrics;
+import com.music.spotui.threads.Workers;
 import java.io.File;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import kotlin.Pair;
 import org.json.JSONObject;
 
 /** Framework component for lyrics embed. */
 public final class LyricsEmbed {
     private static final String TAG = "SpotishitLyrics";
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "Spotishit-lyrics-embed");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService WORK = Workers.single("Spotishit-lyrics-embed");
 
     /** True on a thread that is re-saving files with new lyrics, so those saves queue no further lookups. */
     private static final ThreadLocal<Boolean> REFRESHING = new ThreadLocal<>();
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final long CLOSED_CHECK_MS = 30_000L;
+
+    /** The tracks whose saved file is updated once no player has it open; see {@link #whenClosed}. */
+    private static final Set<String> WAITING = ConcurrentHashMap.newKeySet();
 
     private LyricsEmbed() { }
 
@@ -52,16 +58,16 @@ public final class LyricsEmbed {
      * {@link DownloadMetadata#prepare}; adding lyrics keeps it, because the lyrics step changes
      * only the content, not whether the tags were written.
      */
-    static DownloadMetadata.Prepared prepare(Context context, Object song, File source, File fallback) {
+    static DownloadMetadata.Prepared prepare(Context context, SongsModel song, File source, File fallback) {
         return prepare(context, song, source, fallback, true);
     }
 
     /**
-     * As {@link #prepare(Context, Object, File, File)}. With {@code network} false only lyrics
+     * As {@link #prepare(Context, SongsModel, File, File)}. With {@code network} false only lyrics
      * already stored on the phone are written, so a save never waits for a lyrics lookup; the
      * caller then queues {@link #later} to look the lyrics up and add them to the saved file.
      */
-    static DownloadMetadata.Prepared prepare(Context context, Object song, File source, File fallback, boolean network) {
+    static DownloadMetadata.Prepared prepare(Context context, SongsModel song, File source, File fallback, boolean network) {
         DownloadMetadata.Prepared tagged = DownloadMetadata.prepare(context, song, source, fallback);
         File withLyrics = attach(context, song, source, tagged.file, fallback, network);
         return withLyrics == tagged.file ? tagged : new DownloadMetadata.Prepared(withLyrics, tagged.status);
@@ -72,7 +78,7 @@ public final class LyricsEmbed {
      * into the saved file when they differ from what it holds. Saves made by that rewrite queue
      * nothing further.
      */
-    static void later(Context context, Object song) {
+    static void later(Context context, SongsModel song) {
         if (Boolean.TRUE.equals(REFRESHING.get())) return;
         final String id = trackId(song);
         if (id.isEmpty()) return;
@@ -85,24 +91,28 @@ public final class LyricsEmbed {
         } catch (Throwable ignored) { }
     }
 
-    static Object call(Object target, String name) {
-        try {
-            Method method = target.getClass().getMethod(name);
-            method.setAccessible(true);
-            return method.invoke(target);
-        } catch (Throwable error) {
-            return null;
-        }
+    /** Writes the song's lyrics into {@code file} once no player has it open. */
+    static void whenClosed(Context context, SongsModel song, File file) {
+        String id = trackId(song);
+        if (id.isEmpty() || !WAITING.add(id)) return;
+        Log.i(TAG, "saved lyrics wait until the file is closed track=" + id);
+        checkClosed(context.getApplicationContext(), id, file.getPath());
     }
 
-    static String text(Object target, String name) {
-        Object value = target == null ? null : call(target, name);
-        return value == null ? "" : String.valueOf(value);
+    private static void checkClosed(Context context, String id, String path) {
+        MAIN.postDelayed(() -> {
+            if (SongPlayer.isReadingFile(path)) {
+                checkClosed(context, id, path);
+                return;
+            }
+            WAITING.remove(id);
+            refresh(context, id);
+        }, CLOSED_CHECK_MS);
     }
 
-    static String trackId(Object song) {
-        for (String name : new String[]{"getSpotifyTrackId", "getUrl", "getId"}) {
-            String id = SpicyData.id(text(song, name));
+    static String trackId(SongsModel song) {
+        for (String value : new String[]{song.getSpotifyTrackId(), song.getUrl(), String.valueOf(song.getId())}) {
+            String id = PlayingTrack.id(value);
             if (!id.isEmpty()) return id;
         }
         return "";
@@ -141,10 +151,9 @@ public final class LyricsEmbed {
         }
     }
 
-    static Payload payload(Context context, Object song, String id, boolean network) {
-        String title = text(song, "getTitle"), artist = text(song, "getSinger"), album = text(song, "getAlbum");
-        long length = 0;
-        try { length = Long.parseLong(text(song, "getDurationMs")); } catch (NumberFormatException ignored) { }
+    static Payload payload(Context context, SongsModel song, String id, boolean network) {
+        String title = song.getTitle(), artist = song.getSinger(), album = song.getAlbum();
+        long length = song.getDurationMs();
         try {
             String raw = LyricsImport.raw(context, id);
             if (raw != null) {
@@ -172,7 +181,7 @@ public final class LyricsEmbed {
         }
     }
 
-    static File attach(Context context, Object song, File source, File prepared, File fallback, boolean network) {
+    static File attach(Context context, SongsModel song, File source, File prepared, File fallback, boolean network) {
         File output = null;
         try {
             if (prepared == null || !prepared.isFile()) return prepared;
@@ -206,29 +215,9 @@ public final class LyricsEmbed {
         }
     }
 
-    public static void backfill(Context context) {
-        run(context.getApplicationContext(), null);
-    }
-
     public static void refresh(final Context context, final String id) {
         final Context application = context.getApplicationContext();
         try { WORK.execute(() -> run(application, id)); } catch (Throwable ignored) { }
-    }
-
-    static List<Object[]> entries(Context context) {
-        List<Object[]> result = new ArrayList<>();
-        try {
-            java.util.List<kotlin.Pair<com.music.spotui.data.entity.SongsModel, String>> entries =
-                    com.music.spotui.data.preferences.DownloadCacheKt.getDownloadedEntries(context);
-            for (kotlin.Pair<com.music.spotui.data.entity.SongsModel, String> entry : entries) {
-                Object song = entry.getFirst();
-                Object path = entry.getSecond();
-                if (song != null && path != null) result.add(new Object[]{song, new File(String.valueOf(path))});
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "saved music list unavailable " + error.getClass().getSimpleName());
-        }
-        return result;
     }
 
     static void run(Context context, String only) {
@@ -243,11 +232,15 @@ public final class LyricsEmbed {
 
     private static void runChecked(Context context, String only) {
         int updated = 0, checked = 0;
-        for (Object[] entry : entries(context)) {
+        for (Pair<SongsModel, String> entry : DownloadMetadata.savedEntries(context)) {
             try {
-                Object song = entry[0];
-                File file = (File) entry[1];
+                SongsModel song = entry.getFirst();
                 String id = trackId(song);
+                if (DownloadFolder.isDocument(entry.getSecond())) {
+                    if (id.equals(only) && DownloadFolder.updateLyrics(context, song, entry.getSecond())) updated++;
+                    continue;
+                }
+                File file = new File(entry.getSecond());
                 if (id.isEmpty() || only != null && !only.equals(id) || !file.isFile()) continue;
                 String extension = extension(file, null);
                 if (!AudioLyricsTags.supported(extension)) continue;

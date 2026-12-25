@@ -11,6 +11,8 @@
 
 package com.music.spotui.data.preferences
 
+import com.music.spotui.data.AtomicFiles
+import com.music.spotui.stream.DownloadFolder
 import com.music.spotui.stream.MusicFolder
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -81,13 +83,21 @@ data class IndexFile(
 
 /**
  * The download index of one directory. All reads and writes are serialized on an internal
- * lock, and the constructor loads the index from disk.
+ * lock, and the constructor loads the index from disk. [folders] are further folders of the app
+ * whose files belong to the index.
  */
-class DownloadIndex(private val directory: File) {
+class DownloadIndex(private val directory: File, private val folders: List<File> = emptyList()) {
 
     private val lock = Any()
 
     private val entries = LinkedHashMap<String, DownloadEntry>()
+
+    /**
+     * A copy of [entries] for the reads, renewed with each change. A read therefore never waits for
+     * a save, which holds the lock while it writes the file.
+     */
+    @Volatile
+    private var published: Map<String, DownloadEntry> = emptyMap()
 
     private val indexFile = File(directory, INDEX_NAME)
 
@@ -104,13 +114,13 @@ class DownloadIndex(private val directory: File) {
         load()
     }
 
-    fun get(songId: String): DownloadEntry? = synchronized(lock) { entries[songId] }
+    fun get(songId: String): DownloadEntry? = published[songId]
 
-    fun all(): List<DownloadEntry> = synchronized(lock) { entries.values.toList() }
+    fun all(): List<DownloadEntry> = published.values.toList()
 
-    fun size(): Int = synchronized(lock) { entries.size }
+    fun size(): Int = published.size
 
-    fun totalBytes(): Long = synchronized(lock) { entries.values.sumOf { it.bytes } }
+    fun totalBytes(): Long = published.values.sumOf { it.bytes }
 
     fun add(songId: String, entry: DownloadEntry) {
         synchronized(lock) {
@@ -144,13 +154,22 @@ class DownloadIndex(private val directory: File) {
 
     /** Re-reads the index from disk and drops entries whose files are gone or unusable. */
     fun load() {
+        read()
+        synchronized(lock) { publishLocked() }
+    }
+
+    private fun publishLocked() {
+        published = LinkedHashMap(entries)
+    }
+
+    private fun read() {
         synchronized(lock) {
             entries.clear()
             if (tmpFile.exists()) {
                 runCatching { tmpFile.delete() }
             }
             if (!indexFile.exists()) return
-            val text = runCatching { indexFile.readText() }.getOrNull()
+            val text = runCatching { indexFile.readBytes().decodeToString() }.getOrNull()
             if (text == null) {
                 backupUnreadableIndexLocked()
                 return
@@ -197,8 +216,12 @@ class DownloadIndex(private val directory: File) {
         }
     }
 
-    /** Writes the index, retrying once because a busy file system can reject the first try. */
+    /**
+     * Publishes the changed entries and writes the index, retrying once because a busy file system
+     * can reject the first try.
+     */
     private fun persistLocked() {
+        publishLocked()
         if (!saveOnceLocked()) saveOnceLocked()
     }
 
@@ -210,20 +233,9 @@ class DownloadIndex(private val directory: File) {
                 IndexFile.serializer(),
                 IndexFile(INDEX_VERSION, LinkedHashMap(entries)),
             )
-            FileOutputStream(tmpFile).use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
-                out.fd.sync()
-            }
-            if (tmpFile.exists() && tmpFile.renameTo(indexFile)) {
-                runCatching {
-                    RandomAccessFile(directory, "r").use { it.fd.sync() }
-                }
-            } else {
-                FileOutputStream(indexFile).use { out ->
-                    out.write(text.toByteArray(Charsets.UTF_8))
-                    out.fd.sync()
-                }
-                runCatching { tmpFile.delete() }
+            AtomicFiles.writeText(indexFile, text)
+            runCatching {
+                RandomAccessFile(directory, "r").use { it.fd.sync() }
             }
             true
         }
@@ -247,6 +259,8 @@ class DownloadIndex(private val directory: File) {
     private fun invalidReason(entry: DownloadEntry): String? {
         if (entry.path.isBlank()) return "blank path"
         if (entry.bytes <= 0) return "zero recorded bytes"
+        // A song in a chosen folder stays in the list while its card is out.
+        if (DownloadFolder.isDocument(entry.path)) return null
         val file = File(entry.path)
         if (!file.isFile) return "file missing"
         if (file.length() <= 0) return "file empty"
@@ -277,9 +291,11 @@ class DownloadIndex(private val directory: File) {
     /** Whether [f] belongs to the app's managed download folders. */
     private fun isInsideRoot(f: File): Boolean {
         if (MusicFolder.validStoredFile(f)) return true
-        val root = runCatching { directory.canonicalPath }.getOrNull() ?: return false
         val path = runCatching { f.canonicalPath }.getOrNull() ?: return false
-        return path == root || path.startsWith(root + File.separator)
+        return (folders + directory).any { folder ->
+            val root = runCatching { folder.canonicalPath }.getOrNull() ?: return@any false
+            path == root || path.startsWith(root + File.separator)
+        }
     }
 
     /** Temporary files written by the download engines. */
@@ -287,7 +303,9 @@ class DownloadIndex(private val directory: File) {
         name == INDEX_TMP ||
             name.endsWith(".part") ||
             name.endsWith(".flacpart") ||
-            name.endsWith(".tmp")
+            name.endsWith(".tmp") ||
+            // A song on its way from the playback cache to the downloads.
+            name.startsWith("saved-cache-")
 
     companion object {
         private val json = Json {

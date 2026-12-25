@@ -20,6 +20,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import com.music.spotui.ui.components.Haptics
 import java.util.Locale
 
 /**
@@ -92,9 +93,10 @@ object SocialLoginWebViewSupport {
      * cookies, popup window support, clean mobile Chrome user-agent, and empty `X-Requested-With`
      * header allowlist.
      */
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "RestrictedApi")
     @JvmStatic
     fun configureForOAuth(webView: WebView) {
+        Haptics.follow(webView)
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)

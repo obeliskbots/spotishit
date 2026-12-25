@@ -29,7 +29,6 @@ class AudioOffloadPolicyTest {
                 soundFxActive = false,
                 speedOrPitchChanged = false,
                 crossfadeActive = false,
-                djAudioEnabled = false,
                 liveVisualizerActive = false,
             ),
         )
@@ -39,7 +38,6 @@ class AudioOffloadPolicyTest {
                 soundFxActive = false,
                 speedOrPitchChanged = false,
                 crossfadeActive = false,
-                djAudioEnabled = false,
                 liveVisualizerActive = false,
             ),
         )
@@ -49,7 +47,6 @@ class AudioOffloadPolicyTest {
                 soundFxActive = true,
                 speedOrPitchChanged = false,
                 crossfadeActive = false,
-                djAudioEnabled = false,
                 liveVisualizerActive = false,
             ),
         )
@@ -59,7 +56,6 @@ class AudioOffloadPolicyTest {
                 soundFxActive = false,
                 speedOrPitchChanged = true,
                 crossfadeActive = false,
-                djAudioEnabled = false,
                 liveVisualizerActive = false,
             ),
         )
@@ -69,7 +65,6 @@ class AudioOffloadPolicyTest {
                 soundFxActive = false,
                 speedOrPitchChanged = false,
                 crossfadeActive = true,
-                djAudioEnabled = false,
                 liveVisualizerActive = false,
             ),
         )
@@ -79,17 +74,6 @@ class AudioOffloadPolicyTest {
                 soundFxActive = false,
                 speedOrPitchChanged = false,
                 crossfadeActive = false,
-                djAudioEnabled = true,
-                liveVisualizerActive = false,
-            ),
-        )
-        assertFalse(
-            AudioOffloadPolicy.shouldEnableOffload(
-                directOwned = false,
-                soundFxActive = false,
-                speedOrPitchChanged = false,
-                crossfadeActive = false,
-                djAudioEnabled = false,
                 liveVisualizerActive = true,
             ),
         )
@@ -113,11 +97,18 @@ class AudioOffloadPolicyTest {
     }
 
     @Test
-    fun wakeModeMatchesPlayerActivityAndSourceLocality() {
-        assertEquals(C.WAKE_MODE_NONE, AudioOffloadPolicy.recommendedWakeMode(isActivePlayer = false, isLocalSource = false))
-        assertEquals(C.WAKE_MODE_NONE, AudioOffloadPolicy.recommendedWakeMode(isActivePlayer = false, isLocalSource = true))
-        assertEquals(C.WAKE_MODE_LOCAL, AudioOffloadPolicy.recommendedWakeMode(isActivePlayer = true, isLocalSource = true))
-        assertEquals(C.WAKE_MODE_NETWORK, AudioOffloadPolicy.recommendedWakeMode(isActivePlayer = true, isLocalSource = false))
+    fun wakeModeMatchesPlayerActivitySourceLocalityAndLoading() {
+        fun mode(active: Boolean, local: Boolean, loading: Boolean) =
+            AudioOffloadPolicy.recommendedWakeMode(isActivePlayer = active, isLocalSource = local, isLoading = loading)
+
+        for (loading in listOf(false, true)) {
+            assertEquals(C.WAKE_MODE_NONE, mode(active = false, local = false, loading = loading))
+            assertEquals(C.WAKE_MODE_NONE, mode(active = false, local = true, loading = loading))
+            assertEquals(C.WAKE_MODE_LOCAL, mode(active = true, local = true, loading = loading))
+        }
+        // The Wi-Fi lock is held only while a stream loads.
+        assertEquals(C.WAKE_MODE_NETWORK, mode(active = true, local = false, loading = true))
+        assertEquals(C.WAKE_MODE_LOCAL, mode(active = true, local = false, loading = false))
     }
 
     @Test

@@ -51,6 +51,8 @@ class AndroidDeviceConditionsProvider(
     allowMeteredPrefetch: Boolean = false,
     allowBatterySaverPrefetch: Boolean = false,
     preloadEnabled: Boolean = true,
+    /** The app's own Data saver, which counts on metered networks beside the one of Android. */
+    private val appDataSaver: () -> Boolean = { false },
 ) : DeviceConditionsProvider {
 
     private val appContext = context.applicationContext
@@ -156,7 +158,8 @@ class AndroidDeviceConditionsProvider(
                     isMetered = cm.isActiveNetworkMetered
                 }
                 dataSaver =
-                    cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+                    cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED ||
+                    isMetered && appDataSaver()
             } catch (_: SecurityException) {
                 isConnected = true
             }

@@ -11,8 +11,7 @@
 
 package com.metrolist.spotify
 
-import com.metrolist.spotify.models.SpotifyPodcastSearchResult
-import io.ktor.client.plugins.DefaultRequest.DefaultRequestBuilder
+import com.metrolist.http.HttpRequestBuilder
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -27,13 +26,7 @@ interface SpotifyHooks {
      * Adds headers to a catalog (GraphQL) request before it is sent. The default adds none.
      * Called for every catalog request with [request] set to that request's builder.
      */
-    fun configureCatalogRequest(request: DefaultRequestBuilder) {}
-
-    /**
-     * Returns a podcast search result that the host prefetched for [query], or null when the
-     * client should send the request itself through [Spotify.searchPodcastsUncached].
-     */
-    fun takePrefetchedPodcastSearch(query: String, limit: Int): Result<SpotifyPodcastSearchResult>? = null
+    fun configureCatalogRequest(request: HttpRequestBuilder) {}
 
     /**
      * Runs a catalog (GraphQL) query for [operationName]. The default calls [uncached], which sends
@@ -51,7 +44,7 @@ interface SpotifyHooks {
 
     /**
      * Whether requests may use the network now. The host returns false while the listener has
-     * put the app in offline mode; requests then fail at once with an [java.io.IOException]
+     * put the app in offline mode or nothing can be reached; requests then fail at once with an [java.io.IOException]
      * instead of being sent. The default allows every request.
      */
     fun networkAllowed(): Boolean = true

@@ -13,6 +13,8 @@ package com.music.spotui.data.api
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.threads.Workers
 import com.music.spotui.update.NetworkBannerState
 import com.music.spotui.update.NetworkNoticeStore
 import com.music.spotui.update.NetworkState
@@ -26,23 +28,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 
 /**
  * The latest liked state the listener chose for one track in one account, waiting to be sent.
  *
  * [account] is the stable key of the session that was signed in at the tap (the session cookie
- * hash, `Api.HomeCache.accountOwner`); it never changes afterwards. [liked] is the wanted state.
+ * hash, `HomeCache.accountOwner`); it never changes afterwards. [liked] is the wanted state.
  * [waits] counts the tries that could not reach the library and [nextAt] is the earliest time of
  * the next try; both only space out tries and never decide which choice wins. [madeAt] is the
  * time of the latest tap. [before] is the state the heart showed before the first tap of the run
  * of taps this entry holds (null for an entry moved from an earlier build); after a refusal the
- * heart shows it again, because the library still holds it.
+ * heart shows it again, because the library still holds it. [song] is the row Liked Songs shows for
+ * a like that waits; null when the tap did not name it.
  */
 data class LikeEntry(
     val account: String,
@@ -53,6 +57,7 @@ data class LikeEntry(
     val nextAt: Long = 0L,
     val madeAt: Long = 0L,
     val before: Boolean? = null,
+    val song: SongsModel? = null,
 )
 
 /**
@@ -149,9 +154,7 @@ object LikeQueue {
     @Volatile private var activeOwner = ""
 
     /** Writes taps, one at a time and in the order of the taps (see [put]). */
-    internal var writer: Executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "spotishit-like-queue").apply { isDaemon = true }
-    }
+    internal var writer: Executor = Workers.single("spotishit-like-queue")
 
     /** The clock of waits; tests replace it. */
     @Volatile internal var clock: () -> Long = System::currentTimeMillis
@@ -200,11 +203,11 @@ object LikeQueue {
         if (started) return
         started = true
         val app = context.applicationContext
-        val owner = runCatching { Api.HomeCache.accountOwner(app) }.getOrDefault("")
+        val owner = runCatching { HomeCache.accountOwner(app) }.getOrDefault("")
         startOwner = owner
         activeOwner = owner
         // An account change (sign-in, sign-out, switch) runs the retire listeners.
-        Api.HomeCache.addRetireListener(Runnable { accountChanged(app) })
+        HomeCache.addRetireListener(Runnable { accountChanged(app) })
         SpotifySync.start()
         writer.execute {
             runCatching { migrate(app, owner) }.onFailure { Log.w(TAG, "earlier queue not moved", it) }
@@ -224,7 +227,7 @@ object LikeQueue {
      */
     private fun accountChanged(app: Context) {
         val previous = activeOwner
-        activeOwner = runCatching { Api.HomeCache.accountOwner(app) }.getOrDefault("")
+        activeOwner = runCatching { HomeCache.accountOwner(app) }.getOrDefault("")
         if (previous.isNotBlank() && previous != activeOwner) writer.execute { noteActive(app, previous, force = true) }
         wake()
     }
@@ -258,10 +261,11 @@ object LikeQueue {
         liked: Boolean,
         before: Boolean?,
         generation: Long,
+        song: SongsModel? = null,
         after: (stored: Boolean, durable: Boolean?) -> Unit,
     ) {
         writer.execute {
-            val (stored, durable) = admit(context, account, songId, trackId, liked, before, generation)
+            val (stored, durable) = admit(context, account, songId, trackId, liked, before, generation, song)
             runCatching { after(stored, durable) }.onFailure { Log.w(TAG, "after storing a change", it) }
         }
     }
@@ -275,6 +279,7 @@ object LikeQueue {
         liked: Boolean,
         before: Boolean? = null,
         generation: Long = Long.MAX_VALUE,
+        song: SongsModel? = null,
     ): Pair<Boolean, Boolean?> {
         if (account.isBlank() || trackId.isBlank()) return false to null
         val result = synchronized(lock) {
@@ -291,7 +296,7 @@ object LikeQueue {
                 // A changed choice within the same run of taps keeps the state from before the run.
                 existing != null -> LikeEntry(account, trackId, songId, liked, madeAt = clock(), before = existing.before)
                 else -> LikeEntry(account, trackId, songId, liked, madeAt = clock(), before = answered[key] ?: before)
-            }
+            }.copy(song = song?.copy(addedAt = clock()))
             val next = LinkedHashMap(entries).apply {
                 remove(key)
                 put(key, entry)
@@ -448,14 +453,14 @@ object LikeQueue {
      * was moved (see [ensureImported]). Returns null when no account is signed in.
      */
     internal suspend fun pass(app: Context): PassResult? {
-        val account = Api.HomeCache.scope(app)
+        val account = HomeCache.scope(app)
         if (account.key.isBlank()) return null
         if (!ensureImported(app)) {
             val mine = synchronized(lock) { read(app).values.count { it.account == account.owner } }
             Log.w(TAG, "earlier queue not moved yet; nothing is sent until it is")
             return PassResult(emptyList(), emptyList(), mine.coerceAtLeast(1), clock() + FIRST_WAIT_MS)
         }
-        val current = { Api.HomeCache.isCurrent(app, account.key, account.generation) }
+        val current = { HomeCache.isCurrent(app, account.key, account.generation) }
         activeOwner = account.owner
         noteActive(app, account.owner, force = false)
         dropOld(app, account.owner)
@@ -616,6 +621,8 @@ object LikeQueue {
         wake()
     }
 
+    private val songJson = Json { ignoreUnknownKeys = true }
+
     private fun key(account: String, trackId: String) = "$account\n$trackId"
 
     /**
@@ -636,6 +643,7 @@ object LikeQueue {
                 .put("next", entry.nextAt)
                 .put("made", entry.madeAt)
             entry.before?.let { item.put("before", it) }
+            entry.song?.let { item.put("row", songJson.encodeToString(it)) }
             put(item)
         }
     }.toString()
@@ -650,7 +658,8 @@ object LikeQueue {
             val song = item.optString("song")
             if (account.isBlank() || track.isBlank() || song.isBlank()) continue
             val before = if (item.has("before")) item.optBoolean("before") else null
-            val entry = LikeEntry(account, track, song, item.optBoolean("liked"), item.optInt("waits"), item.optLong("next"), item.optLong("made"), before)
+            val entry = LikeEntry(account, track, song, item.optBoolean("liked"), item.optInt("waits"), item.optLong("next"), item.optLong("made"), before,
+                item.optString("row").takeIf { it.isNotEmpty() }?.let { row -> runCatching { songJson.decodeFromString<SongsModel>(row) }.getOrNull() })
             result.remove(key(account, track))
             result[key(account, track)] = entry
         }

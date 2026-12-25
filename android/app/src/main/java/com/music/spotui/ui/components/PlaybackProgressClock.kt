@@ -346,7 +346,7 @@ internal fun rememberSyncedProgressClock(
                 continue
             }
             val stepMs = if (preparing) 300L else clock.nextStepMs()
-            visibleDelay(stepMs)
+            visibleStep(stepMs)
             if (!SpicyPerformance.analyze()) continue
             val now = SystemClock.uptimeMillis()
             if (preparing || clock.needsDriftResync(now, driftResyncMs)) {

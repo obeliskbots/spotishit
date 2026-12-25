@@ -11,17 +11,39 @@
 
 package com.music.spotui.stream;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Bundle;
 import android.util.Log;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
+import androidx.compose.runtime.MutableState;
+import androidx.compose.runtime.SnapshotStateKt;
+import androidx.navigation.NavBackStackEntry;
+import androidx.navigation.NavController;
+import com.metrolist.spotify.models.SpotifyAlbum;
+import com.metrolist.spotify.models.SpotifyArtist;
+import com.metrolist.spotify.models.SpotifyPlaylist;
+import com.music.spotui.MyApplication;
+import com.music.spotui.data.api.AlbumPageCache;
+import com.music.spotui.data.entity.SongsModel;
+import com.music.spotui.di.CurrentSongState;
+import com.music.spotui.di.PhoneList;
+import com.music.spotui.di.SongPlayer;
+import com.music.spotui.di.SpotifyPlaybackContext;
+import com.music.spotui.local.LocalGroup;
+import com.music.spotui.local.LocalLibraryStore;
+import com.music.spotui.local.LocalSong;
+import com.music.spotui.ui.navigation.Routes;
+import com.music.spotui.ui.navigation.RoutesKt;
+import com.music.spotui.ui.screens.QueueSheetState;
 import java.util.List;
+import kotlin.Unit;
+import com.music.spotui.update.NetworkNotice;
 import kotlin.jvm.functions.Function0;
 
 /** Framework component for player context link. */
 public final class PlayerContextLink {
     static final String TAG = "SpotishitContext";
-    private static Method clickable;
 
     private PlayerContextLink() { }
 
@@ -40,29 +62,9 @@ public final class PlayerContextLink {
         return null;
     }
 
-    public static Object clickable(Object modifier, Object nav, Object back) {
-        if (modifier == null || nav == null) return modifier;
-        try {
-            if (clickable == null) {
-                for (Method method : Class.forName("androidx.compose.foundation.ClickableKt").getMethods()) {
-                    if (method.getName().equals("clickable-XHw0xAI$default") && method.getParameterTypes().length == 7) { clickable = method; break; }
-                }
-                if (clickable == null) return modifier;
-            }
-            Function0<Object> click = new Function0<Object>() {
-                @Override public Object invoke() {
-                    open(nav, back);
-                    return kotlin.Unit.INSTANCE;
-                }
-            };
-            return clickable.invoke(null, modifier, true, null, null, click, 6, null);
-        } catch (Throwable error) {
-            return modifier;
-        }
-    }
-
     private static final java.util.LinkedHashMap<String, String> NAMES = new java.util.LinkedHashMap<>();
-    private static Object nameState;
+    /** Changes when a name arrives, so the title is drawn again. */
+    private static final MutableState<String> LATEST_NAME = SnapshotStateKt.mutableStateOf("", SnapshotStateKt.structuralEqualityPolicy());
     private static volatile String requested;
 
     static String label(String[] target, String album, String cached) {
@@ -71,46 +73,89 @@ public final class PlayerContextLink {
         return cached == null || cached.isEmpty() ? album : cached;
     }
 
-    public static String title(Object fallback) {
-        String album = fallback == null ? "" : String.valueOf(fallback);
-        try {
-            String[] target = parse(context());
-            if (target == null || "search".equals(target[0]) || "liked".equals(target[0])) return label(target, album, null);
-            String key = target[0] + ":" + target[1];
-            if (nameState == null) {
-                nameState = PlaybackReflect.stat("androidx.compose.runtime.SnapshotStateKt", "mutableStateOf", "",
-                        PlaybackReflect.stat("androidx.compose.runtime.SnapshotStateKt", "structuralEqualityPolicy"));
-            }
-            PlaybackReflect.value(nameState);
-            String cached;
-            synchronized (NAMES) { cached = NAMES.get(key); }
-            if (cached == null && !key.equals(requested)) fetch(key, target[0], target[1]);
-            return label(target, album, cached);
-        } catch (Throwable error) {
-            return album;
+    /** What the current song plays from; see the method below. */
+    public static String title(String album) {
+        CurrentSongState state = SongPlayer.INSTANCE.currentState();
+        return title(album, state == null ? -1 : state.getSongId().getValue());
+    }
+
+    /**
+     * What the song [songId] of the queue plays from: the name of the playlist, album, artist, song
+     * radio or DJ, or [album] while it is not known. Songs that Autoplay added after the list are
+     * recommended tracks, as in Spotify.
+     */
+    public static String title(String album, int songId) {
+        CurrentSongState state = SongPlayer.INSTANCE.currentState();
+        String radio = state == null ? null : state.getRadio();
+        if (radio != null && !radio.isEmpty()) return Lang.format("{} Radio", radio);
+        if (com.music.spotui.dj.DjHook.playing()) return "DJ";
+        if (state != null && state.isRecommended(songId)) return Lang.t("Recommended tracks");
+        PhoneList list = phoneList();
+        if (list != null) return list.getName();
+        String[] target = parse(context());
+        if (target == null || "search".equals(target[0]) || "liked".equals(target[0])) return label(target, album, null);
+        String key = target[0] + ":" + target[1];
+        LATEST_NAME.getValue();
+        String cached;
+        synchronized (NAMES) { cached = NAMES.get(key); }
+        if (cached == null && !key.equals(requested)) fetch(key, target[0], target[1]);
+        return label(target, album, cached);
+    }
+
+    /** Asks again for a name that could not be read, once the connection is back. */
+    private static final Runnable ASK_AGAIN = new Runnable() {
+        @Override public void run() {
+            if (NetworkNotice.isOffline(MyApplication.Companion.getInstance())) return;
+            NetworkNotice.removeConnectivityListener(this);
+            requested = null;
+            publish("connected " + System.nanoTime());
         }
+    };
+
+    /** Makes the title be read again; [value] only has to differ from the one before. */
+    private static void publish(String value) {
+        FrameworkTasks.MAIN.post(() -> LATEST_NAME.setValue(value));
+    }
+
+    /**
+     * Returns [name] and stores it for the next start. When it is empty, returns the stored name if
+     * that belongs to [key]: the queue restored at a start is the list played last, and without a
+     * connection its name cannot be asked for.
+     */
+    static String kept(SharedPreferences store, String key, String name) {
+        boolean same = key.equals(store.getString("list", ""));
+        String stored = store.getString("name", "");
+        if (name.isEmpty()) return same ? stored : "";
+        if (!same || !name.equals(stored)) store.edit().putString("list", key).putString("name", name).apply();
+        return name;
     }
 
     private static void fetch(String key, String kind, String id) {
         requested = key;
         FrameworkTasks.WORK.execute(() -> {
-            String name = "";
-            try {
-                Object spotify = PlaybackReflect.owner("com.metrolist.spotify.Spotify");
-                Object item = PlaybackArtistsData.suspend(spotify, kind + "-gIAlu-s", id);
-                name = item == null ? "" : PlaybackArtistsData.string(item, "getName");
-            } catch (Throwable error) {
-                Log.w(TAG, "playing-from name lookup failed " + kind + " " + error.getClass().getSimpleName());
+            String name = name(kind, id);
+            if (name.isEmpty()) Log.w(TAG, "playing-from name lookup failed " + kind);
+            SharedPreferences store = MyApplication.Companion.getInstance().getSharedPreferences("playing_from", Context.MODE_PRIVATE);
+            String resolved = kept(store, key, name);
+            if (resolved.isEmpty()) {
+                NetworkNotice.addConnectivityListener(ASK_AGAIN);
+                return;
             }
-            String resolved = name;
             synchronized (NAMES) {
                 NAMES.put(key, resolved);
                 while (NAMES.size() > 64) NAMES.remove(NAMES.keySet().iterator().next());
             }
-            FrameworkTasks.MAIN.post(() -> {
-                try { PlaybackReflect.call(nameState, "setValue", key + "=" + resolved); } catch (Throwable ignored) { }
-            });
+            publish(key + "=" + resolved);
         });
+    }
+
+    private static String name(String kind, String id) {
+        switch (kind) {
+            case "playlist": SpotifyPlaylist playlist = CatalogReads.playlist(id); return playlist == null ? "" : playlist.getName();
+            case "album": SpotifyAlbum album = CatalogReads.album(id); return album == null ? "" : album.getName();
+            case "artist": SpotifyArtist artist = CatalogReads.artist(id); return artist == null ? "" : artist.getName();
+            default: return "";
+        }
     }
 
     static String uri(String kind, String id) {
@@ -119,79 +164,149 @@ public final class PlayerContextLink {
         return "spotify:" + kind + ":" + (id == null ? "" : id);
     }
 
+    private static String uri(SpotifyPlaybackContext from) {
+        return from == null ? null : uri(from.getKind(), from.getId());
+    }
+
     static String context() {
-        try {
-            Object state = PlaybackReflect.field(Class.forName("com.music.spotui.di.SongPlayer"), "boundState");
-            Object value = state == null ? null : PlaybackReflect.value(PlaybackReflect.call(state, "getSpotifyPlaybackContext"));
-            if (value == null) return null;
-            if (value instanceof String) return (String) value;
-            return uri(String.valueOf(PlaybackReflect.call(value, "getKind")), String.valueOf(PlaybackReflect.call(value, "getId")));
-        } catch (Throwable ignored) {
-            return null;
+        CurrentSongState state = SongPlayer.INSTANCE.currentState();
+        return state == null ? null : uri(state.getPlayingFrom());
+    }
+
+    /**
+     * The album of [song] as a target, when [title] names that album because the queue came from no
+     * list, as after a link or a search. The album is known by its name alone.
+     */
+    static String[] albumNamed(SongsModel song, String title) {
+        if (song == null || song.getSpotifyTrackId().isEmpty() || song.getAlbum().trim().isEmpty()) return null;
+        return song.getAlbum().equals(title) ? new String[] {"album", "", song.getAlbum()} : null;
+    }
+
+    /** The album of [song] on the phone as a target, when [song] is a file of the phone and [title] names its album. */
+    public static String[] phoneAlbum(SongsModel song, String title) {
+        LocalSong file = song == null ? null : LocalLibraryStore.INSTANCE.find(song.getUrl());
+        if (file == null || !song.getAlbum().equals(title)) return null;
+        return new String[] {"local", LocalGroup.Companion.albumKey(file.getAlbumId(), file.getAlbum()),
+                RoutesKt.localAlbumRoute(file.getAlbumId(), file.getAlbum())};
+    }
+
+    /** The list that the queue was started from when it is no playlist of the service, or null. */
+    private static PhoneList phoneList() {
+        CurrentSongState state = SongPlayer.INSTANCE.currentState();
+        return state == null ? null : state.getPhoneList();
+    }
+
+    /** The page [route] of such a list as a target: its kind, and the key or id its route names. */
+    static String[] phonePage(String route) {
+        Uri page = Uri.parse(route);
+        List<String> path = page.getPathSegments();
+        boolean album = path.get(0).equals(Routes.Album.INSTANCE.getRoute());
+        if (album || path.get(0).equals(Routes.Artist.INSTANCE.getRoute())) {
+            String id = page.getQueryParameter("id");
+            return new String[] {path.get(0), id == null ? "" : id, path.get(1)};
+        }
+        String key = page.getQueryParameter(path.get(0).equals(Routes.Servers.INSTANCE.getRoute()) ? "place" : "key");
+        return new String[] {path.get(0), key != null ? key : path.size() > 1 ? path.get(1) : ""};
+    }
+
+    /** Whether [nav] shows the page of [target] already, so that it is not opened a second time. */
+    static boolean isShown(NavController nav, String[] target) {
+        NavBackStackEntry page = nav.getCurrentBackStackEntry();
+        String route = page == null ? null : page.getDestination().getRoute();
+        if (route == null) return false;
+        String id = target[1];
+        Bundle values = page.getArguments() == null ? Bundle.EMPTY : page.getArguments();
+        switch (target[0]) {
+            case "playlist": return route.startsWith(Routes.Playlist.INSTANCE.getRoute() + "/") && id.equals(values.getString("pId"));
+            case "album":
+                boolean same = id.isEmpty() ? target[2].equals(values.getString("alString")) : id.equals(values.getString("id"));
+                return route.startsWith(Routes.Album.INSTANCE.getRoute() + "/") && same;
+            case "artist": return route.startsWith(Routes.Artist.INSTANCE.getRoute() + "/") && id.equals(values.getString("artistId"));
+            case "local": return route.startsWith(Routes.LocalMusic.INSTANCE.getRoute() + "/") && id.equals(values.getString("key"));
+            case "folder": return route.startsWith(Routes.Folder.INSTANCE.getRoute() + "/") && id.equals(values.getString("folderId"));
+            case "servers": return route.startsWith(Routes.Servers.INSTANCE.getRoute() + "?") && id.equals(page.getSavedStateHandle().get("place"));
+            default: return route.equals(target[0]) || route.startsWith(target[0] + "?");
         }
     }
 
-    static void open(Object nav, Object back) {
-        String context = context();
-        String[] target = parse(context);
-        Log.i(TAG, "playing-from tap context=" + context + " target=" + (target == null ? "none" : target[0]));
-        if (target == null) return;
-        try {
-            String route;
-            switch (target[0]) {
-                case "playlist": route = route("playlistRoute", target[1], "Playlist"); break;
-                case "artist": route = route("artistRoute", "Artist", target[1]); break;
-                case "liked": route = "liked"; break;
-                case "search": route = "search"; break;
-                case "album": album(nav, back, target[1]); return;
-                default: return;
-            }
-            close(back);
-            navigate(nav, route);
-        } catch (Throwable error) {
-            Log.w(TAG, "playing-from navigation failed " + error.getClass().getSimpleName());
+    /**
+     * Opens what the title of Now Playing names, after [close] has uncovered the page beneath: the
+     * page the queue came from, also for the songs that Autoplay added after it, or the album of
+     * [song] when [album] is all that is known. A radio, the DJ and songs without a page of their
+     * own open the queue, so a tap always leads somewhere.
+     */
+    public static void open(NavController nav, Function0<Unit> close, String album, SongsModel song) {
+        CurrentSongState state = SongPlayer.INSTANCE.currentState();
+        String[] target = hasList(state) ? parse(uri(state.getStartedFrom())) : null;
+        Log.i(TAG, "playing-from tap target=" + (target == null ? "none" : target[0]));
+        if (target != null && "album".equals(target[0])) {
+            openAlbum(nav, close, target, context() == null || song == null ? "" : song.getAlbum(), song);
+        } else if (target != null && !"search".equals(target[0])) {
+            openAfter(close, nav, target, listRoute(target));
+        } else if (!openNamed(nav, close, song, title(album))) {
+            QueueSheetState.INSTANCE.open();
         }
     }
 
-    private static void album(Object nav, Object back, String id) {
+    /** Whether the queue was started from a list, which a song radio and the DJ are not. */
+    private static boolean hasList(CurrentSongState state) {
+        if (state == null || com.music.spotui.dj.DjHook.playing()) return false;
+        return state.getRadio() == null || state.getRadio().isEmpty();
+    }
+
+    private static String listRoute(String[] target) {
+        switch (target[0]) {
+            case "playlist": return RoutesKt.playlistRoute(target[1], "Playlist");
+            case "artist": return RoutesKt.artistRoute("Artist", target[1]);
+            default: return target[0];
+        }
+    }
+
+    /**
+     * Opens the page of a queue that [SpotifyPlaybackContext] does not name: the list it was started
+     * from, or the album that [title] names. False when there is no such page.
+     */
+    private static boolean openNamed(NavController nav, Function0<Unit> close, SongsModel song, String title) {
+        PhoneList list = phoneList();
+        if (list != null) {
+            openAfter(close, nav, phonePage(list.getRoute()), list.getRoute());
+            return true;
+        }
+        String[] named = albumNamed(song, title);
+        if (named != null) {
+            openAfter(close, nav, named, RoutesKt.albumRoute(
+                    song.getAlbum(), song.getSinger(), "", AlbumPageCache.ofSong(song.getSpotifyTrackId())));
+            return true;
+        }
+        String[] onPhone = phoneAlbum(song, title);
+        if (onPhone != null) openAfter(close, nav, onPhone, onPhone[2]);
+        return onPhone != null;
+    }
+
+    static void openAfter(Function0<Unit> close, NavController nav, String[] target, String route) {
+        close.invoke();
+        if (!isShown(nav, target)) nav.navigate(route);
+    }
+
+    /**
+     * Opens the album [target], called [name] and played with [song]. The page needs the name, so it
+     * is asked for when the song does not tell it; the queue opens when there is no answer.
+     */
+    private static void openAlbum(NavController nav, Function0<Unit> close, String[] target, String name, SongsModel song) {
+        String id = target[1];
+        if (!name.trim().isEmpty()) {
+            openAfter(close, nav, target, RoutesKt.albumRoute(name, song.getSinger(), "", id));
+            return;
+        }
         FrameworkTasks.WORK.execute(() -> {
-            try {
-                Object spotify = PlaybackReflect.owner("com.metrolist.spotify.Spotify");
-                Object item = PlaybackArtistsData.suspend(spotify, "album-gIAlu-s", id);
-                String name = item == null ? "" : PlaybackArtistsData.string(item, "getName");
-                if (name.isEmpty()) throw new IllegalStateException("album");
-                Object all = PlaybackReflect.call(item, "getArtists");
-                List<String> names = new ArrayList<>();
-                if (all instanceof List) for (Object artist : (List<?>) all) {
-                    String artistName = PlaybackArtistsData.string(artist, "getName");
-                    if (!artistName.isEmpty()) names.add(artistName);
-                }
-                String route = route("albumRoute", Uri.encode(name), String.join(", ", names));
-                FrameworkTasks.MAIN.post(() -> {
-                    try { close(back); navigate(nav, route); }
-                    catch (Throwable error) { Log.w(TAG, "playing-from album navigation failed " + error.getClass().getSimpleName()); }
-                });
-            } catch (Throwable error) {
-                Log.w(TAG, "playing-from album lookup failed " + error.getClass().getSimpleName());
-            }
-        });
-    }
-
-    private static void close(Object back) {
-        try { if (back != null) PlaybackReflect.call(back, "invoke"); } catch (Throwable ignored) { }
-    }
-
-    private static String route(String method, String first, String second) throws Exception {
-        return String.valueOf(PlaybackReflect.stat("com.music.spotui.ui.navigation.RoutesKt", method, first, second));
-    }
-
-    private static void navigate(Object nav, String route) throws Exception {
-        for (Method method : Class.forName("androidx.navigation.NavController").getDeclaredMethods()) {
-            if (method.getName().equals("navigate$default") && method.getParameterCount() == 6 && method.getParameterTypes()[1] == String.class) {
-                method.invoke(null, nav, route, null, null, 6, null);
+            SpotifyAlbum album = CatalogReads.album(id);
+            if (album == null || album.getName().isEmpty()) {
+                Log.w(TAG, "playing-from album lookup failed");
+                FrameworkTasks.MAIN.post(QueueSheetState.INSTANCE::open);
                 return;
             }
-        }
-        throw new NoSuchMethodException("navigate");
+            String route = RoutesKt.albumRoute(album.getName(), PlaybackArtistsData.names(album.getArtists()), "", id);
+            FrameworkTasks.MAIN.post(() -> openAfter(close, nav, target, route));
+        });
     }
 }

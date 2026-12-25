@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -82,14 +83,22 @@ import com.music.spotui.extensions.ExtensionIssues
 import com.music.spotui.extensions.ExtensionListing
 import com.music.spotui.extensions.ExtensionPhase
 import com.music.spotui.extensions.ExtensionStore
+import com.music.spotui.extensions.ExtensionTexts
 import com.music.spotui.extensions.ExtensionsState
 import com.music.spotui.extensions.LosslessPrompt
 import com.music.spotui.extensions.LosslessSources
 import com.music.spotui.extensions.OrderRecommendations
+import com.music.spotui.plugin.host.bundle.LocalNetworkAccess
 import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.components.horizontalFadingEdges
+import com.music.spotui.ui.components.partOfRow
+import com.music.spotui.ui.components.switchRow
 import com.music.spotui.ui.theme.AppSans
+import com.music.spotui.ui.window.acrossPage
+import com.music.spotui.ui.window.insidePage
+import com.music.spotui.ui.window.pagePadding
+import com.music.spotui.ui.window.pageSide
 import com.music.spotui.update.AppNotice
 import com.music.spotui.update.AppNoticeKind
 import kotlinx.coroutines.Dispatchers
@@ -137,7 +146,7 @@ internal fun ExtensionStoreBody(
         if (listing.hostAccounts.isNotEmpty() && !state.allowHostAccounts) {
             dialogs.hostAccountInstall = listing
         } else {
-            scope.launch { installWithNotice(context, store, listing) }
+            scope.launch { installWithOffer(context, store, listing) }
         }
     }
     val update: (ExtensionListing) -> Unit = { listing -> scope.launch { store.update(listing.id) } }
@@ -150,110 +159,105 @@ internal fun ExtensionStoreBody(
     }
     val installFromFile: () -> Unit = {
         runCatching { pickFile.launch(arrayOf("*/*")) }
-            .onFailure { AppNotice.error(Lang.t("No file picker is available on this phone.")) }
+            .onFailure { AppNotice.error(Lang.t("No file picker available")) }
     }
 
     BackHandler(enabled = category != null || tab != StoreTab.Discover) {
         if (category != null) category = null else tabName = StoreTab.Discover.name
     }
 
+    // The catalogue is written in English, so only listeners of other languages need it translated.
+    val written = remember(state.discover, state.installed) {
+        if (ExtensionTexts.target() == "en") emptyList() else storeListings(state)
+    }
+    val translations = rememberExtensionTranslations(
+        remember(written) { listedTexts(written) },
+        remember(written) { written.map { it.name } },
+    )
     val updates = state.installed.count { it.phase is ExtensionPhase.UpdateAvailable }
-    Column(Modifier.fillMaxSize().background(StorePalette.Background)) {
-        StoreStatusScrim(StorePalette.Background, resetKey = tab to category, modifier = Modifier.weight(1f)) {
-            AnimatedContent(
-                targetState = tab to category,
-                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-                label = "store tab",
-            ) { (shown, shownCategory) ->
-                when (shown) {
-                    StoreTab.Discover -> if (shownCategory != null) {
-                        StoreCategoryPage(
-                            key = shownCategory,
-                            state = state,
-                            onBack = { category = null },
-                            onOpen = open,
-                            onInstall = install,
-                            onUpdate = update,
-                        )
-                    } else {
-                        StoreDiscover(
+    CompositionLocalProvider(LocalExtensionText provides translations::of) {
+        Column(Modifier.fillMaxSize().background(StorePalette.Background)) {
+            StoreStatusScrim(StorePalette.Background, resetKey = tab to category, modifier = Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = tab to category,
+                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                    label = "store tab",
+                ) { (shown, shownCategory) ->
+                    when (shown) {
+                        StoreTab.Discover -> if (shownCategory != null) {
+                            StoreCategoryPage(
+                                key = shownCategory,
+                                state = state,
+                                onBack = { category = null },
+                                onOpen = open,
+                                onInstall = install,
+                                onUpdate = update,
+                            )
+                        } else {
+                            StoreDiscover(
+                                state = state,
+                                losslessActive = losslessActive,
+                                updates = updates,
+                                onBack = onBack,
+                                onOpen = open,
+                                onInstall = install,
+                                onUpdate = update,
+                                onCategory = { category = it },
+                                onTab = { tabName = it.name },
+                                onRetry = { scope.launch { store.refreshCatalog(force = true) } },
+                            )
+                        }
+                        StoreTab.Lossless -> StoreLossless(
                             state = state,
                             losslessActive = losslessActive,
-                            updates = updates,
-                            onBack = onBack,
                             onOpen = open,
                             onInstall = install,
                             onUpdate = update,
-                            onCategory = { category = it },
-                            onTab = { tabName = it.name },
-                            onRetry = { scope.launch { store.refreshCatalog(force = true) } },
+                            onTurnOn = { listing -> scope.launch { store.setEnabled(listing.id, true) } },
+                            onChanged = { refreshKey++ },
+                        )
+                        StoreTab.Search -> StoreSearch(
+                            state = state,
+                            onOpen = open,
+                            onInstall = install,
+                            onUpdate = update,
+                        )
+                        StoreTab.Installed -> StoreInstalled(
+                            store = store,
+                            state = state,
+                            dialogs = dialogs,
+                            onOpenDetail = onOpenDetail,
+                            onOpenApproval = onOpenApproval,
+                            onOpenDangerousMode = onOpenDangerousMode,
+                            onInstallFromFile = installFromFile,
                         )
                     }
-                    StoreTab.Lossless -> StoreLossless(
-                        state = state,
-                        losslessActive = losslessActive,
-                        onOpen = open,
-                        onInstall = install,
-                        onUpdate = update,
-                        onTurnOn = { listing -> scope.launch { store.setEnabled(listing.id, true) } },
-                        onChanged = { refreshKey++ },
-                    )
-                    StoreTab.Search -> StoreSearch(
-                        state = state,
-                        onOpen = open,
-                        onInstall = install,
-                        onUpdate = update,
-                    )
-                    StoreTab.Installed -> StoreInstalled(
-                        store = store,
-                        state = state,
-                        dialogs = dialogs,
-                        onOpenDetail = onOpenDetail,
-                        onOpenApproval = onOpenApproval,
-                        onOpenDangerousMode = onOpenDangerousMode,
-                        onInstallFromFile = installFromFile,
-                    )
                 }
             }
-        }
-        StoreBottomBar(selected = tab, badge = updates > 0) { picked ->
-            category = null
-            tabName = picked.name
+            StoreBottomBar(selected = tab, badge = updates > 0) { picked ->
+                category = null
+                tabName = picked.name
+            }
         }
     }
 
     StoreDialogHost(store = store, state = state, dialogs = dialogs)
 }
 
-/** Installs [listing] and shows the "added" notice with Undo, plus a Lossless offer when one is waiting. */
-internal suspend fun installWithNotice(context: android.content.Context, store: ExtensionStore, listing: ExtensionListing) {
-    store.install(listing.id)
-    val pending = LosslessPrompt.pending(context) != null
-    if (listing.lossless && pending) {
+/** Installs [listing], whose card then shows it, and offers Lossless with it when that choice is waiting. */
+internal suspend fun installWithOffer(context: android.content.Context, store: ExtensionStore, listing: ExtensionListing) {
+    if (!store.install(listing.id)) return
+    if (listing.lossless && LosslessPrompt.pending(context) != null) {
         AppNotice.show(
-            langFormat("{} added · Lossless quality is ready", listing.name),
+            Lang.format("{} added", listing.name),
             AppNoticeKind.SUCCESS,
             AppNotice.LONG_MS,
             Lang.t("Use Lossless"),
         ) {
             LosslessPrompt.switchToLossless(context)
-            AppNotice.success(Lang.t("Lossless quality is on"))
             LosslessSetupNotice.afterLosslessOn(context)
         }
-    } else {
-        AppNotice.show(
-            langFormat("{} added", listing.name),
-            AppNoticeKind.SUCCESS,
-            AppNotice.LONG_MS,
-            Lang.t("Undo"),
-        ) { undoStoreInstall(store, listing.id) }
     }
-}
-
-/** Removes an extension again after Undo; the notice can outlive the screen, so this has its own scope. */
-internal fun undoStoreInstall(store: ExtensionStore, id: String) {
-    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
-        .launch { store.uninstall(id) }
 }
 
 /** Listings of the store, without duplicates: catalog entries first, then installed-only ones. */
@@ -309,7 +313,7 @@ private fun StoreDiscover(
     val all = remember(state) { storeListings(state) }
     val notInstalled = all.filter { it.phase is ExtensionPhase.NotInstalled }
     val hero = remember(all) { featured(all) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding(bottom = 24.dp)) {
         item(key = "hero") {
             if (hero.isNotEmpty()) {
                 FeaturedHero(hero, updates, onBack, onOpen, onInstall, onUpdate) { onTab(StoreTab.Installed) }
@@ -415,9 +419,9 @@ private fun StoreDiscover(
 @Composable
 private fun TileRow(listings: List<ExtensionListing>, onOpen: (ExtensionListing) -> Unit) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
+        contentPadding = pagePadding(side = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.padding(top = 8.dp),
+        modifier = Modifier.acrossPage().padding(top = 8.dp),
     ) {
         items(listings, key = { it.id }) { listing -> StoreAppTile(listing, { onOpen(listing) }) }
     }
@@ -439,7 +443,7 @@ private fun FeaturedHero(
     onUpdates: () -> Unit,
 ) {
     val pager = rememberPagerState(pageCount = { listings.size })
-    Box {
+    Box(Modifier.acrossPage()) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth()) { page ->
             val listing = listings[page]
             val brand = brandOf(listing)
@@ -467,7 +471,7 @@ private fun FeaturedHero(
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent, lerp(brand, Color.Black, 0.62f)))),
                     )
                     Row(
-                        Modifier.align(Alignment.BottomStart).padding(horizontal = 24.dp, vertical = 6.dp),
+                        Modifier.align(Alignment.BottomStart).insidePage().padding(horizontal = 24.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (listing.lossless) {
@@ -483,16 +487,16 @@ private fun FeaturedHero(
                     }
                 }
                 StoreText(
-                    headlineOf(listing),
+                    xt(headlineOf(listing)),
                     30.sp,
                     color = Color.White,
                     weight = FontWeight.Bold,
                     maxLines = 2,
                     lineHeight = 36.sp,
-                    modifier = Modifier.padding(horizontal = 24.dp),
+                    modifier = Modifier.insidePage().padding(horizontal = 24.dp),
                 )
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 20.dp, top = 18.dp, bottom = 22.dp),
+                    Modifier.insidePage().fillMaxWidth().padding(start = 24.dp, end = 20.dp, top = 18.dp, bottom = 22.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ExtensionIcon(
@@ -575,6 +579,10 @@ private fun RoundIconButton(glyph: StoreGlyph, label: String, onClick: () -> Uni
         StoreIcon(glyph, Color.White, size = 22.dp)
     }
 }
+
+/** How many extensions are installed, the line under the title of the Installed page. */
+internal fun installedCount(count: Int): String =
+    if (count == 1) Lang.t("1 extension on this phone") else Lang.format("{} extensions on this phone", count)
 
 /** The plain top bar of the store's other pages: an optional back arrow and a large title. */
 @Composable
@@ -666,7 +674,7 @@ private fun LosslessPromo(onOpen: () -> Unit) {
             id = "lossless",
             brand = StorePalette.Accent,
             variant = 1,
-            modifier = Modifier.matchParentSize().padding(start = 120.dp),
+            modifier = Modifier.matchParentSize().padding(start = if (pageSide() > 0.dp) 340.dp else 120.dp),
         )
         Column(Modifier.padding(20.dp)) {
             LosslessBadge(onDark = false)
@@ -707,7 +715,7 @@ private fun StoreCategoryPage(
         CATEGORY_LOOK -> Lang.t("Looks") to all.filter { ExtensionFeature.Look in it.features || ExtensionFeature.Blocks in it.features }
         else -> Lang.t("All extensions") to all.sortedBy { it.name.lowercase() }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding(bottom = 24.dp)) {
         item(key = "top") { StoreTopBar(title, onBack = onBack) }
         if (list.isEmpty()) {
             item(key = "empty") {
@@ -761,10 +769,9 @@ private fun StoreLossless(
         pendingKey = null
         losslessOn = LosslessPrompt.losslessChosen(context)
         onChanged()
-        AppNotice.success(Lang.t("Lossless quality is on"))
         LosslessSetupNotice.afterLosslessOn(context)
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding(bottom = 24.dp)) {
         item(key = "top") {
             StoreTopBar(Lang.t("Lossless"))
         }
@@ -824,7 +831,7 @@ private fun StoreLossless(
                     // sign-in shows that state instead.
                     detail = measured?.takeIf { listing.enabled && listing.account !is ExtensionAccount.SignedOut }
                         ?.let { measureText(it.servedMs, it.servedRate, it.samples, withSamples = false) }
-                        ?: extensionStatusPhrase(listing),
+                        ?: xt(extensionStatusPhrase(listing)),
                     onTurnOn = { onTurnOn(listing) },
                 )
             }
@@ -834,7 +841,7 @@ private fun StoreLossless(
                 StoreSectionHeader(Lang.t("Get a lossless source"), modifier = Modifier.padding(top = 14.dp))
             }
             items(available, key = { "a_" + it.id }) { listing ->
-                StoreListRow(listing, { onOpen(listing) }, { onInstall(listing) }, { onUpdate(listing) }, detail = listing.tagline)
+                StoreListRow(listing, { onOpen(listing) }, { onInstall(listing) }, { onUpdate(listing) }, detail = xt(listing.tagline))
             }
         }
         if (all.isEmpty()) {
@@ -883,7 +890,7 @@ private fun StoreSearch(
             SearchFilter.Look -> ExtensionFeature.Look in listing.features || ExtensionFeature.Blocks in listing.features
         }
     }.sortedWith(compareByDescending<ExtensionListing> { it.name.lowercase().startsWith(words.firstOrNull() ?: "") }.thenBy { it.name.lowercase() })
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding(bottom = 24.dp)) {
         item(key = "field") {
             Column(Modifier.statusBarsPadding().padding(top = 12.dp)) {
                 Row(
@@ -928,7 +935,7 @@ private fun StoreSearch(
                         val on = f == filter
                         Box(
                             Modifier
-                                .height(34.dp)
+                                .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (on) StorePalette.Accent else StorePalette.Surface)
                                 .quietClick(role = Role.Button) { filterName = f.name }
@@ -949,7 +956,7 @@ private fun StoreSearch(
         if (results.isEmpty()) {
             item(key = "empty") {
                 StoreText(
-                    if (query.isBlank()) Lang.t("No extensions in this group yet.") else langFormat("Nothing matches \"{}\".", query.trim()),
+                    if (query.isBlank()) Lang.t("No extensions in this group yet.") else Lang.format("Nothing matches \"{}\".", query.trim()),
                     15.sp,
                     color = StorePalette.TextSecondary,
                     maxLines = 3,
@@ -962,7 +969,7 @@ private fun StoreSearch(
         // Prefixed for the same reason as the category list: "field", "empty" and "browse" are
         // fixed keys in this list.
         items(results, key = { "x_" + it.id }) { listing ->
-            StoreListRow(listing, { onOpen(listing) }, { onInstall(listing) }, { onUpdate(listing) }, detail = listing.tagline)
+            StoreListRow(listing, { onOpen(listing) }, { onInstall(listing) }, { onUpdate(listing) }, detail = xt(listing.tagline))
         }
     }
 }
@@ -990,14 +997,14 @@ private fun StoreInstalled(
     val issues = state.installed.mapNotNull { listing -> ExtensionIssues.shown(listing, quietChecks)?.let { listing to it } }
     val issueIds = issues.map { it.first.id }.toSet()
     val others = state.installed.filter { it.id !in issueIds }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding(bottom = 24.dp)) {
         item(key = "top") {
-            StoreTopBar(Lang.t("Installed"), subtitle = langFormat("{} extensions on this phone", state.installed.size))
+            StoreTopBar(Lang.t("Installed"), subtitle = installedCount(state.installed.size))
         }
         if (updates.isNotEmpty()) {
             item(key = "updates") {
                 StoreNoticeCard(
-                    title = if (updates.size == 1) Lang.t("1 update ready") else langFormat("{} updates ready", updates.size),
+                    title = if (updates.size == 1) Lang.t("1 update ready") else Lang.format("{} updates ready", updates.size),
                     body = updates.joinToString(", ") { it.name },
                     action = Lang.t("Update all"),
                     onAction = { scope.launch { updates.forEach { store.update(it.id) } } },
@@ -1056,6 +1063,8 @@ private fun StoreInstalled(
                 StoreGroupLine()
                 TranslateExtensionsRow()
                 StoreGroupLine()
+                LocalNetworkRow()
+                StoreGroupLine()
                 SwitchRow(
                     Lang.t("Allow extensions account credentials"),
                     Lang.t("Share your active Spotify session (read-only) with extensions that declare host account access."),
@@ -1098,9 +1107,10 @@ private fun StoreInstalled(
                         StoreExtensionRowFrame(
                             listing = listing,
                             onOpen = { onOpenDetail(listing.id) },
+                            endPadding = 12.dp,
                             body = {
                                 StoreText(listing.name, 16.sp)
-                                StoreText(extensionStatusPhrase(listing), 13.sp, color = extensionStatusColor(listing))
+                                StoreText(xt(extensionStatusPhrase(listing)), 13.sp, color = extensionStatusColor(listing))
                                 val dangerous = listing.kind == com.music.spotui.extensions.ExtensionKind.Dangerous ||
                                     host?.catalog?.findById(listing.id)?.dangerousModeRequested == true
                                 if (dangerous) {
@@ -1117,9 +1127,11 @@ private fun StoreInstalled(
                                 if (listing.statusText == "Needs approval") {
                                     StorePill(Lang.t("Approve"), primary = true) { onOpenApproval(listing.id) }
                                 } else {
-                                    ExtensionSwitch(checked = listing.enabled, onCheckedChange = { on ->
-                                        scope.launch { store.setEnabled(listing.id, on) }
-                                    })
+                                    ExtensionSwitch(
+                                        checked = listing.enabled,
+                                        onCheckedChange = { on -> scope.launch { store.setEnabled(listing.id, on) } },
+                                        modifier = Modifier.semantics { contentDescription = Lang.name(listing.name) },
+                                    )
                                 }
                             },
                         )
@@ -1212,7 +1224,7 @@ private fun AttentionCard(
                 Column(Modifier.weight(1f)) {
                     StoreText(listing.name, 16.sp, weight = FontWeight.SemiBold)
                     StoreText(
-                        Lang.t(issue.problem),
+                        xt(Lang.t(issue.problem)),
                         13.5.sp,
                         color = StorePalette.TextPrimary.copy(alpha = 0.72f),
                         maxLines = 4,
@@ -1235,12 +1247,13 @@ private fun AttentionCard(
             Modifier
                 .padding(top = 12.dp)
                 .fillMaxWidth()
+                .switchRow(dotsOn)
                 .quietClick(role = Role.Switch) { ExtensionIssues.setDotsEnabled(context, !dotsOn) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StoreText(Lang.t("Warning dots"), 15.sp, weight = FontWeight.Medium, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(12.dp))
-            ExtensionSwitch(checked = dotsOn, onCheckedChange = { ExtensionIssues.setDotsEnabled(context, it) })
+            ExtensionSwitch(checked = dotsOn, onCheckedChange = { ExtensionIssues.setDotsEnabled(context, it) }, modifier = Modifier.partOfRow())
         }
     }
 }
@@ -1255,6 +1268,7 @@ private fun InstalledRow(
     StoreExtensionRowFrame(
         listing = listing,
         onOpen = onOpen,
+        endPadding = 12.dp,
         body = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StoreText(listing.name, 16.sp, modifier = Modifier.weight(1f, fill = false))
@@ -1263,7 +1277,7 @@ private fun InstalledRow(
                     LosslessBadge()
                 }
             }
-            StoreText(extensionStatusPhrase(listing), 13.sp, color = extensionStatusColor(listing), modifier = Modifier.padding(top = 2.dp))
+            StoreText(xt(extensionStatusPhrase(listing)), 13.sp, color = extensionStatusColor(listing), modifier = Modifier.padding(top = 2.dp))
             StoreText(
                 Lang.t("Remove"),
                 13.sp,
@@ -1277,7 +1291,12 @@ private fun InstalledRow(
             if (phase is ExtensionPhase.Installing || phase is ExtensionPhase.Updating) {
                 StoreActionButton(listing, {}, {}, onOpen)
             } else {
-                ExtensionSwitch(checked = listing.enabled, onCheckedChange = onToggle, enabled = phase !is ExtensionPhase.Broken)
+                ExtensionSwitch(
+                    checked = listing.enabled,
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.semantics { contentDescription = Lang.name(listing.name) },
+                    enabled = phase !is ExtensionPhase.Broken,
+                )
             }
         },
     )
@@ -1305,17 +1324,43 @@ private fun ChartsSharingRow() {
 @Composable
 private fun TranslateExtensionsRow() {
     val context = LocalContext.current
-    var on by remember { mutableStateOf(com.music.spotui.extensions.ExtensionTexts.enabled(context)) }
+    val on by ExtensionTexts.on.collectAsState()
     SwitchRow(
         Lang.t("Translate extensions"),
-        langFormat(
+        Lang.format(
             "Shows text written by extensions in your app language, translated by {}.",
-            com.music.spotui.extensions.ExtensionTexts.SERVICE,
+            ExtensionTexts.SERVICE,
         ),
         on,
     ) {
-        on = it
-        com.music.spotui.extensions.ExtensionTexts.setEnabled(context, it)
+        ExtensionTexts.setEnabled(context, it)
+    }
+}
+
+/** Lets the listener choose when extensions may reach devices on the local network ([LocalNetworkAccess]). */
+@Composable
+private fun LocalNetworkRow() {
+    val context = LocalContext.current
+    var mode by remember { mutableStateOf(LocalNetworkAccess.mode(context)) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    val names = mapOf(
+        LocalNetworkAccess.Mode.OFF to Lang.t("Off"),
+        LocalNetworkAccess.Mode.VPN to Lang.t("Only over VPN"),
+        LocalNetworkAccess.Mode.ON to Lang.t("On"),
+    )
+    StoreLinkRow(Lang.t("Local network"), names.getValue(mode)) { choosing = true }
+    if (choosing) {
+        ChoiceBottomSheet(
+            title = Lang.t("Local network"),
+            choices = names.map { (value, label) -> value.name to label },
+            chosen = mode.name,
+            onSelect = { picked ->
+                choosing = false
+                mode = LocalNetworkAccess.Mode.valueOf(picked)
+                LocalNetworkAccess.setMode(context, mode)
+            },
+            onDismiss = { choosing = false },
+        )
     }
 }
 
@@ -1324,6 +1369,7 @@ private fun SwitchRow(title: String, detail: String?, checked: Boolean, onChange
     Row(
         Modifier
             .fillMaxWidth()
+            .switchRow(checked)
             .quietClick(role = Role.Switch) { onChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1335,7 +1381,7 @@ private fun SwitchRow(title: String, detail: String?, checked: Boolean, onChange
             }
         }
         Spacer(Modifier.width(12.dp))
-        ExtensionSwitch(checked = checked, onCheckedChange = onChange)
+        ExtensionSwitch(checked = checked, onCheckedChange = onChange, modifier = Modifier.partOfRow())
     }
 }
 
@@ -1347,16 +1393,16 @@ private fun measureText(servedMs: Long, servedRate: Double, samples: Int, withSa
     val instant = servedMs < OrderRecommendations.INSTANT_MS
     if (servedRate <= 0.0) {
         return when {
-            !withSamples -> langFormat("No audio in {} tries", samples)
-            instant -> langFormat("No audio in {} tries · answers at once", samples)
-            else -> langFormat("No audio in {} tries · gives up after {}", samples, OrderRecommendations.seconds(servedMs))
+            !withSamples -> Lang.format("No audio in {} tries", samples)
+            instant -> Lang.format("No audio in {} tries · answers at once", samples)
+            else -> Lang.format("No audio in {} tries · gives up after {}", samples, OrderRecommendations.seconds(servedMs))
         }
     }
     val songs = (servedRate * 10).toInt().coerceIn(0, 10)
-    val start = if (instant) Lang.t("Starts at once") else langFormat("Starts in {}", OrderRecommendations.seconds(servedMs))
+    val start = if (instant) Lang.t("Starts at once") else Lang.format("Starts in {}", OrderRecommendations.seconds(servedMs))
     return if (withSamples) {
-        langFormat("{} · has {} of 10 songs · {} plays measured", start, songs, samples)
+        Lang.format("{} · has {} of 10 songs · {} plays measured", start, songs, samples)
     } else {
-        langFormat("{} · has {} of 10 songs", start, songs)
+        Lang.format("{} · has {} of 10 songs", start, songs)
     }
 }

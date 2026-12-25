@@ -14,11 +14,14 @@ package com.music.spotui.ui.viewmodel
 import androidx.compose.runtime.State
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.music.spotui.data.api.ArtistPageCache
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.ArtistOverviewModel
 import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.PhoneList
+import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.repository.AppRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +32,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * The artist screen state: the followed artists, the top tracks and the full
+ * The artist screen state: the top artists, the top tracks and the full
  * artist overview. Each of those is loaded only once per artist key, so
  * re-entering the same artist keeps what is already shown.
  */
@@ -51,7 +54,14 @@ class ArtistViewModel @Inject constructor(
     private val _overview: MutableStateFlow<Response<ArtistOverviewModel>> = MutableStateFlow(Response.Loading())
     val overview: StateFlow<Response<ArtistOverviewModel>> = _overview
 
-    fun updateQueue(songs: List<SongsModel>) = currentSongState.replaceQueueByUser(songs)
+    /** Plays [songs] of the artist shown, whose page Now Playing then leads to. */
+    fun updateQueue(songs: List<SongsModel>) {
+        currentSongState.replaceQueueByUser(songs)
+        val artist = (_overview.value as? Response.Success)?.data ?: return
+        if (songs.isNotEmpty() && artist.name.isNotBlank()) {
+            currentSongState.nameStartedList(PhoneList(artist.name, artistRoute(artist.name, artist.id)))
+        }
+    }
 
     fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId: Int, songIndex: Int = 0, album: String = "") {
         currentSongState.updateSongState(coverUri, title, singer, playingState, songId, songIndex, album)
@@ -63,34 +73,10 @@ class ArtistViewModel @Inject constructor(
         currentSongState.updateLikeState(likeState)
     }
 
-    private var loadedArtist: String? = null
-
-    // Ids of artists the user follows on Spotify, so the Follow button reflects
-    // the real account state (not just follows made from this app).
-    private val _followedArtistIds: MutableStateFlow<Set<String>> = MutableStateFlow(emptySet())
-    val followedArtistIds: StateFlow<Set<String>> = _followedArtistIds
-
     private var loadedOverview: String? = null
 
     init {
         fetchArtists()
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.provideFollowedArtists().collect { artists ->
-                _followedArtistIds.value = artists
-                    .mapNotNull { it.id.ifBlank { null } }
-                    .toSet()
-            }
-        }
-    }
-
-    // Loads this artist's top tracks (GraphQL, not rate-limited). Called by the
-    // screen with the artist name it was opened for.
-    fun loadArtistSongs(artistName: String) {
-        if (loadedArtist == artistName) return
-        loadedArtist = artistName
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.provideArtistSongs(artistName).collect { _songs.value = it }
-        }
     }
 
     // Loads the full Spotify-style artist page (header, monthly listeners, bio,
@@ -100,6 +86,12 @@ class ArtistViewModel @Inject constructor(
         val key = artistId.ifBlank { artistName }
         if (loadedOverview == key) return
         loadedOverview = key
+        // A page opened before in this session stands with the first frame.
+        ArtistPageCache.get(artistId)?.let { page ->
+            _songs.value = Response.Success(page.topTracks.map { it.song })
+            _overview.value = Response.Success(page)
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             repository.provideArtistOverview(artistName, artistId).collect { overview ->
                 _overview.value = overview
@@ -110,6 +102,12 @@ class ArtistViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /** Loads the artist page again after a failed attempt. */
+    fun reloadArtistOverview(artistName: String, artistId: String = "") {
+        loadedOverview = null
+        loadArtistOverview(artistName, artistId)
     }
 
     private fun fetchArtists(): Job = viewModelScope.launch(Dispatchers.IO) {

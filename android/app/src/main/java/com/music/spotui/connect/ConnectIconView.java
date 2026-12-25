@@ -14,10 +14,11 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.view.View;
+import com.music.spotui.stream.Lang;
 
 /** Mini-player Connect output glyph view. */
 final class ConnectIconView extends View {
-    private static final int GREEN = 0xff1ed760;
+    private int active = 0xff1ed760;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float density;
     private final Runnable listener = this::sync;
@@ -31,13 +32,15 @@ final class ConnectIconView extends View {
         ConnectState.init(context);
         setClickable(true);
         setFocusable(true);
-        setOnClickListener(view -> ConnectSheet.show(view.getContext()));
+        setOnClickListener(view -> ConnectSheet.show());
         sync();
     }
 
-    void bind(int idleColor) {
-        if (idleColor != this.idle) {
+    /** Sets the colours used while the music plays here and while it plays on another output. */
+    void bind(int idleColor, int activeColor) {
+        if (idleColor != this.idle || activeColor != this.active) {
             this.idle = idleColor;
+            this.active = activeColor;
             sync();
         }
     }
@@ -56,13 +59,13 @@ final class ConnectIconView extends View {
         int nextColor;
         if (remoteGlyph != null) {
             nextGlyph = remoteGlyph;
-            nextColor = GREEN;
+            nextColor = active;
         } else {
             nextGlyph = ConnectGlyphs.forOutput(output);
-            nextColor = output.external() ? GREEN : idle;
+            nextColor = output.external() ? active : idle;
         }
         // View ignores a description equal to the current one.
-        setContentDescription(output.external() ? "Connect, playing on " + output.name : "Connect to a device");
+        setContentDescription(output.external() ? Lang.format("Connect, playing on {}", output.name) : Lang.t("Connect to a device"));
         if (nextGlyph == glyph && nextColor == color) return;
         glyph = nextGlyph;
         color = nextColor;

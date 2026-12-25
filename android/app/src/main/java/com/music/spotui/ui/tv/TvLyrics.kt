@@ -15,7 +15,6 @@ package com.music.spotui.ui.tv
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
@@ -36,7 +35,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,39 +62,25 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.palette.graphics.Palette
 import com.bumptech.glide.Glide
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.lyrics.SpicyLyrics
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.PartialAndroidView
+import com.music.spotui.ui.components.redrawnAlone
 import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.Collections
-import java.util.WeakHashMap
-
-/**
- * Marks the lyrics views created by the TV interface, so the shared lyrics renderer lays them
- * out in its wide full-screen layout (lyrics only, transparent background).
- */
-object TvLyricsBridge {
-    private val owned: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
-
-    /** True when [view] is a lyrics view hosted by the TV lyrics stage. */
-    @JvmStatic
-    fun owns(view: View?): Boolean = view != null && synchronized(owned) { owned.contains(view) }
-
-    internal fun register(view: View) {
-        synchronized(owned) { owned.add(view) }
-    }
-}
 
 /**
  * Background tones taken from the artwork: a vivid tone for the upper glow and a muted tone for
@@ -284,10 +271,12 @@ fun TvLyricsStage(
                         modifier = Modifier.size(artSize),
                     )
                     Spacer(Modifier.height(16.dp))
-                    TvProgressLine(modifier = Modifier.fillMaxWidth())
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        TvProgressLine(modifier = Modifier.fillMaxWidth())
+                    }
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        text = title,
+                        text = Lang.name(title),
                         color = Color.White,
                         fontFamily = AppTitle,
                         fontSize = 26.sp,
@@ -298,7 +287,7 @@ fun TvLyricsStage(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = artist,
+                        text = Lang.name(artist),
                         color = Color.White.copy(alpha = 0.72f),
                         fontFamily = AppSans,
                         fontSize = 17.sp,
@@ -424,14 +413,13 @@ private fun TvSpicyLyricsView(
 ) {
     val close = rememberUpdatedState(onClose)
     val action = remember { Runnable { close.value() } }
-    AndroidView(
+    PartialAndroidView(
         modifier = modifier,
         factory = { ctx: Context ->
             TvLyricsHost(ctx) { close.value() }.apply {
                 descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 isFocusable = false
                 val lyrics = SpicyLyrics.build(ctx, false, action, title, artist, album)
-                TvLyricsBridge.register(lyrics)
                 lyrics.isFocusable = false
                 addView(lyrics, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             }
@@ -465,7 +453,7 @@ private class TvLyricsHost(context: Context, private val onBack: () -> Unit) : F
 
 /**
  * Slim progress line with elapsed and total time. It polls the player twice a second and only
- * this small composable redraws.
+ * the line, and a time that changes, are drawn again.
  */
 @Composable
 internal fun TvProgressLine(modifier: Modifier = Modifier) {
@@ -475,6 +463,7 @@ internal fun TvProgressLine(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(4.dp)
+                .redrawnAlone()
                 .drawWithCache {
                     val track = Color.White.copy(alpha = 0.22f)
                     onDrawBehind {
@@ -488,9 +477,10 @@ internal fun TvProgressLine(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(6.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val c = clock.value
-            Text(formatTvClock(c.positionMs), color = Color.White.copy(alpha = 0.7f), fontFamily = AppSans, fontSize = 12.sp)
-            Text(formatTvClock(c.durationMs), color = Color.White.copy(alpha = 0.7f), fontFamily = AppSans, fontSize = 12.sp)
+            val position by remember { derivedStateOf { formatTvClock(clock.value.positionMs) } }
+            val duration by remember { derivedStateOf { formatTvClock(clock.value.durationMs) } }
+            Text(position, modifier = Modifier.redrawnAlone(), color = Color.White.copy(alpha = 0.7f), fontFamily = AppSans, fontSize = 12.sp)
+            Text(duration, modifier = Modifier.redrawnAlone(), color = Color.White.copy(alpha = 0.7f), fontFamily = AppSans, fontSize = 12.sp)
         }
     }
 }

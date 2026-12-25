@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.R
 import com.music.spotui.di.CoverPaletteColors
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.ThemeStore
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.ZiroBackground
@@ -657,7 +659,7 @@ internal fun PlaylistTopBar(
                 },
         )
         Text(
-            text = title,
+            text = Lang.name(title),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = statusDp)
@@ -709,6 +711,19 @@ internal fun PlaylistTopBar(
     }
 }
 
+/** The same bar for a list whose [palette] and [playing] change while it is open: only the bar runs again then. */
+@Composable
+internal fun PlaylistTopBar(
+    collapse: PlaylistCollapse,
+    title: String,
+    palette: State<CoverPaletteColors>,
+    playing: State<Boolean>,
+    onBack: () -> Unit,
+    onPlay: (() -> Unit)?,
+    onMore: (() -> Unit)? = null,
+    barGradient: Pair<Color, Color>? = null,
+) = PlaylistTopBar(collapse, title, palette.value, playing.value, onBack, onPlay, onMore, barGradient)
+
 /**
  * The options control at the top right: three dots on the same round shade as the back control.
  * It fades out ([PlaylistCollapse.moreAlpha]) as the header's play control comes up to the bar,
@@ -728,7 +743,7 @@ private fun BarMoreControl(collapse: PlaylistCollapse, statusDp: Dp, onMore: () 
                     if (tappable) {
                         Modifier
                             .semantics {
-                                contentDescription = "Playlist options"
+                                contentDescription = "More options"
                                 role = Role.Button
                             }
                             .clickable(

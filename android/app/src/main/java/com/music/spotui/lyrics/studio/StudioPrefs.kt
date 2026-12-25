@@ -14,8 +14,6 @@ package com.music.spotui.lyrics.studio
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
-import androidx.core.content.res.ResourcesCompat
-import com.music.spotui.R
 import org.json.JSONObject
 
 /**
@@ -98,6 +96,14 @@ data class StudioConfig(
     val resume: Int = 1,
     /** A long press on a line opens copy and share actions. */
     val lineMenu: Boolean = true,
+    /** Classic: its own text size, whose 100 % is smaller than the Studio's. */
+    val classicSize: Int = 100,
+    /** Classic: whether the lines follow each other from left to right instead of downwards. */
+    val horizontal: Boolean = false,
+    /** Classic: how long before a line starts the list moves to it. */
+    val scrollLeadMs: Int = 0,
+    /** Classic: whether a tapped line starts a moment early, so its first word is heard. */
+    val seekCompensation: Boolean = true,
 ) {
     /** Seconds after browsing before the list follows the music again. */
     val resumeSeconds: Int get() = StudioPrefs.RESUME_SECONDS[resume.coerceIn(0, StudioPrefs.RESUME_SECONDS.lastIndex)]
@@ -185,6 +191,8 @@ object StudioPrefs {
      */
     const val STUDIO_SCALE = 1.3f
     @JvmField val SIZE_RANGE = 50..200
+    /** Classic: milliseconds the list may move ahead of a line. */
+    @JvmField val SCROLL_LEAD_RANGE = 0..800
     private const val SIZE_SCALED = PREFIX + "size_scaled"
     private const val CONTROLS_SET_AUTO = PREFIX + "controls_auto_v1"
     /** The switch that [AWAKE_KEY] replaced: true kept the screen on while music played. */
@@ -231,15 +239,18 @@ object StudioPrefs {
         bool("line_menu", true),
     )
 
-    /** Settings only the Classic renderer reads: its own text size, whose 100 % was not enlarged. */
+    /**
+     * Settings only the Classic renderer reads, among them its own text size, whose 100 % was not
+     * enlarged.
+     */
     @JvmField val CLASSIC_OPTIONS: List<Option> = listOf(
         int("classic_size", 100, SIZE_RANGE),
+        bool("horizontal", false),
+        int("scroll_lead", 0, SCROLL_LEAD_RANGE),
+        bool("seek_compensation", true),
     )
 
     private val OPTIONS: Map<String, Option> = (LOOK_OPTIONS + BEHAVIOUR_OPTIONS + CLASSIC_OPTIONS).associateBy { it.key }
-
-    /** The key of the text size for the chosen renderer: Studio's `size` or Classic's own. */
-    @JvmStatic fun sizeKey(studio: Boolean): String = if (studio) "size" else "classic_size"
 
     /**
      * Converts a text size saved before [STUDIO_SCALE] to the new scale, in steps of 5 %, so
@@ -349,8 +360,6 @@ object StudioPrefs {
     @JvmStatic fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, 0).also { migrateSize(it) }
 
-    @JvmStatic fun lookNames(): Array<String> = LOOKS.map { it.name }.toTypedArray()
-
     /** Reads one Studio option, clamped to its allowed values. */
     @JvmStatic fun getInt(prefs: SharedPreferences, key: String): Int {
         val option = OPTIONS[key] ?: return 0
@@ -366,11 +375,6 @@ object StudioPrefs {
     @JvmStatic fun putInt(prefs: SharedPreferences, key: String, value: Int) {
         val option = OPTIONS[key] ?: return
         prefs.edit().putInt(PREFIX + key, option.range?.let { value.coerceIn(it) } ?: value).apply()
-    }
-
-    @JvmStatic fun putBool(prefs: SharedPreferences, key: String, value: Boolean) {
-        if (OPTIONS[key] == null) return
-        prefs.edit().putBoolean(PREFIX + key, value).apply()
     }
 
     /** Adds every Studio option to the settings sent to the renderer. */
@@ -410,16 +414,12 @@ object StudioPrefs {
         edit.apply()
     }
 
-    /** The highlight colour as ARGB, with [coverAccent] used for the cover colour entry. */
-    @JvmStatic fun highlightColor(index: Int, coverAccent: Int): Int =
-        if (index == HIGHLIGHT_COVER) coverAccent else HIGHLIGHT_COLORS[index.coerceIn(0, HIGHLIGHT_COLORS.lastIndex)]
-
     /** The Android typeface for a font choice, used by the settings preview and lyric cards. */
     @JvmStatic fun typeface(context: Context, font: Int, bold: Boolean): Typeface {
         val style = if (bold) Typeface.BOLD else Typeface.NORMAL
         return runCatching {
             when (font) {
-                FONT_APP -> ResourcesCompat.getFont(context, if (bold) R.font.montserrat_bold else R.font.montserrat_regular)
+                FONT_APP -> com.music.spotui.ui.theme.AppFonts.face(context, if (bold) 700 else 400)
                 FONT_SYSTEM -> Typeface.create(Typeface.SANS_SERIF, style)
                 FONT_SERIF -> Typeface.create(Typeface.SERIF, style)
                 FONT_MONO -> Typeface.create(Typeface.MONOSPACE, style)
@@ -478,5 +478,9 @@ internal fun studioConfigFrom(json: JSONObject): StudioConfig {
         pinch = json.optBoolean("pinch", true),
         resume = int("resume", 1, 0..StudioPrefs.RESUME_SECONDS.lastIndex),
         lineMenu = json.optBoolean("line_menu", true),
+        classicSize = int("classic_size", 100, StudioPrefs.SIZE_RANGE),
+        horizontal = json.optBoolean("horizontal"),
+        scrollLeadMs = int("scroll_lead", 0, StudioPrefs.SCROLL_LEAD_RANGE),
+        seekCompensation = json.optBoolean("seek_compensation", true),
     )
 }

@@ -22,7 +22,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,7 +66,7 @@ import androidx.navigation.NavController
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.metrolist.spotify.Spotify
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.home.drawChevron
@@ -75,6 +74,7 @@ import com.music.spotui.home.releaseAge
 import com.music.spotui.home.releaseKind
 import com.music.spotui.home.releaseWhen
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.choice
 import com.music.spotui.ui.components.horizontalFadingEdges
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.bottomChromeInset
@@ -83,6 +83,8 @@ import com.music.spotui.ui.theme.GridBackground
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.columnsOnPage
+import com.music.spotui.ui.window.pagePadding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -106,7 +108,7 @@ private const val PAGE = 30
 @Composable
 fun NewReleasesScreen(navController: NavController) {
     val context = LocalContext.current
-    val releases = remember { mutableStateListOf<AlbumsModel>().apply { addAll(Api.albums.orEmpty()) } }
+    val releases = remember { mutableStateListOf<AlbumsModel>().apply { addAll(HomeCache.albums.orEmpty()) } }
     var total by remember { mutableIntStateOf(-1) }
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
@@ -133,6 +135,7 @@ fun NewReleasesScreen(navController: NavController) {
                     name = album.name,
                     time = album.releaseDate.orEmpty(),
                     type = album.albumType.orEmpty(),
+                    spotifyId = album.id,
                 )
             }
             if (fetched == 0) releases.clear()
@@ -190,11 +193,12 @@ fun NewReleasesScreen(navController: NavController) {
         }
     }
 
+    val columns = columnsOnPage(2, atMost = 3)
     Box(Modifier.fillMaxSize().background(ZiroBackground)) {
         LazyColumn(
             state = list,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = bottomChromeInset()),
+            contentPadding = pagePadding(bottom = bottomChromeInset()),
         ) {
             item(key = "title") {
                 Column(Modifier.statusBarsPadding().padding(top = BAR_HEIGHT)) {
@@ -227,13 +231,13 @@ fun NewReleasesScreen(navController: NavController) {
             }
             latest?.let { album ->
                 item(key = "latest:" + album.id) {
-                    LatestRelease(album) { navController.navigate(albumRoute(album.name, album.artists, album.time)) }
+                    LatestRelease(album) { navController.navigate(albumRoute(album.name, album.artists, album.time, album.spotifyId)) }
                 }
             }
             groups.forEach { (title, albums) ->
                 item(key = "group:$title") { GroupTitle(Lang.t(title), albums.size) }
                 if (title == "This week") {
-                    items(albums.chunked(2), key = { pair -> "w:" + pair.first().id }) { pair ->
+                    items(albums.chunked(columns), key = { pair -> "w:" + pair.first().id }) { pair ->
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -241,16 +245,16 @@ fun NewReleasesScreen(navController: NavController) {
                             pair.forEach { album ->
                                 Box(Modifier.weight(1f)) {
                                     com.music.spotui.home.ReleaseTile(album, width = androidx.compose.ui.unit.Dp.Unspecified) {
-                                        navController.navigate(albumRoute(album.name, album.artists, album.time))
+                                        navController.navigate(albumRoute(album.name, album.artists, album.time, album.spotifyId))
                                     }
                                 }
                             }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            repeat(columns - pair.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 } else {
                     items(albums, key = { "r:" + it.id }) { album ->
-                        ReleaseRow(album) { navController.navigate(albumRoute(album.name, album.artists, album.time)) }
+                        ReleaseRow(album) { navController.navigate(albumRoute(album.name, album.artists, album.time, album.spotifyId)) }
                     }
                 }
             }
@@ -291,9 +295,6 @@ fun NewReleasesScreen(navController: NavController) {
                     onClick = {
                         notify = !notify
                         NewReleases.setEnabled(context, notify)
-                        com.music.spotui.update.AppNotice.show(
-                            Lang.t(if (notify) "You'll get a notification for new releases" else "New release notifications are off"),
-                        )
                     },
                     fill = if (notify) AppPalette.copy(alpha = 0.18f) else Color.Transparent,
                 ) {
@@ -361,7 +362,7 @@ private fun LatestRelease(album: AlbumsModel, onClick: () -> Unit) {
     ) {
         GlideImage(
             model = album.coverUri,
-            contentDescription = album.name,
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
             modifier = Modifier.size(120.dp).clip(RoundedCornerShape(10.dp)).background(ZiroBackground),
@@ -369,7 +370,7 @@ private fun LatestRelease(album: AlbumsModel, onClick: () -> Unit) {
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(Lang.t("Latest"), color = AppPalette, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Text(
-                album.name,
+                Lang.name(album.name),
                 color = ZiroTextPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
@@ -378,7 +379,7 @@ private fun LatestRelease(album: AlbumsModel, onClick: () -> Unit) {
                 lineHeight = 23.sp,
                 modifier = Modifier.padding(top = 2.dp),
             )
-            Text(album.artists, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(album.artists), color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull(releaseKind(album.type), releaseWhen(album.time)).joinToString(" · "),
                 color = ZiroTextSecondary,
@@ -402,6 +403,7 @@ private fun FilterPill(label: String, selected: Boolean, modifier: Modifier = Mo
             .graphicsLayer { val k = if (pressed) 0.94f else 1f; scaleX = k; scaleY = k }
             .clip(RoundedCornerShape(50))
             .background(if (selected) AppPalette else GridBackground)
+            .choice(selected)
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp),
     )
@@ -424,8 +426,8 @@ private fun ReleaseRow(album: AlbumsModel, onClick: () -> Unit) {
             modifier = Modifier.size(60.dp).clip(RoundedCornerShape(8.dp)).background(GridBackground),
         )
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(album.name, color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(album.artists, color = ZiroTextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(album.name), color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(album.artists), color = ZiroTextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull(releaseKind(album.type), releaseWhen(album.time)).joinToString(" · "),
                 color = if ((releaseAge(album.time) ?: 99) <= 2) Color(0xFF1ED760) else ZiroTextSecondary,

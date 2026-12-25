@@ -43,4 +43,12 @@ class AlbumPageCacheTest {
         assertNull(AlbumPageCache.get("Album 0", "", now = 0L))
         assertEquals("40", AlbumPageCache.get("Album 40", "", now = 0L)?.details?.id)
     }
+
+    @Test
+    fun aReleaseIsNotShownForAnotherOfTheSameName() {
+        AlbumPageCache.put("Album", "Artist", page("clean"), now = 0L)
+        assertNull(AlbumPageCache.get("Album", "Artist", "explicit", now = 0L))
+        assertEquals("clean", AlbumPageCache.get("Album", "Artist", "clean", now = 0L)?.details?.id)
+        assertEquals("clean", AlbumPageCache.get("Album", "Artist", now = 0L)?.details?.id)
+    }
 }

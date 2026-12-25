@@ -28,13 +28,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.extensions.extensionWarningColor
-import com.music.spotui.ui.extensions.StorePalette.TextPrimary as ZiroTextPrimary
 import com.music.spotui.ui.extensions.StorePalette.TextSecondary as ZiroTextSecondary
 
 /**
@@ -144,6 +145,7 @@ fun DangerousModeScreen(
                     PluginSwitch(
                         checked = state.globalEnabledForNextStart,
                         onCheckedChange = { stateHolder.setGlobalEnabled(it) },
+                        modifier = Modifier.semantics { contentDescription = "Allow Dangerous Mode" },
                         enabled = state.available,
                     )
                 }

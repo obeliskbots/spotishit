@@ -34,7 +34,7 @@ enum class Particles(val label: String) {
 }
 
 /** How many particles are drawn. */
-enum class Amount(val label: String, val scale: Float) { LIGHT("Light", 0.55f), MEDIUM("Medium", 1f), HEAVY("Heavy", 1.6f) }
+enum class Amount(val label: String, val scale: Float) { LIGHT("Few", 0.55f), MEDIUM("Medium", 1f), HEAVY("Many", 1.6f) }
 
 /** The screens on which particles and decorations are drawn. */
 enum class Where(val label: String) { EVERYWHERE("Everywhere"), PLAYER("Now Playing"), TABS("Not on Now Playing") }
@@ -45,9 +45,15 @@ enum class Where(val label: String) { EVERYWHERE("Everywhere"), PLAYER("Now Play
  * garland on Valentine's Day) and nothing on other days.
  */
 enum class Decor(val label: String) {
-    NONE("None"), SEASONAL("Seasonal"), LIGHTS("Fairy lights"), BAUBLES("Baubles"), ICICLES("Icicles"), SNOWFLAKES("Paper snowflakes"),
+    NONE("None"), SEASONAL("Seasonal"),
+    BLOSSOM("Cherry blossom"), CHERRY("Weeping cherry"), WISTERIA("Wisteria"), ROSES("Roses"), SUNFLOWERS("Sunflowers"), ORCHIDS("Orchids"),
+    DAISIES("Daisies"), IVY("Ivy"), MAPLE("Maple"), HOLLY("Holly"), LEMONS("Lemons"), NEON("Neon signs"), UMBRELLAS("Umbrellas"),
+    GARDENS("Glass gardens"), BALLOONS("Hot-air balloons"),
+    MARIGOLDS("Marigolds"), TROPICAL("Tropical"), BUTTERFLIES("Butterflies"), CRANES("Paper cranes"), CANDLES("Floating candles"),
+    AURORA("Northern lights"), CRYSTALS("Crystals"), PLANETS("Planets"), STAGE("Stage lights"), RECORDS("Records"), DREAMCATCHERS("Dreamcatchers"),
+    LIGHTS("Fairy lights"), BAUBLES("Baubles"), ICICLES("Icicles"), SNOWFLAKES("Paper snowflakes"),
     STARS("Hanging stars"), TINSEL("Tinsel"), BUNTING("Party flags"), DISCO("Disco balls"), LANTERNS("Paper lanterns"),
-    HEARTS("Heart garland"), BLOSSOM("Blossom branch"), LEAVES("Autumn leaves"), COBWEB("Cobweb"), BATS("Hanging bats"),
+    HEARTS("Heart garland"), LEAVES("Autumn leaves"), COBWEB("Cobweb"), BATS("Hanging bats"),
     PUMPKINS("Pumpkin lights"), MOON("Moon and stars"), CLOUDS("Rain clouds"), JELLYFISH("Jellyfish"), JARS("Firefly jars"),
     NOTES("Music notes"),
 }
@@ -74,6 +80,9 @@ enum class Skip(val label: String) {
 
 /** How the Now Playing cover moves while music plays. */
 enum class Art(val label: String) { STILL("Still"), BREATHE("Breathe"), FLOAT("Float"), VINYL("Vinyl"), GLOW("Glow") }
+
+/** What flies out of the like button when a song is saved. */
+enum class LikeEffect(val label: String) { HEARTS("Hearts"), STARS("Stars"), SPARKS("Sparks"), CONFETTI("Confetti"), RINGS("Rings") }
 
 /**
  * The look of the filter chips at the top of Home (All, Music, Podcasts, Audiobooks and, at the
@@ -114,10 +123,11 @@ data class VibeSettings(
     val art: Art = Art.STILL,
     val shrink: Boolean = false,
     val likeBurst: Boolean = true,
+    val likeEffect: LikeEffect = LikeEffect.HEARTS,
     val tabBounce: Boolean = true,
     val haptics: Boolean = false,
     val chips: ChipStyle = ChipStyle.GLASS,
-) {
+) : java.io.Serializable {
     /** True when a falling effect is chosen. */
     val falling: Boolean get() = particles != Particles.OFF
 
@@ -144,9 +154,6 @@ object Vibes {
 
     private var state by mutableStateOf(VibeSettings())
     private var loaded = false
-
-    @Volatile
-    private var paletteDirty = false
 
     /** The saved choices, also while Vibes are switched off, for the studio. */
     val saved: VibeSettings get() = state
@@ -192,6 +199,13 @@ object Vibes {
         // while it was off are replaced by what the app showed, so the editor shows what the app
         // shows and every element can be changed from there.
         if (!state.enabled) save(context, standard(state).copy(enabled = true))
+    }
+
+    /** Reads the saved choices again after a backup replaced them. */
+    @JvmStatic
+    fun restored(context: Context) {
+        loaded = false
+        load(context)
     }
 
     /**
@@ -264,6 +278,7 @@ object Vibes {
             art = p.choice("art", d.art),
             shrink = p.getBoolean("shrink", d.shrink),
             likeBurst = p.getBoolean("like_burst", d.likeBurst),
+            likeEffect = p.choice("like_effect", d.likeEffect),
             tabBounce = p.getBoolean("tab_bounce", d.tabBounce),
             haptics = p.getBoolean("haptics", d.haptics),
             // Saved under "chip_style": test builds wrote "chips" before Glass became the default,
@@ -290,6 +305,7 @@ object Vibes {
             .putString("art", next.art.name)
             .putBoolean("shrink", next.shrink)
             .putBoolean("like_burst", next.likeBurst)
+            .putString("like_effect", next.likeEffect.name)
             .putBoolean("tab_bounce", next.tabBounce)
             .putBoolean("haptics", next.haptics)
             .putString("chip_style", next.chips.name)
@@ -315,23 +331,6 @@ object Vibes {
 
     /** Chooses when snow sits on the mini player. */
     fun setSnow(context: Context, snow: SnowCap) = edit(context) { it.copy(snow = snow) }
-
-    /**
-     * Asks the main screen to restart the next time it comes to the front, after the colours or the
-     * style were changed in the Customize editor.
-     */
-    @JvmStatic
-    fun requestRestart() {
-        paletteDirty = true
-    }
-
-    /** Returns true once after the colours or style changed in the editor, so the main screen restarts. */
-    @JvmStatic
-    fun takePaletteChange(): Boolean {
-        val dirty = paletteDirty
-        paletteDirty = false
-        return dirty
-    }
 
     /**
      * The choices the app shows, with the seasonal choices resolved for today (see
@@ -394,7 +393,9 @@ object Vibes {
     /** One line for the Customize row in Settings: the colours, then the style. */
     @JvmStatic
     fun themeSummary(context: Context): String {
-        val style = Looks.active(context).name ?: Looks.PRESETS[0]
-        return Lang.t(ThemeStore.currentName(context)) + " · " + Lang.t(style)
+        val style = Lang.t(Looks.active(context).name ?: Looks.PRESETS[0])
+        val colours = Lang.t(ThemeStore.currentName(context))
+        // A premade design can give its colours and its style the same name.
+        return if (colours == style) style else "$colours · $style"
     }
 }

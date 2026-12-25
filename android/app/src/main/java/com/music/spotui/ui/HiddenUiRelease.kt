@@ -15,6 +15,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -29,6 +30,7 @@ import com.bumptech.glide.Glide
 import com.music.spotui.di.SpotifyWebPlayer
 import com.music.spotui.lyrics.BackgroundMemory
 import com.music.spotui.lyrics.SpicyPerformance
+import com.music.spotui.ui.notification.ForegroundWatch
 import com.music.spotui.webengine.FirefoxEngineRuntime
 import java.lang.ref.WeakReference
 
@@ -199,6 +201,7 @@ object HiddenUiRelease {
         val reason = keepReason(activity)
         if (reason != null) {
             Log.i(TAG, "Main screen kept while hidden: $reason")
+            if (attempts == 1) BackgroundMemory.uiKept()
             if (attempts < MAX_ATTEMPTS) main.postDelayed(release, RETRY_MS)
             return
         }
@@ -218,9 +221,16 @@ object HiddenUiRelease {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun idOf(task: ActivityManager.RecentTaskInfo): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) task.taskId else task.id
+
     /** Returns why the activity has to stay, or null when it may be released. */
     private fun keepReason(activity: Activity): String? {
         if (activity.isChangingConfigurations) return "configuration change"
+        // Without the foreground service the activity is what keeps Android from stopping the process,
+        // for example while the display is locked over it.
+        if (ForegroundWatch.lostWhileHidden()) return "music plays without the foreground service"
         // The web playback engine draws its page in a view of this activity and wakes it from
         // there, so the activity stays while that engine is available.
         if (FirefoxEngineRuntime.isInstalled() || SpotifyWebPlayer.geckoSession != null) {
@@ -232,7 +242,7 @@ object HiddenUiRelease {
         // read, the activity is kept.
         val manager = activity.getSystemService(ActivityManager::class.java) ?: return "task unknown"
         val top = try {
-            manager.appTasks.firstOrNull { it.taskInfo.taskId == activity.taskId }?.taskInfo?.topActivity
+            manager.appTasks.map { it.taskInfo }.firstOrNull { idOf(it) == activity.taskId }?.topActivity
         } catch (error: Throwable) {
             null
         } ?: return "task unknown"

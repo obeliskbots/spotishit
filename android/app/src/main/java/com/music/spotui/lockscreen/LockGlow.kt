@@ -42,6 +42,9 @@ object LockGlow {
     private const val KEY_ENABLED = "enabled"
     private const val KEY_LYRICS = "lyrics"
 
+    /** In [CONFIG_FILE]: whether a battery saving mode is chosen, in which the glow holds still. */
+    internal const val KEY_SAVING = "saving"
+
     /** Main process to wallpaper: the playback position or play state changed. */
     const val ACTION_STATE = "com.music.spotishit.lockglow.STATE"
 
@@ -98,6 +101,7 @@ object LockGlow {
             val json = org.json.JSONObject()
                 .put(KEY_ENABLED, enabled(context))
                 .put(KEY_LYRICS, lyrics(context))
+                .put(KEY_SAVING, com.music.spotui.power.PowerMode.saving(context))
                 // The lyrics screen's own timing setting applies here too, so both stay in step.
                 .put("appOffset", context.getSharedPreferences("settings_prefs", Context.MODE_PRIVATE).getInt("spicy_lyrics_offset", 0))
             for (setting in Setting.values()) json.put(setting.key, value(context, setting))
@@ -109,6 +113,13 @@ object LockGlow {
                 temp.delete()
             }
         }
+    }
+
+    /** The battery mode changed: the wallpaper process reads it from [CONFIG_FILE]. */
+    fun batteryModeChanged(context: Context) {
+        if (!enabled(context)) return
+        writeConfig(context)
+        notifyWallpaper(context)
     }
 
     /**
@@ -222,7 +233,12 @@ object LockGlow {
         val longest = maxOf(screen.widthPixels, screen.heightPixels, 1).coerceAtLeast(1920)
         val scale = minOf(1f, longest.toFloat() / maxOf(picture.width, picture.height))
         val sized = if (scale < 1f) {
-            Bitmap.createScaledBitmap(picture, (picture.width * scale).toInt().coerceAtLeast(1), (picture.height * scale).toInt().coerceAtLeast(1), true)
+            Bitmap.createScaledBitmap(
+                picture,
+                (picture.width * scale).toInt().coerceAtLeast(1),
+                (picture.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
         } else {
             picture
         }

@@ -139,8 +139,35 @@ object RemoteCommandParser {
                     ConnectRepeatMode.OFF
                 },
             )
+            "set_options" -> mapOptions(command)?.let { (shuffle, repeat) ->
+                ConnectCommand(commandType = ConnectCommandType.SET_OPTIONS, shuffle = shuffle, repeatMode = repeat)
+            }
+            "add_to_queue" -> command.optObject("track")?.optStringOrNull("uri")?.let { uri ->
+                TrackUri.itemId(uri)?.let { id ->
+                    ConnectCommand(commandType = ConnectCommandType.ADD_TO_QUEUE, trackUri = uri, spotifyTrackId = id)
+                }
+            }
             else -> null
         }
+    }
+
+    /**
+     * The shuffle state and repeat mode that [options] asks for, each null when it is not named; null
+     * when neither is.
+     */
+    private fun mapOptions(options: JsonValue.Obj?): Pair<Boolean?, Int?>? {
+        if (options == null) return null
+        fun flag(key: String): Boolean? = if (options.has(key) && !options.isNull(key)) options.optBoolean(key, false) else null
+        val list = flag("repeating_context")
+        val track = flag("repeating_track")
+        val repeat = when {
+            track == true -> ConnectRepeatMode.TRACK
+            list == true -> ConnectRepeatMode.CONTEXT
+            list == null && track == null -> null
+            else -> ConnectRepeatMode.OFF
+        }
+        val shuffle = flag("shuffling_context")
+        return if (shuffle == null && repeat == null) null else shuffle to repeat
     }
 
     fun buildReplyJson(key: String, success: Boolean): String {
@@ -174,7 +201,8 @@ object RemoteCommandParser {
         val isRelative = command.optBoolean("relative", false) ||
             command.optString("relative").equals("current", ignoreCase = true)
         if (isRelative) {
-            target += currentPositionMs.coerceAtLeast(0L)
+            // Fifteen seconds back near the start leads to the start.
+            target = (target + currentPositionMs.coerceAtLeast(0L)).coerceAtLeast(0L)
         }
         if (target < 0L) return null
         return ConnectCommand(
@@ -190,7 +218,7 @@ object RemoteCommandParser {
         val targetTrack = command.optObject("track")
         val targetUri = targetTrack?.optStringOrNull("uri")
             ?: command.optStringOrNull("track_uri")
-        val targetId = TrackUri.extractTrackId(targetUri)
+        val targetId = TrackUri.itemId(targetUri)
         val matchedIndex = findQueueIndex(currentSnapshot?.queueUris.orEmpty(), targetUri, targetId)
         if (matchedIndex >= 0 || targetUri != null) {
             return ConnectCommand(
@@ -211,9 +239,15 @@ object RemoteCommandParser {
         val contextUri = context?.optStringOrNull("uri")
         val options = command.optObject("options")
         val skipTo = options?.optObject("skip_to")
-        val skipTrackUri = skipTo?.optStringOrNull("track_uri")
-        val fallbackTrackUri = skipTrackUri ?: contextUri?.takeIf { TrackUri.extractTrackId(it) != null }
-        val trackId = TrackUri.extractTrackId(fallbackTrackUri)
+        // A pick names its song by address, by the row's own id, or by its place in the list.
+        val rows = contextRows(context)
+        val rowId = skipTo?.optStringOrNull("track_uid")?.takeIf { it.isNotEmpty() }
+        val skipTrackUri = skipTo?.optStringOrNull("track_uri")?.takeIf { it.isNotEmpty() }
+            ?: rows.firstOrNull { rowId != null && it.second == rowId }?.first
+            ?: rows.getOrNull(skipTo?.optInt("track_index", -1) ?: -1)?.first
+        val overrides = mapOptions(options?.optObject("player_options_override"))
+        val fallbackTrackUri = skipTrackUri ?: contextUri?.takeIf { TrackUri.itemId(it) != null }
+        val trackId = TrackUri.itemId(fallbackTrackUri)
         val explicitIndex = skipTo?.optInt("track_index", -1) ?: -1
         val resolvedIndex = if (explicitIndex >= 0) {
             explicitIndex
@@ -231,10 +265,30 @@ object RemoteCommandParser {
             positionMs = seekMs,
             boolValue = initiallyPaused,
             contextUri = contextUri,
+            queueTrackUris = rows.mapNotNull { it.first },
+            shuffle = overrides?.first,
+            repeatMode = overrides?.second,
         )
     }
 
-    private fun mapTransfer(command: JsonValue.Obj): ConnectCommand {
+    /**
+     * The rows a command lists for its context: the address of each song and the id of its row. A row
+     * without a song or episode, such as a file on the computer, keeps its place with no address, because
+     * a pick may name its song by its place.
+     */
+    private fun contextRows(context: JsonValue.Obj?): List<Pair<String?, String?>> =
+        context?.optArray("pages")?.items.orEmpty().flatMap { page ->
+            (page as? JsonValue.Obj)?.optArray("tracks")?.items.orEmpty().map { row ->
+                val track = row as? JsonValue.Obj
+                track?.optStringOrNull("uri")?.takeIf { TrackUri.itemId(it) != null } to track?.optStringOrNull("uid")
+            }
+        }
+
+    /**
+     * A transfer hands over the song it names. Null when it carries a playback without a song this
+     * player can read, so the other device is told that nothing started here.
+     */
+    private fun mapTransfer(command: JsonValue.Obj): ConnectCommand? {
         val options = command.optObject("options")
         val restorePaused = options?.optString("restore_paused")
         // Spotify clients send the playback being handed over as a protobuf in "data"; an
@@ -245,8 +299,9 @@ object RemoteCommandParser {
             (transferred?.paused == true && !restorePaused.equals("resume", ignoreCase = true))
         val targetDeviceId = command.optStringOrNull("to_device_id")
         val trackUri = command.optObject("playback")?.optStringOrNull("track_uri")
-            ?: TrackUri.toTrackUri(transferred?.trackId)
-        val trackId = TrackUri.extractTrackId(trackUri)
+            ?: TrackUri.itemUri(transferred?.trackId)
+        val trackId = TrackUri.itemId(trackUri)
+        if (trackId == null && !command.optStringOrNull("data").isNullOrBlank()) return null
         val positionMs = command.optObject("playback")?.optLong("position_ms", -1L)?.takeIf { it >= 0L }
             ?: transferred?.positionMs?.takeIf { !restorePaused.equals("beginning", ignoreCase = true) }
             ?: 0L
@@ -258,6 +313,14 @@ object RemoteCommandParser {
             targetDeviceId = targetDeviceId,
             boolValue = startPaused,
             contextUri = transferred?.contextUri,
+            queueTrackUris = transferred?.contextTracks.orEmpty(),
+            // Shuffle is taken over as it was; repeat stays as it is on this phone unless it was on.
+            shuffle = transferred?.shuffle,
+            repeatMode = when {
+                transferred?.repeatTrack == true -> ConnectRepeatMode.TRACK
+                transferred?.repeatContext == true -> ConnectRepeatMode.CONTEXT
+                else -> null
+            },
         )
     }
 
@@ -266,7 +329,7 @@ object RemoteCommandParser {
         for (i in queueUris.indices) {
             val entry = queueUris[i]
             if (targetUri != null && entry == targetUri) return i
-            if (targetTrackId != null && TrackUri.extractTrackId(entry) == targetTrackId) return i
+            if (targetTrackId != null && TrackUri.itemId(entry) == targetTrackId) return i
         }
         return -1
     }

@@ -50,13 +50,12 @@ class ProviderPlacementTest {
     }
 
     @Test
-    fun seedPlacesItAfterDirectAndBeforeYouTube() {
-        for (tier in listOf("320", "lossless")) {
-            for (capability in listOf(ProviderCapability.STREAM, ProviderCapability.DOWNLOAD)) {
-                val seed = ProviderDefaults.seedFor(capability, tier)
-                assert(seed.indexOf(saavn) > seed.indexOf(direct)) { "$capability $tier $seed" }
-                assertEquals(seed.indexOf(youtube) - 1, seed.indexOf(saavn))
-            }
+    fun seedPlacesItAfterDirectAndBeforeYouTubeAtTheStandardTiersOnly() {
+        for (capability in listOf(ProviderCapability.STREAM, ProviderCapability.DOWNLOAD)) {
+            val seed = ProviderDefaults.seedFor(capability, "320")
+            assert(seed.indexOf(saavn) > seed.indexOf(direct)) { "$capability $seed" }
+            assertEquals(seed.indexOf(youtube) - 1, seed.indexOf(saavn))
+            assert(saavn !in ProviderDefaults.seedFor(capability, "lossless")) { "$capability" }
         }
     }
 

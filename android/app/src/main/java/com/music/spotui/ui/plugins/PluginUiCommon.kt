@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.extensions.StorePalette
 import com.music.spotui.ui.extensions.StoreTopBar
+import com.music.spotui.ui.window.insidePage
 
 /** Formats a SHA-256 digest as uppercase hexadecimal pairs separated by colons. */
 internal fun formattedFingerprint(value: String): String {
@@ -56,7 +57,7 @@ internal fun PluginPage(
 ) {
     Column(Modifier.fillMaxSize().background(StorePalette.Background)) {
         StoreTopBar(title = title, onBack = onBack)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().insidePage()) {
             content(WindowInsets.navigationBars.asPaddingValues())
         }
     }
@@ -172,11 +173,13 @@ internal fun PluginSecondaryButton(
 internal fun PluginSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
+        modifier = modifier,
         enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedThumbColor = Color.White,

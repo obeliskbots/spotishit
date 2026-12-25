@@ -13,11 +13,9 @@ package com.music.spotui.stream
 
 import android.app.Application
 import android.content.Context
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.entity.SongsModel
-import java.io.File
-import java.io.FileInputStream
 import java.util.Locale
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -41,15 +39,13 @@ import org.robolectric.annotation.Config
 class LanguageScopeTest {
 
     private val context: Context = RuntimeEnvironment.getApplication()
-    private val defaultOpener = Lang.openTable
+    private val bundledTable = Lang.bundledTable
     private val defaultLocale = Locale.getDefault()
 
     @Before
     fun setUp() {
-        // Unit tests run without the app's assets, so the bundled tables are read from the sources.
-        val tables = listOf("src/main/assets/lang", "app/src/main/assets/lang").map(::File).first { it.isDirectory }
-        Lang.openTable = Lang.TableOpener { _, tag -> FileInputStream(File(tables, "$tag.json")) }
-        Api.HomeCache.forgetCatalogForTest()
+        Lang.bundledTable = Lang.TableReader { _, tag -> SourceLanguageTables.of(SourceLanguageTables.read(tag)) }
+        HomeCache.forgetCatalogForTest()
         SpotifySession.changeSession(context, "cookie-language", "")
         TvSyncStreamBridge.applyLanguageTag(context, Lang.DEFAULT)
     }
@@ -57,25 +53,37 @@ class LanguageScopeTest {
     @After
     fun tearDown() {
         TvSyncStreamBridge.applyLanguageTag(context, Lang.DEFAULT)
-        Lang.openTable = defaultOpener
+        Lang.bundledTable = bundledTable
         Locale.setDefault(defaultLocale)
         SpotifySession.changeSession(context, "", "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
+    }
+
+    /** "{} songs" stands for a number of songs; another text that ends in "songs" stays whole. */
+    @Test
+    fun onlyANumberOfSongsUsesTheCountedText() {
+        TvSyncStreamBridge.applyLanguageTag(context, "ar")
+        assertEquals("24 أغنية", Lang.view("24 songs"))
+        assertEquals("\u200E1.2K\u200E أغنية", Lang.view("1.2K songs"))
+        assertEquals("Quite another kind of songs", Lang.view("Quite another kind of songs"))
+        assertEquals("\u200E1.2 GB\u200E من \u200E5 GB\u200E", Lang.view("1.2 GB of 5 GB"))
+        assertEquals("3 س", Lang.view("3h"))
+        assertEquals("Deutsch", Lang.view("Deutsch"))
     }
 
     @Test
     fun languageChangeDropsTheDataOfThePreviousLanguageAtOnce() {
-        val key = Api.HomeCache.accountCacheKey(context)
-        val generation = Api.HomeCache.generation()
-        assertTrue(Api.HomeCache.publish(context, key, generation) { Api.HomeCache.likedSongs = songs(3) })
-        assertNotNull(Api.HomeCache.likedSongs)
+        val key = HomeCache.accountCacheKey(context)
+        val generation = HomeCache.generation()
+        assertTrue(HomeCache.publish(context, key, generation) { HomeCache.likedSongs = songs(3) })
+        assertNotNull(HomeCache.likedSongs)
 
         TvSyncStreamBridge.applyLanguageTag(context, "de")
         assertEquals("de", Lang.tag())
         // No catalog request ran in between; the language change alone dropped the data.
-        assertNull(Api.HomeCache.likedSongs)
-        assertTrue(Api.HomeCache.generation() > generation)
-        assertEquals("$key-de", Api.HomeCache.accountCacheKey(context))
+        assertNull(HomeCache.likedSongs)
+        assertTrue(HomeCache.generation() > generation)
+        assertEquals("$key-de", HomeCache.accountCacheKey(context))
     }
 
     private fun songs(count: Int) = (0 until count).map { i ->

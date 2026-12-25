@@ -17,6 +17,7 @@ import android.os.Build
 import android.util.Base64
 import android.util.Log
 import com.music.spotui.BuildConfig
+import com.music.spotui.stream.Lang
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -39,7 +40,7 @@ object SongRecognition {
 
     /** The reply for the watch: `match` plus the song, or `error`. Blocking; call off the main thread. */
     fun recognize(context: Context, uri: String, sampleMs: Long): JSONObject {
-        if (!uri.startsWith("data:audio/vnd.shazam.sig;base64,")) return JSONObject().put("error", "Not a fingerprint")
+        if (!uri.startsWith("data:audio/vnd.shazam.sig;base64,")) return JSONObject().put("error", Lang.t("Not a fingerprint"))
         val now = System.currentTimeMillis()
         val body = JSONObject()
             .put("signature", JSONObject().put("samplems", sampleMs).put("timestamp", now).put("uri", uri))
@@ -60,16 +61,16 @@ object SongRecognition {
             connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             when (val code = connection.responseCode) {
                 404 -> JSONObject().put("match", false)
-                429 -> JSONObject().put("error", "Too many tries. Wait a minute and try again.")
+                429 -> JSONObject().put("error", Lang.t("Too many tries. Wait a minute and try again."))
                 in 200..299 -> parse(connection.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
                 else -> {
                     Log.w(TAG, "Recognition service answered HTTP $code")
-                    JSONObject().put("error", "The recognition service is not answering")
+                    JSONObject().put("error", Lang.t("The recognition service is not answering"))
                 }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Recognition request failed: ${e.javaClass.simpleName}")
-            JSONObject().put("error", "Your phone could not reach the recognition service")
+            JSONObject().put("error", Lang.t("Your phone could not reach the recognition service"))
         } finally {
             connection.disconnect()
         }

@@ -11,6 +11,7 @@
 
 package com.music.spotui.net
 
+import com.metrolist.http.SystemOrder
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 
@@ -22,15 +23,22 @@ import okhttp3.OkHttpClient
  *
  * While the listener has chosen Offline mode ([DataMode.OFFLINE]) the client fails requests to
  * internet hosts at once with an [java.io.IOException]; requests to this phone and to the local
- * network (a home server, a device on the same Wi-Fi) still go out.
+ * network (a home server, a device on the same Wi-Fi) still go out. The same holds while the only
+ * connection is a VPN that reaches nothing ([ActiveNetwork.isSilent]).
  */
 object SharedHttp {
-    val base: OkHttpClient by lazy { OkHttpClient.Builder().addInterceptor(offlineGate).build() }
+    val base: OkHttpClient by lazy {
+        OkHttpClient.Builder().dns(SystemOrder).addInterceptor(offlineGate).eventListener(RadioUse.listener).build()
+    }
 
-    /** Fails internet requests while Offline mode is on. */
+    /** False while requests to internet hosts are failed at once. */
+    @JvmStatic
+    fun internetAllowed(): Boolean = !DataMode.offlineNow() && !ActiveNetwork.isSilent()
+
+    /** Fails internet requests while Offline mode is on or nothing can be reached. */
     val offlineGate = Interceptor { chain ->
         val host = chain.request().url.host
-        if (DataMode.offlineNow() && !localHost(host)) throw java.io.IOException("Offline mode is on")
+        if (!internetAllowed() && !localHost(host)) throw java.io.IOException("Offline")
         chain.proceed(chain.request())
     }
 

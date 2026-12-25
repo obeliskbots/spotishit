@@ -47,6 +47,8 @@ object TrackFacts {
         val albumName: String?,
         val art: String?,
         val durationMs: Long,
+        /** The lead artist's name as the catalog spells it, for names that contain a comma or "&". */
+        val artistName: String? = null,
     )
 
     private val known = ConcurrentHashMap<String, Facts>()
@@ -71,12 +73,11 @@ object TrackFacts {
     fun known(trackId: String): Facts? = known[trackId]
 
     /**
-     * Queues [trackId] for the next batch, unless it is known, was asked about recently, or is
-     * not a Spotify track id. Ids queued within [BATCH_DELAY_MS] of each other share a request.
+     * Queues [trackIds] for the next batch, except those that are known, were asked about recently
+     * or are not Spotify track ids. Ids queued within [BATCH_DELAY_MS] of each other share a request.
      */
-    fun request(context: Context, trackId: String) {
-        if (!isTrackId(trackId) || known.containsKey(trackId) || recentlyMissed(trackId)) return
-        if (!pending.add(trackId)) return
+    fun request(context: Context, trackIds: Collection<String>) {
+        if (!pending.addAll(trackIds.filter(::isMissing))) return
         if (drain?.isActive == true) return
         val app = context.applicationContext
         drain = scope.launch {
@@ -96,7 +97,7 @@ object TrackFacts {
      */
     suspend fun lookup(context: Context, trackIds: Collection<String>): Map<String, Facts> {
         val app = context.applicationContext
-        val wanted = trackIds.filter { isTrackId(it) && !known.containsKey(it) && !recentlyMissed(it) }.distinct()
+        val wanted = trackIds.filter(::isMissing).distinct()
         for ((index, batch) in wanted.chunked(Spotify.TRACKS_PER_DECORATE).withIndex()) {
             if (index > 0) delay(REQUEST_SPACING_MS)
             if (!fetch(app, batch)) break
@@ -127,6 +128,7 @@ object TrackFacts {
                 albumName = track.album?.name?.takeIf { it.isNotBlank() },
                 art = track.album?.images?.maxByOrNull { it.width ?: 0 }?.url?.takeIf { it.isNotBlank() },
                 durationMs = track.durationMs.toLong(),
+                artistName = track.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() },
             )
         }
         // Misses older than the retry time no longer matter; dropping them keeps the table small.
@@ -135,6 +137,9 @@ object TrackFacts {
         delay(REQUEST_SPACING_MS)
         true
     }
+
+    private fun isMissing(trackId: String): Boolean =
+        isTrackId(trackId) && !known.containsKey(trackId) && !recentlyMissed(trackId)
 
     private fun recentlyMissed(trackId: String): Boolean =
         missed[trackId]?.let { System.currentTimeMillis() - it < MISS_RETRY_MS } == true

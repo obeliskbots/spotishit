@@ -10,6 +10,7 @@
  */
 package com.music.spotui.nerd
 
+import com.music.spotui.NewerAndroid
 import com.music.spotui.lossless.LosslessVerdict
 import android.content.Context
 import android.media.AudioDeviceInfo
@@ -200,7 +201,7 @@ object NerdStats {
     internal fun savedFile(saved: com.music.spotui.downloads.DownloadSources.Source): String {
         val kind = when {
             saved.trueLossless -> "lossless"
-            saved.lossless -> "lossless format, check found a problem"
+            saved.lossless -> "lossless format, made from lossy audio"
             else -> "lossy"
         }
         val converted = saved.convertedFrom.takeIf { it.isNotBlank() }?.let { "converted from ${it.uppercase(java.util.Locale.ROOT)}" }
@@ -226,11 +227,7 @@ object NerdStats {
     private fun outputDevice(context: Context): String = runCatching {
         val manager = context.getSystemService(AudioManager::class.java) ?: return@runCatching "Unknown"
         val device: AudioDeviceInfo? = if (Build.VERSION.SDK_INT >= 33) {
-            val attributes = android.media.AudioAttributes.Builder()
-                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build()
-            manager.getAudioDevicesForAttributes(attributes).firstOrNull()?.let { routed ->
+            NewerAndroid.mediaOutputs(manager).firstOrNull()?.let { routed ->
                 manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == routed.type && it.address == routed.address }
                     ?: manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == routed.type }
             }

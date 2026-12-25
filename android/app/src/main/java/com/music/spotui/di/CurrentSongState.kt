@@ -16,15 +16,20 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import com.music.spotui.MyApplication
+import com.music.spotui.additions.Additions
+import com.music.spotui.additions.LikedAdditions
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.HistoryEntry
+import com.music.spotui.data.preferences.QueueDetails
 import com.music.spotui.data.preferences.addListeningHistory
 import com.music.spotui.data.preferences.saveLastPlayback
 import com.music.spotui.dj.DjHook
 import com.music.spotui.play.LocalShuffle
 import com.music.spotui.stream.PlaybackQueue
 import com.music.spotui.stream.PlaybackTransport
+import com.music.spotui.threads.Workers
+import com.music.spotui.tvsync.TvMode
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,7 +60,7 @@ enum class TrackRepeat(val label: String) {
  * Every field is observable through Compose [State]. Queue changes are forwarded to
  * [SongPlayer] so its resolvers know each track's query, Spotify id, explicit flag, duration
  * and metadata. Track changes are persisted by [saveLastPlayback] and recorded in the
- * listening history, and the lyrics cache is warmed in the background.
+ * listening history, and on a TV the lyrics are fetched in the background.
  */
 @Singleton
 class CurrentSongState @Inject constructor() {
@@ -73,11 +78,19 @@ class CurrentSongState @Inject constructor() {
             private set
     }
 
+    /** Whether the app shows its TV pages, asked once: it does not change while the app runs. */
+    private val tvInterface by lazy { TvMode.isTv(MyApplication.instance) }
+
     private val _title: MutableState<String> = mutableStateOf("")
     val title: State<String> get() = _title
 
     private val _album: MutableState<String> = mutableStateOf("")
+    /** What the song was started from: the name of its list, such as a playlist, or its album. */
     val album: State<String> get() = _album
+
+    private val _songAlbum: MutableState<String> = mutableStateOf("")
+    /** The album the song belongs to, for the media session, lyrics and the listening history. */
+    val songAlbum: State<String> get() = _songAlbum
 
     private val _singer: MutableState<String> = mutableStateOf("")
     val singer: State<String> get() = _singer
@@ -105,6 +118,68 @@ class CurrentSongState @Inject constructor() {
     private val _spotifyPlaybackContext: MutableState<SpotifyPlaybackContext?> = mutableStateOf(null)
     val spotifyPlaybackContext: State<SpotifyPlaybackContext?> get() = _spotifyPlaybackContext
 
+    private val _startedList: MutableState<SpotifyPlaybackContext?> = mutableStateOf(null)
+
+    /**
+     * The playlist or Liked Songs the queue was started from, or null when there is none.
+     * [spotifyPlaybackContext] stands for the order of the queue as well, so it is empty while the
+     * queue is shuffled or was edited; the list the music was started from stays the same then.
+     */
+    val startedFrom: SpotifyPlaybackContext? get() = _startedList.value ?: _spotifyPlaybackContext.value
+
+    /** The list the current song belongs to; null as well while a song plays that Autoplay added after it. */
+    val playingFrom: SpotifyPlaybackContext? get() = startedFrom.takeUnless { isRecommended(_songId.value) }
+
+    private val _recommended: MutableState<Set<Int>> = mutableStateOf(emptySet())
+
+    /** True when Autoplay added the song [id] after the end of the list. */
+    fun isRecommended(id: Int): Boolean = id in _recommended.value
+
+    /** Records that Autoplay adds [songs] after the end of the list. */
+    fun noteRecommended(songs: List<SongsModel>) {
+        _recommended.value += songs.map { it.id }
+    }
+
+    private val _radio: MutableState<String?> = mutableStateOf(null)
+
+    /**
+     * Set while the queue goes on with song radio at its end, whatever the Autoplay switch says:
+     * the title of the song whose radio it is, or "" for a list started from the car.
+     */
+    val radio: String? get() = _radio.value
+
+    private val _phoneList: MutableState<PhoneList?> = mutableStateOf(null)
+
+    /** The list kept on the phone that the queue was started from, or null when it is no such list. */
+    val phoneList: PhoneList? get() = _phoneList.value
+
+    /** Names the list that was just started, one that is kept on the phone. */
+    fun nameStartedList(list: PhoneList) {
+        _phoneList.value = list
+    }
+
+    /**
+     * Records that the queue is now the list [context], or no such list when it is null, and
+     * whether it goes on with song [radio] (see [CurrentSongState.radio]).
+     */
+    fun noteStartedList(context: SpotifyPlaybackContext?, radio: String? = null) {
+        _startedList.value = context?.takeIf { it.isSupported() }
+        _phoneList.value = null
+        _recommended.value = emptySet()
+        _radio.value = radio
+        DjHook.listStarted()
+    }
+
+    /** Lets the list that was just started go on with song radio, as the radio of the song [title] when one is given. */
+    fun continueWithRadio(title: String = "") {
+        _radio.value = title
+        persistCurrentPlaybackSession()
+    }
+
+    /** How many songs after the current one were added by hand; [PlaybackQueue] sets it with the queue. */
+    @Volatile
+    private var addedByHand = 0
+
     val shuffle: MutableState<Boolean> = mutableStateOf(false)
     private val _trackRepeat = mutableStateOf(TrackRepeat.OFF)
     val trackRepeat: State<TrackRepeat> get() = _trackRepeat
@@ -122,7 +197,8 @@ class CurrentSongState @Inject constructor() {
     /** Sets whether the player is preparing a track. */
     fun updatePreparingState(preparing: Boolean) {
         // While a paired TV is the output the phone prepares nothing, so no spinner is shown.
-        _preparingState.value = preparing && !com.music.spotui.tvsync.TvCast.active && !com.music.spotui.cast.SpeakerCast.active
+        _preparingState.value = preparing && !com.music.spotui.tvsync.TvCast.active && !com.music.spotui.cast.SpeakerCast.active &&
+            !com.music.spotui.connect.RemoteFollow.live
     }
 
     /**
@@ -134,6 +210,7 @@ class CurrentSongState @Inject constructor() {
         // shuffle tracker stay as they are.
         if (songs.isEmpty()) return null
         countListChoice()
+        noteStartedList(context)
         val first = startOrderedInternal(songs, context)
         LocalShuffle.noted(this, false, songs)
         return first
@@ -147,6 +224,7 @@ class CurrentSongState @Inject constructor() {
         // An empty list starts nothing (see startOrdered).
         if (songs.isEmpty()) return null
         countListChoice()
+        noteStartedList(context)
         val first = startShuffledInternal(songs, context)
         LocalShuffle.noted(this, true, songs)
         return first
@@ -203,23 +281,44 @@ class CurrentSongState @Inject constructor() {
      * Replaces the queue, the selected index (when [index] is 0 or more) and, when [shuffle] is
      * not null, the shuffle flag together, and saves the session once. The shuffle tracker uses
      * it, so a reordered queue and its flag are never stored in separate records. [songs] null
-     * keeps the queue.
+     * keeps the queue. The first [addedByHand] songs after the current one were added by hand.
      */
     fun applyQueueState(
         songs: List<SongsModel>?,
         context: SpotifyPlaybackContext?,
         index: Int,
         shuffle: Boolean?,
+        addedByHand: Int = 0,
     ) {
-        if (songs != null) setQueue(songs, context)
+        if (songs != null) setQueue(songs, context, addedByHand)
         if (index >= 0) _songIndex.value = index
         if (shuffle != null) this.shuffle.value = shuffle
         persistCurrentPlaybackSession()
     }
 
+    /** The queue row of the song at [url], or -1. */
+    fun rowOf(url: String): Int = row { it.url == url }
+
+    /** The queue row of the current song, or -1. */
+    fun currentRow(): Int = row { it.id == _songId.value }
+
+    /** The selected row when [matches] is true for its song, because a list can hold a song more than once; else the first such row. */
+    private inline fun row(matches: (SongsModel) -> Boolean): Int {
+        val songs = _queue.value
+        val selected = _songIndex.value
+        return if (songs.getOrNull(selected)?.let(matches) == true) selected else songs.indexOfFirst(matches)
+    }
+
+    /** Selects the queue row [index] without saving the session, after the rows around it moved. */
+    fun selectIndex(index: Int) {
+        _songIndex.value = index
+    }
+
     /** Sets the queue without saving the session. Returns false when nothing changed. */
-    private fun setQueue(songs: List<SongsModel>, context: SpotifyPlaybackContext?): Boolean {
-        val nextContext = context?.takeIf { it.isSupported() }
+    private fun setQueue(songs: List<SongsModel>, context: SpotifyPlaybackContext?, byHand: Int = 0): Boolean {
+        addedByHand = byHand
+        // Spotify is told of a playlist only while the queue holds nothing but its own songs.
+        val nextContext = context?.takeIf { it.isSupported() && !Additions.touches(it.id, songs) && !LikedAdditions.touches(it, songs) }
         if (_queue.value === songs && _spotifyPlaybackContext.value == nextContext) return false
         // Remember known covers and fill any blank covers already known in memory. The list is
         // copied only when the first cover is filled.
@@ -255,31 +354,50 @@ class CurrentSongState @Inject constructor() {
         if (clean.isEmpty()) return
         val sid = spotifyTrackId.trim()
         if (sid.isNotEmpty()) ArtworkBackfill.remember(sid, clean)
-        fun patch(songs: List<SongsModel>): List<SongsModel> = songs.map { item ->
+        patchQueue { item ->
             val matches = (songId != 0 && item.id == songId) ||
                 (sid.isNotEmpty() && ArtworkBackfill.extractSpotifyTrackId(item) == sid)
             if (matches && item.coverUri.isBlank()) item.copy(coverUri = clean) else item
-        }
-        val before = _queue.value
-        val updatedQueue = patch(before)
-        if (updatedQueue != before) {
-            _queue.value = updatedQueue
-            // Lookups for queued songs are answered from the queue index, so it takes the
-            // patched copies, and a shuffled order stays the one the shuffle tracker owns.
-            SongPlayer.patchQueue(updatedQueue)
-            LocalShuffle.replacedList(before, updatedQueue)
-            PlaybackQueue.replacedList(this, before, updatedQueue)
-            unshuffledQueue = unshuffledQueue?.let(::patch)
         }
         val currentMatches = (_songId.value == songId && songId != 0) ||
             (sid.isNotEmpty() && _queue.value.firstOrNull { it.id == _songId.value }?.let {
                 ArtworkBackfill.extractSpotifyTrackId(it) == sid
             } == true)
-        if (currentMatches && _coverUri.value.isBlank()) {
-            _coverUri.value = clean
-            SongPlayer.setNowPlayingMeta(_title.value, _singer.value, clean, _album.value)
-            persistCurrentPlaybackSession()
+        if (currentMatches) showMissingCover(clean)
+    }
+
+    /**
+     * Gives queued songs that have no cover yet the one [covers] names for their address, and the
+     * current song as well. Used when covers are read after the songs have started to play.
+     */
+    internal fun updateMissingCovers(covers: Map<String, String>) {
+        patchQueue { item ->
+            covers[item.url]?.takeIf { item.coverUri.isBlank() }?.let { item.copy(coverUri = it) } ?: item
         }
+        _queue.value.firstOrNull { it.id == _songId.value }?.let { covers[it.url] }?.let(::showMissingCover)
+    }
+
+    /** Shows [cover] for the current song unless it has one. */
+    private fun showMissingCover(cover: String) {
+        if (_coverUri.value.isNotBlank()) return
+        _coverUri.value = cover
+        SongPlayer.setNowPlayingMeta(_title.value, _singer.value, cover, _songAlbum.value)
+        persistCurrentPlaybackSession()
+    }
+
+    /** Replaces the details of queued songs with those [patch] returns; true when any of them changed. */
+    private fun patchQueue(patch: (SongsModel) -> SongsModel): Boolean {
+        val before = _queue.value
+        val updated = before.map(patch)
+        if (updated == before) return false
+        _queue.value = updated
+        // Lookups for queued songs are answered from the queue index, so it takes the
+        // patched copies, and a shuffled order stays the one the shuffle tracker owns.
+        SongPlayer.patchQueue(updated)
+        LocalShuffle.replacedList(before, updated)
+        PlaybackQueue.replacedList(this, before, updated)
+        unshuffledQueue = unshuffledQueue?.map(patch)
+        return true
     }
 
     /**
@@ -288,24 +406,17 @@ class CurrentSongState @Inject constructor() {
      */
     internal fun updateMissingDuration(query: String, duration: Int) {
         if (duration <= 0) return
-        fun fill(songs: List<SongsModel>) = songs.map {
+        val changed = patchQueue {
             if (it.url == query && it.durationMs <= 0) it.copy(durationMs = duration) else it
         }
-        val before = _queue.value
-        val updated = fill(before)
-        if (updated == before) return
-        _queue.value = updated
-        SongPlayer.patchQueue(updated)
-        LocalShuffle.replacedList(before, updated)
-        PlaybackQueue.replacedList(this, before, updated)
-        unshuffledQueue = unshuffledQueue?.let(::fill)
-        persistCurrentPlaybackSession()
+        if (changed) persistCurrentPlaybackSession()
     }
 
     /**
      * Restores a saved queue together with its shuffle and repeat flags. The original order is
      * cleared because the saved list is already in its stored order. [fromSavedSession] is true
-     * when the list is the stored playback session.
+     * when the list is the stored playback session. A shuffled or edited queue is not in the
+     * order of [context], which then only names the list it plays from.
      */
     fun restoreQueue(
         songs: List<SongsModel>,
@@ -313,15 +424,19 @@ class CurrentSongState @Inject constructor() {
         shuffle: Boolean,
         repeat: TrackRepeat,
         fromSavedSession: Boolean = false,
+        details: QueueDetails = QueueDetails(),
     ) {
-        if (setQueue(songs, context)) persistCurrentPlaybackSession()
+        noteStartedList(context, details.radio)
+        _phoneList.value = details.phoneList
+        _recommended.value = details.recommended
+        if (setQueue(songs, context.takeUnless { shuffle || details.edited })) persistCurrentPlaybackSession()
         this.shuffle.value = shuffle
         _trackRepeat.value = repeat
         unshuffledQueue = null
         // A saved shuffled queue is stored in its shuffled order; the shuffle tracker takes it as
         // its own before the first song notification, which would otherwise shuffle it again.
         // A new list (for example local files) is not adopted, so shuffle mixes it as usual.
-        if (shuffle && fromSavedSession) LocalShuffle.adoptRestored(_queue.value)
+        if (shuffle && fromSavedSession) LocalShuffle.adoptRestored(_queue.value, details.before)
     }
 
     /** Replaces the queue on a request from the user interface (a list, an album, search results). */
@@ -329,6 +444,7 @@ class CurrentSongState @Inject constructor() {
         // An empty list replaces nothing and is not counted (see startOrdered).
         if (songs.isEmpty()) return
         countListChoice()
+        noteStartedList(context)
         lastUserList = songs
         lastUserListChoice = userChoices.get()
         // While shuffle is on, the list that is being shuffled keeps its shuffled order when a
@@ -337,7 +453,24 @@ class CurrentSongState @Inject constructor() {
         updateQueue(songs, context)
     }
 
-    /** The list last sent by [replaceQueueByUser], for [followLoadedList]. */
+    /**
+     * Makes [songs] the queue when the play button of that list pauses or resumes one of its songs.
+     * A queue that was started from the same list stays as it is, with the rows the listener
+     * moved, removed or added.
+     */
+    fun continueList(songs: List<SongsModel>, context: SpotifyPlaybackContext? = null) {
+        val started = lastUserList
+        val same = if (started == null) {
+            // After a restart only the Spotify list is known.
+            context != null && playingFrom == context
+        } else {
+            lastUserListChoice == userChoices.get() && started.size == songs.size &&
+                started.indices.all { started[it].id == songs[it].id }
+        }
+        if (!same) replaceQueueByUser(songs, context)
+    }
+
+    /** The list last sent by [replaceQueueByUser], for [followLoadedList] and [continueList]. */
     @Volatile
     private var lastUserList: List<SongsModel>? = null
 
@@ -359,18 +492,19 @@ class CurrentSongState @Inject constructor() {
         if (started === songs || songs.size <= started.size) return false
         if (lastUserListChoice != userChoices.get()) return false
         if (!holdsEverySong(songs, started)) return false
-        val currentId = _songId.value
+        // Songs added by hand are not part of the list; they stay after the current song.
+        val queue = PlaybackQueue.list(this)
+        val at = PlaybackQueue.row(this)
+        val currentId = queue.getOrNull(at)?.id ?: return false
         if (songs.none { it.id == currentId }) return false
         if (LocalShuffle.enabled()) {
             if (!LocalShuffle.keep(this, songs, context)) return false
         } else {
-            // The queue must still be the list as it was sent (no songs added by hand, moved or
-            // removed), so only rows that were never queued are added.
-            val queue = _queue.value
+            // The queue must still be the list as it was sent (no songs moved or removed), so only
+            // rows that were never queued are added.
             if (queue.size != started.size || queue.indices.any { queue[it].id != started[it].id }) return false
-            val at = _songIndex.value
             val index = if (songs.getOrNull(at)?.id == currentId) at else songs.indexOfFirst { it.id == currentId }
-            applyQueueState(songs, context ?: _spotifyPlaybackContext.value, index, null)
+            PlaybackQueue.setList(this, songs, context ?: PlaybackQueue.context(this), index, null)
         }
         lastUserList = songs
         return true
@@ -476,6 +610,7 @@ class CurrentSongState @Inject constructor() {
         // The local check below also requires the phone's own player to be playing this track,
         // which it never is while a TV plays, so the TV's state is used as it is.
         val tv = com.music.spotui.tvsync.TvCast.isPlaying() ?: com.music.spotui.cast.SpeakerCast.isPlaying()
+            ?: com.music.spotui.connect.RemoteFollow.isPlaying()
         _playingState.value = tv ?: PlaybackTransport.observed(this, playing)
     }
 
@@ -528,12 +663,14 @@ class CurrentSongState @Inject constructor() {
         _coverUri.value = effectiveCover
         _title.value = title
         _album.value = album
+        val songAlbum = queueTrack?.album ?: album
+        _songAlbum.value = songAlbum
         _singer.value = singer
         _playingState.value = PlaybackTransport.playing(this, playingState, songId)
         if (songId != _songId.value || songIndex != _songIndex.value) selection++
         _songIndex.value = songIndex
         _songId.value = songId
-        SongPlayer.setNowPlayingMeta(title, singer, effectiveCover, album)
+        SongPlayer.setNowPlayingMeta(title, singer, effectiveCover, songAlbum)
         if (effectiveCover.isBlank() && (sid.isNotEmpty() || title.isNotBlank())) {
             ArtworkBackfill.resolveIfMissing(MyApplication.instance, this, songId, sid, title, singer)
         }
@@ -543,8 +680,9 @@ class CurrentSongState @Inject constructor() {
         // An audiobook chapter neither.
         if (com.music.spotui.radio.RadioDirectory.isRadio(queueTrack?.url)) return
         if (com.music.spotui.audiobook.FreeAudiobooks.isChapter(queueTrack?.url)) return
-        // Warm the lyrics cache so the lyrics are ready when the player is opened.
-        LyricsApi.prefetch(title, singer, album)
+        // The TV player reads its lyrics from this cache, so they are ready when it is opened. The
+        // phone's lyrics page loads its own.
+        if (tvInterface) LyricsApi.prefetch(title, singer, songAlbum)
         addListeningHistory(
             MyApplication.instance,
             HistoryEntry(
@@ -552,8 +690,10 @@ class CurrentSongState @Inject constructor() {
                 songId = songId,
                 title = title,
                 singer = singer,
-                album = album,
+                album = songAlbum,
                 image = effectiveCover,
+                url = queueTrack?.url.orEmpty(),
+                trackId = sid,
             ),
         )
     }
@@ -582,19 +722,23 @@ class CurrentSongState @Inject constructor() {
     private fun publishSessionSave(): Boolean {
         if (_title.value.isBlank()) return false
         val queue = _queue.value
-        val storedIndex = _songIndex.value
-        val currentId = _songId.value
-        val index = if (storedIndex in queue.indices && queue[storedIndex].id == currentId) {
-            storedIndex
-        } else {
-            queue.indexOfFirst { it.id == currentId }
-        }
+        val index = currentRow()
         val song = queue.getOrNull(index) ?: return false
-        val context = _spotifyPlaybackContext.value
         val shuffleNow = shuffle.value
+        val ordered = _spotifyPlaybackContext.value
+        val context = if (shuffleNow) startedFrom else ordered ?: startedFrom
+        val details = QueueDetails(
+            before = if (shuffleNow) LocalShuffle.orderBefore() else null,
+            addedByHand = addedByHand,
+            radio = radio,
+            edited = !shuffleNow && ordered == null && context != null,
+            recommended = _recommended.value,
+            phoneList = phoneList,
+        )
         val repeatNow = trackRepeat.value
         val selectionNow = selection
-        val signature = listOf(System.identityHashCode(queue), queue.size, song.id, index, context?.kind, context?.id, shuffleNow, repeatNow)
+        val signature = listOf(System.identityHashCode(queue), queue.size, song.id, index, context?.kind, context?.id, shuffleNow, repeatNow,
+            System.identityHashCode(details.before), details.addedByHand, details.radio, details.edited, details.recommended, details.phoneList)
         beforePublishForTest?.invoke()
         if (!saveGate.request(signature)) return false
         // The session (including the whole queue) is serialized off the main thread; a newer
@@ -614,6 +758,7 @@ class CurrentSongState @Inject constructor() {
                     shuffleNow,
                     repeatNow.repeatsTrack,
                     repeatNow,
+                    details,
                 )
             } catch (error: Exception) {
                 android.util.Log.w("PlaybackSession", "Session save failed", error)
@@ -704,7 +849,5 @@ class CurrentSongState @Inject constructor() {
 
     private val pendingSave = java.util.concurrent.atomic.AtomicReference<Runnable?>(null)
 
-    private val sessionWriter = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "spotishit-session-save").apply { isDaemon = true }
-    }
+    private val sessionWriter = Workers.single("spotishit-session-save")
 }

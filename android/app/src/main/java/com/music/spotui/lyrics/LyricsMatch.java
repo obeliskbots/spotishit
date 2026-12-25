@@ -41,6 +41,9 @@ public final class LyricsMatch {
                     + "|extended|8d|bass ?boosted|phonk|hardtekk|hardstyle|daycore|chopped|screwed|piano|"
                     + "super slowed|ultra slowed|super sped|clean|intro|outro|session|vip|bootleg|flip|rework)\\b");
     private static final Pattern DECORATION = Pattern.compile("[(\\[]([^)\\]]*)[)\\]]");
+    private static final Pattern FEATURING = Pattern.compile("(?:feat|ft|with)\\.?\\s.*?(?=$|[-,;])");
+    private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
+    private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
 
     /**
      * The version words of a title, lower case and sorted. Featured artist credits and the
@@ -49,15 +52,14 @@ public final class LyricsMatch {
     public static Set<String> versionTags(String title) {
         Set<String> tags = new TreeSet<>();
         if (title == null) return tags;
-        String text = Normalizer.normalize(title, Normalizer.Form.NFKD).replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT);
+        String text = ACCENTS.matcher(Normalizer.normalize(title, Normalizer.Form.NFKD)).replaceAll("").toLowerCase(Locale.ROOT);
         StringBuilder decoration = new StringBuilder();
         Matcher brackets = DECORATION.matcher(text);
         while (brackets.find()) decoration.append(' ').append(brackets.group(1));
         String outside = DECORATION.matcher(text).replaceAll(" ");
         int dash = outside.indexOf(" - ");
         if (dash >= 0) decoration.append(' ').append(outside.substring(dash + 3));
-        String words = decoration.toString().replaceAll("(?:feat|ft|with)\\.?\\s.*?(?=$|[-,;])", " ")
-                .replaceAll("[^\\p{L}\\p{N}]+", " ").replaceAll("\\s+", " ").trim();
+        String words = NON_WORD.matcher(FEATURING.matcher(decoration).replaceAll(" ")).replaceAll(" ").trim();
         Matcher found = VERSION.matcher(words);
         while (found.find()) {
             String tag = found.group(1).replace(" ", "");

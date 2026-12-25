@@ -73,6 +73,31 @@ class FocusLossGuard {
     }
 }
 
+/**
+ * Spaces out new connections while the service keeps refusing the account's tokens. The first
+ * refusals are answered with a new token at once, because a token usually has just expired. When
+ * the new tokens are refused as well, each connection waits longer than the one before.
+ */
+class AuthRejectionGuard {
+    private var rejections = 0
+    private var lastAtMs = 0L
+
+    /** Records a refusal at [nowMs] and returns how long to wait before the next connection. */
+    fun pauseAfterRejection(nowMs: Long): Long {
+        rejections = if (rejections > 0 && nowMs - lastAtMs <= FORGET_AFTER_MS) rejections + 1 else 1
+        lastAtMs = nowMs
+        val repeated = rejections - PROMPT_RENEWALS
+        return if (repeated <= 0) 0L else ConnectStateMachine.computeBackoffDelayMs(repeated)
+    }
+
+    companion object {
+        const val PROMPT_RENEWALS: Int = 2
+
+        /** Longer than the longest pause, so a refusal after that pause still counts as repeated. */
+        const val FORGET_AFTER_MS: Long = 2 * ConnectStateMachine.MAX_BACKOFF_MS
+    }
+}
+
 object TakeoverGuard {
     const val POST_PUT_GRACE_MS: Long = 1_500L
     const val REMOTE_TRANSFER_GRACE_MS: Long = 5_000L

@@ -15,7 +15,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.View;
 import android.widget.LinearLayout;
-import java.lang.reflect.Constructor;
+import com.music.spotui.data.entity.HomeSection;
+import com.music.spotui.modes.AppModes;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,7 +31,7 @@ public final class HomeLayout {
     private static final String GREETING = "greeting";
     static final int[] GRID_SIZES = {2, 4, 6, 8};
     private static volatile int version;
-    private static List<?> lastIn, lastOut;
+    private static List<HomeSection> lastIn, lastOut;
     private static int lastVersion = -1;
 
     private HomeLayout() { }
@@ -81,45 +82,30 @@ public final class HomeLayout {
         return out;
     }
 
-    static String title(Object section) {
-        try { Object t = SoundFx.call(section, "getTitle"); return t == null ? "" : String.valueOf(t); } catch (Throwable e) { return ""; }
-    }
-
-    static List<?> items(Object section) {
-        try { return (List<?>) SoundFx.call(section, "getItems"); } catch (Throwable e) { return null; }
-    }
-
-    public static List<?> sections(List<?> in) {
+    public static List<HomeSection> sections(List<HomeSection> in) {
         if (in == null || in.isEmpty()) return in;
         Context c = SoundFx.context();
         if (c == null) return in;
         synchronized (HomeLayout.class) { if (in == lastIn && lastVersion == version && lastOut != null) return lastOut; }
         try {
             SharedPreferences p = prefs(c);
-            Object grid = title(in.get(0)).trim().isEmpty() ? in.get(0) : null;
-            List<Object> carousels = new ArrayList<>(in.subList(grid == null ? 0 : 1, in.size()));
+            HomeSection grid = in.get(0).getTitle().trim().isEmpty() ? in.get(0) : null;
+            List<HomeSection> carousels = new ArrayList<>(in.subList(grid == null ? 0 : 1, in.size()));
             List<String> natural = new ArrayList<>();
-            for (Object s : carousels) natural.add(title(s));
+            for (HomeSection s : carousels) natural.add(s.getTitle());
             if (!natural.equals(read(p, "seen")) || p.getBoolean("grid_seen", false) != (grid != null)) {
                 SharedPreferences.Editor e = p.edit(); write(e, "seen", natural); e.putBoolean("grid_seen", grid != null); e.apply();
             }
             Set<String> hidden = new HashSet<>(read(p, "hidden"));
             boolean hideDj = com.music.spotui.extensions.ExtensionOverlays.isHidden("home.dj");
             List<String> order = arrange(natural, read(p, "order"));
-            List<Object> out = new ArrayList<>();
-            if (grid != null && p.getBoolean("grid", true)) {
-                int size = p.getInt("grid_size", 8);
-                List<?> items = items(grid);
-                if (size < 8 && items != null && items.size() > size) {
-                    Constructor<?> make = grid.getClass().getConstructor(String.class, List.class);
-                    out.add(make.newInstance(title(grid), new ArrayList<>(items.subList(0, size))));
-                } else out.add(grid);
-            }
-            List<Object> pool = new ArrayList<>(carousels);
+            List<HomeSection> out = new ArrayList<>();
+            if (grid != null && p.getBoolean("grid", true)) out.add(grid);
+            List<HomeSection> pool = new ArrayList<>(carousels);
             for (String t : order) {
                 for (int i = 0; i < pool.size(); i++) {
-                    if (title(pool.get(i)).equals(t)) {
-                        Object s = pool.remove(i);
+                    if (pool.get(i).getTitle().equals(t)) {
+                        HomeSection s = pool.remove(i);
                         boolean isDj = hideDj && t.toLowerCase(java.util.Locale.ROOT).contains("dj");
                         if (!hidden.contains(t) && !isDj) out.add(s);
                         break;
@@ -138,7 +124,7 @@ public final class HomeLayout {
     static String summary(Context c) {
         SharedPreferences p = prefs(c);
         int hidden = read(p, "hidden").size();
-        boolean custom = !read(p, "order").isEmpty() || hidden > 0 || !p.getBoolean("grid", true) || p.getInt("grid_size", 8) != 8;
+        boolean custom = !read(p, "order").isEmpty() || hidden > 0 || !p.getBoolean("grid", true) || p.getInt("grid_size", 8) != 8 || !p.getBoolean("grid_liked", true);
         if (!custom) return "Reorder or hide Home sections";
         return hidden > 0 ? "Custom order · " + hidden + " hidden" : "Custom order";
     }
@@ -149,10 +135,10 @@ public final class HomeLayout {
             SharedPreferences p = prefs(c);
             // Drag blocks into any order, presets and the Minimal Home live in the Customize editor.
             SettingsKit.action(SettingsKit.group(content), null, "Customize Home", SettingsKit.ACCENT,
-                    () -> com.music.spotui.vibes.VibeStudioActivity.open(c, "home-layout"));
-            SoundSettings.switchRow(c, content, SoundIcons.SPARK, "Home greeting", "", p.getBoolean(GREETING, true), (button, on) -> p.edit().putBoolean(GREETING, on).apply());
+                    () -> com.music.spotui.vibes.Customize.open(c, "home-layout"));
+            SettingsRows.switchRow(c, content, SoundIcons.SPARK, "Home greeting", "", p.getBoolean(GREETING, true), (button, on) -> p.edit().putBoolean(GREETING, on).apply());
             boolean gridOn = p.getBoolean("grid", true);
-            SoundSettings.switchRow(c, content, SoundIcons.GRID, "Show shortcut tiles", p.getBoolean("grid_seen", true) ? "" : "Appears when Spotify sends a shortcut grid", gridOn, (b, on) -> {
+            SettingsRows.switchRow(c, content, SoundIcons.GRID, "Show shortcut tiles", p.getBoolean("grid_seen", true) ? "" : "Appears when Spotify sends a shortcut grid", gridOn, (b, on) -> {
                 p.edit().putBoolean("grid", on).apply(); changed(); rerender(c, host, parent);
             });
             if (gridOn) {
@@ -160,20 +146,23 @@ public final class HomeLayout {
                 for (int i = 0; i < GRID_SIZES.length; i++) if (GRID_SIZES[i] == size) at = i;
                 String[] names = new String[GRID_SIZES.length];
                 for (int i = 0; i < names.length; i++) names[i] = GRID_SIZES[i] + " tiles";
-                SoundSettings.chips(c, content, names, at, i -> { p.edit().putInt("grid_size", GRID_SIZES[i]).apply(); changed(); rerender(c, host, parent); }, null);
+                SettingsRows.chips(c, content, names, at, i -> { p.edit().putInt("grid_size", GRID_SIZES[i]).apply(); changed(); rerender(c, host, parent); }, null);
+                SettingsRows.switchRow(c, content, SoundIcons.HEART, "Liked Songs", "", p.getBoolean("grid_liked", true), (b, on) -> p.edit().putBoolean("grid_liked", on).apply());
             }
-            SoundSettings.group(c, content, "Sections");
             List<String> seen = read(p, "seen");
+            // Spotify's Home sends the sections; the Home of music on the phone has none to arrange.
+            if (seen.isEmpty() && !AppModes.spotifyEnabled(c)) return;
+            SettingsRows.group(c, content, "Sections");
             if (seen.isEmpty()) {
-                SoundSettings.hint(c, content, "Open Home once, then come back here.");
+                SettingsRows.hint(c, content, "Open Home once, then come back here.");
                 return;
             }
             List<String> order = arrange(seen, read(p, "order"));
             Set<String> hidden = new HashSet<>(read(p, "hidden"));
             for (int i = 0; i < order.size(); i++) row(c, content, host, parent, order, hidden, i);
-            SoundSettings.hint(c, content, "New sections appear in their usual place.");
+            SettingsRows.hint(c, content, "New sections appear in their usual place.");
             SettingsKit.action(SettingsKit.group(content), null, "Reset Home layout", SettingsKit.DANGER, () ->
-                    SoundSettings.confirm(c, "Reset Home layout?", "Home goes back to Spotify's own order with every section showing.", "Reset", () -> {
+                    AppAlert.confirm(c, "Reset Home layout?", "Home goes back to Spotify's own order with every section showing.", "Reset", () -> {
                         p.edit().clear().putString("seen", new JSONArray(seen).toString()).putBoolean("grid_seen", p.getBoolean("grid_seen", true)).apply(); changed(); page(c, host, parent);
                     }));
         });

@@ -7,12 +7,19 @@
 # the project root. Spotishit is not affiliated with, endorsed by, or
 # sponsored by any music streaming service.
 #
-# Requests that the hidden "Count plays" Web Player page declines while
-# "Leave out advertisements" is on (com.music.spotui.playcount.PageAdFilter).
+# Requests that the hidden "Count plays" Web Player page declines
+# (com.music.spotui.playcount.PageAdFilter): [interface] always, the other
+# sections while "Leave out advertisements" is on.
 #
 # One rule a line: a host (its subdomains included), or a host followed by a
 # path prefix. "#" starts a comment.
 #
+# [interface]   what only a page that is seen needs: fonts, icons, the consent
+#               banner, the Chromecast button and error reports. The site's own
+#               scripts and Spotify's reCAPTCHA check are not listed and load as
+#               usual. Style sheets are answered with an empty one instead
+#               (PageAdFilter.isStyle), because a part of the site whose style
+#               sheet fails does not start.
 # [trackers]    analytics and retargeting scripts of the page itself. They take
 #               no part in playback and are declined at all times.
 # [ad-servers]  third-party advertising and ad-measurement hosts. They are
@@ -29,6 +36,14 @@
 # Adapted from Revera's bridge/page-filter.txt (caruno-git/Revera, GPL-3.0),
 # which credits uBlock Origin uAssets (GPL-3.0) and EasyList/EasyPrivacy
 # (GPL-3.0 or CC BY-SA 3.0) for the individual rules.
+
+[interface]
+encore.scdn.co/fonts/
+open.spotifycdn.com/cdn/images/
+cdn.cookielaw.org
+geolocation.onetrust.com
+gstatic.com/cv/js/sender/
+ingest.sentry.io
 
 [trackers]
 googletagmanager.com

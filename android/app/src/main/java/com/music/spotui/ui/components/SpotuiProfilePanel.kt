@@ -11,11 +11,6 @@
 
 package com.music.spotui.ui.components
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,10 +44,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -131,7 +127,7 @@ fun SpotuiProfileHub(
     val castName by TvCast.tvName.collectAsState()
     LaunchedEffect(Unit) { runCatching { TvSyncStore.pairedTvs(context) } }
     val tvStatus = when {
-        castName != null -> "On ${TvMode.friendlyName(castName)}"
+        castName != null -> Lang.format("On {}", TvMode.friendlyName(castName))
         paired.isEmpty() -> ""
         paired.size == 1 -> "Ready"
         else -> "${paired.size} ready"
@@ -176,48 +172,37 @@ fun SpotuiProfileHub(
                 icon = "tv",
                 colors = TileColors.Tv,
                 onClick = onTv,
-                trailing = {
+                end = if (tvStatus.isEmpty()) null else ({
                     if (castName != null) LivePill()
-                    if (tvStatus.isNotEmpty()) {
-                        Text(
-                            tvStatus,
-                            color = SettingsLook.Muted,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 8.dp).weight(1f, fill = false),
-                        )
-                    }
-                    LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
-                },
+                    Text(tvStatus, color = SettingsLook.Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }),
             )
             TileDivider()
             val issues by com.music.spotui.extensions.ExtensionIssues.dotIssues.collectAsState()
             if (issues.isEmpty()) {
                 PanelRow("Extensions", "extensions", TileColors.Extensions, onExtensions, value = sources)
             } else {
-                // Extensions that need the listener: a yellow dot and what to fix, instead of the
+                // Extensions that need the listener: a yellow dot and the extension, instead of the
                 // source order.
                 PanelRow(
                     title = "Extensions",
                     icon = "extensions",
                     colors = TileColors.Extensions,
                     onClick = onExtensions,
-                    trailing = {
+                    end = {
                         AttentionDot(Modifier.padding(end = 8.dp))
+                        val single = issues.singleOrNull()?.name
                         Text(
-                            text = if (issues.size == 1) {
-                                issues[0].name + " " + com.music.spotui.stream.Lang.t("needs you")
-                            } else {
-                                "${issues.size} " + com.music.spotui.stream.Lang.t("need you")
-                            },
+                            text = if (single != null) Lang.name(single) else Lang.format("{} need you", issues.size),
                             color = AttentionDotColor,
                             fontSize = 15.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            // The dot stands for "needs you", which a screen reader says in words.
+                            modifier = Modifier.semantics {
+                                if (single != null) contentDescription = Lang.format("{} needs you", single)
+                            },
                         )
-                        LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
                     },
                 )
             }
@@ -283,7 +268,7 @@ private fun ProfileRow(account: AccountModel, onAccount: () -> Unit) {
             // shortened with an ellipsis.
             val wrap = nameSize <= 15f
             Text(
-                text = name,
+                text = Lang.name(name),
                 color = SettingsLook.Text,
                 fontSize = nameSize.sp,
                 lineHeight = (nameSize * 1.15f).sp,
@@ -323,29 +308,15 @@ private fun CatchupCard(onClick: () -> Unit) {
         else -> ""
     }
     SettingsGroup {
-        SettingsPressRow(onClick) {
-            CoverTile("spark", TileColors.Catchup)
-            // The title is measured at its full width and never shortened; the count on the
-            // right takes what is left and is the part that gives way on a narrow screen.
-            Text(
-                "Spotify Catchup",
-                color = SettingsLook.Text,
-                fontSize = 16.sp,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.padding(start = 14.dp),
-            )
+        PanelRow("Spotify Catchup", "spark", TileColors.Catchup, onClick, end = if (value.isEmpty()) null else ({
             Text(
                 value,
                 color = if (state.pending.isNotEmpty() && state.enabled) SettingsLook.Text else SettingsLook.Muted,
                 fontSize = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                modifier = Modifier.weight(1f).padding(start = 10.dp),
             )
-            LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
-        }
+        }))
         if (running != null) {
             val fraction = if (running.targetMs > 0) (running.heardMs.toFloat() / running.targetMs).coerceIn(0f, 1f) else 0f
             Box(
@@ -366,19 +337,11 @@ private fun CatchupCard(onClick: () -> Unit) {
 /** A small "LIVE" label with a pulsing dot, shown while a TV is the playback output. */
 @Composable
 private fun LivePill() {
-    val active = rememberAnimationsActive()
-    val pulse = if (active) {
-        rememberInfiniteTransition(label = "tv-live").animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-            label = "tv-live-dot",
-        )
-    } else null
+    val clock = rememberStepClock()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .padding(start = 8.dp)
+            .padding(end = 8.dp)
             .clip(RoundedCornerShape(50))
             .background(LiveRed)
             .padding(horizontal = 7.dp, vertical = 2.dp),
@@ -386,8 +349,8 @@ private fun LivePill() {
         Box(
             Modifier
                 .size(6.dp)
-                .graphicsLayer()
-                .drawBehind { drawCircle(Color.White.copy(alpha = pulse?.value ?: 1f)) },
+                .redrawnAlone()
+                .drawBehind { drawCircle(Color.White.copy(alpha = 0.35f + 0.65f * (clock?.sway(800) ?: 1f))) },
         )
         Text(" LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 0.6.sp)
     }
@@ -429,7 +392,7 @@ private fun CoverTile(icon: String, colors: List<Color>, modifier: Modifier = Mo
 @Composable
 private fun TileDivider() = SettingsDivider(start = TILE_TEXT_INSET)
 
-/** A sidebar row: its cover tile, the title, and a value or [trailing] content. */
+/** A sidebar row: its cover tile, the title, and a value or [end] in its place. */
 @Composable
 private fun PanelRow(
     title: String,
@@ -438,7 +401,7 @@ private fun PanelRow(
     onClick: () -> Unit,
     value: String = "",
     chevron: Boolean = true,
-    trailing: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? = null,
+    end: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? = null,
 ) {
     SettingsRow(
         title = title,
@@ -449,7 +412,7 @@ private fun PanelRow(
             CoverTile(icon, colors)
             Spacer(Modifier.width(14.dp))
         },
-        trailing = trailing,
+        end = end,
     )
 }
 
@@ -464,15 +427,10 @@ private fun DataSaverRow() {
     val mode by com.music.spotui.net.DataMode.state.collectAsState()
     var open by remember { mutableStateOf(false) }
     val offline = mode == com.music.spotui.net.DataMode.OFFLINE
-    val value = when (mode) {
-        com.music.spotui.net.DataMode.SAVER -> Lang.t("On")
-        com.music.spotui.net.DataMode.OFFLINE -> Lang.t("Offline")
-        else -> Lang.t("Off")
-    }
     SettingsRow(
         title = "Data saver",
         onClick = { open = true },
-        value = value,
+        value = Lang.t(com.music.spotui.net.DataMode.saverState(mode)),
         leading = {
             Box(
                 contentAlignment = Alignment.Center,

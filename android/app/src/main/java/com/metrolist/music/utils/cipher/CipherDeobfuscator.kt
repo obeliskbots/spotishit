@@ -3,6 +3,8 @@ package com.metrolist.music.utils.cipher
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -19,8 +21,12 @@ object CipherDeobfuscator {
     private var cipherWebView: CipherWebView? = null
     private var currentPlayerHash: String? = null
 
-    suspend fun deobfuscateStreamUrl(signatureCipher: String, videoId: String): String? {
-        return try {
+    // The page answers one question at a time: a second one would take the place of the first,
+    // whose caller would then get no answer.
+    private val pageLock = Mutex()
+
+    suspend fun deobfuscateStreamUrl(signatureCipher: String, videoId: String): String? = pageLock.withLock {
+        try {
             deobfuscateInternal(signatureCipher, videoId, isRetry = false)
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Cipher deobfuscation failed, retrying with fresh JS: ${e.message}")
@@ -69,8 +75,8 @@ object CipherDeobfuscator {
      * Uses the runtime-discovered n-function from the player JS WebView.
      * Returns the URL with the transformed 'n' value, or the original URL if transform fails.
      */
-    suspend fun transformNParamInUrl(url: String): String {
-        return try {
+    suspend fun transformNParamInUrl(url: String): String = pageLock.withLock {
+        try {
             transformNInternal(url)
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "N-transform failed, returning original URL: ${e.message}")
@@ -106,7 +112,7 @@ object CipherDeobfuscator {
     }
 
     private suspend fun getOrCreateWebView(forceRefresh: Boolean): CipherWebView? {
-        if (!forceRefresh && cipherWebView != null) {
+        if (!forceRefresh && cipherWebView?.isGone == false) {
             return cipherWebView
         }
 

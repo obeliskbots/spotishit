@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.theme.AppSans
 
 /** Active top-level tab highlighted in [TvTopBar]. */
@@ -79,7 +80,7 @@ fun TvTopBar(
     account: AccountModel,
     phoneOnline: Boolean,
     isNowPlayingScreen: Boolean = false,
-    playingFromContext: String = "",
+    playingFrom: String = "",
     onOpenNowPlaying: () -> Unit,
     onSelectHome: () -> Unit,
     onSelectSearch: () -> Unit,
@@ -99,10 +100,11 @@ fun TvTopBar(
             TvNowPlayingMiniCard(
                 title = if (isNowPlayingScreen) "Playing from" else nowPlayingTitle,
                 subtitle = when {
-                    isNowPlayingScreen -> playingFromContext.ifBlank { nowPlayingArtist }
+                    isNowPlayingScreen -> playingFrom.ifBlank { nowPlayingArtist }
                     else -> nowPlayingArtist
                 },
-                status = if (isNowPlayingScreen) "" else "Playing on Spotishit" + (source?.let { if (it.startsWith("Phone")) " · via your phone" else " · $it" } ?: ""),
+                status = if (isNowPlayingScreen) "" else Lang.t("Playing on Spotishit") +
+                    (source?.let { " · " + if (it.startsWith("Phone")) Lang.t("via your phone") else it } ?: ""),
                 coverUri = nowPlayingCover,
                 isPlaying = isPlaying,
                 onClick = onOpenNowPlaying,
@@ -201,7 +203,11 @@ private fun TvNowPlayingMiniCard(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (status.isBlank() || title == "Playing from") title else "$title · $subtitle",
+                    text = when {
+                        title == "Playing from" -> title
+                        status.isBlank() -> Lang.name(title)
+                        else -> Lang.name("$title · $subtitle")
+                    },
                     color = primary,
                     fontFamily = AppSans,
                     fontSize = 12.sp,
@@ -211,7 +217,7 @@ private fun TvNowPlayingMiniCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = status.ifBlank { subtitle },
+                    text = status.ifBlank { Lang.name(subtitle) },
                     color = if (status.isNotBlank() && !focused) TvColors.accent() else secondary,
                     fontFamily = AppSans,
                     fontSize = 11.sp,
@@ -266,6 +272,7 @@ private fun TvTopNavTab(
             }
             .clip(CircleShape)
             .background(if (focused) Color.White else Color.Transparent, CircleShape)
+            .then(rememberFocusReturn())
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -315,6 +322,7 @@ private fun TvProfileAvatarButton(
                 shape = CircleShape,
             )
             .semantics { if (phoneUnreachable) contentDescription = "Settings and account. Your phone is not connected." }
+            .then(rememberFocusReturn())
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(if (focused) 5.dp else 3.dp),
         contentAlignment = Alignment.Center,

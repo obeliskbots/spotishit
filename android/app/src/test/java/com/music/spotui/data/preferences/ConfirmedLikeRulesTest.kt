@@ -116,6 +116,7 @@ class ConfirmedLikeRulesTest {
         val entries = confirmed(
             removal("fresh", at = now),
             removal("old", at = now - ConfirmedLikeRules.EXPIRY_MS - 1),
+            removal("ahead", at = now + 365L * 24 * 60 * 60 * 1000),
         )
         val live = ConfirmedLikeRules.live(entries, now)
         assertEquals(setOf("fresh"), live.keys)

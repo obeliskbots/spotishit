@@ -11,6 +11,8 @@
 package com.music.spotui.ui.screens
 
 import com.metrolist.spotify.models.SpotifyHomeChip
+import com.music.spotui.data.entity.SongsModel
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,6 +34,23 @@ class HomeFacetsTest {
         HomeFacets.rememberChips(listOf(SpotifyHomeChip("a", "Hörbücher"), SpotifyHomeChip("b", "Música")))
         assertTrue(HomeFacets.hasChip(HomeFacet.AUDIOBOOKS))
         assertTrue(HomeFacets.hasChip(HomeFacet.MUSIC))
+    }
+
+    @Test
+    fun episodeListsWithTheSameHeadingAreOne() {
+        fun episode(n: Int) = FacetItem.Episode("e$n", "Episode $n", "Show", "c$n", 1L, "", true, SongsModel())
+        val show = FacetItem.Show("s", "Show", "Publisher", "c", audiobook = false)
+        val joined = HomeFacets.joined(
+            listOf(
+                FacetSection("Episodes to try", listOf(episode(1))),
+                FacetSection("Shows to try", listOf(show)),
+                FacetSection("Nothing", emptyList()),
+                FacetSection("Episodes to try", listOf(episode(2), episode(1))),
+                FacetSection("Shows to try", listOf(show.copy(id = "t", name = "Other"))),
+            ),
+        )
+        assertEquals(listOf("Episodes to try", "Shows to try", "Shows to try"), joined.map { it.title })
+        assertEquals(listOf("Episode 1", "Episode 2"), joined.first().items.map { it.name })
     }
 
     @Test

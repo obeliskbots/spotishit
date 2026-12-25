@@ -10,11 +10,8 @@
  */
 package com.music.spotui.ui.plugins
 
+import com.music.spotui.extensions.PROVIDER_QUALITY_TIERS
 import com.music.spotui.plugin.api.PluginContract
-import com.music.spotui.plugin.api.v1.PluginError
-import com.music.spotui.plugin.api.v1.SettingItem
-import com.music.spotui.plugin.host.PluginHostError
-import com.music.spotui.plugin.host.PluginHostResult
 import com.music.spotui.plugin.host.discovery.CompatibilityResult
 import com.music.spotui.plugin.host.discovery.DiscoveredPlugin
 import com.music.spotui.plugin.host.discovery.PluginCatalog
@@ -23,7 +20,6 @@ import com.music.spotui.plugin.host.registry.InMemoryProviderOrderingStorage
 import com.music.spotui.plugin.host.registry.ProviderOrderingStore
 import com.music.spotui.plugin.host.trust.InMemoryPluginTrustStorage
 import com.music.spotui.plugin.host.trust.PluginTrustStore
-import com.music.spotui.plugins.PluginCredentialGrants
 
 internal fun testPlugin(
     id: String = "plugin.alpha",
@@ -50,7 +46,7 @@ internal fun testPlugin(
     signingCertSha256 = cert,
     compatibility = CompatibilityResult.Compatible,
     defaultPriority = 100,
-    supportedQualities = ProviderQualityTiers.all.map { it.value },
+    supportedQualities = PROVIDER_QUALITY_TIERS,
 )
 
 internal fun testCatalog(vararg plugins: DiscoveredPlugin): PluginCatalog =
@@ -61,31 +57,6 @@ internal fun testTrust(): PluginTrustStore =
 
 internal fun testOrdering(): ProviderOrderingStore =
     ProviderOrderingStore(InMemoryProviderOrderingStorage())
-
-internal fun testDependencies(
-    catalog: PluginCatalog,
-    trustStore: PluginTrustStore = testTrust(),
-    orderingStore: ProviderOrderingStore = testOrdering(),
-    dangerousMode: DangerousModeControl? = null,
-    credentialGrants: PluginCredentialGrants = InMemoryPluginCredentialGrants(),
-): PluginSettingsDependencies = PluginSettingsDependencies(
-    catalog = catalog,
-    trustStore = trustStore,
-    orderingStore = orderingStore,
-    dangerousMode = dangerousMode,
-    settingsRemote = UnavailableSettingsRemote,
-    credentialGrants = credentialGrants,
-    requestedPermissions = { listOf("android.permission.INTERNET") },
-)
-
-internal class InMemoryPluginCredentialGrants : PluginCredentialGrants {
-    private val grants = mutableMapOf<String, String>()
-    override fun isGranted(packageName: String, signingCertSha256: String): Boolean =
-        grants[packageName]?.equals(signingCertSha256, ignoreCase = true) == true
-    override fun setGranted(packageName: String, signingCertSha256: String, granted: Boolean) {
-        if (granted) grants[packageName] = signingCertSha256 else grants.remove(packageName)
-    }
-}
 
 internal class MutablePluginDiscovery(
     var plugins: MutableList<DiscoveredPlugin>,
@@ -119,35 +90,4 @@ internal class FakeDangerousModeControl(
         trustStore.revokeDangerousMode(plugin.packageName)
         restartRequired = true
     }
-}
-
-private object UnavailableSettingsRemote : PluginSettingsRemote {
-    override suspend fun settingsSchema(pluginId: String): PluginHostResult<List<SettingItem>> =
-        failure(pluginId)
-
-    override suspend fun updateBool(
-        pluginId: String,
-        key: String,
-        value: Boolean,
-    ): PluginHostResult<PluginError> = failure(pluginId)
-
-    override suspend fun updateString(
-        pluginId: String,
-        key: String,
-        value: String?,
-    ): PluginHostResult<PluginError> = failure(pluginId)
-
-    override suspend fun updateInt(
-        pluginId: String,
-        key: String,
-        value: Int,
-    ): PluginHostResult<PluginError> = failure(pluginId)
-
-    override suspend fun invokeAction(
-        pluginId: String,
-        key: String,
-    ): PluginHostResult<PluginError> = failure(pluginId)
-
-    private fun failure(pluginId: String): PluginHostResult<Nothing> =
-        PluginHostResult.Failure(PluginHostError.Disabled(pluginId))
 }

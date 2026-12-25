@@ -17,13 +17,32 @@ import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import androidx.media3.exoplayer.ExoPlayer;
+import com.music.spotui.audio.PlayerVolume;
+import com.music.spotui.di.CurrentSongState;
+import com.music.spotui.di.SongPlayer;
 import java.io.File;
 
 final class DjVoice {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final long LONGEST_MS = 45_000L;
+    /** Ends a line that takes too long. */
+    private static final Runnable LIMIT = () -> stopNow(true);
     private static MediaPlayer speaking;
+    /** Runs once when the line ends, is skipped or is called off; null when none is due. */
+    private static Runnable onEnd;
+    /** Raised by every line and every stop, so that a line still waiting for a blend to end is called off. */
+    private static int turn;
+    /** Whether the line is spoken over a song and waits while that is paused; a sample of the voice is not. */
+    private static boolean overSong;
+    /** Whether the line waits for the song under it. */
+    private static boolean held;
+    /** Whether the short pause before the line's first word is still running. */
+    private static boolean leadIn;
     private static TalkState breakState;
     private static boolean breakResume;
+    /** A break whose voice became ready while the listener had paused the music; null when none waits. */
+    private static Runnable waitingBreak;
 
     interface TalkState {
         void set(boolean on);
@@ -65,18 +84,10 @@ final class DjVoice {
         return DjPhoneVoice.render(app, settings, text, out);
     }
 
-    private static Object player() {
-        try {
-            return DjReflect.stat("com.music.spotui.di.SongPlayer", "access$getPlayer$p");
-        } catch (Throwable error) {
-            return null;
-        }
-    }
-
+    /** The music player's volume, or -1 without a player. */
     private static float volume() {
-        Object p = player();
-        Object v = p == null ? null : DjReflect.quiet(p, "getVolume");
-        return v instanceof Float ? (Float) v : -1f;
+        ExoPlayer player = SongPlayer.INSTANCE.getExoPlayer();
+        return player == null ? -1f : player.getVolume();
     }
 
     private static void ramp(final float from, final float to, final long ms, final boolean easeIn) {
@@ -90,10 +101,7 @@ final class DjVoice {
                 if (token != rampToken) {
                     return;
                 }
-                Object p = player();
-                if (p != null) {
-                    DjReflect.quiet(p, "setVolume", value);
-                }
+                PlayerVolume.exo(SongPlayer.INSTANCE.getExoPlayer(), value);
             }, (long) (i * (ms / (float) steps)));
         }
     }
@@ -102,7 +110,7 @@ final class DjVoice {
         if (ducked) {
             return;
         }
-        if (Boolean.TRUE.equals(DjReflect.quiet(DjReflect.owner("com.music.spotui.di.SongPlayer"), "isCrossfadeActive"))) {
+        if (SongPlayer.INSTANCE.isCrossfadeActive()) {
             return;
         }
         float v = volume();
@@ -128,70 +136,158 @@ final class DjVoice {
         ramp(now, target, ms, true);
     }
 
-    static void play(final File file, final Runnable finished) {
-        play(file, finished, 0);
+    /** Speaks a sample of the voice, also while no music plays. [finished] runs once, however the sample ends. */
+    static void play(File file, Runnable finished) {
+        begin(file, finished, false);
     }
 
-    private static void play(final File file, final Runnable finished, final int attempt) {
-        MAIN.post(() -> {
-            Object fading = DjReflect.quiet(DjReflect.owner("com.music.spotui.di.SongPlayer"), "isCrossfadeActive");
-            if (Boolean.TRUE.equals(fading) && attempt < 12) {
-                MAIN.postDelayed(() -> play(file, finished, attempt + 1), 400);
-                return;
-            }
-            silence();
-            if (file == null || !file.isFile()) {
-                unduck(900);
-                if (finished != null) {
-                    finished.run();
+    /** Speaks a line over the song that plays, and waits while that is paused. [finished] runs once, however the line ends. */
+    static void playOverSong(File file, Runnable finished) {
+        begin(file, finished, true);
+    }
+
+    private static void begin(File file, Runnable finished, boolean song) {
+        silence();
+        onEnd = finished;
+        overSong = song;
+        held = song && !musicPlays();
+        final int mine = turn;
+        MAIN.post(() -> speak(file, mine, 0));
+    }
+
+    private static void speak(final File file, final int mine, final int attempt) {
+        if (mine != turn) {
+            return;
+        }
+        if (SongPlayer.INSTANCE.isCrossfadeActive() && attempt < 12) {
+            MAIN.postDelayed(() -> speak(file, mine, attempt + 1), 400);
+            return;
+        }
+        if (file == null || !file.isFile()) {
+            finish(900);
+            return;
+        }
+        try {
+            duck();
+            final MediaPlayer mp = speaker(file);
+            mp.setOnCompletionListener(player -> finish(player, 1300));
+            mp.setOnErrorListener((player, what, extra) -> {
+                finish(player, 900);
+                return true;
+            });
+            speaking = mp;
+            leadIn = true;
+            MAIN.postDelayed(() -> {
+                if (speaking == mp) {
+                    leadIn = false;
+                    follow();
                 }
-                return;
+            }, 380);
+            if (!held) {
+                MAIN.postDelayed(LIMIT, LONGEST_MS);
             }
-            try {
-                duck();
-                final MediaPlayer mp = speaker(file);
-                mp.setOnCompletionListener(player -> {
-                    release(player);
-                    unduck(1300);
-                    if (finished != null) {
-                        finished.run();
-                    }
-                });
-                mp.setOnErrorListener((player, what, extra) -> {
-                    release(player);
-                    unduck(900);
-                    if (finished != null) {
-                        finished.run();
-                    }
-                    return true;
-                });
-                speaking = mp;
-                MAIN.postDelayed(() -> {
-                    if (speaking == mp) {
-                        try {
-                            mp.start();
-                        } catch (Throwable error) {
-                            release(mp);
-                            unduck(900);
-                            if (finished != null) {
-                                finished.run();
-                            }
-                        }
-                    }
-                }, 380);
-                MAIN.postDelayed(() -> {
-                    if (speaking == mp) {
-                        stopNow(true);
-                    }
-                }, 45000);
-            } catch (Throwable error) {
-                Log.w(DjSource.TAG, "voice play failed " + error);
-                unduck(900);
-                if (finished != null) {
-                    finished.run();
-                }
+        } catch (Throwable error) {
+            Log.w(DjSource.TAG, "voice play failed " + error);
+            finish(900);
+        }
+    }
+
+    /** Speaks or waits, as [held] says. */
+    private static void follow() {
+        try {
+            if (held) {
+                speaking.pause();
+            } else {
+                speaking.start();
             }
-        });
+        } catch (RuntimeException error) {
+            finish(900);
+        }
+    }
+
+    /**
+     * The music was started or paused: a line over a song waits with it, and Play during a break ends
+     * the DJ's talk. Returns whether the line now waits or goes on.
+     */
+    static boolean musicChanged() {
+        boolean plays = musicPlays();
+        if (waitingBreak != null) {
+            if (!plays) {
+                return false;
+            }
+            MAIN.post(waitingBreak);
+            waitingBreak = null;
+            return true;
+        }
+        if (breakResume) {
+            // The start of the song under a break reports "playing" too, while the player stays paused.
+            ExoPlayer music = SongPlayer.INSTANCE.getExoPlayer();
+            if (plays && music != null && music.getPlayWhenReady()) {
+                stopNow(false);
+            }
+            return false;
+        }
+        if (!overSong || held != plays) {
+            return false;
+        }
+        held = !plays;
+        if (speaking != null) {
+            MAIN.removeCallbacks(LIMIT);
+            if (plays) {
+                MAIN.postDelayed(LIMIT, LONGEST_MS);
+            }
+            if (!leadIn) {
+                follow();
+            }
+        }
+        return true;
+    }
+
+    /** Whether the DJ's line waits because the music is paused. */
+    static boolean waits() {
+        return held || waitingBreak != null;
+    }
+
+    /** Whether the music is asked to play; a song that still loads is not paused. */
+    private static boolean musicPlays() {
+        CurrentSongState state = SongPlayer.INSTANCE.currentState();
+        return state != null && state.getPlayingState().getValue() || SongPlayer.INSTANCE.playsOrWaits();
+    }
+
+    /** Ends the line of [mp], unless another one took its place. */
+    private static void finish(MediaPlayer mp, long unduckMs) {
+        if (speaking == mp) {
+            finish(unduckMs);
+        }
+    }
+
+    /** Ends the line: the music comes back to its volume within [unduckMs], and whoever asked for the line is told. */
+    private static void finish(long unduckMs) {
+        close();
+        unduck(unduckMs);
+        tellEnd();
+    }
+
+    private static void tellEnd() {
+        Runnable end = onEnd;
+        onEnd = null;
+        if (end != null) {
+            end.run();
+        }
+    }
+
+    /** Lets go of the voice's player. */
+    private static void close() {
+        MediaPlayer mp = speaking;
+        speaking = null;
+        overSong = false;
+        held = false;
+        leadIn = false;
+        waitingBreak = null;
+        MAIN.removeCallbacks(LIMIT);
+        if (mp != null) {
+            releaseQuiet(mp);
+        }
     }
 
     private static MediaPlayer speaker(File file) throws Exception {
@@ -218,73 +314,75 @@ final class DjVoice {
         return mp;
     }
 
-    static void playBreak(final File file, final TalkState state) {
-        playBreak(file, state, 0);
+    /** Pauses the music, speaks, and plays the music again. [state] is told of the beginning and the end. */
+    static void playBreak(File file, TalkState state) {
+        silence();
+        final int mine = turn;
+        MAIN.post(() -> speakBreak(file, state, mine, 0));
     }
 
-    private static void playBreak(final File file, final TalkState state, final int attempt) {
-        MAIN.post(() -> {
-            Object owner = DjReflect.owner("com.music.spotui.di.SongPlayer");
-            Object fading = DjReflect.quiet(owner, "isCrossfadeActive");
-            if (Boolean.TRUE.equals(fading) && attempt < 12) {
-                MAIN.postDelayed(() -> playBreak(file, state, attempt + 1), 400);
-                return;
-            }
-            silence();
-            if (file == null || !file.isFile()) {
-                return;
-            }
-            try {
-                DjReflect.quiet(owner, "pause");
-                breakResume = true;
-                breakState = state;
-                if (state != null) {
-                    state.set(true);
-                }
-                final MediaPlayer mp = speaker(file);
-                mp.setOnCompletionListener(player -> endBreak(player, true));
-                mp.setOnErrorListener((player, what, extra) -> {
-                    endBreak(player, true);
-                    return true;
-                });
-                speaking = mp;
-                MAIN.postDelayed(() -> {
-                    if (speaking == mp) {
-                        try {
-                            mp.start();
-                        } catch (Throwable error) {
-                            endBreak(mp, true);
-                        }
-                    }
-                }, 180);
-                MAIN.postDelayed(() -> {
-                    if (speaking == mp) {
-                        endBreak(mp, true);
-                    }
-                }, 45000);
-            } catch (Throwable error) {
-                Log.w(DjSource.TAG, "DJ break failed " + error);
-                finishBreak(true);
-            }
-        });
-    }
-
-    private static void endBreak(MediaPlayer mp, boolean resume) {
-        if (speaking == mp) {
-            speaking = null;
+    private static void speakBreak(final File file, final TalkState state, final int mine, final int attempt) {
+        if (mine != turn) {
+            return;
         }
-        releaseQuiet(mp);
-        finishBreak(resume);
+        if (SongPlayer.INSTANCE.isCrossfadeActive() && attempt < 12) {
+            MAIN.postDelayed(() -> speakBreak(file, state, mine, attempt + 1), 400);
+            return;
+        }
+        if (file == null || !file.isFile()) {
+            return;
+        }
+        if (!musicPlays()) {
+            // The break waits for Play, as a line over a song does, and does not start the music by itself.
+            waitingBreak = () -> speakBreak(file, state, mine, 0);
+            return;
+        }
+        try {
+            SongPlayer.INSTANCE.pause();
+            breakResume = true;
+            breakState = state;
+            if (state != null) {
+                state.set(true);
+            }
+            final MediaPlayer mp = speaker(file);
+            mp.setOnCompletionListener(player -> endBreak(player));
+            mp.setOnErrorListener((player, what, extra) -> {
+                endBreak(player);
+                return true;
+            });
+            speaking = mp;
+            MAIN.postDelayed(() -> {
+                if (speaking == mp) {
+                    try {
+                        mp.start();
+                    } catch (Throwable error) {
+                        endBreak(mp);
+                    }
+                }
+            }, 180);
+            MAIN.postDelayed(LIMIT, LONGEST_MS);
+        } catch (Throwable error) {
+            Log.w(DjSource.TAG, "DJ break failed " + error);
+            finishBreak(true);
+        }
+    }
+
+    /** Ends the break of [mp], unless another line took its place. */
+    private static void endBreak(MediaPlayer mp) {
+        if (speaking == mp) {
+            finishBreak(true);
+        }
     }
 
     private static void finishBreak(boolean resume) {
+        close();
         TalkState state = breakState;
-        boolean wasBreak = state != null || breakResume;
+        boolean plays = resume && breakResume;
         breakState = null;
-        if (wasBreak && resume && breakResume) {
-            DjReflect.quiet(DjReflect.owner("com.music.spotui.di.SongPlayer"), "play");
-        }
         breakResume = false;
+        if (plays) {
+            SongPlayer.INSTANCE.play();
+        }
         if (state != null) {
             state.set(false);
         }
@@ -305,26 +403,18 @@ final class DjVoice {
         }
     }
 
-    private static void release(MediaPlayer mp) {
-        if (speaking == mp) {
-            speaking = null;
-        }
-        releaseQuiet(mp);
+    private static boolean inBreak() {
+        return breakState != null || breakResume;
     }
 
+    /** Ends what is spoken before another line, which keeps the music lowered. */
     private static void silence() {
-        MediaPlayer mp = speaking;
-        if (mp == null) {
-            return;
-        }
-        try {
-            mp.stop();
-        } catch (Throwable ignored) {
-        }
-        if (breakState != null || breakResume) {
-            endBreak(mp, true);
+        turn++;
+        if (inBreak()) {
+            finishBreak(true);
         } else {
-            release(mp);
+            close();
+            tellEnd();
         }
     }
 
@@ -333,22 +423,11 @@ final class DjVoice {
     }
 
     static void stopNow(boolean resume) {
-        MediaPlayer mp = speaking;
-        if (mp != null) {
-            try {
-                mp.stop();
-            } catch (Throwable ignored) {
-            }
-            if (breakState != null || breakResume) {
-                endBreak(mp, resume);
-            } else {
-                release(mp);
-                unduck(resume ? 700 : 250);
-            }
-        } else if (breakState != null || breakResume) {
+        turn++;
+        if (inBreak()) {
             finishBreak(resume);
         } else {
-            unduck(resume ? 700 : 250);
+            finish(resume ? 700 : 250);
         }
     }
 }

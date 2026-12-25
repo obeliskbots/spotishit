@@ -17,8 +17,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
-import com.music.spotui.plugin.api.v1.HeaderEntry
-import com.music.spotui.plugin.host.media.HeaderInjectingHttpDataSourceFactory
+import com.music.spotui.plugin.api.v1.StreamResult
+import com.music.spotui.plugin.host.media.PluginStreamBridge
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -58,14 +58,25 @@ class DeferredStreamDataSource(
      */
     class SourceUnavailableException(message: String) : IOException(message)
 
-    /** A current stream address (or bridged local/FD data source) and its headers. */
+    /**
+     * The rest of the song: the source that reads it, opened with [url] or, when that is empty,
+     * with the address the player asked for.
+     */
     data class Resolved(
+        val customDataSource: DataSource,
         val url: String = "",
-        val headers: List<HeaderEntry> = emptyList(),
         val contentLength: Long = -1L,
-        val customDataSource: DataSource? = null,
         val onClose: (() -> Unit)? = null,
-    )
+    ) {
+        companion object {
+            /** The address of a URL [stream], read in the ranges it asks for, or null when it has none. */
+            fun of(stream: StreamResult): Resolved? {
+                val url = stream.streamUrl?.takeIf { it.isNotBlank() } ?: return null
+                val source = PluginStreamBridge.httpFactory(stream, USER_AGENT).createDataSource()
+                return Resolved(source, url, contentLength = stream.audio?.contentLengthBytes ?: -1L)
+            }
+        }
+    }
 
     private var delegate: DataSource? = null
     private var delegateOnClose: (() -> Unit)? = null
@@ -84,6 +95,7 @@ class DeferredStreamDataSource(
             throw IOException("Could not resolve a stream for $label", error)
         } ?: throw SourceUnavailableException("No stream available for $label")
         if (expectedLength > 0L && resolved.contentLength > 0L && resolved.contentLength != expectedLength) {
+            runCatching { resolved.customDataSource.close() }
             runCatching { resolved.onClose?.invoke() }
             onLengthMismatch()
             throw SourceUnavailableException("Stream for $label no longer matches the cached copy")
@@ -93,16 +105,10 @@ class DeferredStreamDataSource(
             "resolved deferred stream for $label at byte ${dataSpec.position} in ${(System.nanoTime() - started) / 1_000_000L} ms",
         )
         val source = resolved.customDataSource
-            ?: HeaderInjectingHttpDataSourceFactory(resolved.headers, USER_AGENT).createDataSource()
         listeners.forEach(source::addTransferListener)
         delegate = source
         delegateOnClose = resolved.onClose
-        val targetSpec = if (resolved.customDataSource != null && resolved.url.isBlank()) {
-            dataSpec
-        } else {
-            dataSpec.buildUpon().setUri(Uri.parse(resolved.url)).build()
-        }
-        return source.open(targetSpec)
+        return source.open(if (resolved.url.isBlank()) dataSpec else dataSpec.withUri(Uri.parse(resolved.url)))
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
@@ -133,6 +139,7 @@ class DeferredStreamDataSource(
         private val label: String,
         resolver: () -> Resolved?,
         startDelayMs: Long = DEFAULT_EARLY_DELAY_MS,
+        private val waitMs: Long = LOOKUP_WAIT_MS,
     ) {
         private val startedAt = System.nanoTime()
         private val lock = Any()
@@ -152,11 +159,6 @@ class DeferredStreamDataSource(
             }
             if (cancelled) return@submit null
             val result = runCatching(resolver).getOrNull() ?: return@submit null
-            val usable = result.customDataSource != null || result.url.isNotBlank()
-            if (!usable) {
-                closeResolved(result)
-                return@submit null
-            }
             synchronized(lock) {
                 if (cancelled) {
                     closeResolved(result)
@@ -196,7 +198,18 @@ class DeferredStreamDataSource(
                     return null
                 }
             }
-            val result = runCatching { future.get(LOOKUP_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull() ?: return null
+            val result = runCatching { future.get(waitMs, TimeUnit.MILLISECONDS) }.getOrNull()
+            if (result == null) {
+                val late: Resolved?
+                synchronized(lock) {
+                    cancelled = true
+                    late = resolvedResult
+                    resolvedResult = null
+                }
+                future.cancel(true)
+                if (late != null) closeResolved(late)
+                return null
+            }
             synchronized(lock) {
                 if (cancelled) {
                     if (resolvedResult === result) resolvedResult = null
@@ -215,7 +228,7 @@ class DeferredStreamDataSource(
         }
 
         private fun closeResolved(result: Resolved) {
-            runCatching { result.customDataSource?.close() }
+            runCatching { result.customDataSource.close() }
             runCatching { result.onClose?.invoke() }
         }
     }

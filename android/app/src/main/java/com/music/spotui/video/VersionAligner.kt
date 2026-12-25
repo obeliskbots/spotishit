@@ -18,7 +18,9 @@
 package com.music.spotui.video
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -41,10 +43,16 @@ object VersionAligner {
     const val WINDOW_HOPS = 4
 
     /** Largest offset searched for, in either direction. */
-    const val MAX_LAG_MS = 40_000L
+    const val MAX_LAG_MS = 180_000L
 
-    /** Least overlap between the two openings at a shift that is considered. */
-    const val MIN_OVERLAP_MS = 3_000L
+    /** Least overlap between the two openings at a shift that is considered; a few seconds of any song fit many places. */
+    const val MIN_OVERLAP_MS = 10_000L
+
+    /** How far the shifts found for the loudness and for its rises may differ to confirm each other. */
+    private const val AGREE_HOPS = 5
+
+    /** Added to a level before its logarithm, so the noise of a silent passage does not count as a rise. */
+    private const val SILENCE = 1e-3f
 
     /** Least normalized correlation that is taken as a match. */
     const val MIN_CONFIDENCE = 0.40
@@ -74,12 +82,25 @@ object VersionAligner {
      * The offset in milliseconds to add to a moment of the version [from] to reach the same moment
      * of the version [to], or null when the openings do not agree well enough or the best shift
      * lies on the edge of the range that could be searched.
+     *
+     * A song repeats itself, so the loudness of another verse can agree better than that of the
+     * same one in a different mix. The moments where the sound gets louder ([rises]) are compared
+     * on their own, and only a shift that both comparisons find counts.
      */
-    fun offsetMs(from: FloatArray, to: FloatArray): Long? {
-        val result = correlate(from, to)
-        if (result.confidence < MIN_CONFIDENCE) return null
-        if (result.lagHops == result.floor || result.lagHops == result.ceiling) return null
-        return result.lagHops.toLong() * HOP_MS
+    fun offsetMs(from: FloatArray, to: FloatArray): Long? = offsetMs(correlate(from, to), correlate(rises(from), rises(to)))
+
+    /** [offsetMs] of the comparisons of the [loudness] and of its [rises]. */
+    fun offsetMs(loudness: Correlation, rises: Correlation): Long? {
+        if (loudness.confidence < MIN_CONFIDENCE || rises.confidence < MIN_CONFIDENCE) return null
+        if (abs(loudness.lagHops - rises.lagHops) > AGREE_HOPS) return null
+        if (loudness.lagHops == loudness.floor || loudness.lagHops == loudness.ceiling) return null
+        return loudness.lagHops.toLong() * HOP_MS
+    }
+
+    /** How much louder each moment of [envelope] is than 40 ms before, on a logarithmic scale; 0 where it is not. */
+    fun rises(envelope: FloatArray): FloatArray {
+        val levels = FloatArray(envelope.size) { ln(envelope[it] + SILENCE) }
+        return FloatArray((envelope.size - WINDOW_HOPS).coerceAtLeast(0)) { max(0f, levels[it + WINDOW_HOPS] - levels[it]) }
     }
 
     /**
@@ -231,8 +252,25 @@ data class VersionTiming(val offsetMs: Long, val songMs: Long, val videoMs: Long
         get() = measured && kotlin.math.abs(offsetMs) <= 250L ||
             !measured && songMs > 0L && videoMs > 0L && kotlin.math.abs(videoMs - songMs) <= 4_000L
 
+    /**
+     * This timing for a switch at [songPositionMs]. A video that ended well before that moment, for
+     * example of a shortened version of the song, plays from the start of its music instead of
+     * from its last second; going back continues the song from where it was left.
+     */
+    fun startingAt(songPositionMs: Long): VersionTiming =
+        if (videoMs > 0L && songPositionMs + offsetMs > videoMs + PAST_END_MS) {
+            copy(offsetMs = offsetMs.coerceAtLeast(0L) - songPositionMs, measured = false)
+        } else {
+            this
+        }
+
     private fun clamp(value: Long, length: Long): Long {
         val upper = if (length > 0L) (length - 1_000L).coerceAtLeast(0L) else Long.MAX_VALUE
         return value.coerceIn(0L, upper)
+    }
+
+    private companion object {
+        /** A moment this far past the end of the video is one that the video does not have. */
+        const val PAST_END_MS = 10_000L
     }
 }

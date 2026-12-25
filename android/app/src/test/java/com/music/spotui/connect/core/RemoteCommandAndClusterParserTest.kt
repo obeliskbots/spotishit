@@ -227,29 +227,140 @@ class ConnectCommandAndClusterParserTest {
         assertEquals(0L, snapshot.estimateTrackPositionMs("other_track_id", nowEpochMs = 1_005_000L))
     }
 
+    private val songA = "spotify:track:3tbNLG96G6GNbNVhWJWjqR"
+    private val songB = "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
+    private val songC = "spotify:track:1XUM96MfeyhUx68XzsGket"
+    private val list = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"
+
+    /** A desktop names the picked row by its id or its place when the list's songs come with the command. */
     @Test
-    fun clusterParser_parsesWebApiFallback() {
-        val devicesJson = JsonCodec.obj(
-            "devices" to JsonCodec.arr(
-                JsonCodec.obj("id" to "own", "name" to "Phone", "type" to "Smartphone", "is_active" to false),
-                JsonCodec.obj(
-                    "id" to "tv_1",
-                    "name" to "Living Room TV",
-                    "type" to "TV",
-                    "is_active" to true,
-                    "is_restricted" to false,
-                    "volume_percent" to 80,
+    fun aPickNamedByItsRowIsTheSongOfThatRow() {
+        fun play(skipTo: Any) = RemoteCommandParser.mapEndpoint(
+            "play",
+            JsonCodec.obj(
+                "endpoint" to "play",
+                "context" to JsonCodec.obj(
+                    "uri" to list,
+                    "pages" to JsonCodec.arr(
+                        JsonCodec.obj(
+                            "tracks" to JsonCodec.arr(
+                                JsonCodec.obj("uri" to songA, "uid" to "u1"),
+                                JsonCodec.obj("uri" to songB, "uid" to "u2"),
+                                JsonCodec.obj("uri" to songC, "uid" to "u3"),
+                            ),
+                        ),
+                    ),
+                ),
+                "options" to JsonCodec.obj(
+                    "skip_to" to skipTo,
+                    "player_options_override" to JsonCodec.obj("shuffling_context" to true, "repeating_track" to true),
                 ),
             ),
-        )
-        val devices = ClusterParser.parseWebApiDevices(devicesJson, ownDeviceIds = setOf("own"))
-        assertEquals(1, devices.size)
-        assertEquals("tv_1", devices.first().deviceId)
-        assertEquals("Tv", devices.first().deviceType)
-        assertEquals(80, devices.first().volumePercent)
+        )!!
+        val byId = play(JsonCodec.obj("track_uid" to "u2"))
+        assertEquals(songB, byId.trackUri)
+        assertEquals(listOf(songA, songB, songC), byId.queueTrackUris)
+        assertEquals(list, byId.contextUri)
+        assertEquals(true, byId.shuffle)
+        assertEquals(com.music.spotui.connect.ConnectRepeatMode.TRACK, byId.repeatMode)
+        assertEquals(songC, play(JsonCodec.obj("track_index" to 2)).trackUri)
+    }
 
-        val playerJson = JsonCodec.obj("device" to JsonCodec.obj("id" to "tv_1"))
-        assertEquals("tv_1", ClusterParser.parseWebApiActiveDeviceId(playerJson))
-        assertNull(ClusterParser.parseWebApiActiveDeviceId(JsonCodec.obj()))
+    @Test
+    fun aFileOnTheComputerKeepsItsPlaceInTheList() {
+        val pick = RemoteCommandParser.mapEndpoint(
+            "play",
+            JsonCodec.obj(
+                "endpoint" to "play",
+                "context" to JsonCodec.obj(
+                    "uri" to list,
+                    "pages" to JsonCodec.arr(
+                        JsonCodec.obj(
+                            "tracks" to JsonCodec.arr(
+                                JsonCodec.obj("uri" to songA),
+                                JsonCodec.obj("uri" to "spotify:local:Artist:Album:Title:200"),
+                                JsonCodec.obj("uri" to songB),
+                                JsonCodec.obj("uri" to songC),
+                            ),
+                        ),
+                    ),
+                ),
+                "options" to JsonCodec.obj("skip_to" to JsonCodec.obj("track_index" to 2)),
+            ),
+        )!!
+        assertEquals(songB, pick.trackUri)
+        assertEquals(listOf(songA, songB, songC), pick.queueTrackUris)
+    }
+
+    @Test
+    fun optionsThatAreNotNamedStayAsTheyAre() {
+        val shuffleOnly = RemoteCommandParser.mapEndpoint("set_options", JsonCodec.obj("endpoint" to "set_options", "shuffling_context" to false))!!
+        assertEquals(false, shuffleOnly.shuffle)
+        assertNull(shuffleOnly.repeatMode)
+        assertNull(RemoteCommandParser.mapEndpoint("set_options", JsonCodec.obj("endpoint" to "set_options")))
+    }
+
+    /** What the active device plays, in the JSON form and in the binary form of the same state. */
+    @Test
+    fun theActiveDevicesPlaybackIsReadFromBothForms() {
+        fun track(uri: String) = JsonCodec.obj("uri" to uri)
+        val json = ClusterParser.parseDealerCluster(
+            JsonCodec.obj(
+                "payloads" to JsonCodec.arr(
+                    JsonCodec.obj(
+                        "update_reason" to "DEVICE_STATE_CHANGED",
+                        "devices_that_changed" to JsonCodec.arr("desk"),
+                        "cluster" to JsonCodec.obj(
+                            "active_device_id" to "desk",
+                            "server_timestamp_ms" to "1700000004000",
+                            "player_state" to JsonCodec.obj(
+                                "timestamp" to "1700000000000",
+                                "context_uri" to list,
+                                "track" to track(songB),
+                                "position_as_of_timestamp" to "30000",
+                                "duration" to "200000",
+                                "is_playing" to true,
+                                "options" to JsonCodec.obj("shuffling_context" to true),
+                                "prev_tracks" to JsonCodec.arr(track(songA)),
+                                "next_tracks" to JsonCodec.arr(track(songC), track("spotify:delimiter")),
+                            ),
+                            "device" to JsonCodec.obj("desk" to JsonCodec.obj("name" to "Desk", "device_type" to "COMPUTER")),
+                        ),
+                    ),
+                ),
+            ),
+        )!!
+        fun protoTrack(uri: String) = ProtoWriter().string(1, uri)
+        val proto = ClusterParser.parseStateAnswer(
+            ProtoWriter().string(2, "desk").message(
+                3,
+                ProtoWriter().varint(1, 1_700_000_000_000L).string(2, list).message(7, protoTrack(songB))
+                    .varint(10, 30_000L).varint(11, 200_000L).bool(12, true)
+                    .message(16, ProtoWriter().bool(1, true))
+                    .message(19, protoTrack(songA)).message(20, protoTrack(songC)).message(20, protoTrack("spotify:delimiter")),
+            ).message(4, ProtoWriter().string(1, "desk").message(2, ProtoWriter().string(3, "Desk").varint(7, 1L)))
+                .varint(9, 1_700_000_004_000L).toByteArray(),
+        )!!
+        val expected = ClusterPlayer(songB, list, true, 30_000L, 1_700_000_000_000L, 200_000L, true, listOf(songA), listOf(songC))
+        for (delta in listOf(json, proto)) {
+            assertEquals("desk", delta.activeDeviceId)
+            assertEquals(mapOf("desk" to "Desk"), delta.deviceNames)
+            assertEquals(mapOf("desk" to "Computer"), delta.deviceTypes)
+            assertEquals(expected, delta.player)
+            assertEquals(1_700_000_004_000L, delta.serverTimeMs)
+        }
+        // This phone's clock is an hour behind; the song is still 4 s further than it was reported.
+        val phoneNow = 1_700_000_004_000L - 3_600_000L
+        assertEquals(34_000L, expected.inLocalTime(1_700_000_004_000L, phoneNow).positionAt(phoneNow))
+        assertNull(ClusterParser.parseStateAnswer(ByteArray(0)))
+    }
+
+    /** Spotify leaves is_playing on while a song is paused. */
+    @Test
+    fun aPausedSongIsNotPlaying() {
+        val answer = ClusterParser.parseStateAnswer(
+            ProtoWriter().string(2, "desk").message(3, ProtoWriter().message(7, ProtoWriter().string(1, songA)).bool(12, true).bool(13, true)).toByteArray(),
+        )!!
+        assertEquals(false, answer.player!!.playing)
     }
 }

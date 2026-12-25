@@ -50,6 +50,13 @@ interface BuiltInProvider {
     val defaultPriority: Int
         get() = 50
 
+    /**
+     * True for a provider that serves only the requests that name it. It takes no part in the
+     * order of the sources and is not asked for any other song.
+     */
+    val pinnedOnly: Boolean
+        get() = false
+
     /** Whether this provider should be considered for [qualityTier]. */
     fun supportsQuality(qualityTier: String): Boolean = true
 

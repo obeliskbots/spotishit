@@ -19,6 +19,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -42,6 +43,7 @@ class OrpheonLosslessTierTest {
     private lateinit var folder: File
     private lateinit var server: ServerSocket
     private var engine: OrpheonEngine? = null
+    private val fileRequests = AtomicInteger()
 
     @Before
     fun setUp() {
@@ -55,6 +57,7 @@ class OrpheonLosslessTierTest {
         Thread {
             while (!server.isClosed) {
                 val socket = runCatching { server.accept() }.getOrNull() ?: break
+                fileRequests.incrementAndGet()
                 socket.use {
                     val reader = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
                     while (true) {
@@ -90,6 +93,7 @@ class OrpheonLosslessTierTest {
         assertTrue("a lossy answer is not a lossless stream", lossless is PluginHostResult.Failure)
         val error = ((lossless as PluginHostResult.Failure).error as PluginHostError.PluginReported).pluginError
         assertEquals(PluginContract.ErrorCode.ERROR_NOT_FOUND, error.code)
+        assertEquals("the file of an answer that states a lossy format is not read", 0, fileRequests.get())
 
         val high = provider.resolveStream(track(PluginContract.Quality.HIGH, "t2"), null)
         assertTrue("the 320 kbps tier accepts a lossy stream", high is PluginHostResult.Success)

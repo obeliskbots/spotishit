@@ -12,8 +12,12 @@ package com.music.spotui.cache
 
 import android.content.Context
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Measures everything Spotishit keeps in its private storage, the total that Android shows as
@@ -88,6 +92,7 @@ object StorageBudget {
         "cache/external-install" to Group.TEMPORARY,
         "cache/lyric-cards" to Group.TEMPORARY,
         "files/downloads" to Group.DOWNLOADS,
+        "no_backup/episodes" to Group.DOWNLOADS,
         "files/extensions" to Group.ADD_ONS,
         "files/orpheon" to Group.ADD_ONS,
         "files/orpheon-data" to Group.ADD_ONS,
@@ -126,10 +131,11 @@ object StorageBudget {
     fun webShareBytes(limitBytes: Long): Long = (limitBytes / 12L).coerceIn(48L * MB, 384L * MB)
 
     /**
-     * The share of the limit the extensions' own cache folders may use together: a fortieth of
-     * it, at least 24 MB and at most 96 MB.
+     * The share of the limit the extensions' own cache folders may use together: a twentieth of
+     * it, at least 24 MB and at most 200 MB. A whole song takes 5 to 10 MB there, and one that is
+     * removed before it was played is downloaded again.
      */
-    fun extensionCacheShareBytes(limitBytes: Long): Long = (limitBytes / 40L).coerceIn(24L * MB, 96L * MB)
+    fun extensionCacheShareBytes(limitBytes: Long): Long = (limitBytes / 20L).coerceIn(24L * MB, 200L * MB)
 
     /** The disk cache size, in kilobytes, given to the built-in browser engine for [limitBytes]. */
     @JvmStatic
@@ -169,6 +175,12 @@ object StorageBudget {
     /** How long a full measure made by [enforce] stands for the folders it walks. */
     internal const val FULL_MEASURE_MS: Long = 20L * 60L * 1000L
 
+    /** How long it stands while Android's count shows that nothing else was written meanwhile. */
+    internal const val UNCHANGED_MEASURE_MS: Long = 6L * 60L * 60L * 1000L
+
+    /** A change in Android's count that is too small to matter, such as a settings file. */
+    private const val UNCHANGED_BYTES: Long = 256L * 1024L
+
     /**
      * A change in Android's count of the app's storage that the managed song folders do not
      * account for and that calls for a full measure before [FULL_MEASURE_MS] has passed, for
@@ -198,19 +210,23 @@ object StorageBudget {
      * measure only the managed song folders are taken anew and the other groups keep their
      * measured sizes. A full measure is made instead when [full] is set, when the limit fell by
      * more than a tenth, or when Android's own count changed by more than the song folders
-     * explain ([UNEXPLAINED_CHANGE_BYTES]).
+     * explain ([UNEXPLAINED_CHANGE_BYTES]). While that count stays as it was, as in the hours after
+     * a pause, the measured sizes are used for up to [UNCHANGED_MEASURE_MS].
      */
     fun enforce(context: Context, limitBytes: Long, managedSongBytes: Long, full: Boolean = false): Breakdown {
         val app = context.applicationContext
         val elapsed = SystemClock.elapsedRealtime()
         val previous = lastFull
-        if (!full && previous != null && elapsed - previous.atElapsedMs < FULL_MEASURE_MS &&
+        if (!full && previous != null && elapsed - previous.atElapsedMs < UNCHANGED_MEASURE_MS &&
             limitBytes >= previous.limitBytes - previous.limitBytes / 10L
         ) {
             val songsChange = managedSongBytes - previous.managedSongBytes
             val system = systemBytes(app)
-            val unexplained = if (system < 0L || previous.systemBytes < 0L) 0L else system - previous.systemBytes - songsChange
-            if (kotlin.math.abs(unexplained) < UNEXPLAINED_CHANGE_BYTES) {
+            val counted = system >= 0L && previous.systemBytes >= 0L
+            val unexplained = if (counted) kotlin.math.abs(system - previous.systemBytes - songsChange) else 0L
+            val recent = elapsed - previous.atElapsedMs < FULL_MEASURE_MS
+            val stands = if (recent) unexplained < UNEXPLAINED_CHANGE_BYTES else counted && unexplained < UNCHANGED_BYTES
+            if (stands) {
                 val bytes = HashMap(previous.breakdown.bytes)
                 bytes[Group.SONGS] = ((bytes[Group.SONGS] ?: 0L) + songsChange).coerceAtLeast(0L)
                 return Breakdown(bytes).also { last = it }
@@ -221,7 +237,9 @@ object StorageBudget {
         com.music.spotui.ui.ImageDiskCache.resize(imageShareBytes(limitBytes))
         trimWeb(app, webShareBytes(limitBytes), now)
         trimExtensionCaches(app, extensionCacheShareBytes(limitBytes), now)
-        val (measured, system) = measureWithSystem(app, managedSongBytes)
+        val folders = if (largestLogged.compareAndSet(false, true)) HashMap<String, Long>() else null
+        val (measured, system) = measureWithSystem(app, managedSongBytes, folders)
+        folders?.let(::logLargest)
         last = measured
         lastFull = FullMeasure(measured, managedSongBytes, limitBytes, system, elapsed)
         return measured
@@ -240,9 +258,13 @@ object StorageBudget {
         measureWithSystem(context.applicationContext, managedSongBytes).first
 
     /** [measure], with Android's own count ([systemBytes]) read for it. */
-    private fun measureWithSystem(app: Context, managedSongBytes: Long): Pair<Breakdown, Long> {
+    private fun measureWithSystem(
+        app: Context,
+        managedSongBytes: Long,
+        folders: HashMap<String, Long>? = null,
+    ): Pair<Breakdown, Long> {
         val sums = HashMap<Group, Long>()
-        walk(app.dataDir, "", sums, skipManaged = managedSongBytes >= 0L)
+        walk(app.dataDir, "", sums, skipManaged = managedSongBytes >= 0L, folders)
         if (managedSongBytes >= 0L) add(sums, Group.SONGS, managedSongBytes)
         // App-specific folders on shared storage are counted by Android as user data too.
         app.getExternalFilesDir(null)?.parentFile?.let { add(sums, Group.APP_DATA, size(it)) }
@@ -257,38 +279,56 @@ object StorageBudget {
      * data" plus "Cache"), or -1 when it is not available. An app may read its own figures
      * without a permission.
      */
-    fun systemBytes(context: Context): Long = runCatching {
+    fun systemBytes(context: Context): Long = systemCount(context)
+
+    /** Reads [systemBytes] from Android. Replaced in tests. */
+    internal var systemCount: (Context) -> Long = ::readSystemBytes
+
+    private fun readSystemBytes(context: Context): Long = runCatching {
         val stats = context.getSystemService(android.app.usage.StorageStatsManager::class.java) ?: return -1L
         stats.queryStatsForUid(android.os.storage.StorageManager.UUID_DEFAULT, android.os.Process.myUid()).dataBytes
     }.getOrDefault(-1L)
 
-    /** Logs the largest folders below the data folder, two levels deep, so a report shows where the space goes. */
-    fun logLargest(context: Context) {
-        val root = context.applicationContext.dataDir
-        val rows = ArrayList<Pair<String, Long>>()
-        root.listFiles()?.forEach { top ->
-            val children = top.listFiles()
-            if (children == null) rows += top.name to top.length()
-            else children.forEach { child -> rows += "${top.name}/${child.name}" to size(child) }
-        }
-        val largest = rows.filter { it.second >= 4L * MB }.sortedByDescending { it.second }.take(24)
-        Log.i(TAG, "largest folders: " + largest.joinToString { "${it.first}=${CacheSettings.format(it.second)}" })
+    /** Set once the largest folders have been logged in this process. */
+    private val largestLogged = AtomicBoolean(false)
+
+    /**
+     * Logs the largest of the [folders] that a measure went through, so a report shows where the
+     * space goes. The song folders are not among them: the playback cache logs their sizes.
+     */
+    private fun logLargest(folders: Map<String, Long>) {
+        val largest = folders.entries.filter { it.value >= 4L * MB }.sortedByDescending { it.value }.take(24)
+        Log.i(TAG, "largest folders: " + largest.joinToString { "${it.key}=${CacheSettings.format(it.value)}" })
     }
 
-    private fun walk(folder: File, relative: String, sums: HashMap<Group, Long>, skipManaged: Boolean) {
+    /** Adds what lies below [folder] to [sums], and to [folders] by its path of at most two levels. */
+    private fun walk(
+        folder: File,
+        relative: String,
+        sums: HashMap<Group, Long>,
+        skipManaged: Boolean,
+        folders: HashMap<String, Long>?,
+    ) {
+        fun count(path: String, group: Group, bytes: Long) {
+            add(sums, group, bytes)
+            folders?.merge(path.split('/', limit = 3).take(2).joinToString("/"), bytes, Long::plus)
+        }
         val children = folder.listFiles() ?: return
         for (child in children) {
             val path = if (relative.isEmpty()) child.name else "$relative/${child.name}"
             if (skipManaged && path in MANAGED_SONGS) continue
             if (path == EXTENSIONS_PATH && child.isDirectory) {
-                walkExtensions(child, sums)
+                walkExtensions(child) { group, bytes -> count(path, group, bytes) }
                 continue
             }
             val group = GROUPS[path] ?: if (relative == "cache") cacheGroupByName(child.name, child.isDirectory) else null
             when {
-                group != null -> add(sums, group, size(child))
-                child.isDirectory && GROUPS.keys.any { it.startsWith("$path/") } -> walk(child, path, sums, skipManaged)
-                else -> add(sums, Group.APP_DATA, size(child))
+                group != null -> count(path, group, size(child))
+                child.isDirectory && GROUPS.keys.any { it.startsWith("$path/") } -> walk(child, path, sums, skipManaged, folders)
+                // The folders below one that is not grouped are counted one by one for the log.
+                folders != null && relative.isEmpty() && child.isDirectory && !java.nio.file.Files.isSymbolicLink(child.toPath()) ->
+                    child.listFiles()?.forEach { count("$path/${it.name}", Group.APP_DATA, size(it)) }
+                else -> count(path, Group.APP_DATA, size(child))
             }
         }
     }
@@ -297,16 +337,16 @@ object StorageBudget {
      * Counts the installed extensions: each one's cache folder as [Group.EXTENSION_CACHE] and the
      * rest (its code and its stored data) as [Group.ADD_ONS].
      */
-    private fun walkExtensions(folder: File, sums: HashMap<Group, Long>) {
+    private fun walkExtensions(folder: File, add: (Group, Long) -> Unit) {
         for (extension in folder.listFiles().orEmpty()) {
             if (!extension.isDirectory) {
-                add(sums, Group.ADD_ONS, extension.length())
+                add(Group.ADD_ONS, extension.length())
                 continue
             }
             val cache = File(extension, EXTENSION_CACHE_PATH)
             val cacheBytes = if (cache.isDirectory) size(cache) else 0L
-            add(sums, Group.EXTENSION_CACHE, cacheBytes)
-            add(sums, Group.ADD_ONS, (size(extension) - cacheBytes).coerceAtLeast(0L))
+            add(Group.EXTENSION_CACHE, cacheBytes)
+            add(Group.ADD_ONS, (size(extension) - cacheBytes).coerceAtLeast(0L))
         }
     }
 
@@ -345,11 +385,12 @@ object StorageBudget {
     /**
      * The group of an entry directly in the cache folder that is recognised by its name: the
      * caches of the system web view (`WebView`, `webview_…`) and of the built-in browser engine
-     * (its profile folder ends in `.default`), and single temporary files.
+     * (its profile folder ends in `.default`), the workspaces of downloads, and single temporary files.
      */
     internal fun cacheGroupByName(name: String, directory: Boolean): Group? = when {
         directory && (name == "WebView" || name.startsWith("webview_") || name.endsWith(".default") ||
             name == "org.chromium.android_webview") -> Group.WEB
+        directory && WORKSPACES.any(name::startsWith) -> Group.TEMPORARY
         !directory && isTemporaryName(name) -> Group.TEMPORARY
         else -> null
     }
@@ -357,11 +398,22 @@ object StorageBudget {
     /** Names of single files that installs, syncs, shares and interrupted transfers leave in the cache folder. */
     internal fun isTemporaryName(name: String): Boolean =
         name.endsWith(".zip") || name.endsWith(".sxt") || name.endsWith(".tmp") || name.endsWith(".apk") ||
-            name.endsWith(".part") || name.endsWith(".bin") || name.endsWith(".bak")
+            name.endsWith(".part") || name.endsWith(".bin") || name.endsWith(".bak") ||
+            SONG_COPIES.any(name::startsWith)
+
+    /** What the names of songs begin with that are written for Google Drive, get tags or lyrics, or move to another folder. */
+    private val SONG_COPIES = listOf("drive-", "spotishit-tags-", "spotishit-lyrics-", "folder-lyrics-", "folder-move-")
+
+    /**
+     * What the names of folders begin with in which one download is prepared, or an update of the app.
+     * The download removes its folder; one that is still there hours later belongs to a process that
+     * ended in between.
+     */
+    private val WORKSPACES = listOf("direct-download-", "direct-save", "drmare-", "update")
 
     /**
      * Removes temporary files older than [TEMPORARY_AGE_MS]: those in the temporary folders and
-     * the recognised single files in the cache folder.
+     * the recognised single files and workspaces in the cache folder.
      */
     private fun removeTemporary(app: Context, now: Long) {
         var freed = 0L
@@ -370,6 +422,10 @@ object StorageBudget {
             if (file.isFile && isTemporaryName(file.name) && now - file.lastModified() > TEMPORARY_AGE_MS) {
                 val bytes = file.length()
                 if (file.delete()) freed += bytes
+            } else if (file.isDirectory && cacheGroupByName(file.name, true) == Group.TEMPORARY) {
+                freed += removeOlderThan(file, now - TEMPORARY_AGE_MS)
+                // Only an empty folder can be deleted, so one that is in use stays.
+                if (now - file.lastModified() > TEMPORARY_AGE_MS) file.delete()
             }
         }
         for ((path, group) in GROUPS) {
@@ -438,6 +494,26 @@ object StorageBudget {
     internal fun size(file: File): Long {
         if (!file.isDirectory) return file.length()
         if (java.nio.file.Files.isSymbolicLink(file.toPath())) return 0L
-        return files(file).sumOf { it.length() }
+        // One question to the system for each entry answers what it is and how large it is.
+        var bytes = 0L
+        val folders = ArrayDeque<File>()
+        folders.addLast(file)
+        while (folders.isNotEmpty()) {
+            val folder = folders.removeLast()
+            for (name in folder.list() ?: continue) {
+                val entry = File(folder, name)
+                val stat = try {
+                    Os.lstat(entry.path)
+                } catch (_: ErrnoException) {
+                    continue
+                }
+                when {
+                    OsConstants.S_ISDIR(stat.st_mode) -> folders.addLast(entry)
+                    OsConstants.S_ISLNK(stat.st_mode) -> if (!entry.isDirectory) bytes += entry.length()
+                    else -> bytes += stat.st_size
+                }
+            }
+        }
+        return bytes
     }
 }

@@ -79,13 +79,4 @@ class ThermalGuardTest {
         Work.values().forEach { assertTrue(it.name, BackgroundBudget.allows(cool.copy(charging = true), it)) }
         assertFalse(cool.saving)
     }
-
-    @Test
-    fun noticeOnlyWhenBecomingWarmAndNotTooOften() {
-        val gap = 30 * 60_000L
-        assertTrue(ThermalGuard.shouldNotify(ThermalGuard.NONE, ThermalGuard.WARM, gap, 0L))
-        assertFalse(ThermalGuard.shouldNotify(ThermalGuard.WARM, ThermalGuard.HOT, gap, 0L))
-        assertFalse(ThermalGuard.shouldNotify(ThermalGuard.HOT, ThermalGuard.NONE, gap, 0L))
-        assertFalse(ThermalGuard.shouldNotify(ThermalGuard.NONE, ThermalGuard.WARM, gap - 1, 0L))
-    }
 }

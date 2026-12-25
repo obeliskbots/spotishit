@@ -15,6 +15,9 @@ import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.music.spotui.audiobook.FreeAudiobooks
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.local.LocalSong
 import com.music.spotui.lyrics.LyricsTranslator
 import com.music.spotui.lyrics.SpicyData
 import kotlin.coroutines.resume
@@ -54,6 +57,10 @@ object SongMeanings {
     private val cache = object : LinkedHashMap<String, Entry>(MAX_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean = size > MAX_ENTRIES
     }
+
+    /** Whether [song] can be found on Genius: a song, and not a file on the phone that names no artist. */
+    fun canExplain(song: SongsModel): Boolean =
+        !song.url.startsWith("episode:") && !FreeAudiobooks.isChapter(song.url) && song.singer != LocalSong.UNKNOWN_ARTIST
 
     /** Opens the meaning sheet for a song. [line] is a lyric line to explain, or null for the whole song. */
     @JvmStatic

@@ -11,14 +11,18 @@
 
 package com.music.spotui.ui.tv
 
+import androidx.compose.foundation.layout.offset
+import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.preferences.setWifiQuality
 import com.music.spotui.data.preferences.getWifiQuality
 import com.music.spotui.data.preferences.StreamQuality
 import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,11 +65,14 @@ import com.music.spotui.connect.ConnectManager
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.orpheon.OrpheonRuntime
 import com.music.spotui.plugins.SpotishitPlugins
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.PluginRoutes
+import com.music.spotui.stream.QualityOrder
 import com.music.spotui.stream.ThemeStore
 import com.music.spotui.tvsync.PhoneDownloadCatalog
 import com.music.spotui.tvsync.TvSyncApplier
 import com.music.spotui.tvsync.TvSyncStore
+import com.music.spotui.ui.DateText
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroRed
@@ -73,9 +81,12 @@ import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
+
+/** The arrow keys of the remote. */
+private val ARROWS = setOf(FocusDirection.Up, FocusDirection.Down, FocusDirection.Left, FocusDirection.Right)
 
 private enum class TvSettingsCategory(val label: String) {
     PHONE_SYNC("Phone Sync"),
@@ -88,7 +99,8 @@ private enum class TvSettingsCategory(val label: String) {
 /**
  * Two-column D-pad settings screen for Spotishit TV:
  * - Manage Phone Sync, trigger manual sync, toggle Phone Download Streaming, or pair a new phone.
- * - Inspect synced extensions & exact playback order mirrored from Spotishit Mobile.
+ * - Inspect synced extensions and arrange the playback order, which follows Spotishit Mobile until
+ *   it is changed here.
  * - Preview synced theme swatches, toggle Pure Black AMOLED or Dark Mode default.
  * - Adjust audio quality, Spotify Connect, or sign out.
  */
@@ -98,12 +110,12 @@ internal fun TvSettingsScreen(
     onBack: () -> Unit,
     onOpenPairing: () -> Unit,
     onLoggedOut: () -> Unit,
-    accountScope: com.music.spotui.data.api.Api.HomeCache.Scope? = null,
+    accountScope: com.music.spotui.data.api.HomeCache.Scope? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedCategory by remember { mutableStateOf(TvSettingsCategory.PHONE_SYNC) }
+    var selectedCategory by rememberSaveable { mutableStateOf(TvSettingsCategory.PHONE_SYNC) }
     val pairedPhone by TvSyncStore.pairedPhoneFlow.collectAsState()
     val phoneOnline by TvSyncStore.phoneOnline.collectAsState()
     val phoneDownloads by PhoneDownloadCatalog.entries.collectAsState()
@@ -118,10 +130,16 @@ internal fun TvSettingsScreen(
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var checkingPhone by remember { mutableStateOf(false) }
     var cacheLimit by remember { mutableStateOf(com.music.spotui.cache.CacheSettings.limitBytes(context)) }
-    // RIGHT from any category enters the content pane, whatever row the category sits on.
+    // Moving towards the content pane enters it from any category, whatever row that sits on.
     val contentFocus = remember { FocusRequester() }
-    val firstCategoryFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { firstCategoryFocus.requestFocus() } }
+    val categoryFocus = remember { FocusRequester() }
+    val pageFocus = LocalTvPageFocus.current
+    LaunchedEffect(Unit) { pageFocus?.open { categoryFocus.requestFocus() } }
+    // A button that goes while the remote is on it gives the focus to the one that takes its place.
+    var onRetry by remember { mutableStateOf(false) }
+    var onPhoneButtons by remember { mutableStateOf(false) }
+    val lost = if (pairedPhone == null) onPhoneButtons else onRetry
+    LaunchedEffect(phoneOnline, pairedPhone == null) { if (lost) runCatching { contentFocus.requestFocus() } }
     var refreshTick by remember { mutableIntStateOf(0) }
 
     Column(
@@ -139,7 +157,7 @@ internal fun TvSettingsScreen(
                 TvBrandMark()
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = pairedPhone?.let { "Synced with ${it.phoneName}" } ?: "Not paired with a phone yet",
+                    text = pairedPhone?.let { Lang.format("Synced with {}", it.phoneName) } ?: "Not paired with a phone yet",
                     color = ZiroTextSecondary,
                     fontSize = 14.sp,
                 )
@@ -151,9 +169,21 @@ internal fun TvSettingsScreen(
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(28.dp),
         ) {
-            // Left categories rail
+            // Left categories rail. A category opens when the focus reaches it, so moving into the
+            // rail lands on the open one instead of the one nearest to the control it leaves.
             Column(
-                modifier = Modifier.width(260.dp).fillMaxHeight(),
+                modifier = Modifier
+                    .width(260.dp)
+                    .fillMaxHeight()
+                    .focusProperties {
+                        onEnter = { if (requestedFocusDirection in ARROWS) categoryFocus.requestFocus() }
+                    }
+                    .focusGroup()
+                    // Scrolls when a larger text size makes the list taller than the screen. The
+                    // padding leaves room for the ring of the first name, which stays in its place.
+                    .offset(y = (-4).dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 TvSettingsCategory.entries.forEach { cat ->
@@ -167,8 +197,8 @@ internal fun TvSettingsScreen(
                         focusedBorderColor = Color.White,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusProperties { right = contentFocus }
-                            .then(if (cat.ordinal == 0) Modifier.focusRequester(firstCategoryFocus) else Modifier),
+                            .arrowTo(contentFocus, atEnd = true)
+                            .then(if (selected) Modifier.focusRequester(categoryFocus) else Modifier),
                     ) { focused ->
                         Text(
                             text = cat.label,
@@ -208,20 +238,24 @@ internal fun TvSettingsScreen(
                         val phone = pairedPhone
                         if (phone != null) {
                             val syncedAt = if (phone.lastSyncMs > 0L) {
-                                SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(phone.lastSyncMs))
+                                DateText.of(Instant.ofEpochMilli(phone.lastSyncMs).atZone(ZoneId.systemDefault()), "MMMdjm")
                             } else {
-                                "Never"
+                                Lang.t("Never")
                             }
                             TvPhoneStatusCard(
                                 phoneName = phone.phoneName,
                                 online = phoneOnline,
                                 checking = checkingPhone,
-                                detail = "${phone.phoneHost} • Last synced: $syncedAt • ${phoneDownloads.size} track(s) ready on the phone",
+                                detail = listOf(
+                                    phone.phoneHost,
+                                    Lang.format("Last synced: {}", syncedAt),
+                                    Lang.format("{} track(s) ready on the phone", phoneDownloads.size),
+                                ).joinToString(" • "),
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TvPillRow(Modifier.onFocusChanged { onPhoneButtons = it.hasFocus }) {
                                 if (!phoneOnline) {
                                     TvFocusPill(
-                                        modifier = Modifier.focusRequester(contentFocus),
+                                        modifier = Modifier.focusRequester(contentFocus).onFocusChanged { onRetry = it.hasFocus },
                                         label = if (checkingPhone) "Connecting…" else "Retry connection",
                                         selected = true,
                                         onClick = {
@@ -232,8 +266,8 @@ internal fun TvSettingsScreen(
                                                     PhoneDownloadCatalog.refreshFromPhone(context, force = true)
                                                 }
                                                 checkingPhone = false
-                                                statusBanner = if (ok) "Connected to ${phone.phoneName}." else
-                                                    "${phone.phoneName} did not answer. Open Spotishit on the phone and check that both are on the same Wi-Fi."
+                                                statusBanner = if (ok) Lang.format("Connected to {}.", phone.phoneName) else
+                                                    Lang.format("{} did not answer. Open Spotishit on the phone and check that both are on the same Wi-Fi.", phone.phoneName)
                                             }
                                         },
                                     )
@@ -301,22 +335,37 @@ internal fun TvSettingsScreen(
 
                     TvSettingsCategory.EXTENSIONS -> {
                         Text("Synced Extensions & Playback Order", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        TvFocusPill(
-                            label = if (syncProgress.active) "Syncing…" else "Sync again from phone",
-                            compact = true,
-                            modifier = Modifier.focusRequester(contentFocus),
-                            onClick = {
-                                if (syncProgress.active || pairedPhone == null) return@TvFocusPill
-                                scope.launch {
-                                    statusBanner = TvSyncApplier.pullFromPairedPhone(context).fold(
-                                        onSuccess = { it },
-                                        onFailure = { it.message ?: "Sync failed" },
-                                    )
-                                    refreshTick++
-                                }
-                            },
-                        )
-                        val rows = remember(refreshTick) { PluginRoutes.sourceRows(context) }
+                        var ownOrder by remember { mutableStateOf(TvSyncStore.hasOwnOrder(context)) }
+                        val sync: () -> Unit = {
+                            if (!syncProgress.active && pairedPhone != null) scope.launch {
+                                statusBanner = TvSyncApplier.pullFromPairedPhone(context).fold(
+                                    onSuccess = { it },
+                                    onFailure = { it.message ?: "Sync failed" },
+                                )
+                                refreshTick++
+                            }
+                        }
+                        TvPillRow {
+                            TvFocusPill(
+                                label = if (syncProgress.active) "Syncing…" else "Sync again from phone",
+                                compact = true,
+                                modifier = Modifier.focusRequester(contentFocus),
+                                onClick = sync,
+                            )
+                            if (ownOrder && pairedPhone != null) TvFocusPill(
+                                label = "Use the phone's order",
+                                compact = true,
+                                onClick = {
+                                    // The control disappears, so the focus goes to the one beside it.
+                                    contentFocus.requestFocus()
+                                    TvSyncStore.setOwnOrder(context, false)
+                                    ownOrder = false
+                                    sync()
+                                },
+                            )
+                        }
+                        val tier = remember(wifiQuality) { PluginRoutes.playbackTier(context) }
+                        var rows by remember(refreshTick, tier) { mutableStateOf(QualityOrder.rows(context, false, tier)) }
                         val bundles = remember(refreshTick) { SpotishitPlugins.host?.bundleRepository?.listInstalled().orEmpty() }
                         val orpheon = remember(refreshTick) { OrpheonRuntime.installedPackages() }
 
@@ -325,14 +374,26 @@ internal fun TvSettingsScreen(
                             color = ZiroTextSecondary,
                             fontSize = 14.sp,
                         )
-                        rows.forEachIndexed { idx, row ->
-                            TvInfoCard(
-                                title = "${idx + 1}. ${row.displayName}",
-                                subtitle = if (row.builtIn) "Built-in playback provider" else "Synced extension (${row.providerId})",
-                            )
-                        }
+                        TvOrderList(
+                            items = rows.map { row ->
+                                TvOrderItem(
+                                    id = row.providerId,
+                                    title = row.name,
+                                    subtitle = if (row.builtIn || PluginRoutes.isAddedSource(row.providerId)) Lang.t("Built-in playback provider") else Lang.format("Synced extension ({})", row.providerId),
+                                )
+                            },
+                            onMove = { from, to ->
+                                QualityOrder.move(context, false, tier, from, to).also { moved ->
+                                    if (moved) {
+                                        TvSyncStore.setOwnOrder(context, true)
+                                        ownOrder = true
+                                        rows = QualityOrder.rows(context, false, tier)
+                                    }
+                                }
+                            },
+                        )
                         Text(
-                            "Installed extensions on TV: ${bundles.size} bundle(s), ${orpheon.size} Orpheon JS extension(s). Re-sync from your phone anytime after adding or reordering extensions.",
+                            Lang.format("Installed extensions on TV: {} bundle(s), {} Orpheon JS extension(s). Re-sync from your phone anytime after adding or reordering extensions.", bundles.size, orpheon.size),
                             color = ZiroTextSecondary,
                             fontSize = 13.sp,
                         )
@@ -345,7 +406,7 @@ internal fun TvSettingsScreen(
                             runCatching { ThemeStore.palette(ThemeStore.current(context)) }.getOrDefault(ThemeStore.DEFAULT)
                         }
                         TvInfoCard(
-                            title = "Active Theme: $themeName",
+                            title = Lang.format("Active Theme: {}", Lang.t(themeName)),
                             subtitle = "Synced from your Spotishit Mobile theme & Look preferences.",
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -385,7 +446,7 @@ internal fun TvSettingsScreen(
                     TvSettingsCategory.PLAYBACK -> {
                         Text("Playback & Audio Quality", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         Text("Wi-Fi streaming quality", color = ZiroTextSecondary, fontSize = 14.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvPillRow(spacing = 10.dp) {
                             listOf(
                                 StreamQuality.NORMAL to "Data saver",
                                 StreamQuality.HIGH to "High",
@@ -398,7 +459,7 @@ internal fun TvSettingsScreen(
                                     onClick = {
                                         wifiQuality = value
                                         setWifiQuality(context, value)
-                                        statusBanner = "Streaming quality set to $label."
+                                        statusBanner = Lang.format("Streaming quality set to {}.", Lang.t(label))
                                     },
                                 )
                             }
@@ -409,7 +470,7 @@ internal fun TvSettingsScreen(
                             color = ZiroTextSecondary.copy(alpha = 0.8f),
                             fontSize = 12.sp,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvPillRow(spacing = 10.dp) {
                             listOf(
                                 500L * com.music.spotui.cache.CacheSettings.MB to "500 MB",
                                 1L * com.music.spotui.cache.CacheSettings.GB to "1 GB",
@@ -423,7 +484,7 @@ internal fun TvSettingsScreen(
                                     onClick = {
                                         cacheLimit = bytes
                                         com.music.spotui.cache.CacheSettings.setLimitBytes(context, bytes)
-                                        statusBanner = "This TV keeps up to $label."
+                                        statusBanner = Lang.format("This TV keeps up to {}.", label)
                                     },
                                 )
                             }
@@ -450,17 +511,19 @@ internal fun TvSettingsScreen(
 
                     TvSettingsCategory.ACCOUNT -> {
                         Text("Account", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        // A TV can be paired with a phone that has no account.
+                        val signedIn = remember { SpotifySession.spDc(context).isNotBlank() }
                         TvInfoCard(
-                            title = account.name.ifBlank { "Signed in" },
-                            subtitle = account.email.ifBlank { "Connected via Spotishit session" },
+                            title = account.name.ifBlank { if (signedIn) "Signed in" else "Not signed in" },
+                            subtitle = account.email.ifBlank { if (signedIn) "Connected via Spotishit session" else "" },
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvPillRow {
                             TvFocusPill(
                                 modifier = Modifier.focusRequester(contentFocus),
                                 label = "Re-pair with Phone",
                                 onClick = onOpenPairing,
                             )
-                            TvFocusableSurface(
+                            if (signedIn) TvFocusableSurface(
                                 onClick = {
                                     // Clears the stored session and the sign-in pages' cookies, so
                                     // signing in again asks for the account. Clearing the session
@@ -469,7 +532,7 @@ internal fun TvSettingsScreen(
                                     // (see tvSignOut). The Log out is for the account this card
                                     // shows: when another session was installed since (a paired
                                     // phone's update), nothing is cleared or unpaired (H37).
-                                    val expected = accountScope ?: com.music.spotui.data.api.Api.HomeCache.scope(context)
+                                    val expected = accountScope ?: com.music.spotui.data.api.HomeCache.scope(context)
                                     if (tvSignOut(context, expected) == null) {
                                         statusBanner = "The account changed, or Log out could not be finished. Check the account and try again."
                                     } else {
@@ -546,7 +609,7 @@ private fun TvInfoCard(title: String, subtitle: String) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = ZiroTextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+        if (subtitle.isNotEmpty()) Text(subtitle, color = ZiroTextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
     }
 }
 
@@ -581,7 +644,7 @@ private fun TvSettingsToggleRow(
                     .padding(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = if (checked) "ON" else "OFF",
+                    text = Lang.name(Lang.t(if (checked) "On" else "Off").uppercase(Locale.getDefault())),
                     color = if (checked) ZiroBackground else Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Black,

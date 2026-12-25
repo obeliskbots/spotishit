@@ -37,11 +37,12 @@ import java.util.concurrent.ConcurrentHashMap
  * The page is opened out of sight through [OrpheonAuthHost]. When the widget finishes, its result
  * reaches the extension as the sign-in done address, as a completed sign-in window would hand it
  * over. A check the listener starts also runs out of sight first, with a short notice that it is
- * running; the page is shown only when the widget reports that it waits for the listener, or
- * after [LISTENER_REVEAL_MS] if it has not finished by then. Most checks finish on their own, so
- * the listener never sees an empty verification page. A check the app starts on its own, after
- * the extension reported that it needs a new check, stays hidden; when the widget waits for the
- * listener or the check does not finish, a notice offers to run it with the page shown.
+ * running; the page is shown as soon as the widget reports that it waits for the listener, or
+ * after [LISTENER_REVEAL_MS] if it has not finished by then, so a check that finishes on its own
+ * never shows an empty verification page. A check the app starts on its own, after the extension
+ * reported that it needs a new check, stays hidden; when the widget waits for the listener or the
+ * check does not finish, a notice offers it, and a tap on the notice opens the page at once. The
+ * widget is only ever pressed by the listener.
  */
 object AutomaticChecks {
     private const val TAG = "SpotishitCheck"
@@ -97,16 +98,17 @@ object AutomaticChecks {
 
     /**
      * Runs, out of sight, the checks that installed extensions wait for; called whenever the
-     * store's listings change. An extension that is off is skipped. [runQuietly] keeps its limits:
+     * store's listings change. An extension that is off is skipped, and so is one that has not run
+     * since the app started: it is checked when it is used. [runQuietly] keeps its limits:
      * the app must be in front, one quiet start per extension per [QUIET_INTERVAL_MS], and none
      * for [QUIET_PAUSE_AFTER_NOTICE_MS] after a check needed the listener, whose "Run check"
      * button is then shown instead.
      */
     fun runDue(context: Context, installed: List<ExtensionListing>) {
+        val statuses = SpotishitPlugins.host?.bindingManager?.latestStatuses?.value ?: return
         for (listing in installed) {
-            if (listing.browserCheck && listing.needsAction && listing.enabled && listing.id !in quietNow) {
-                runQuietly(context, listing.id)
-            }
+            if (!listing.browserCheck || !listing.needsAction || !listing.enabled || listing.id in quietNow) continue
+            if (statuses[listing.id] != null) runQuietly(context, listing.id)
         }
     }
 
@@ -122,17 +124,18 @@ object AutomaticChecks {
             !plugin.signInDoneUrlPrefix.isNullOrBlank()
 
     /**
-     * Runs [extensionId]'s check at the listener's request. Returns false when the extension has
-     * no such check or another verification page is open.
+     * Runs [extensionId]'s check at the listener's request. [visible] shows its page at once, for
+     * a check that is known to need them. Returns false when the extension has no such check or
+     * another verification page is open.
      */
-    fun run(context: Context, extensionId: String): Boolean {
+    fun run(context: Context, extensionId: String, visible: Boolean = false): Boolean {
         val plugin = pluginFor(extensionId) ?: return false
         if (OrpheonAuthHost.busy()) return false
         val app = context.applicationContext
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return open(app, plugin, quiet = false)
+            return open(app, plugin, quiet = false, visible = visible)
         }
-        main.post { open(app, plugin, quiet = false) }
+        main.post { open(app, plugin, quiet = false, visible = visible) }
         return true
     }
 
@@ -167,6 +170,7 @@ object AutomaticChecks {
         app: Context,
         plugin: DiscoveredPlugin,
         quiet: Boolean,
+        visible: Boolean = false,
         waitedMs: Long = 0L,
     ): Boolean {
         if (OrpheonAuthHost.busy()) return false
@@ -177,7 +181,7 @@ object AutomaticChecks {
             if (plugin.signInRuntimeUrl && plugin.signInUrl.isNullOrBlank() && waitedMs < RUNTIME_URL_WAIT_MS) {
                 main.postDelayed({
                     if (OrpheonAuthHost.busy()) return@postDelayed
-                    if (!open(app, plugin, quiet, waitedMs + RUNTIME_URL_RETRY_MS)) {
+                    if (!open(app, plugin, quiet, visible, waitedMs + RUNTIME_URL_RETRY_MS)) {
                         onStartUnavailable(app, plugin, quiet)
                     }
                 }, RUNTIME_URL_RETRY_MS)
@@ -202,10 +206,10 @@ object AutomaticChecks {
             requestId = UUID.randomUUID().toString(),
             url = url,
             callback = done,
-            // Every check opens out of sight. One the listener starts is shown when the widget
-            // asks for an answer or after LISTENER_REVEAL_MS; one the app starts on its own stays
-            // out of sight until it finishes or times out.
-            hidden = true,
+            // A check opens out of sight unless it is known to need the listener. One they start
+            // is shown when the widget waits for them or after LISTENER_REVEAL_MS; one the app
+            // starts on its own stays out of sight until it finishes, waits or times out.
+            hidden = !visible,
             documentStartScript = script,
             onResult = { payload -> onResult(app, id, name, quiet, payload) },
             revealAfterMs = if (quiet) null else LISTENER_REVEAL_MS,
@@ -213,10 +217,10 @@ object AutomaticChecks {
         )
         val opened = OrpheonAuthHost.open(app, request)
         if (opened && quiet) setQuiet(id, true)
-        if (opened && !quiet) {
+        if (opened && !quiet && !visible) {
             // The notice stays while most checks run; a newer notice, such as the result, replaces it
             // after the shortest time a notice is shown.
-            AppNotice.show(Lang.t("Running {}'s browser check…").replaceFirst("{}", name), AppNoticeKind.INFO, ACTION_NOTICE_MS)
+            AppNotice.show(Lang.format("Running {}'s browser check…", name), AppNoticeKind.INFO, ACTION_NOTICE_MS)
         }
         return opened
     }
@@ -243,7 +247,7 @@ object AutomaticChecks {
         if (quiet && appInFront()) {
             offerCheck(app, id, plugin.displayName)
         } else if (!quiet) {
-            AppNotice.warning(Lang.t("The browser check didn't finish. Try again in a moment."))
+            AppNotice.warning(Lang.t("Browser check didn't finish"))
         }
     }
 
@@ -257,7 +261,7 @@ object AutomaticChecks {
         if (url != null) {
             Log.i(TAG, "$id: browser check finished")
             quietPausedUntil.remove(id)
-            if (!quiet) AppNotice.success(Lang.t("{}'s browser check passed").replaceFirst("{}", name))
+            if (!quiet) AppNotice.success(Lang.format("{}'s browser check passed", name))
             val cookies = payload["cookies"] as? String
             val userAgent = payload["userAgent"] as? String
             hand(id, url, cookies, userAgent)
@@ -269,23 +273,25 @@ object AutomaticChecks {
         if (quiet && appInFront()) {
             offerCheck(app, id, name)
         } else if (!quiet) {
-            AppNotice.warning(Lang.t("The browser check didn't finish. Try again in a moment."))
+            AppNotice.warning(Lang.t("Browser check didn't finish"))
         }
     }
 
     /**
      * Offers the listener a check that could not finish out of sight. The notice appears only
      * while the extension is in use ([ExtensionAttention.allowsWarning]); an extension that only
-     * works in the background keeps the note in its debug journal and is not offered.
+     * works in the background keeps the note in its debug journal and is not offered. The
+     * extension's own page has a "Run check" button, so no notice covers its rows.
      */
     private fun offerCheck(app: Context, id: String, name: String) {
         quietPausedUntil[id] = SystemClock.elapsedRealtime() + QUIET_PAUSE_AFTER_NOTICE_MS
-        val text = Lang.t("{} needs a quick browser check").replaceFirst("{}", name)
+        val text = Lang.format("{} needs a quick browser check", name)
         // The check often ends while the player moves the song on to another source. The notice
         // waits a moment, so it is not shown when that other source has started the song.
         main.postDelayed({
+            if (ExtensionAttention.pageOpen(id)) return@postDelayed
             ExtensionAttention.warn(id, text) {
-                AppNotice.show(text, AppNoticeKind.WARNING, ACTION_NOTICE_MS, Lang.t("Run check")) { run(app, id) }
+                AppNotice.show(text, AppNoticeKind.WARNING, ACTION_NOTICE_MS, Lang.t("Run check")) { run(app, id, visible = true) }
             }
         }, OFFER_GRACE_MS)
     }

@@ -28,6 +28,9 @@ import androidx.compose.runtime.setValue
 import com.metrolist.music.utils.YTPlayerUtils
 import com.music.spotui.cache.BackgroundBudget
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.net.DataMode
+import com.music.spotui.plugin.host.media.RangedReadDataSource
+import com.music.spotui.plugin.host.media.StreamHeads
 import com.music.spotui.update.AppNotice
 import com.music.spotui.youtube.YouTubeTrackMatch
 import java.io.File
@@ -38,7 +41,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -69,6 +71,13 @@ object MusicVideoMode {
     /** How long the video's streams may take to be found. */
     private const val RESOLVE_TIMEOUT_MS = 25_000L
 
+    /** A video longer than its song by more than this may start with a story, up to [LONGEST_INTRO_MS] of it. */
+    private const val LONG_INTRO_MS = 15_000L
+    private const val LONGEST_INTRO_MS = 120_000L
+
+    /** How long a switch waits for the check of the video's addresses. */
+    private const val CHECK_WAIT_MS = 6_000L
+
     /** How long a switch waits for an alignment still being measured before it goes without one. */
     private const val MEASURE_WAIT_MS = 9_000L
 
@@ -81,8 +90,21 @@ object MusicVideoMode {
     /** Tallest picture asked for on mobile data. */
     const val METERED_HEIGHT = 480
 
+    /** Tallest picture asked for on mobile data while Data saver is on. */
+    const val SAVER_HEIGHT = 360
+
+    /** Tallest picture to ask for on the network in use. */
+    fun networkHeight(context: Context): Int = when {
+        BackgroundBudget.unmetered(context) -> UNMETERED_HEIGHT
+        DataMode.saverNow(context) -> SAVER_HEIGHT
+        else -> METERED_HEIGHT
+    }
+
     /** How long resolved streams are used before they are asked for again. */
     private const val STREAMS_TTL_MS = 60L * 60 * 1000
+
+    /** Shortest time between two requests for new addresses of the video that plays. */
+    private const val RENEW_AGAIN_MS = 60_000L
 
     /** Lookups kept in memory. */
     private const val MAX_LOOKUPS = 8
@@ -92,8 +114,11 @@ object MusicVideoMode {
     private const val OFFSET_TTL_MS = 60L * 24 * 3600 * 1000
     private const val UNMEASURED_TTL_MS = 3L * 24 * 3600 * 1000
 
-    /** What video mode is doing: finding the video, blending to it, playing it, or blending back. */
-    enum class Phase { FINDING, STARTING, ON, LEAVING }
+    /**
+     * What video mode is doing: finding the video, showing its picture while the song still sounds,
+     * blending to its sound, playing it, or blending back.
+     */
+    enum class Phase { FINDING, FOUND, STARTING, ON, LEAVING }
 
     /** What the Now Playing menu can say about a song's music video. */
     enum class Availability { FINDING, READY, NONE }
@@ -111,11 +136,15 @@ object MusicVideoMode {
         val title: String = "",
         val artist: String = "",
     ) {
-        /** Whether a moment of the song is the same moment of the video. */
+        /** Whether what sounds is on the song's timeline: it is the song itself, or a video that runs as it does. */
         val sameTimeline: Boolean
-            get() = timing.sameTimeline
+            get() = phase == Phase.FOUND || timing.sameTimeline
 
-        /** Whether the picture is shown: while the video's sound starts, plays or blends away. */
+        /** Whether the song still sounds, so the picture follows the song's matching moment. */
+        val songSounds: Boolean
+            get() = phase == Phase.FOUND || phase == Phase.STARTING
+
+        /** Whether the picture is shown: from the moment the video is found until its sound has blended away. */
         val showsPicture: Boolean
             get() = streams != null && phase != Phase.FINDING
 
@@ -169,8 +198,10 @@ object MusicVideoMode {
         if (target.trackId.isBlank() || target.title.isBlank() || casting()) return
         val app = context.applicationContext
         scope.launch {
-            val lookup = lookup(app, target) ?: return@launch
-            if (lookup.timing == null && BackgroundBudget.unmetered(app)) measure(app, target, lookup)
+            Log.i(TAG, "looking for the video of ${target.trackId}")
+            val unmetered = BackgroundBudget.unmetered(app)
+            val lookup = lookup(app, target, measured = unmetered) ?: return@launch
+            if (lookup.timing == null && unmetered) measure(app, target, lookup)
         }
     }
 
@@ -211,6 +242,36 @@ object MusicVideoMode {
         return current.timing.toSong(reachedMs)
     }
 
+    /** The request whose addresses were asked for again, and when, so that is not repeated in a loop. */
+    private var renewed: Pair<String, Long>? = null
+
+    /**
+     * Asks for new addresses of the video of [query] after its media server refused the ones in
+     * use, as it does once they are some hours old or the phone is on another network. The picture
+     * and the sound share one lookup. False when there are none.
+     */
+    suspend fun renew(context: Context, query: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        val current = active?.takeIf { it.query == query } ?: return@withContext false
+        val old = current.streams ?: return@withContext false
+        val target = YouTubeTrackMatch.Target(current.trackId, current.title, current.artist, current.trackDurationMs)
+        val known = synchronized(lookups) { lookups[current.trackId] }?.streams
+        if (known == null || known === old) {
+            val now = System.currentTimeMillis()
+            if (renewed?.let { it.first == query && now - it.second < RENEW_AGAIN_MS } == true && running[current.trackId] == null) return@withContext false
+            renewed = query to now
+        }
+        val lookup = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { lookup(context.applicationContext, target, measured = true) }
+        val now = active
+        if (lookup == null || lookup.streams === old || now?.query != query || now.videoId != lookup.candidate.videoId) return@withContext false
+        if (now.streams === old) active = now.copy(streams = lookup.streams)
+        true
+    }
+
+    /** Whether the media server refused one of the addresses of [streams]. */
+    private fun refused(streams: YTPlayerUtils.VideoPlaybackData): Boolean =
+        RangedReadDataSource.wasRefused(streams.audioUrl) || RangedReadDataSource.wasRefused(streams.videoUrl) ||
+            streams.pictureOptions.any { RangedReadDataSource.wasRefused(it.url) }
+
     /**
      * Switches the song playing as [query] to its music video, found by [target]. Returns once
      * the video plays or could not be found; the song keeps playing meanwhile.
@@ -225,7 +286,8 @@ object MusicVideoMode {
         }
         val finding = Active(Phase.FINDING, query, target.trackId, "", target.durationMs, 0L, title = target.title, artist = target.artist)
         active = finding
-        val lookup = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { lookup(app, target) }
+        Log.i(TAG, "switch to the video of ${target.trackId}")
+        val lookup = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { lookup(app, target, measured = true) }
         if (active !== finding || SongPlayer.currentRequest != query) {
             if (active === finding) active = null
             return
@@ -233,26 +295,29 @@ object MusicVideoMode {
         if (lookup == null) {
             active = null
             AppNotice.show(
-                if (availability[target.trackId] == Availability.NONE) "No music video was found for this song"
+                if (availability[target.trackId] == Availability.NONE) "No music video found"
                 else "The video couldn't be loaded",
             )
             return
         }
-        val timing = lookup.timing ?: withTimeoutOrNull(MEASURE_WAIT_MS) { measure(app, target, lookup) }
-            ?: VersionTiming(0L, target.durationMs, lookup.videoMs(target), measured = false)
-        if (active !== finding || SongPlayer.currentRequest != query) {
-            if (active === finding) active = null
+        // The picture is shown over the song while the addresses are checked and the two versions
+        // are aligned; it moves to the matching moment once that is known.
+        val leftAt = runCatching { SongPlayer.versionSwitchSong()?.currentPosition }.getOrNull() ?: 0L
+        val found = finding.of(lookup, target, leftAt)
+        active = found
+        val checked = playable(app, target, lookup)
+        if (!stillFor(query, Phase.FOUND)) return
+        if (checked == null) {
+            end()
+            AppNotice.show("The video couldn't be loaded")
             return
         }
-        val starting = finding.copy(
-            phase = Phase.STARTING,
-            videoId = lookup.candidate.videoId,
-            videoDurationMs = lookup.videoMs(target),
-            streams = lookup.streams,
-            timing = timing,
-        )
-        Log.i(TAG, "playing video ${lookup.candidate.videoId} for ${target.trackId} (${lookup.streams.videoFormat.qualityLabel}, " +
-            "${lookup.streams.clientName}, offset ${timing.offsetMs} ms, measured=${timing.measured})")
+        if (checked.timing == null) withTimeoutOrNull(MEASURE_WAIT_MS) { measure(app, target, checked) }
+        if (!stillFor(query, Phase.FOUND)) return
+        val starting = finding.of(checked, target, leftAt).copy(phase = Phase.STARTING)
+        val timing = starting.timing
+        Log.i(TAG, "playing video ${starting.videoId} for ${target.trackId} (${checked.streams.videoFormat.qualityLabel}, " +
+            "${checked.streams.clientName}, offset ${timing.offsetMs} ms, measured=${timing.measured})")
         active = starting
         takeovers = 0
         val ok = SongPlayer.blendRestart(app, query, toVideo = true) { timing.toVideo(it) }
@@ -260,6 +325,37 @@ object MusicVideoMode {
         if (now != null && now.query == query && now.phase == Phase.STARTING) {
             active = if (ok || SongPlayer.currentRequest == query) now.copy(phase = Phase.ON) else null
         }
+    }
+
+    /** This mode with the video of [lookup] found, for a switch made at [leftAt] of the song. */
+    private fun Active.of(lookup: Lookup, target: YouTubeTrackMatch.Target, leftAt: Long): Active {
+        val videoMs = lookup.videoMs(target)
+        return copy(
+            phase = Phase.FOUND,
+            videoId = lookup.candidate.videoId,
+            videoDurationMs = videoMs,
+            streams = lookup.streams,
+            timing = (lookup.timing ?: VersionTiming(0L, target.durationMs, videoMs, measured = false)).startingAt(leftAt),
+        )
+    }
+
+    /** Whether video mode is still at [phase] for [query]; ends it when another song has started. */
+    private fun stillFor(query: String, phase: Phase): Boolean {
+        val now = active ?: return false
+        if (now.query != query || now.phase != phase) return false
+        if (SongPlayer.currentRequest == query) return true
+        end()
+        return false
+    }
+
+    /**
+     * [lookup] once its addresses are known to serve the whole video. Refused ones are looked up
+     * again, which checks every further answer before using it; null when none is left.
+     */
+    private suspend fun playable(app: Context, target: YouTubeTrackMatch.Target, lookup: Lookup): Lookup? {
+        if (withTimeoutOrNull(CHECK_WAIT_MS) { lookup.streams.served.await() } != false) return lookup
+        synchronized(lookups) { if (lookups[target.trackId] === lookup) lookups.remove(target.trackId) }
+        return withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { lookup(app, target, measured = true) }
     }
 
     /** Starts [switchOn] in the app's own scope, so it continues when the screen that asked closes. */
@@ -272,7 +368,7 @@ object MusicVideoMode {
     fun switchOff(context: Context, query: String) {
         val current = active?.takeIf { it.query == query } ?: return
         if (current.phase == Phase.LEAVING) return
-        if (current.phase == Phase.FINDING || SongPlayer.currentRequest != query) {
+        if (current.phase == Phase.FINDING || current.phase == Phase.FOUND || SongPlayer.currentRequest != query) {
             end()
             return
         }
@@ -299,16 +395,19 @@ object MusicVideoMode {
 
     // ── Lookup ──────────────────────────────────────────────────────────────
 
-    /** The video of [target] with fresh streams, from memory or looked up once for all callers. */
-    private suspend fun lookup(app: Context, target: YouTubeTrackMatch.Target): Lookup? {
-        val height = if (BackgroundBudget.unmetered(app)) UNMETERED_HEIGHT else METERED_HEIGHT
+    /**
+     * The video of [target] with fresh streams, from memory or looked up once for all callers. With
+     * [measured] the song's opening is read alongside, for an alignment that is not known yet.
+     */
+    private suspend fun lookup(app: Context, target: YouTubeTrackMatch.Target, measured: Boolean): Lookup? {
+        val height = networkHeight(app)
         synchronized(lookups) { lookups[target.trackId] }?.let { kept ->
-            if (kept.height == height && System.currentTimeMillis() - kept.streamsAt < streamsTtl(kept.streams)) return kept
+            if (kept.height == height && System.currentTimeMillis() - kept.streamsAt < streamsTtl(kept.streams) && !refused(kept.streams)) return kept
         }
         val job = running.getOrPut(target.trackId) {
             scope.async(Dispatchers.IO) {
                 try {
-                    find(app, target, height)
+                    find(app, target, height, measured)
                 } finally {
                     running.remove(target.trackId)
                 }
@@ -323,7 +422,7 @@ object MusicVideoMode {
         }
     }
 
-    private suspend fun find(app: Context, target: YouTubeTrackMatch.Target, height: Int): Lookup? {
+    private suspend fun find(app: Context, target: YouTubeTrackMatch.Target, height: Int, measured: Boolean): Lookup? {
         withContext(Dispatchers.Main) { if (availability[target.trackId] != Availability.READY) availability[target.trackId] = Availability.FINDING }
         val candidate = YouTubeTrackMatch.video(app, target)
         if (candidate == null) {
@@ -334,18 +433,24 @@ object MusicVideoMode {
             }
             return null
         }
+        val stored = storedTiming(app, target.trackId, candidate.videoId)
+        if (measured && stored == null) songOpening(app, target, candidate.videoId)
         val connectivity = app.getSystemService(ConnectivityManager::class.java)
-        val result = YTPlayerUtils.videoPlayback(candidate.videoId, height, connectivity)
+        var starts = emptyList<YTPlayerUtils.PictureOption>()
+        val result = YTPlayerUtils.videoPlayback(candidate.videoId, height, connectivity) { sizes ->
+            if (MusicVideoEngine.heldHeight <= 0) starts = PictureManifest.starts(sizes.filter { it.height <= height })
+            starts
+        }
         val streams = result.getOrNull()
         if (streams == null) {
             Log.w(TAG, "no video streams for ${candidate.videoId}: ${result.exceptionOrNull()?.message}")
             withContext(Dispatchers.Main) { availability.remove(target.trackId) }
             return null
         }
+        // The player begins with the size whose opening arrives first.
+        if (starts.size > 1) withContext(Dispatchers.IO) { StreamHeads.awaitAny(starts.map { it.url }) }
         val videoMs = streams.durationMs.takeIf { it > 0L } ?: candidate.durationMs
-        val timing = storedTiming(app, target.trackId, candidate.videoId)?.let {
-            VersionTiming(it.offsetMs, target.durationMs, videoMs, it.measured)
-        }
+        val timing = stored?.let { VersionTiming(it.offsetMs, target.durationMs, videoMs, it.measured) }
         val lookup = Lookup(candidate, streams, System.currentTimeMillis(), height, timing)
         synchronized(lookups) { lookups[target.trackId] = lookup }
         withContext(Dispatchers.Main) { availability[target.trackId] = Availability.READY }
@@ -379,6 +484,30 @@ object MusicVideoMode {
         }
     }
 
+    /** Openings of songs being read, by track. */
+    private val songOpenings = ConcurrentHashMap<String, Deferred<FloatArray?>>()
+
+    /** The envelope of [target]'s song upload, read once for all callers; null when it is [videoId] itself or cannot be read. */
+    private fun songOpening(app: Context, target: YouTubeTrackMatch.Target, videoId: String): Deferred<FloatArray?> =
+        songOpenings.getOrPut(target.trackId) {
+            scope.async(Dispatchers.IO) {
+                val song = YouTubeTrackMatch.song(app, target)?.takeIf { it.videoId != videoId } ?: return@async null
+                YTPlayerUtils.openingSound(song.videoId).getOrNull()?.let { sound -> AudioOpening(sound).use { it.envelope() } }
+            }
+        }
+
+    /** The offset of a video's opening to its song's, or null when they do not agree. */
+    private fun align(song: FloatArray, video: FloatArray, videoId: String, started: Long): Long? {
+        val loudness = VersionAligner.correlate(song, video)
+        val rises = VersionAligner.correlate(VersionAligner.rises(song), VersionAligner.rises(video))
+        val offset = VersionAligner.offsetMs(loudness, rises)
+        Log.i(TAG, "alignment of $videoId in ${video.size * VersionAligner.HOP_MS / 1000} s: " +
+            "lag ${loudness.lagHops * VersionAligner.HOP_MS} and ${rises.lagHops * VersionAligner.HOP_MS} ms, " +
+            "confidence ${"%.2f and %.2f".format(loudness.confidence, rises.confidence)}, " +
+            "${if (offset != null) "accepted" else "not trusted"} (${System.currentTimeMillis() - started} ms)")
+        return offset
+    }
+
     private suspend fun measureNow(app: Context, target: YouTubeTrackMatch.Target, lookup: Lookup): VersionTiming? {
         val videoMs = lookup.videoMs(target)
         val started = System.currentTimeMillis()
@@ -386,25 +515,24 @@ object MusicVideoMode {
         var offset: Long? = null
         var answered = false
         if (song != null && song.videoId != lookup.candidate.videoId) {
-            val connectivity = app.getSystemService(ConnectivityManager::class.java)
-            val songStreams = YTPlayerUtils.videoPlayback(song.videoId, 144, connectivity).getOrNull()
-            if (songStreams != null) {
-                val (songEnvelope, videoEnvelope) = coroutineScope {
-                    val songOpening = async(Dispatchers.IO) {
-                        AudioOpening.envelope(songStreams.audioUrl, songStreams.audioHeaders, songStreams.audioFormat.contentLength)
-                    }
-                    val videoOpening = async(Dispatchers.IO) {
-                        AudioOpening.envelope(lookup.streams.audioUrl, lookup.streams.audioHeaders, lookup.streams.audioFormat.contentLength)
-                    }
-                    songOpening.await() to videoOpening.await()
-                }
-                if (songEnvelope != null && videoEnvelope != null) {
+            val songOpening = songOpening(app, target, lookup.candidate.videoId)
+            val streams = lookup.streams
+            val videoSound = streams.opening
+                ?: YTPlayerUtils.OpeningSound(streams.audioUrl, streams.audioHeaders, streams.audioFormat, streams.durationMs)
+            withContext(Dispatchers.IO) {
+                AudioOpening(videoSound).use { video ->
+                    val videoEnvelope = video.envelope()
+                    val songEnvelope = songOpening.await()
+                    songOpenings.remove(target.trackId, songOpening)
+                    if (songEnvelope == null || videoEnvelope == null) return@use
                     answered = true
-                    val correlation = VersionAligner.correlate(songEnvelope, videoEnvelope)
-                    offset = VersionAligner.offsetMs(songEnvelope, videoEnvelope)
-                    Log.i(TAG, "alignment of ${lookup.candidate.videoId} to ${song.videoId}: lag ${correlation.lagHops * VersionAligner.HOP_MS} ms, " +
-                        "confidence ${"%.2f".format(correlation.confidence)}, " +
-                        "${if (offset != null) "accepted" else "not trusted"} (${System.currentTimeMillis() - started} ms)")
+                    offset = align(songEnvelope, videoEnvelope, lookup.candidate.videoId, started)
+                    // A video much longer than the song may tell a story first, so the music is looked for further on.
+                    val longer = videoMs - target.durationMs
+                    if (offset == null && longer > LONG_INTRO_MS) {
+                        val later = video.envelope(AudioOpening.OPENING_MS + minOf(longer, LONGEST_INTRO_MS))
+                        if (later != null) offset = align(songEnvelope, later, lookup.candidate.videoId, started)
+                    }
                 }
             }
         } else {

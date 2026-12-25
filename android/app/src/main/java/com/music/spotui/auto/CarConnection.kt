@@ -19,7 +19,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.Executors
+import com.music.spotui.threads.Workers
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -31,14 +31,16 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CarConnection(context: Context, private val onChange: (Boolean) -> Unit) {
     private val app = context.applicationContext
-    private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "SpotishitCarState") }
+    private val worker = Workers.single("SpotishitCarState")
     private val main = Handler(Looper.getMainLooper())
     private val connected = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            worker.execute { refresh() }
+            // The receiver is unregistered on the worker, so an announcement can still arrive just
+            // after release(), when the worker accepts no more tasks. Both run on the main thread.
+            if (!released.get()) worker.execute { refresh() }
         }
     }
 
@@ -49,6 +51,8 @@ class CarConnection(context: Context, private val onChange: (Boolean) -> Unit) {
                 if (Build.VERSION.SDK_INT >= 33) {
                     app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
                 } else {
+                    // Earlier versions do not ask whether the receiver is exported.
+                    //noinspection UnspecifiedRegisterReceiverFlag
                     app.registerReceiver(receiver, filter)
                 }
             }

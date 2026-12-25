@@ -11,6 +11,7 @@
 package com.music.spotui.releases
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -29,6 +30,8 @@ import androidx.core.app.NotificationManagerCompat
 import com.metrolist.spotify.Spotify
 import com.music.spotui.BuildConfig
 import com.music.spotui.R
+import com.music.spotui.data.api.HomeCache
+import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.stream.Lang
 import java.time.LocalDate
@@ -121,7 +124,7 @@ object NewReleases {
         val app = context.applicationContext
         scope.launch {
             val result = runCatching { check(app, budget) }.getOrElse {
-                ReleaseCheck(0, 0, emptyList(), Lang.t("Couldn't reach Spotify. Try again later."))
+                ReleaseCheck(0, 0, emptyList(), Lang.t("Couldn't reach Spotify"))
             }
             withContext(Dispatchers.Main) { done.done(result) }
         }
@@ -157,12 +160,34 @@ object NewReleases {
         return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
-    /** Schedules the periodic check when the notifications are on, and cancels it otherwise. */
+    /**
+     * Schedules the check at the start of the app, and looks again on a background thread whenever
+     * the account changes, because the check is of use only with one (see [useful]).
+     */
+    fun start(context: Context) {
+        schedule(context)
+        HomeCache.addRetireListener(Runnable { lookAgain(context) })
+    }
+
+    /** [schedule] on a background thread: after a sign-in, and when the listener leaves the app. */
+    fun lookAgain(context: Context) {
+        scope.launch { runCatching { schedule(context) } }
+    }
+
+    /**
+     * Whether a background check can tell the listener anything: the feature is on, an account is
+     * signed in and Android shows the notifications. Every check starts the app's process, so none
+     * is scheduled without that.
+     */
+    internal fun useful(context: Context): Boolean =
+        enabled(context) && !BuildConfig.IS_TV && SpotifySession.spDc(context).isNotBlank() && canNotify(context)
+
+    /** Schedules the periodic check while it is [useful], and cancels it otherwise. */
     @JvmStatic
     fun schedule(context: Context) {
         val app = context.applicationContext
         val scheduler = app.getSystemService(JobScheduler::class.java) ?: return
-        if (!enabled(app) || BuildConfig.IS_TV) {
+        if (!useful(app)) {
             scheduler.cancel(JOB_ID)
             return
         }
@@ -186,7 +211,7 @@ object NewReleases {
         val app = context.applicationContext
         running.withLock {
             if (!SpotifyTokenProvider.ensureToken(app)) {
-                return@withLock ReleaseCheck(0, 0, emptyList(), Lang.t("Sign in to Spotify to check for new releases."))
+                return@withLock ReleaseCheck(0, 0, emptyList(), Lang.t("Sign in to Spotify"))
             }
             val store = prefs(app)
             val notified = readIds(store.getString(KEY_NOTIFIED, null)).toMutableList()
@@ -215,7 +240,7 @@ object NewReleases {
                 found += fresh
                 // Every release seen is noted, so one that was too old or came before the first
                 // check is not announced later either.
-                notified += feed.map { it.id }.filter { it.isNotBlank() && it !in notified }
+                notified += out(feed, today).map { it.id }.filter { it.isNotBlank() && it !in notified }
                 store.edit().putBoolean(KEY_FEED_SEEDED, true).apply()
             }
 
@@ -245,11 +270,11 @@ object NewReleases {
                 val known = baseline[artist.id]
                 val fresh = newReleases(known, releases, today).filter { it.id !in notified }
                 found += fresh
-                baseline[artist.id] = (releases.map { it.id } + known.orEmpty()).distinct().take(MAX_IDS_PER_ARTIST).toSet()
+                baseline[artist.id] = (out(releases, today).map { it.id } + known.orEmpty()).distinct().take(MAX_IDS_PER_ARTIST).toSet()
                 notified += fresh.map { it.id }
             }
             if (feed == null && batch.isEmpty()) {
-                return@withLock ReleaseCheck(0, 0, emptyList(), Lang.t("Couldn't reach Spotify. Try again later."))
+                return@withLock ReleaseCheck(0, 0, emptyList(), Lang.t("Couldn't reach Spotify"))
             }
             val announced = found.distinctBy { it.id }
             store.edit()
@@ -288,6 +313,7 @@ object NewReleases {
             .sortedBy { it.id }
     }
 
+    @SuppressLint("MissingPermission")
     private fun notify(context: Context, found: List<Release>) {
         if (!canNotify(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -362,6 +388,14 @@ object NewReleases {
             !date.isAfter(today) && !date.isBefore(today.minusDays(MAX_AGE_DAYS))
         }
     }
+
+    /**
+     * [releases] without those dated after [today]. In America a release appears at midnight in
+     * New York, which further west is still the evening before; it is announced once its day has
+     * come, so it does not count as seen until then.
+     */
+    internal fun out(releases: List<Release>, today: LocalDate): List<Release> =
+        releases.filterNot { parseDate(it.date.take(10))?.isAfter(today) == true }
 
     /** A full date, or null for a year-only or month-only date, which cannot be placed in the window. */
     internal fun parseDate(value: String): LocalDate? =

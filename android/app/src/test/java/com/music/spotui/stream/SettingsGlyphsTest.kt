@@ -12,15 +12,21 @@
 package com.music.spotui.stream
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
+import android.view.View
+import android.widget.ImageView
+import android.widget.LinearLayout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -53,10 +59,29 @@ class SettingsGlyphsTest {
 
     @Test
     fun everySoundKindUsedBySettingsHasAnIcon() {
-        for (kind in 0..86) {
+        for (kind in 0..87) {
             val name = SettingsGlyphs.soundName(kind) ?: continue
             assertTrue("kind $kind maps to unknown icon $name", SettingsGlyphs.NAMES.contains(name))
         }
+    }
+
+    /** An arrow that opens a card is turned from pointing right, so its drawing must not be mirrored. */
+    @Test
+    fun theArrowOfAFoldedCardPointsDownInALayoutFromRightToLeft() {
+        val context = RuntimeEnvironment.getApplication()
+        // Unit tests run without the manifest, which says so for the app.
+        context.applicationInfo.flags = context.applicationInfo.flags or ApplicationInfo.FLAG_SUPPORTS_RTL
+        val card = LinearLayout(context).apply { layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        val head = LinearLayout(context)
+        card.addView(head)
+        card.addView(View(context))
+        NowLayout.fold(card, head)
+        card.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+        card.layout(0, 0, card.measuredWidth, card.measuredHeight)
+        val arrow = head.getChildAt(head.childCount - 1) as ImageView
+        assertEquals(View.LAYOUT_DIRECTION_RTL, head.layoutDirection)
+        assertEquals(90f, arrow.rotation, 0f)
+        assertEquals(View.LAYOUT_DIRECTION_LTR, arrow.drawable.layoutDirection)
     }
 
     @Test

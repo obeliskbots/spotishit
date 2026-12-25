@@ -101,9 +101,9 @@ class DealerWebSocket(
 
     private fun runLoop() {
         var reason = "closed"
+        val plain = Socket()
         try {
             val factory: SSLSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
-            val plain = Socket()
             plain.connect(InetSocketAddress(host, 443), CONNECT_TIMEOUT_MS)
             val created = factory.createSocket(plain, host, 443, true) as SSLSocket
             val params = created.sslParameters
@@ -198,6 +198,8 @@ class DealerWebSocket(
             reason = "${error.javaClass.simpleName}: $message"
         } finally {
             close()
+            // Without a finished handshake there is no socket that close() could end.
+            if (socket == null) runCatching { plain.close() }
             listener.onClosed(this, reason)
         }
     }

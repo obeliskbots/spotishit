@@ -40,7 +40,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import com.bumptech.glide.RequestBuilder
@@ -53,6 +52,7 @@ import com.bumptech.glide.request.target.Target
 import com.music.spotui.stream.NowArtwork
 import com.music.spotui.stream.PlaybackArtwork
 import com.music.spotui.stream.PlaybackOfflineSignal
+import com.music.spotui.threads.Workers
 import com.music.spotui.update.NetworkBannerState
 import com.music.spotui.update.NetworkNoticeStore
 import com.music.spotui.update.NetworkState
@@ -105,6 +105,18 @@ internal object LeanArtwork {
 
     /** The same rules as a request change for `GlideImage`; one shared instance keeps requests stable. */
     val transform: (RequestBuilder<Drawable>) -> RequestBuilder<Drawable> = { request -> apply(request) }
+
+    /**
+     * [transform] for the large cover of a page: while [url] is on its way, the copy of the same
+     * picture that was shown last, such as on the card that opened the page, stands in its place.
+     */
+    fun forPage(url: String): (RequestBuilder<Drawable>) -> RequestBuilder<Drawable> {
+        val shown = SeenCovers.other(url) ?: return transform
+        return { request ->
+            val copy = request.clone().load(PlaybackArtwork.model(shown)).onlyRetrieveFromCache(true).dontAnimate()
+            apply(request).thumbnail(apply(copy))
+        }
+    }
 }
 
 /**
@@ -255,9 +267,7 @@ internal object ArtworkSeen {
     @Volatile
     private var saveScheduled = false
 
-    private val writer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
-        Thread(runnable, "spotishit-artwork-seen").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
-    }
+    private val writer = Workers.timer("spotishit-artwork-seen", Thread.MIN_PRIORITY)
 
     private fun load(context: android.content.Context) {
         if (file != null) return
@@ -400,7 +410,7 @@ fun ArtworkLoadingPlaceholder(
     Box(
         modifier = modifier.background(ARTWORK_LOADING_CARD_BRUSH),
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().graphicsLayer()) {
+        Canvas(modifier = Modifier.fillMaxSize().redrawnAlone()) {
             val w = size.width
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
@@ -527,10 +537,16 @@ fun ResilientArtworkImage(
     val autoRetried = remember(cleanUrl, network.connectivityGeneration) { booleanArrayOf(false) }
     var showPlaceholder by remember(cleanUrl) { mutableStateOf(!seenBefore) }
     var retryGen by remember(cleanUrl) { mutableIntStateOf(0) }
-    val resolvedModel = remember(cleanUrl, offlineVersion) { PlaybackArtwork.model(cleanUrl, null) }
+    val resolvedModel = remember(cleanUrl, offlineVersion) { PlaybackArtwork.model(cleanUrl) }
     val cacheOnly = network.offline
     val requestHighRes = highRes && (cacheOnly || network.state == NetworkState.ONLINE)
     var failed by remember(resolvedModel, retryGen, cacheOnly, requestHighRes) { mutableStateOf(false) }
+    // Online a list cover loads from its own address nearly always, so the requests for its copies
+    // in other sizes are built only once that address has failed.
+    var askCopies by remember(resolvedModel, retryGen, cacheOnly, requestHighRes) { mutableStateOf(false) }
+    // The larger copy that may stand in for a list cover is missing more often than not. That says
+    // nothing about the cover itself, which is still on its way; only its placeholder rests then.
+    var noStandIn by remember(resolvedModel, retryGen, cacheOnly, requestHighRes) { mutableStateOf(false) }
 
     // Both waits below exist only while their condition holds, so a cover that has loaded, or
     // one shown before, runs no coroutine of its own.
@@ -564,23 +580,21 @@ fun ResilientArtworkImage(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .paint(if (failed) ArtworkSkeleton.failed else artworkSkeleton(), contentScale = ContentScale.FillBounds),
+                        .paint(if (failed || noStandIn) ArtworkSkeleton.failed else artworkSkeleton(), contentScale = ContentScale.FillBounds),
                 )
             }
         }
         if (cleanUrl.isNotEmpty()) {
-            key(resolvedModel, retryGen, cacheOnly, requestHighRes) {
+            key(resolvedModel, retryGen, cacheOnly, requestHighRes, askCopies) {
                 GlideImage(
                     modifier = Modifier.fillMaxSize(),
                     model = resolvedModel,
-                    requestBuilderTransform = remember(resolvedModel, requestHighRes, retryGen, cacheOnly) {
-                        val baseTransform = if (requestHighRes) {
-                            NowArtwork.request(cleanUrl)
-                        } else {
-                            NowArtwork.requestThumbnail(cleanUrl)
+                    requestBuilderTransform = remember(resolvedModel, requestHighRes, retryGen, cacheOnly, askCopies) {
+                        val typed: (RequestBuilder<Drawable>) -> RequestBuilder<Drawable> = when {
+                            requestHighRes -> NowArtwork.request(cleanUrl)
+                            askCopies -> NowArtwork.cachedCopies(cleanUrl)
+                            else -> NowArtwork.requestThumbnail(cleanUrl, cacheOnly)
                         }
-                        @Suppress("UNCHECKED_CAST")
-                        val typed = baseTransform as (RequestBuilder<Drawable>) -> RequestBuilder<Drawable>
                         val listener = object : RequestListener<Drawable> {
                             override fun onLoadFailed(
                                 e: GlideException?,
@@ -588,7 +602,16 @@ fun ResilientArtworkImage(
                                 target: Target<Drawable>,
                                 isFirstResource: Boolean,
                             ): Boolean {
-                                if (!loaded[0]) failed = true
+                                if (loaded[0]) return false
+                                if (requestHighRes || cacheOnly || askCopies) {
+                                    failed = true
+                                } else if (model != resolvedModel) {
+                                    // Known covers show no placeholder, so nothing changes for them.
+                                    if (showPlaceholder) noStandIn = true
+                                } else {
+                                    failed = true
+                                    askCopies = NowArtwork.hasCopies(cleanUrl)
+                                }
                                 return false
                             }
 

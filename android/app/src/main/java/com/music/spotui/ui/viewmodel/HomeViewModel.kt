@@ -14,7 +14,7 @@ package com.music.spotui.ui.viewmodel
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistsModel
@@ -43,17 +43,17 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _albums: MutableStateFlow<Response<List<AlbumsModel>>> = MutableStateFlow(
-        Api.HomeCache.albums?.let { Response.Success(it) } ?: Response.Loading(),
+        HomeCache.albums?.let { Response.Success(it) } ?: Response.Loading(),
     )
     val albums: StateFlow<Response<List<AlbumsModel>>> = _albums
 
     private val _artists: MutableStateFlow<Response<List<ArtistsModel>>> = MutableStateFlow(
-        Api.HomeCache.artists?.let { Response.Success(it) } ?: Response.Loading(),
+        HomeCache.artists?.let { Response.Success(it) } ?: Response.Loading(),
     )
     val artists: StateFlow<Response<List<ArtistsModel>>> = _artists
 
     private val _home: MutableStateFlow<Response<HomeFeedModel>> = MutableStateFlow(
-        Api.HomeCache.home?.let { Response.Success(it) } ?: Response.Loading(),
+        HomeCache.home?.let { Response.Success(it) } ?: Response.Loading(),
     )
     val home: StateFlow<Response<HomeFeedModel>> = _home
 
@@ -108,13 +108,13 @@ class HomeViewModel @Inject constructor(
     }
 
     init {
-        Api.HomeCache.addRetireListener(accountRetired)
+        HomeCache.addRetireListener(accountRetired)
         // The first load may share the request the start-up warm-up already sent.
         load(force = false)
     }
 
     override fun onCleared() {
-        Api.HomeCache.removeRetireListener(accountRetired)
+        HomeCache.removeRetireListener(accountRetired)
         super.onCleared()
     }
 
@@ -178,11 +178,11 @@ class HomeViewModel @Inject constructor(
     // so a value that passed the check is never assigned after that reset (M42).
 
     private suspend fun publishIfCurrent(generation: Long, block: () -> Unit) {
-        withContext(Dispatchers.Main.immediate) { if (Api.HomeCache.generation() == generation) block() }
+        withContext(Dispatchers.Main.immediate) { if (HomeCache.generation() == generation) block() }
     }
 
     private fun fetchHome(force: Boolean): Job = viewModelScope.launch(Dispatchers.IO) {
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         repository.provideHomeFeed(force).collect { result ->
             publishIfCurrent(generation) {
                 _home.value = result
@@ -195,12 +195,12 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun fetchArtists(force: Boolean): Job = viewModelScope.launch(Dispatchers.IO) {
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         repository.provideArtists(force).collect { publishIfCurrent(generation) { _artists.value = it } }
     }
 
     private fun fetchAlbums(force: Boolean): Job = viewModelScope.launch(Dispatchers.IO) {
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         repository.provideAlbums(force).collect { publishIfCurrent(generation) { _albums.value = it } }
     }
 }

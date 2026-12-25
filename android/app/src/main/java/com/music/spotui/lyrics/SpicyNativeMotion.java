@@ -34,6 +34,8 @@ public final class SpicyNativeMotion {
     private static final double SLEEP_VELOCITY_SQ_LIMIT = 1e-2 * 1e-2;
     private static final double EPS = 1e-5;
     private static final double TWO_PI = 2.0 * Math.PI;
+    /** The strongest blur of a line far from the one being sung: a standard deviation, in dp. */
+    static final float MAX_BLUR = 6.83125f;
     public static final long INSTRUMENTAL_BREAK_MS = 3_000L;
     public static final long PAUSE_DOTS_HIDE_BEFORE_VOCALS_MS = 500L;
     public static final long PAUSE_DOTS_SETTLE_BEFORE_VOCALS_MS = 550L;
@@ -73,6 +75,51 @@ public final class SpicyNativeMotion {
             y = DOT_Y.at(fraction);
             glow = DOT_GLOW.at(fraction);
             opacity = (float) clamp(DOT_OPACITY.at(fraction), 0.25, 1.0);
+        }
+    }
+
+    /** A value that moves to a new one over a fixed time, as a CSS transition with the usual easing does. */
+    static final class Transition {
+        private final double durationMs;
+        private double from = Double.NaN;
+        private double target = Double.NaN;
+        private double value = Double.NaN;
+        private double startMs;
+
+        Transition(double durationMs) {
+            this.durationMs = durationMs;
+        }
+
+        /** Heads for {@code next} and returns the value at {@code nowMs}. The first value is taken at once. */
+        double follow(double next, double nowMs) {
+            if (next != target) {
+                from = Double.isNaN(value) ? next : value;
+                target = next;
+                startMs = nowMs;
+            }
+            double part = clamp((nowMs - startMs) / durationMs, 0.0, 1.0);
+            value = part >= 1.0 ? target : from + (target - from) * ease(part);
+            return value;
+        }
+
+        /** The curve named "ease", cubic-bezier(0.25, 0.1, 0.25, 1). */
+        static double ease(double part) {
+            double low = 0.0;
+            double high = 1.0;
+            for (int i = 0; i < 12; i++) {
+                double middle = (low + high) / 2.0;
+                if (bezier(middle, 0.25, 0.25) < part) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            return bezier((low + high) / 2.0, 0.1, 1.0);
+        }
+
+        private static double bezier(double at, double first, double second) {
+            double rest = 1.0 - at;
+            return 3.0 * rest * rest * at * first + 3.0 * rest * at * at * second + at * at * at;
         }
     }
 
@@ -343,8 +390,6 @@ public final class SpicyNativeMotion {
         public boolean bold = true;
         public boolean blur = true;
         public boolean reducedMotion = false;
-        public boolean catalogConfigured = false;
-        public boolean catalogShared = true;
 
         public Config copy() {
             Config c = new Config();
@@ -361,8 +406,6 @@ public final class SpicyNativeMotion {
             c.bold = bold;
             c.blur = blur;
             c.reducedMotion = reducedMotion;
-            c.catalogConfigured = catalogConfigured;
-            c.catalogShared = catalogShared;
             return c;
         }
     }
@@ -530,6 +573,8 @@ public final class SpicyNativeMotion {
         public final Spring y = new Spring(0.0, 1.45, 0.4);
         public final Spring glow = new Spring(0.0, 1.0, 0.5);
         public final Spring pan = new Spring(0.0, 4.0, 1.0);
+        final Transition blur = new Transition(420.0);
+        final Transition fade = new Transition(360.0);
         public final List<GlyphState> tokens = new ArrayList<>();
         public final List<GlyphState> animatedWords = new ArrayList<>();
         public final List<VisualSegment> visualSegments = new ArrayList<>();
@@ -539,7 +584,8 @@ public final class SpicyNativeMotion {
         public float actualGlow = 0f;
         public float actualFill = 0f;
         public float opacity = 0.51f;
-        public float blurRadiusPx = 0f;
+        /** How far the line is blurred: the standard deviation, in pixels. */
+        public float blurPx = 0f;
         public boolean active;
         public boolean sung;
         public boolean unsung;
@@ -964,6 +1010,8 @@ public final class SpicyNativeMotion {
         private Double lastPositionMs;
         private int lastFocus = -2;
         private boolean forceFollowing = true;
+        /** Whether the lines have been laid out since the lyrics were set. */
+        private boolean laidOut;
         private double manualUntilMs;
         private double scrollPosition;
         private double scrollTarget;
@@ -990,8 +1038,6 @@ public final class SpicyNativeMotion {
             this.config.bold = next.bold;
             this.config.blur = next.blur;
             this.config.reducedMotion = next.reducedMotion;
-            this.config.catalogConfigured = next.catalogConfigured;
-            this.config.catalogShared = next.catalogShared;
             this.forceFollowing = true;
         }
 
@@ -1028,7 +1074,25 @@ public final class SpicyNativeMotion {
             forceFollowing = true;
         }
 
+        /**
+         * Follows the sung line to its place after a layout. The first layout of new lyrics is
+         * where they start, so the line is shown there at once instead of being scrolled to.
+         */
+        public void layoutChanged() {
+            forceFollowing = true;
+            if (!laidOut) {
+                laidOut = true;
+                moveAtOnce();
+            }
+        }
+
+        /** Has the next update put everything in its place at once, without a movement. */
+        public void moveAtOnce() {
+            lastPositionMs = null;
+        }
+
         public void reset(double currentScrollY) {
+            laidOut = false;
             lastPositionMs = null;
             lastFocus = -2;
             scrollPosition = Math.max(0.0, currentScrollY);
@@ -1202,7 +1266,8 @@ public final class SpicyNativeMotion {
             }
             boolean reading = manualUntilMs > 0.0;
             double dimOpacity = config.dim == 0 ? 0.30 : config.dim == 2 ? 0.78 : 0.51;
-            boolean anyMoving = false;
+            // After a jump everything is in its new place at once, which is shown with one frame.
+            boolean anyMoving = snap;
 
             for (int i = 0; i < rows.size(); i++) {
                 RowState row = rows.get(i);
@@ -1213,7 +1278,7 @@ public final class SpicyNativeMotion {
                 int distance = focus >= 0 ? Math.abs(i - focus) : 0;
                 double blurCss = (plain || reading || active || i == focus || config.reducedMotion || !config.blur)
                         ? 0.0
-                        : Math.min(6.83125, distance * 1.25);
+                        : Math.min(MAX_BLUR, distance * 1.25);
                 double opacity = plain
                         ? 0.9
                         : active
@@ -1225,11 +1290,16 @@ public final class SpicyNativeMotion {
                                                 : sung
                                                         ? Math.min(dimOpacity, 0.497)
                                                         : dimOpacity;
+                float blurPx = (float) (config.reducedMotion ? 0.0 : row.blur.follow(blurCss * density, nowMs));
+                float shownOpacity = (float) (config.reducedMotion ? opacity : row.fade.follow(opacity, nowMs));
+                if (row.active != active || row.blurPx != blurPx || row.opacity != shownOpacity) {
+                    anyMoving = true;
+                }
                 row.active = active;
                 row.sung = sung;
                 row.unsung = !plain && !active && !sung;
-                row.blurRadiusPx = (float) (blurCss * density);
-                row.opacity = (float) opacity;
+                row.blurPx = blurPx;
+                row.opacity = shownOpacity;
 
                 if (row.kind == RowKind.GAP) {
                     boolean hidden = !active || positionMs >= row.line.endMs - PAUSE_DOTS_HIDE_BEFORE_VOCALS_MS;
@@ -1277,6 +1347,7 @@ public final class SpicyNativeMotion {
                         anyMoving = true;
                     }
                 }
+                lightSeparators(row);
                 if (panRow(row, positionMs, dt, rowSnap, active, reading)) {
                     anyMoving = true;
                 }
@@ -1285,6 +1356,7 @@ public final class SpicyNativeMotion {
             boolean hasCompletionTarget = completed && !inline && completionTop >= 0.0;
             double focusTop = hasCompletionTarget ? completionTop : (focusRow != null ? focusRow.top : -1.0);
             int targetKey = hasCompletionTarget ? rows.size() : focus;
+            boolean jumped = false;
             if (!plain && !reading && focusTop >= 0.0 && (targetKey != lastFocus || forceFollowing)) {
                 double anchor = inline ? 14.0 * density : viewportHeight * 0.4;
                 double target = clamp(focusTop - anchor, 0.0, Math.max(0.0, maxScroll));
@@ -1292,6 +1364,7 @@ public final class SpicyNativeMotion {
                 if (snap || config.reducedMotion || !config.smoothScroll) {
                     scrollSpring.setGoal(target, true);
                     scrollPosition = target;
+                    jumped = true;
                 } else {
                     scrollSpring.setGoal(scrollTop, true);
                     scrollPosition = scrollTop;
@@ -1305,7 +1378,7 @@ public final class SpicyNativeMotion {
                 anyMoving = true;
             } else if (!reading && !plain && (!config.smoothScroll || config.reducedMotion)) {
                 scrollPosition = clamp(scrollTarget, 0.0, Math.max(0.0, maxScroll));
-            } else {
+            } else if (!jumped) {
                 scrollPosition = scrollTop;
             }
 
@@ -1317,6 +1390,23 @@ public final class SpicyNativeMotion {
             result.animating = anyMoving;
             result.scrollPosition = (float) scrollPosition;
             return result;
+        }
+
+        /**
+         * Text between the timed words, such as a comma, is lit once the word before it is sung;
+         * at the beginning of a line it is lit with the first word.
+         */
+        private void lightSeparators(RowState row) {
+            GlyphState before = null;
+            for (GlyphState token : row.tokens) {
+                if (!token.isSeparator) {
+                    before = token;
+                } else if (before != null) {
+                    token.actualFill = before.actualFill >= 0.999f ? 1f : 0f;
+                } else {
+                    token.actualFill = row.animatedWords.get(0).actualFill > 0f ? 1f : 0f;
+                }
+            }
         }
 
         private boolean paintWord(

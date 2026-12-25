@@ -12,8 +12,11 @@
 #   SOURCE_DATE_EPOCH  build date reported by FFmpegKitConfig.getBuildDate()
 #          (default 1796947200 = 2026-12-11, the date of the delivered build)
 #
+#   HOST_TAG  the NDK's name for the build computer (default: linux-x86_64)
+#
 # Needs (x86_64 Linux): bash, curl, git, tar, xz, unzip, make, gcc, python3, sha256sum,
 # zip/unzip; ffmpeg/ffprobe (any recent full build) only for the "test" step.
+# The steps "prepare" and "android" also run in Git Bash on Windows with HOST_TAG=windows-x86_64.
 # No root needed.  Takes ~5 minutes on 22 cores plus the 735 MB NDK download.
 set -euo pipefail
 
@@ -26,7 +29,10 @@ WORK="${WORK:-$PWD}"
 JOBS="${JOBS:-$(nproc)}"
 WITH_LAME="${WITH_LAME:-1}"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1796947200}"
-API=29
+# Android 8.0. Its linker knows neither RELR relocations nor thread-local storage in ELF form,
+# which the NDK uses when it builds for API 28 and 29.
+API=26
+HOST_TAG="${HOST_TAG:-linux-x86_64}"
 
 # ---------------------------------------------------------------- pinned inputs
 NDK_VER=r30                       # Pkg.Revision 30.0.16248370
@@ -56,7 +62,7 @@ SRC="$WORK/src"
 BUILD="${BUILD:-$WORK/build}"
 OUT="${OUT:-$WORK/out}"
 NDK="$TOOLS/android-ndk-$NDK_VER"
-TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+TC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 FFSRC="$SRC/ffmpeg-6.0-kit"       # patched FFmpeg source tree
 FFKIT="$SRC/ffmpeg-kit"
 
@@ -160,8 +166,9 @@ android_abi_vars() {
   esac
   CC="$TC/bin/${TRIPLE}${API}-clang"
   COMMON_CFLAGS="$ARCH_CFLAGS -fstrict-aliasing -fPIC -DANDROID -D__ANDROID__ -D__ANDROID_MIN_SDK_VERSION__=$API -ffunction-sections -fdata-sections"
-  # 16 KiB page size; garbage-collect unused sections; identical code folding.
-  COMMON_LDFLAGS="$ARCH_LDFLAGS -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -Wl,--gc-sections -Wl,--icf=safe -Wl,--hash-style=both -Wl,--exclude-libs,libgcc.a -Wl,--exclude-libs,libunwind.a -Wl,--build-id=sha1"
+  # 16 KiB page size; garbage-collect unused sections; identical code folding; relocations in the
+  # packed form that Android reads since version 6.
+  COMMON_LDFLAGS="$ARCH_LDFLAGS -Wl,--pack-dyn-relocs=android -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -Wl,--gc-sections -Wl,--icf=safe -Wl,--hash-style=both -Wl,--exclude-libs,libgcc.a -Wl,--exclude-libs,libunwind.a -Wl,--build-id=sha1"
 }
 
 ffmpeg_configure_android() { # $1=abi
@@ -282,6 +289,12 @@ install_android() { # $1=abi
   # Gradle plugin does when it packages native libraries).
   for f in "$dest"/*.so; do
     "$TC/bin/llvm-strip" --strip-unneeded "$f"
+    # Only C++ exceptions and the call stacks of native crash reports need the unwind tables, and the
+    # C libraries throw none. objcopy writes zeros in their place, so nothing else in the file moves.
+    case $f in
+      */libc++_shared.so) ;;
+      *) "$TC/bin/llvm-objcopy" --remove-section=.eh_frame --remove-section=.eh_frame_hdr "$f" ;;
+    esac
   done
   cp "$BUILD/$abi/configure-cmdline.txt" "$OUT/configure-$abi.txt"
 }
@@ -367,8 +380,8 @@ host() {
 # original AAR is skipped.
 REF_URL="${REF_URL:-}"
 REF_FILES="774371e1131da4dba503544d0b66778d164faa680e8d0eb97db88d508fcd34b7 ffmpeg-kit-audio-6.0-2.LTS.aar
-941230ac6f9ca5e86c8ef2a61a8467fc6be07ba7970c4bf96d93280c1aed4388 ffmpegJNI/arm64-v8a/libffmpegJNI.so
-0804d830a2168068e997e34da3724861ee12a770916dc25f351bff7e22ef6cd5 ffmpegJNI/armeabi-v7a/libffmpegJNI.so"
+0df9e689764d13244610fc9d81334ba896e0f0e6f37177f3291227d521e8a058 ffmpegJNI/arm64-v8a/libffmpegJNI.so
+9456a62eae7328dc1f452a1fc15b8ef0581b7f72c44ed387f8416e9e97b3e0b6 ffmpegJNI/armeabi-v7a/libffmpegJNI.so"
 fetch_ref() {
   local r="$WORK/ref"
   [ -n "$REF_URL" ] || { echo "REF_URL is not set: skipping the comparison with the original AAR" >&2; return 1; }

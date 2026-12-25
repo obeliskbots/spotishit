@@ -18,6 +18,9 @@
 package com.music.spotui.lyrics.studio
 
 import android.graphics.Paint
+import android.graphics.RenderNode
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -52,10 +55,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableLongState
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -77,6 +81,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
@@ -120,6 +125,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.music.spotui.lyrics.SpicyNativeMotion
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.redrawnAlone
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -157,9 +164,6 @@ private val WIPE_FEATHER = 30.dp
 private val WORD_RISE = 2.dp
 private const val GROW_HEADROOM = 3f
 private const val GAP_DOTS = 3
-private const val PHASE_BEFORE = 0
-private const val PHASE_MOVING = 1
-private const val PHASE_AFTER = 2
 private val LINE_FALLOFF_ALPHA = floatArrayOf(1f, 0.74f, 0.6f, 0.48f, 0.4f, 0.34f)
 private val LINE_FALLOFF_BLUR = arrayOf(0.dp, 0.45.dp, 0.45.dp, 0.65.dp, 0.85.dp)
 
@@ -201,14 +205,7 @@ private val SKELETON_BLOCKS = listOf(
 )
 
 /** Montserrat, as in the rest of the app; used until the lyrics font is provided. */
-val StudioFont = FontFamily(
-    com.music.spotui.ui.theme.montserratFont(FontWeight.Normal, 400),
-    com.music.spotui.ui.theme.montserratFont(FontWeight.Medium, 500),
-    com.music.spotui.ui.theme.montserratFont(FontWeight.SemiBold, 600),
-    com.music.spotui.ui.theme.montserratFont(FontWeight.Bold, 700),
-    com.music.spotui.ui.theme.montserratFont(FontWeight.ExtraBold, 800),
-    com.music.spotui.ui.theme.montserratFont(FontWeight.Black, 900),
-)
+val StudioFont: FontFamily = com.music.spotui.ui.theme.MontserratSans
 
 /** The font the lyrics screen draws with: the lyrics font that the classic screen also uses. */
 val LocalStudioFont = staticCompositionLocalOf { StudioFont }
@@ -218,13 +215,22 @@ val LocalLyricLineFont = staticCompositionLocalOf { StudioFont }
 
 /** The font family for a font choice from [StudioPrefs.FONT_NAMES]; [lyrics] is the lyrics font. */
 fun lyricFontFamily(choice: Int, lyrics: FontFamily): FontFamily = when (choice) {
-    StudioPrefs.FONT_APP -> StudioFont
+    StudioPrefs.FONT_APP -> if (com.music.spotui.ui.theme.AppFonts.choice.text == com.music.spotui.ui.theme.AppFonts.DEFAULT) StudioFont else com.music.spotui.ui.theme.AppSans
     StudioPrefs.FONT_SYSTEM -> FontFamily.SansSerif
     StudioPrefs.FONT_SERIF -> FontFamily.Serif
     StudioPrefs.FONT_MONO -> FontFamily.Monospace
     StudioPrefs.FONT_CONDENSED -> CondensedFont
     else -> lyrics
 }
+
+/**
+ * The name of a font choice on screen. [StudioPrefs.FONT_APP] is drawn in the font the listener
+ * chose for the app, so it carries that font's name.
+ */
+internal fun lyricFontName(choice: Int): String = com.music.spotui.stream.Lang.t(
+    if (choice == StudioPrefs.FONT_APP) com.music.spotui.ui.theme.AppFonts.font(com.music.spotui.ui.theme.AppFonts.choice.text).name
+    else StudioPrefs.FONT_NAMES.getOrElse(choice) { StudioPrefs.FONT_NAMES[0] },
+)
 
 /** The system's condensed sans serif, created once so text layouts can be reused between frames. */
 private val CondensedFont: FontFamily by lazy {
@@ -410,10 +416,10 @@ private val CONTROLS_FADE = 56.dp
  * sung is drawn in [highlight].
  */
 @Composable
-fun StudioLyricsPanel(
+internal fun StudioLyricsPanel(
     lines: List<StudioLine>,
     trackKey: String,
-    clock: MutableLongState,
+    clock: LyricsClock,
     isPlaying: Boolean,
     active: Boolean,
     loading: Boolean,
@@ -436,19 +442,14 @@ fun StudioLyricsPanel(
     val boundaries = remember(lines) {
         lyricTimeBoundaries(lines, BACKING_LEAD_MS, SpicyNativeMotion.PAUSE_DOTS_HIDE_BEFORE_VOCALS_MS)
     }
-    val times = remember(boundaries, clock) { derivedStateOf { boundaryFloor(boundaries, clock.longValue) } }
+    val times = rememberClockValue(clock, boundaries) { boundaryFloor(boundaries, it) }
     val activeRows by remember(lines, isSynced, times) {
-        derivedStateOf { if (!isSynced) emptyList() else activeLyricRows(lines, times.value) }
+        derivedStateOf { if (!isSynced) emptyList() else activeLyricRows(lines, times.longValue) }
     }
     val scrollLine = activeRows.firstOrNull() ?: -1
-    val leadLine by remember(lines, isSynced, scrollFactor, clock) {
-        derivedStateOf {
-            if (!isSynced) -1 else {
-                val now = clock.longValue
-                firstActiveRow(lines, now + scrollLead(lines, now, scrollFactor))
-            }
-        }
-    }
+    val leadLine = rememberClockValue(clock, lines, isSynced, scrollFactor) { now ->
+        if (isSynced) firstActiveRow(lines, now + scrollLead(lines, now, scrollFactor)).toLong() else -1L
+    }.longValue.toInt()
     val focusLine = if (leadLine >= 0) leadLine else scrollLine
     val listState = rememberLazyListState()
     val viewportHeight by remember(listState) { derivedStateOf { listState.layoutInfo.viewportSize.height } }
@@ -456,8 +457,8 @@ fun StudioLyricsPanel(
     // True while a finger rests on the lyrics. The list then waits to move to the next line, so a
     // line being held for its menu stays under the finger instead of scrolling away mid-press.
     var touching by remember { mutableStateOf(false) }
-    val glowing = config.glow && !config.lightEffects && android.os.Build.VERSION.SDK_INT >= 31
-    val blurring = config.blur && !config.lightEffects && android.os.Build.VERSION.SDK_INT >= 31
+    val glowing = config.glow && !config.lightEffects && Build.VERSION.SDK_INT >= 31
+    val blurring = config.blur && !config.lightEffects && Build.VERSION.SDK_INT >= 31
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) browsing = true }
     }
@@ -544,8 +545,17 @@ fun StudioLyricsPanel(
     val emSp = with(density) { em.dp.toSp() }
     val backingSp = with(density) { (em * 0.6f).dp.toSp() }
     val translationSp = with(density) { (em * 0.5f).dp.toSp() }
-    val lineGap = (em * when (config.spacing) { 0 -> 0.3f; 2 -> 0.9f; else -> 0.55f }).dp - GLOW_ROOM * 2
-    val dimFactor = when (config.dim) { 0 -> 0.7f; 2 -> 1.25f; else -> 1f }
+    val gapEms = when (config.spacing) {
+        0 -> 0.3f
+        2 -> 0.9f
+        else -> 0.55f
+    }
+    val lineGap = (em * gapEms).dp - GLOW_ROOM * 2
+    val dimFactor = when (config.dim) {
+        0 -> 0.7f
+        2 -> 1.25f
+        else -> 1f
+    }
     val gutter = studioGutter(config.margin, inline)
     val inactiveScale = INACTIVE_SCALES[config.emphasis.coerceIn(0, INACTIVE_SCALES.lastIndex)]
     val glowTarget = GLOW_ALPHAS[config.glowStrength.coerceIn(0, GLOW_ALPHAS.lastIndex)]
@@ -560,7 +570,11 @@ fun StudioLyricsPanel(
     val tapSeek = isSynced && config.tapSeek
     val menu = onLineMenu?.takeIf { config.lineMenu }
     val haptics = LocalHapticFeedback.current
-    val letterSpacing = when (config.tracking) { 0 -> (-0.025f).em; 2 -> 0.06f.em; else -> TextUnit.Unspecified }
+    val letterSpacing = when (config.tracking) {
+        0 -> (-0.025f).em
+        2 -> 0.06f.em
+        else -> TextUnit.Unspecified
+    }
     val shadow = if (!config.shadow) null else with(density) {
         Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 2.dp.toPx()), 10.dp.toPx())
     }
@@ -619,7 +633,7 @@ fun StudioLyricsPanel(
             // line whose last word overlaps the start of the next one waits for that word.
             val wordsEnd = line.words.lastOrNull()?.endMs ?: line.sungUntilMs
             val wordsDone by remember(line, wordsEnd, times) {
-                derivedStateOf { wordsEnd == null || times.value >= wordsEnd }
+                derivedStateOf { wordsEnd == null || times.longValue >= wordsEnd }
             }
             val leaving = hidePast && !browsing && (sung || (focusLine >= 0 && index < focusLine && wordsDone))
             val lineAlpha by animateFloatAsState(
@@ -648,13 +662,15 @@ fun StudioLyricsPanel(
                 animationSpec = tween(if (pressed) 120 else LYRIC_SETTLE_MS, easing = LYRIC_EASING),
                 label = "lyricScale",
             )
-            val glow by animateFloatAsState(
+            // The glow and the lit colour are read only while drawing, so their changes redraw the
+            // line without composing it again.
+            val glow = animateFloatAsState(
                 targetValue = if (isActive && glowing) glowTarget else 0f,
                 animationSpec = tween(420),
                 label = "lyricGlow",
             )
             // The sung part takes the highlight colour while the line is sung, then turns white.
-            val lit by animateColorAsState(
+            val lit = animateColorAsState(
                 targetValue = if (isActive) highlight else Color.White,
                 animationSpec = tween(LYRIC_SETTLE_MS, easing = LYRIC_EASING),
                 label = "lyricLit",
@@ -662,7 +678,10 @@ fun StudioLyricsPanel(
             // The buffer a blurred line is drawn through. It is used only while the line is
             // blurred and visible; a line that has faded out completely changes no pixel, so it
             // is drawn without one.
-            val blurLayer = rememberGraphicsLayer()
+            val blurBuffer = remember { if (Build.VERSION.SDK_INT >= 31) BlurBuffer() else null }
+            val ownLayer = rememberGraphicsLayer().apply {
+                compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+            }
             // The lit copy of a word-timed line replaces the dim copy beneath it ([sweepText]).
             // Drawn straight onto the screen at an opacity below 1, it would also replace the
             // background under its letters, so such a line is drawn through a buffer of its own
@@ -673,7 +692,7 @@ fun StudioLyricsPanel(
             val hasBacking = line.background != null
             val blurMode = remember(blur, halfFromPx, density, replacesFrom, times, hasBacking) {
                 derivedStateOf(structuralEqualityPolicy()) {
-                    lineBlurMode(with(density) { blur.value.toPx() }, lineAlpha, times.value, replacesFrom, hasBacking, halfFromPx)
+                    lineBlurMode(with(density) { blur.value.toPx() }, lineAlpha, times.longValue, replacesFrom, hasBacking, halfFromPx)
                 }
             }
             val origin = originX(config.align, alignEnd)
@@ -704,23 +723,27 @@ fun StudioLyricsPanel(
                     // again.
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                     val lineBlur = blurMode.value
-                    blurLayer.renderEffect = if (lineBlur.scale <= 0f) null
-                    else BlurEffect(lineBlur.radius, lineBlur.radius, TileMode.Decal)
-                    blurLayer.compositingStrategy = if (lineBlur == ISOLATED) androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen else androidx.compose.ui.graphics.layer.CompositingStrategy.Auto
+                    if (Build.VERSION.SDK_INT >= 31 && lineBlur.scale > 0f) blurBuffer?.blur(lineBlur.radius)
                 }
-                .lineBlur(blurLayer, blurMode, { lineScale }, origin)
-                .clip(RoundedCornerShape(10.dp))
+                .lineBlur(blurBuffer, ownLayer, blurMode, { lineScale }, origin)
+                // The padding around the text keeps the glow and the risen letters within the bounds.
+                .redrawnAlone()
                 .combinedClickable(
                     enabled = tapSeek || menu != null,
                     interactionSource = interaction,
                     indication = null,
-                    onLongClick = menu?.let { open -> { haptics.performHapticFeedback(HapticFeedbackType.LongPress); open(line) } },
+                    onLongClick = menu?.let { open ->
+                        {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            open(line)
+                        }
+                    },
                     onClick = { if (tapSeek) onSeekToLine(line.timeMs) },
                 )
             val backingOpen = line.background?.takeIf { config.backing }?.let { backing ->
                 val due by remember(backing, times) {
                     derivedStateOf {
-                        val now = times.value
+                        val now = times.longValue
                         now >= backing.timeMs - BACKING_LEAD_MS && now < backing.endMs
                     }
                 }
@@ -739,7 +762,7 @@ fun StudioLyricsPanel(
                 Voice(
                     line = line, clock = clock, times = times, style = style,
                     isActive = isActive, sung = sung, synced = isSynced, browsing = browsing,
-                    glowAlpha = glow, room = GLOW_ROOM, rise = config.lift && !config.lightEffects,
+                    glow = glow, room = GLOW_ROOM, rise = config.lift && !config.lightEffects,
                     feather = !config.lightEffects && config.sweep == StudioPrefs.SWEEP_SMOOTH,
                     lit = lit, unsungAlpha = unsungAlpha, sweepMode = config.sweep, glowRadius = glowRadius,
                     modifier = Modifier.fillMaxWidth(),
@@ -747,14 +770,14 @@ fun StudioLyricsPanel(
                 val translated = line.translation
                 if (translated != null) {
                     Text(
-                        text = translated,
+                        text = Lang.name(translated),
                         style = voiceStyle(
                             baseStyle.copy(fontSize = translationSp, lineHeight = translationSp * 1.3f, fontWeight = FontWeight.Medium),
                             translated, config.align, alignEnd,
                         ),
                         color = Color.White.copy(alpha = if (!isSynced || isActive) TRANSLATION_ALPHA else TRANSLATION_ALPHA * 0.8f),
                         modifier = Modifier.fillMaxWidth().padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM * 0.5f)
-                            .semantics { contentDescription = "Translation: $translated" },
+                            .semantics { contentDescription = Lang.format("Translation: {}", translated) },
                     )
                 }
                 val backing = line.background
@@ -763,14 +786,22 @@ fun StudioLyricsPanel(
                     Column(Modifier.fillMaxWidth().revealBacking(backingOpen, origin)) {
                         Voice(
                             line = shown, clock = clock, times = times,
-                            style = voiceStyle(baseStyle.copy(fontSize = backingSp, lineHeight = backingSp * 1.25f), backing.text, config.align, alignEnd),
+                            style = voiceStyle(
+                                baseStyle.copy(fontSize = backingSp, lineHeight = backingSp * 1.25f),
+                                backing.text,
+                                config.align,
+                                alignEnd,
+                            ),
                             isActive = isActive, sung = sung, synced = isSynced, browsing = browsing,
-                            glowAlpha = 0f, room = 0.dp, rise = false,
+                            glow = null, room = 0.dp, rise = false,
                             feather = !config.lightEffects && config.sweep == StudioPrefs.SWEEP_SMOOTH,
                             lit = lit, unsungAlpha = unsungAlpha, sweepMode = config.sweep, glowRadius = glowRadius,
                             modifier = Modifier.fillMaxWidth()
                                 .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM)
-                                .graphicsLayer { alpha = BACKING_ALPHA; compositingStrategy = CompositingStrategy.ModulateAlpha },
+                                .graphicsLayer {
+                                    alpha = BACKING_ALPHA
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                },
                         )
                     }
                 }
@@ -794,14 +825,16 @@ internal fun lineBlurMode(px: Float, lineAlpha: Float, time: Long, replacesFrom:
 }
 
 /**
- * Draws a blurred line through [layer], which carries the blur. A line drawn through a reduced
+ * Draws a blurred line through [buffer], which carries the blur. A line drawn through a reduced
  * buffer (a [LineBlur] scale below 1) is recorded at that fraction of its width and height and
  * scaled back up when drawn, so its buffer and the blurred copy the renderer keeps of it take
  * less memory; the reduced radius set for it ([halfSizeBlurRadius]) keeps the softness of the
  * full size blur. An [ISOLATED] line is recorded unblurred at full size into [layer], which is
  * then a buffer of its own, with the line's [lineScale] about [originX] applied inside it.
  */
-private fun Modifier.lineBlur(layer: GraphicsLayer, mode: State<LineBlur>, lineScale: () -> Float, originX: Float): Modifier = drawWithContent {
+private fun Modifier.lineBlur(
+    buffer: BlurBuffer?, layer: GraphicsLayer, mode: State<LineBlur>, lineScale: () -> Float, originX: Float,
+): Modifier = drawWithContent {
     val blur = mode.value
     when {
         blur == ISOLATED -> {
@@ -811,17 +844,42 @@ private fun Modifier.lineBlur(layer: GraphicsLayer, mode: State<LineBlur>, lineS
             }
             drawLayer(layer)
         }
-        blur.scale <= 0f -> drawContent()
-        blur.scale >= 1f -> {
-            layer.record { this@drawWithContent.drawContent() }
-            drawLayer(layer)
+        Build.VERSION.SDK_INT >= 31 && buffer != null && blur.scale > 0f && drawContext.canvas.nativeCanvas.isHardwareAccelerated ->
+            buffer.draw(this, blur.scale)
+        else -> drawContent()
+    }
+}
+
+/**
+ * The buffer of a blurred line. Android leaves it out wherever the line lies outside the area that is
+ * drawn, which it does not do for a [GraphicsLayer]. It keeps the blurred picture for one such area
+ * only: when the top edge of the list was drawn again for the line being sung, it blurred every line
+ * below for that edge, where none of them shows, and once more for the list itself.
+ */
+@RequiresApi(31)
+private class BlurBuffer {
+    private val node = RenderNode("lyricBlur")
+    private var radius = -1f
+
+    /** Sets the blur to [radius] in pixels of the buffer. The line is not recorded again for it. */
+    fun blur(radius: Float) {
+        if (radius == this.radius) return
+        this.radius = radius
+        node.setRenderEffect(BlurEffect(radius, radius, TileMode.Decal).asAndroidRenderEffect())
+    }
+
+    /** Records the content of [line] at [scale] and draws it blurred at its full size. */
+    fun draw(line: ContentDrawScope, scale: Float) = with(line) {
+        node.setPosition(0, 0, ceil(size.width * scale).toInt(), ceil(size.height * scale).toInt())
+        val shown = drawContext.canvas
+        drawContext.canvas = Canvas(node.beginRecording())
+        try {
+            scale(scale, scale, pivot = Offset.Zero) { line.drawContent() }
+        } finally {
+            node.endRecording()
+            drawContext.canvas = shown
         }
-        else -> {
-            val s = blur.scale
-            val reduced = IntSize(ceil(size.width * s).toInt(), ceil(size.height * s).toInt())
-            layer.record(reduced) { scale(s, s, pivot = Offset.Zero) { this@drawWithContent.drawContent() } }
-            scale(1f / s, 1f / s, pivot = Offset.Zero) { drawLayer(layer) }
-        }
+        scale(1f / scale, 1f / scale, pivot = Offset.Zero) { drawContext.canvas.nativeCanvas.drawRenderNode(node) }
     }
 }
 
@@ -853,8 +911,8 @@ internal fun halfSizeBlurRadius(fullRadiusPx: Float): Float {
 @Composable
 private fun GapRow(
     line: StudioLine,
-    clock: MutableLongState,
-    times: State<Long>,
+    clock: LyricsClock,
+    times: LongState,
     em: Float,
     align: Int,
     alignEnd: Boolean,
@@ -862,11 +920,11 @@ private fun GapRow(
     highlight: Color,
 ) {
     val inBreak by remember(line, times) {
-        derivedStateOf { times.value in line.timeMs until line.endMs }
+        derivedStateOf { times.longValue in line.timeMs until line.endMs }
     }
     val visible by remember(line, times) {
         derivedStateOf {
-            val now = times.value
+            val now = times.longValue
             now >= line.timeMs && now < line.endMs - SpicyNativeMotion.PAUSE_DOTS_HIDE_BEFORE_VOCALS_MS
         }
     }
@@ -876,6 +934,7 @@ private fun GapRow(
         label = "pauseDotsVisibility",
     )
     if (!inBreak || reveal == 0f) return
+    val drawnAt = rememberClockValue(clock, line) { it.coerceIn(line.timeMs, line.endMs) }
     val dot = remember { SpicyNativeMotion.PauseDot() }
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val radius = (em * 0.13f).dp
@@ -891,12 +950,13 @@ private fun GapRow(
     Box(
         contentAlignment = horizontal,
         modifier = Modifier.fillMaxWidth().height((em * 1.3f * reveal).dp)
-            .graphicsLayer { clip = true; alpha = reveal }
+            .graphicsLayer { alpha = reveal }
+            .redrawnAlone()
             .semantics { contentDescription = "Instrumental interlude" },
     ) {
         Box(
             Modifier.padding(horizontal = GLOW_ROOM).size(width, (em * 1.3f).dp).drawBehind {
-                val phase = (clock.longValue - line.timeMs) / dotDuration
+                val phase = (drawnAt.longValue - line.timeMs) / dotDuration
                 val radiusPx = radius.toPx()
                 val stride = radiusPx * 2f + spacing.toPx()
                 drawIntoCanvas { canvas ->
@@ -926,33 +986,33 @@ private fun GapRow(
 @Composable
 private fun Voice(
     line: StudioLine,
-    clock: MutableLongState,
-    times: State<Long>,
+    clock: LyricsClock,
+    times: LongState,
     style: TextStyle,
     isActive: Boolean,
     sung: Boolean,
     synced: Boolean,
     browsing: Boolean,
-    glowAlpha: Float,
+    glow: State<Float>?,
     room: Dp,
     rise: Boolean,
     feather: Boolean,
-    lit: Color,
+    lit: State<Color>,
     unsungAlpha: Float,
     sweepMode: Int,
     glowRadius: Dp,
     modifier: Modifier = Modifier,
 ) {
     if (line.isWordSynced) {
-        val tail by animateFloatAsState(if (sung) 1f else unsungAlpha, label = "lyricTail")
+        val tail = animateFloatAsState(if (sung) 1f else unsungAlpha, label = "lyricTail")
         SweptLyricLine(
             line = line, clock = clock, times = times, style = style, dimAlpha = tail, modifier = modifier,
-            glowAlpha = if (browsing) 0f else glowAlpha, glowRoom = room, feather = feather && isActive, rise = rise,
+            glow = glow.takeUnless { browsing }, glowRoom = room, feather = feather && isActive, rise = rise,
             lit = lit, sweepMode = sweepMode, glowRadius = glowRadius,
         )
     } else {
-        val bright by animateFloatAsState(if (!synced || sung || isActive) 1f else unsungAlpha, label = "lyricLit")
-        Text(text = line.text, style = style, color = lit.copy(alpha = bright), modifier = modifier.padding(room))
+        val bright = animateFloatAsState(if (!synced || sung || isActive) 1f else unsungAlpha, label = "lyricLit")
+        BasicText(text = Lang.name(line.text), style = style, color = { lit.value.copy(alpha = bright.value) }, modifier = modifier.padding(room))
     }
 }
 
@@ -971,45 +1031,30 @@ private fun Voice(
 @Composable
 private fun SweptLyricLine(
     line: StudioLine,
-    clock: MutableLongState,
-    times: State<Long>,
+    clock: LyricsClock,
+    times: LongState,
     style: TextStyle,
-    dimAlpha: Float,
+    dimAlpha: State<Float>,
+    glow: State<Float>?,
+    glowRoom: Dp,
+    feather: Boolean,
+    rise: Boolean,
+    lit: State<Color>,
+    sweepMode: Int,
+    glowRadius: Dp,
     modifier: Modifier = Modifier,
-    glowAlpha: Float = 0f,
-    glowRoom: Dp = 0.dp,
-    feather: Boolean = false,
-    rise: Boolean = true,
-    lit: Color = Color.White,
-    sweepMode: Int = StudioPrefs.SWEEP_SMOOTH,
-    glowRadius: Dp = 6.dp,
 ) {
     // The shadow belongs under the dim copy only; the lit and glow copies are drawn over it.
     val plain = remember(style) { if (style.shadow == null) style else style.copy(shadow = Shadow.None) }
     var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
     val growth = remember { CharGrowth() }
     val edge = remember { SweepEdge() }
-    val phase = remember(line, times) {
-        derivedStateOf(structuralEqualityPolicy()) {
-            val now = times.value
-            when {
-                now < line.animatesFromMs -> PHASE_BEFORE
-                now > line.animatesUntilMs -> PHASE_AFTER
-                else -> PHASE_MOVING
-            }
-        }
-    }
-    val drawnAt: () -> Long = {
-        when (phase.value) {
-            PHASE_MOVING -> clock.longValue
-            PHASE_BEFORE -> line.animatesFromMs - 1
-            else -> line.animatesUntilMs + 1
-        }
-    }
+    // Changes on every frame while the line moves and not at all before and after that.
+    val drawnAt = rememberClockValue(clock, line) { line.drawnTime(it) }
     // The glow copy draws something only while a held word grows; it is composed only then, so
     // the buffers it needs exist only for that time.
-    val growing = if (line.growingWords.isEmpty()) false else {
-        val now by remember(line, times) { derivedStateOf { line.isGrowing(times.value) } }
+    val glows = if (glow == null || line.growingWords.isEmpty()) false else {
+        val now by remember(line, times, glow) { derivedStateOf { line.isGrowing(times.longValue) && glow.value > 0.01f } }
         now
     }
     val room = if (glowRoom > 0.dp) Modifier.padding(glowRoom) else Modifier
@@ -1017,25 +1062,24 @@ private fun SweptLyricLine(
         if (!rise) inner else Modifier.drawWithContent {
             val measured = layout
             if (measured == null || line.words.isEmpty()) drawContent()
-            else riseWith(measured, line, drawnAt(), glowRoom.toPx(), WORD_RISE.toPx(), growth) { this@drawWithContent.drawContent() }
+            else riseWith(measured, line, drawnAt.longValue, glowRoom.toPx(), WORD_RISE.toPx(), growth) { this@drawWithContent.drawContent() }
         }.then(inner)
     }
-    val dimColor = Color.White.copy(alpha = dimAlpha)
     Box(modifier) {
         // Each copy takes the full width, so a single-line text is placed by its alignment
         // (centre, right or duet side) instead of at the start of the row.
-        Text(
-            text = line.text, style = style, color = dimColor,
+        BasicText(
+            text = Lang.name(line.text), style = style, color = { Color.White.copy(alpha = dimAlpha.value) },
             onTextLayout = { layout = it }, modifier = Modifier.fillMaxWidth().then(riseAgainst(room)),
         )
-        if (glowAlpha > 0.01f && growing) {
-            Text(
-                text = line.text, style = plain, color = lit,
+        if (glow != null && glows) {
+            BasicText(
+                text = Lang.name(line.text), style = plain, color = { lit.value },
                 modifier = Modifier
                     .fillMaxWidth()
                     // Opacity and blur share one buffer; both apply to the blurred copy as a whole.
                     .graphicsLayer {
-                        alpha = glowAlpha
+                        alpha = glow.value
                         val radius = glowRadius.toPx()
                         renderEffect = if (radius > 0f) BlurEffect(radius, radius, TileMode.Decal) else null
                     }
@@ -1044,7 +1088,7 @@ private fun SweptLyricLine(
                     // text starts at the same inset and risen letters stay inside the buffer.
                     .drawWithContent {
                         val measured = layout ?: return@drawWithContent
-                        glowGrown(measured, line, drawnAt(), glowRoom.toPx(), WORD_RISE.toPx(), growth)
+                        glowGrown(measured, line, drawnAt.longValue, glowRoom.toPx(), WORD_RISE.toPx(), growth)
                     }
                     .then(room),
             )
@@ -1052,7 +1096,7 @@ private fun SweptLyricLine(
         Spacer(
             Modifier.matchParentSize().drawBehind {
                 val measured = layout ?: return@drawBehind
-                val position = drawnAt()
+                val position = drawnAt.longValue
                 val revealed = when {
                     position >= line.endMs -> Float.MAX_VALUE
                     position < line.animatesFromMs -> return@drawBehind
@@ -1062,7 +1106,7 @@ private fun SweptLyricLine(
                 val inset = glowRoom.toPx()
                 // Each slice of a lifted line shows one row of the text, so only that row is drawn.
                 val pass: DrawScope.(Int) -> Unit = { row ->
-                    translate(inset, inset) { sweepText(measured, revealed, line.sweepSpans, feather, lit, edge, row) }
+                    translate(inset, inset) { sweepText(measured, revealed, line.sweepSpans, feather, lit.value, edge, row) }
                 }
                 if (rise && line.words.isNotEmpty()) riseWith(measured, line, position, inset, WORD_RISE.toPx(), growth, pass)
                 else pass(ALL_ROWS)
@@ -1344,7 +1388,7 @@ fun StudioSkeleton(modifier: Modifier = Modifier) {
                 Column(verticalArrangement = Arrangement.spacedBy(15.dp)) {
                     rows.forEach { fraction ->
                         Box(
-                            Modifier.fillMaxWidth(fraction).height(26.dp).clip(RoundedCornerShape(4.dp)).drawWithCache {
+                            Modifier.fillMaxWidth(fraction).height(26.dp).clip(RoundedCornerShape(4.dp)).redrawnAlone().drawWithCache {
                                 val full = column.toPx()
                                 val band = full * 0.45f
                                 val base = Color.White.copy(alpha = 0.12f)

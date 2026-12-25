@@ -29,6 +29,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.music.spotui.ui.window.PageScrollView;
 
 /**
  * Account setup screen for the optional playback account.
@@ -66,10 +67,10 @@ public final class PlaybackAccountActivity extends Activity {
             return insets;
         });
         LinearLayout toolbar = new LinearLayout(this); toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(12), dp(10), dp(20), dp(10));
+        toolbar.setPaddingRelative(dp(12), dp(10), dp(20), dp(10));
         Button back = PlaybackSetupUi.button(this, "‹", false, this::back); back.setTextSize(26);
         Lang.describe(back, "Back from account setup"); toolbar.addView(back, new LinearLayout.LayoutParams(dp(48), -2));
-        LinearLayout label = PlaybackSetupUi.column(this, 0); label.setPadding(dp(14), 0, 0, 0);
+        LinearLayout label = PlaybackSetupUi.column(this, 0); label.setPaddingRelative(dp(14), 0, 0, 0);
         label.addView(PlaybackSetupUi.text(this, "Spotishit", 18, true));
         step = PlaybackSetupUi.text(this, "Playback account", 12, false); step.setTextColor(ThemeStore.map(PlaybackSetupUi.MUTED)); label.addView(step);
         toolbar.addView(label, new LinearLayout.LayoutParams(0, -2, 1)); root.addView(toolbar);
@@ -90,7 +91,7 @@ public final class PlaybackAccountActivity extends Activity {
     private LinearLayout panel(String eyebrow, String heading, String detail) {
         if (auth != null && auth.web.getParent() == body) { body.removeView(auth.web); }
         body.removeAllViews(); origin.setVisibility(View.GONE);
-        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setClipToPadding(false);
+        ScrollView scroll = new PageScrollView(this); scroll.setFillViewport(true); scroll.setClipToPadding(false);
         LinearLayout column = PlaybackSetupUi.column(this, 24);
         TextView caption = PlaybackSetupUi.text(this, eyebrow, 12, true); caption.setTextColor(ThemeStore.map(PlaybackSetupUi.ACCENT)); column.addView(caption);
         PlaybackSetupUi.add(column, PlaybackSetupUi.text(this, heading, 30, true), 18);
@@ -161,11 +162,12 @@ public final class PlaybackAccountActivity extends Activity {
                 if (captured != null) { renewRequest(); } else { open(true); }
             }), 28);
             PlaybackSetupUi.add(column, PlaybackSetupUi.button(this, "Sign in again", false, this::switchAccount), 12);
-            Button details = PlaybackSetupUi.button(this, "Copy connection details", false, () -> {
+            Button[] details = new Button[1];
+            details[0] = PlaybackSetupUi.button(this, "Copy connection details", false, () -> {
                 ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                 if (clipboard != null) { clipboard.setPrimaryClip(ClipData.newPlainText("Spotishit account setup", auth == null ? "Account setup could not initialize" : auth.report()));
-                    Lang.toast(this, "Connection details copied", Toast.LENGTH_SHORT).show(); }
-            }); PlaybackSetupUi.add(column, details, 12);
+                    CopiedLabel.show(details[0], "Copy connection details"); }
+            }); PlaybackSetupUi.add(column, details[0], 12);
         }
         PlaybackSetupUi.add(column, PlaybackSetupUi.button(this, "Return to Spotishit", false, this::finish), 12);
     }

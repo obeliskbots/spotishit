@@ -139,7 +139,7 @@ class ScrobbleTest {
         val due = queue.due("lastfm", 0, 50)
         queue.postpone(due.map { it.id }, nowMs = 1_000)
         assertTrue(queue.due("lastfm", 1_000, 50).isEmpty())
-        assertEquals(61_000L, queue.nextAttempt("lastfm"))
+        assertEquals(61_000L, queue.nextAttempt("lastfm", 1_000))
 
         val reopened = ScrobbleQueue(file)
         assertEquals(2, reopened.count())
@@ -149,6 +149,17 @@ class ScrobbleTest {
         assertEquals(1, reopened.due("lastfm", 1_000, 50).size)
         reopened.remove(reopened.all().map { it.id })
         assertEquals(0, ScrobbleQueue(file).count())
+    }
+
+    @Test
+    fun aListenIsNotHeldBackByAClockThatWasSetBack() {
+        val (_, queue) = tempQueue()
+        queue.add(song.copy(startedAt = 1_700_000_000, durationMs = 200_000), listOf("lastfm"))
+        val aYearAhead = 365L * 24 * 60 * 60_000
+        queue.postpone(queue.all().map { it.id }, nowMs = aYearAhead)
+        assertTrue(queue.due("lastfm", aYearAhead, 50).isEmpty())
+        assertEquals(1, queue.due("lastfm", 1_000, 50).size)
+        assertEquals(1_000L, queue.nextAttempt("lastfm", 1_000))
     }
 
     @Test
@@ -257,6 +268,32 @@ class ScrobbleTest {
         val invalid = ListenBrainzService({ "tok" }, canned(400, """{"error":"bad"}""", seen))
         assertEquals(listOf("id0"), (invalid.submit(pending(1, "listenbrainz")) as SendResult.Done).refused)
         assertFalse(ListenBrainzService({ "" }, canned(200, "{}", seen)).submit(pending(1, "listenbrainz")) is SendResult.Done)
+    }
+
+    /** Each request of 50 listens found out by itself that the service had asked to wait. */
+    @Test
+    fun aServiceThatAsksToWaitGetsNoneOfItsListens() {
+        val (_, queue) = tempQueue()
+        for (n in 1..120) queue.add(song.copy(title = "Song $n", startedAt = 1_700_000_000L + n), listOf("listenbrainz", "lastfm"))
+        val now = 1_700_100_000_000L
+        queue.postponeDue("listenbrainz", now, 90_000L)
+        assertEquals(now + 90_000L, queue.nextAttempt("listenbrainz", now))
+        assertTrue(queue.due("listenbrainz", now + 89_000L, 50).isEmpty())
+        assertEquals("the other service is not concerned", 50, queue.due("lastfm", now, 50).size)
+    }
+
+    /** One listen from a phone whose clock was wrong took 49 others with it. */
+    @Test
+    fun anInvalidListenDoesNotTakeOthersWithIt() {
+        val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            val code = if ("Song 3\"" in body) 400 else 200
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("x")
+                .body("{}".toResponseBody("application/json".toMediaType())).build()
+        }).build()
+        val result = ListenBrainzService({ "tok" }, http).submit(pending(7, "listenbrainz")) as SendResult.Done
+        assertEquals(listOf("id3"), result.refused)
+        assertEquals(listOf("id0", "id1", "id2", "id4", "id5", "id6"), result.accepted)
     }
 
     @Test

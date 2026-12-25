@@ -35,7 +35,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Rule;
@@ -681,7 +682,7 @@ public class FeedSnapshotCacheAccountsTest {
         assertTrue(cache.savePartialLikedSongs(ACCOUNT, loaded));
         String removed = String.valueOf(loaded.get(2).getId());
 
-        assertTrue(cache.removeLikedSongs(ACCOUNT, Set.of(removed)));
+        assertTrue(cache.editLikedSongs(ACCOUNT, without(song -> String.valueOf(song.getId()).equals(removed))));
         List<SongsModel> expected = new ArrayList<>(loaded);
         expected.remove(2);
         assertEquals(expected, cache.likedSongs(ACCOUNT));
@@ -695,19 +696,19 @@ public class FeedSnapshotCacheAccountsTest {
         FeedSnapshotCache cache = new FeedSnapshotCache(dir, () -> ACCOUNT);
         List<SongsModel> full = songs(0, 5, false);
         assertTrue(cache.saveLikedSongs(ACCOUNT, full));
-        assertTrue(cache.removeLikedSongs(ACCOUNT, Set.of(String.valueOf(full.get(0).getId()))));
+        assertTrue(cache.editLikedSongs(ACCOUNT, without(song -> String.valueOf(song.getId()).equals(String.valueOf(full.get(0).getId())))));
         assertEquals(full.subList(1, 5), cache.likedSongs(ACCOUNT));
         assertFalse("a first page never replaces the complete list", cache.savePartialLikedSongs(ACCOUNT, songs(0, 2, false)));
 
         // Playlists follow the same rule, by track id.
         assertTrue(cache.savePartialPlaylistSongs(ACCOUNT, "pl1", songs(100, 4, false)));
         List<SongsModel> rows = cache.playlistSongs(ACCOUNT, "pl1");
-        assertTrue(cache.removePlaylistTracks(ACCOUNT, "pl1", Set.of(rows.get(1).getSpotifyTrackId())));
+        assertTrue(cache.editPlaylistTracks(ACCOUNT, "pl1", without(song -> song.getSpotifyTrackId().equals(rows.get(1).getSpotifyTrackId()))));
         assertEquals(3, cache.playlistSongs(ACCOUNT, "pl1").size());
         assertTrue(cache.savePartialPlaylistSongs(ACCOUNT, "pl1", songs(100, 3, false)));
         // A list that is not stored, or holds none of the ids, is left as it is.
-        assertTrue(cache.removePlaylistTracks(ACCOUNT, "missing", Set.of("x")));
-        assertTrue(cache.removeLikedSongs(ACCOUNT, Set.of("not-there")));
+        assertTrue(cache.editPlaylistTracks(ACCOUNT, "missing", without(song -> song.getSpotifyTrackId().equals("x"))));
+        assertTrue(cache.editLikedSongs(ACCOUNT, without(song -> String.valueOf(song.getId()).equals("not-there"))));
         assertEquals(4, cache.likedSongs(ACCOUNT).size());
     }
 
@@ -769,5 +770,9 @@ public class FeedSnapshotCacheAccountsTest {
 
     private static AlbumsModel album(int id, String name) {
         return new AlbumsModel(id, "Artist", "https://img/" + id, name, "", "playlist", "", 10, false, "");
+    }
+
+    private static UnaryOperator<List<SongsModel>> without(Predicate<SongsModel> removed) {
+        return songs -> songs.stream().filter(removed.negate()).toList();
     }
 }

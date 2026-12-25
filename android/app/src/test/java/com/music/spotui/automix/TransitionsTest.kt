@@ -11,6 +11,7 @@
 
 package com.music.spotui.automix
 
+import com.music.spotui.stream.CrossfadeTiming
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -107,6 +108,18 @@ class TransitionsTest {
                 assertTrue("$style from $start: ${t.mixOutAtMs} + ${t.fadeMs}", t.mixOutAtMs + t.fadeMs <= 200_000)
                 assertTrue(t.mixOutAtMs >= 0)
             }
+        }
+    }
+
+    @Test
+    fun aBlendEndsWithTheOutgoingSongAtEverySpeed() {
+        for (speed in floatArrayOf(0.5f, 1f, 1.25f, 2f)) {
+            // A song of 200 seconds and a blend of 12 seconds by the clock, as the crossfade watcher plans it.
+            val clock = Transitions.timing(null, null, null, CrossfadeTiming.clockTime(200_000, speed), 12_000, 12_000, 0)
+            assertEquals(12_000, clock.fadeMs)
+            val song = clock.inSongTime(speed)
+            assertEquals(200_000.0, (song.mixOutAtMs + song.fadeMs).toDouble(), 2.0)
+            assertEquals(12_000.0 * speed, song.fadeMs.toDouble(), 1.0)
         }
     }
 

@@ -10,6 +10,5 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(spotmemory C)
 
-add_library(spotmemory SHARED native_memory.c)
+add_library(spotmemory SHARED native_memory.c log_recorder.c)
 target_link_options(spotmemory PRIVATE "-Wl,-z,max-page-size=16384")
-target_link_libraries(spotmemory log)

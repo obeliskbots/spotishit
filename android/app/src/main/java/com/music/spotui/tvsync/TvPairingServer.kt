@@ -187,7 +187,7 @@ object TvPairingServer {
         discoverySocket = udp
         Thread({
             val buf = ByteArray(1024)
-            while (running.get()) {
+            while (running.get() && !udp.isClosed) {
                 val packet = DatagramPacket(buf, buf.size)
                 try {
                     udp.receive(packet)
@@ -206,8 +206,6 @@ object TvPairingServer {
                         )
                         udp.send(DatagramPacket(reply, reply.size, packet.address, packet.port))
                     }
-                } catch (_: java.net.SocketTimeoutException) {
-                    // Normal poll timeout.
                 } catch (_: Throwable) {
                     if (!running.get()) break
                 }
@@ -411,7 +409,7 @@ object TvPairingServer {
             TvLanHttp.writeResponse(output, 400, contentType = "application/json", body = """{"error":"bad_command"}""".toByteArray())
             return
         }
-        TvSyncStore.setPhoneOnline(true)
+        TvSyncStore.phoneCommandArrived()
         val state = TvRemote.handle(context, command)
         val encrypted = TvSyncCrypto.encryptAesGcm(pairKey, state.toString().toByteArray(StandardCharsets.UTF_8))
         TvLanHttp.writeResponse(output, 200, contentType = "application/octet-stream", body = encrypted)

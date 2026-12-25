@@ -10,6 +10,25 @@ sponsored by any music streaming service.
 
 # Plugin API Changelog
 
+## Host behavior after 1.6.1
+
+No API change. A source plugin that also offers a `library` can have its songs added to playlists and Liked Songs:
+
+- A library item whose extras hold `source_song` = true is played as a source song: the host calls `resolve` of the same plugin with the uri `catalog:<plugin id>/<item id>` instead of `resolveLibraryTrack`.
+- `explicit` = true in the extras marks the explicit recording.
+
+## 1.6.1
+
+The wire revision stays at 7, and no parcel layout changes.
+
+- **Quality of library tracks.** The request of `IMusicLibraryProvider.resolveLibraryTrack` carries the listener's quality tier in `PluginContract.Library.EXTRA_QUALITY`. A library with one file per track ignores it. A library that chooses between files names the file it returns in the result's extra `ExtraKeys.MEDIA_CACHE_KEY`, so that the media cache keeps them apart.
+
+## 1.6.0
+
+The wire revision is 7. The host continues to support plugins of earlier revisions.
+
+- **Music libraries.** New capability `library` and sub-interface `IMusicLibraryProvider`: folders, search, streams and pictures of a music library, for example the files on a home server.
+
 ## 1.5.0
 
 The wire revision is 6. The host continues to support plugins of earlier revisions.

@@ -27,6 +27,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.junit.Test;
 
 /**
@@ -58,8 +59,10 @@ public class SettingsIndexTest {
 
     @Test
     public void commonWordsFindTheirSettings() {
-        assertFirst("dark", "Pure black background");
-        assertFirst("dark mode", "Pure black background");
+        assertFirst("dark", "Pure black");
+        assertFirst("dark mode", "Pure black");
+        assertFirst("font", "Font");
+        assertFirst("designs", "Designs");
         assertFirst("eq", "Equalizer");
         assertFirst("equaliser", "Equalizer");
         assertFirst("equalizer", "Equalizer");
@@ -78,6 +81,10 @@ public class SettingsIndexTest {
         assertFirst("speed", "Speed and pitch");
         assertFirst("backup", "Backup and restore");
         assertFirst("cache", "Cache songs on this phone");
+        assertFirst("background use", "Background use");
+        assertNear("permission", "Background use", 3);
+        assertNear("permission", "Notifications", 3);
+        assertFirst("notifications", "Notifications");
         assertNear("cache", "Storage", 3);
         assertNear("storage", "Storage limit", 3);
         assertNear("bass", "Bass boost", 4);
@@ -112,7 +119,7 @@ public class SettingsIndexTest {
             String value = (String) field.get(null);
             assertTrue("target " + field.getName() + " is missing from TARGETS", listed.contains(value));
             assertTrue("SettingsHome does not open SettingsIndex." + field.getName(),
-                    home.contains("case SettingsIndex." + field.getName() + ":"));
+                    Pattern.compile("case [^:>]*\\bSettingsIndex\\." + field.getName() + "\\b").matcher(home).find());
         }
         assertEquals("TARGETS holds a value that is not a target constant", constants, listed.size());
         assertEquals("TARGETS holds a duplicate", SettingsIndex.TARGETS.length, listed.size());

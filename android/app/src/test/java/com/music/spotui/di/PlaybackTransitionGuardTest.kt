@@ -132,6 +132,19 @@ class PlaybackTransitionGuardTest {
     }
 
     @Test
+    fun aSearchThatMovesOnKeepsTheStartAndASilentSourceEndsIt() {
+        // A source asked at once refuses after 14.6 s, its other account after 12.8 s more; the next
+        // source is asked then and says nothing.
+        val moves = listOf(0L, 14_600L, 27_400L)
+        var lastProgress = 0L
+        val endedAt = generateSequence(0L) { it + 200L }.first { now ->
+            lastProgress = PlaybackTransitionGuard.advanceStartClock(now, lastProgress, progressed = now in moves)
+            PlaybackTransitionGuard.startVerdict(now, lastProgress, started = false) == PlaybackTransitionGuard.StartVerdict.FAILED
+        }
+        assertEquals(27_400L + PlaybackTransitionGuard.START_STALL_MS, endedAt)
+    }
+
+    @Test
     fun failureSelectionRespectsSwitchAndStopsWhenAllHaveFailed() {
         val queue = listOf(row(701), row(702))
         assertEquals(702, PlaybackTransitionGuard.afterFailure(queue, 701, 0, setOf(701), true)?.song?.id)
@@ -289,9 +302,12 @@ class PlaybackTransitionGuardTest {
     }
 
     @Test
-    fun backwardIgnoresWrapAndStillGoesToTheLastRow() {
+    fun backwardStopsAtTheFirstPlayableRowWithoutWrap() {
         val queue = listOf(row(1), row(2), row(3))
-        assertEquals(2, PlaybackTransitionGuard.adjacent(queue, 1, 0, false, true, emptySet(), wrap = false)?.index)
+        assertNull(PlaybackTransitionGuard.adjacent(queue, 1, 0, false, true, emptySet(), wrap = false))
+        assertEquals(0, PlaybackTransitionGuard.adjacent(queue, 2, 1, false, true, emptySet(), wrap = false)?.index)
+        assertEquals(2, PlaybackTransitionGuard.adjacent(queue, 1, 0, false, true, emptySet(), wrap = true)?.index)
+        assertNull(PlaybackTransitionGuard.adjacent(listOf(blank(1), row(2)), 2, 1, false, true, emptySet(), wrap = false))
     }
 
     @Test
@@ -459,6 +475,22 @@ class PlaybackTransitionGuardTest {
         val song = row(2)
         assertFalse(PlaybackTransitionGuard.offlineMissing(song))
         assertTrue(PlaybackTransitionGuard.playable(song, skip = true))
+    }
+
+    @Test
+    fun aSavedCopyIsLookedForOnlyWhenItDecidesTheAnswer() {
+        // The lookup searches the downloads and the cache; a list of thousands of songs is checked
+        // on the main thread when Play is pressed.
+        var lookups = 0
+        PlaybackTransitionGuard.installSavedCopyCheck { lookups++; false }
+        val list = List(3_000) { row(it + 1) }
+        assertTrue(list.all { PlaybackTransitionGuard.playable(it, skip = true) })
+        assertEquals(0, lookups)
+        assertFalse(PlaybackTransitionGuard.playable(noSource(1), skip = true))
+        assertEquals(1, lookups)
+        PlaybackTransitionGuard.installOfflineChecks(offline = { true }, completeCopy = { true })
+        assertTrue(list.all { PlaybackTransitionGuard.playable(it, skip = true) })
+        assertEquals(1, lookups)
     }
 
     @Test

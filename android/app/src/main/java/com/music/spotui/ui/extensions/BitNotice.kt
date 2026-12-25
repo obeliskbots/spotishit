@@ -51,8 +51,9 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.window.drawBehindSystemBars
+import com.music.spotui.ui.window.insideWindow
 
 /**
  * A short warning or confirmation in the true-black style of the Settings screens (after BitChord,
@@ -75,7 +76,7 @@ object BitNotice {
             body = "Songs can take much longer to start.",
             bars = listOf(Bar("High", "8 MB", 0.22f), Bar("Lossless", "35 MB", 1f)),
             primary = "Use Lossless",
-            secondary = Lang.t("Keep {}").replace("{}", Lang.t(current)),
+            secondary = Lang.format("Keep {}", Lang.t(current)),
             onPrimary = onUse,
         )
     }
@@ -137,11 +138,7 @@ object BitNotice {
             window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
             window.setWindowAnimations(0)
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            @Suppress("DEPRECATION")
-            window.statusBarColor = android.graphics.Color.TRANSPARENT
-            @Suppress("DEPRECATION")
-            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            window.drawBehindSystemBars()
         }
         dialog.show()
     }
@@ -189,6 +186,7 @@ private fun NoticeSheet(
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
+                .insideWindow()
                 .fillMaxWidth()
                 .graphicsLayer { translationY = (1f - shown.value) * size.height }
                 .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))

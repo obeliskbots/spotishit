@@ -42,11 +42,17 @@ object AppExit {
         Handler(Looper.getMainLooper()).postDelayed({ close(app) }, delayMs)
     }
 
+    /**
+     * Whether a page of the app is open. Android keeps the empty task of a finished page that is
+     * left out of the recent apps, such as the one after a widget was placed; it does not count.
+     */
+    internal fun hasOpenPage(manager: ActivityManager): Boolean = manager.appTasks.any { it.taskInfo.numActivities > 0 }
+
     private fun close(context: Context) {
         val me = Process.myPid()
         val manager = context.getSystemService(ActivityManager::class.java)
         // The listener opened the app again within the wait: it stays.
-        if (runCatching { manager?.appTasks?.isNotEmpty() == true }.getOrDefault(false)) {
+        if (runCatching { manager != null && hasOpenPage(manager) }.getOrDefault(false)) {
             Log.i(TAG, "opened again before closing; the app stays")
             return
         }

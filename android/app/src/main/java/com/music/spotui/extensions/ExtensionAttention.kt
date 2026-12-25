@@ -50,6 +50,9 @@ object ExtensionAttention {
         leftAtMs[id] = clock()
     }
 
+    /** True while a page for [extensionId] is visible. */
+    fun pageOpen(extensionId: String): Boolean = openPages.containsKey(canonical(extensionId))
+
     /** True when a message written by [extensionId] may be shown now. */
     fun allowsNotice(extensionId: String): Boolean = allows(canonical(extensionId), clock())
 
@@ -82,7 +85,7 @@ object ExtensionAttention {
     }
 
     internal fun allows(id: String, nowMs: Long): Boolean {
-        if ((openPages[id] ?: 0) > 0) return true
+        if (openPages.containsKey(id)) return true
         val left = leftAtMs[id] ?: return false
         return nowMs - left in 0..RECENT_MS
     }

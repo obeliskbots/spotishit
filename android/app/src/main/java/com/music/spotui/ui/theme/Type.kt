@@ -12,28 +12,22 @@
 package com.music.spotui.ui.theme
 
 import androidx.compose.material3.Typography
-import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import com.music.spotui.R
 
-/** Builds one weight cut from the shared Montserrat variable font resource. */
-@OptIn(ExperimentalTextApi::class)
-internal fun montserratFont(weight: FontWeight, axisWeight: Int = weight.weight): Font = Font(
-    resId = R.font.montserrat_variable,
-    weight = weight,
-    variationSettings = FontVariation.Settings(FontVariation.weight(axisWeight)),
-)
+/** Montserrat for texts of [weight], drawn as heavy as [drawnWeight]. */
+internal fun montserratFont(weight: FontWeight, drawnWeight: Int = weight.weight): Font =
+    FaceFont(AppFonts.font(AppFonts.DEFAULT), weight, drawnWeight)
 
 /**
- * Family for body and interface text, instanced across standard weights from the
- * single Montserrat variable font.
+ * Montserrat for body and interface text, instanced across standard weights from the single
+ * variable font. The Customize editor always uses it, so its own controls stay readable whatever
+ * font the listener picks.
  */
-val AppSans: FontFamily = FontFamily(
+internal val MontserratSans: FontFamily = FontFamily(
     montserratFont(FontWeight.Normal, 400),
     montserratFont(FontWeight.Medium, 500),
     montserratFont(FontWeight.SemiBold, 600),
@@ -43,26 +37,31 @@ val AppSans: FontFamily = FontFamily(
 )
 
 /**
- * Family for headings, instanced at extra-bold and black from the Montserrat
- * variable font. Bold requests use extra-bold (800) and Black requests use black (900).
+ * Montserrat for headings, instanced at extra-bold and black. Bold requests use extra-bold (800)
+ * and Black requests use black (900).
  */
-val AppTitle: FontFamily = FontFamily(
+internal val MontserratTitle: FontFamily = FontFamily(
     montserratFont(FontWeight.Bold, 800),
     montserratFont(FontWeight.ExtraBold, 800),
     montserratFont(FontWeight.Black, 900),
 )
 
-/** The interface family, exposed under its earlier name for existing callers. */
-val Montserrat: FontFamily = AppSans
+/** Family for body and interface text: the font the listener chose, Montserrat by default. */
+val AppSans: FontFamily get() = AppFonts.sans
 
-private val base = TextStyle(fontFamily = AppSans)
-private val title = TextStyle(fontFamily = AppTitle, fontWeight = FontWeight.Bold)
+/** Family for headings: the font chosen for them, or the text font. */
+val AppTitle: FontFamily get() = AppFonts.title
+
+/** The interface family, exposed under its earlier name for existing callers. */
+val Montserrat: FontFamily get() = AppSans
 
 /**
  * Material typography for the app. Display and headline roles use [AppTitle];
  * title, body and label roles use [AppSans].
  */
-val Typography: Typography = Typography(
+val Typography: Typography get() = AppFonts.typography()
+
+internal fun typographyOf(base: TextStyle, title: TextStyle): Typography = Typography(
     displayLarge = title,
     displayMedium = title,
     displaySmall = title,

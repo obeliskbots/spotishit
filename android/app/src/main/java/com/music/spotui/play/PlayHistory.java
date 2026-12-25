@@ -11,6 +11,8 @@
 
 package com.music.spotui.play;
 
+import com.music.spotui.di.SongPlayer;
+import com.music.spotui.AppContext;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -56,6 +58,8 @@ public final class PlayHistory {
     private static WeakReference<List<Entry>> readCache = new WeakReference<List<Entry>>(null);
     private static Entry current;
     private static long currentStartedAt;
+    /** Whether [current] played or was asked to play since it became the current song. Guarded by LOCK. */
+    private static boolean currentPlayed;
     private static boolean sampler;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -81,6 +85,9 @@ public final class PlayHistory {
                     sampler = false;
                 }
                 return;
+            }
+            synchronized (LOCK) {
+                currentPlayed = true;
             }
             MAIN.postDelayed(this, 3000);
         }
@@ -147,7 +154,7 @@ public final class PlayHistory {
         if (file != null) {
             return file;
         }
-        Context context = Refl.app();
+        Context context = AppContext.get();
         if (context == null) {
             return null;
         }
@@ -290,20 +297,28 @@ public final class PlayHistory {
         }
     }
 
-    /** Replaces the history file with [entries] and keeps them as the held read. Holds LOCK. */
+    /**
+     * Replaces the history file with [entries] and keeps them as the held read. The new file is
+     * written aside and renamed, so a write that is cut off leaves the earlier history. Holds LOCK.
+     */
     private static void rewrite(List<Entry> entries) {
         File f = file();
         if (f == null) {
             return;
         }
         try {
-            FileWriter writer = new FileWriter(f, false);
+            File temporary = new File(f.getPath() + ".tmp");
+            FileWriter writer = new FileWriter(temporary, false);
             try {
                 for (Entry e : entries) {
                     writer.write(line(e));
                 }
             } finally {
                 writer.close();
+            }
+            if (!temporary.renameTo(f)) {
+                f.delete();
+                temporary.renameTo(f);
             }
             fileLines = entries.size();
         } catch (Throwable error) {
@@ -320,6 +335,10 @@ public final class PlayHistory {
         }
         long wall = SystemClock.elapsedRealtime() - currentStartedAt;
         if (e.playedMs <= 0) {
+            if (!currentPlayed) {
+                // Only selected, such as the first song after the end of a list: not a play.
+                return;
+            }
             e.playedMs = Math.min(wall, e.durMs > 0 ? e.durMs : wall);
         }
         if (e.playedMs < 3000) {
@@ -343,6 +362,7 @@ public final class PlayHistory {
             e.artist = song.artist;
             e.album = song.album;
             current = e;
+            currentPlayed = false;
             currentStartedAt = SystemClock.elapsedRealtime();
             startSampler();
         }
@@ -358,19 +378,13 @@ public final class PlayHistory {
 
     private static void sample() {
         try {
-            Object player = Refl.staticField("com.music.spotui.di.SongPlayer", "INSTANCE");
-            if (player == null) {
-                return;
-            }
-            Object position = Refl.call(player, "getCurrentPosition");
-            Object duration = Refl.call(player, "getDuration");
+            long pos = SongPlayer.INSTANCE.getCurrentPosition();
+            long dur = SongPlayer.INSTANCE.getDuration();
             synchronized (LOCK) {
                 Entry e = current;
-                if (e == null || !(position instanceof Number)) {
+                if (e == null) {
                     return;
                 }
-                long pos = ((Number) position).longValue();
-                long dur = duration instanceof Number ? ((Number) duration).longValue() : 0;
                 if (dur > 0 && e.durMs <= 0) {
                     e.durMs = dur;
                 }
@@ -408,7 +422,8 @@ public final class PlayHistory {
         long now = System.currentTimeMillis();
         synchronized (LOCK) {
             for (Entry e : entries()) {
-                double decay = Math.pow(0.5, (double) (now - e.ts) / HALF_LIFE_MS);
+                // Plays of a time when the clock was ahead count as new ones.
+                double decay = Math.pow(0.5, (double) Math.max(0L, now - e.ts) / HALF_LIFE_MS);
                 double w = weight(e) * decay;
                 if (likedIds.contains(e.id)) {
                     w += 1.5 * decay;

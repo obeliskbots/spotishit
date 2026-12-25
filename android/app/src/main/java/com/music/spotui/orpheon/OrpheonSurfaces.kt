@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -41,6 +42,9 @@ object OrpheonSurfaces {
 
     /** How long an answer is reused for the same surface and context. */
     private const val CACHE_MS = 5 * 60_000L
+
+    /** How many last answers are kept: those of several dozen songs and pages. */
+    private const val MAX_LAST_GOOD = 256
 
     /** How soon an answer that missed an extension is asked again. */
     const val RETRY_MS = 15_000L
@@ -65,9 +69,14 @@ object OrpheonSurfaces {
     /**
      * Each extension's last answer that arrived, per surface and context. When the extension is
      * busy (for example with its own `online` work, which runs on the same script thread), its
-     * blocks stay on screen instead of disappearing until the next answer.
+     * blocks stay on screen instead of disappearing until the next answer. The answers for songs
+     * shown long ago make room for newer ones.
      */
-    private val lastGood = ConcurrentHashMap<String, Contribution>()
+    private val lastGood: MutableMap<String, Contribution> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Contribution>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: Map.Entry<String, Contribution>) = size > MAX_LAST_GOOD
+        },
+    )
     private val _revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
 
     /**
@@ -89,6 +98,12 @@ object OrpheonSurfaces {
     /** Forgets every kept answer, after the set of extensions changed. */
     fun clear() {
         cache.clear()
+        lastGood.clear()
+    }
+
+    /** Drops the answers that are too old to be shown again. */
+    private fun dropExpired(now: Long) {
+        cache.values.removeIf { now - it.at > CACHE_MS }
     }
 
     /** True when an enabled extension may add blocks to [surface]. */
@@ -97,10 +112,14 @@ object OrpheonSurfaces {
 
     /** The answers kept for [surface] and [contextKey], when they are still current. */
     fun cached(surface: OrpheonSurface, contextKey: String): List<Contribution>? {
-        val entry = cache[surface.key + "|" + contextKey] ?: return null
-        if (entry.revision != revision(surface)) return null
+        val cacheKey = surface.key + "|" + contextKey
+        val entry = cache[cacheKey] ?: return null
         val age = SystemClock.elapsedRealtime() - entry.at
-        if (age > CACHE_MS || (entry.incomplete && age > RETRY_MS)) return null
+        if (entry.revision != revision(surface) || age > CACHE_MS) {
+            cache.remove(cacheKey, entry)
+            return null
+        }
+        if (entry.incomplete && age > RETRY_MS) return null
         return entry.contributions
     }
 
@@ -158,7 +177,9 @@ object OrpheonSurfaces {
         val limited = applyQuotas(surface, answers.map { it.first })
         Log.d(TAG, "${surface.key}: showing ${limited.joinToString { it.extensionId + "=" + it.blocks.size }}")
         val complete = answers.all { it.second }
-        cache[surface.key + "|" + contextKey] = Cached(SystemClock.elapsedRealtime(), revision, limited, incomplete = !complete)
+        val now = SystemClock.elapsedRealtime()
+        dropExpired(now)
+        cache[surface.key + "|" + contextKey] = Cached(now, revision, limited, incomplete = !complete)
         return limited
     }
 

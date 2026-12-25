@@ -23,7 +23,10 @@
  *    (so a Spotify app on the phone does not take the volume keys for it), and reports its id;
  *  - forwards the Spotify Connect player commands that reach the page from other devices, so
  *    Spotishit's player can follow them;
- *  - reports the page player's state, and runs pause, resume and seek on the page player;
+ *  - reports the page player's state with its shuffle and repeat, and runs pause, resume, seek,
+ *    shuffle and repeat on the page player;
+ *  - keeps the page small: no service worker, and an interface that is never drawn (see "interface"
+ *    below), because the page's player works without either;
  *  - plays songs at the speed Spotishit plays at (the rate command, 0.5x to 2x), so the page keeps
  *    step with what the listener hears;
  *  - while "Leave out advertisements" is on (shortAds), changes each track-playback reply so a
@@ -129,6 +132,81 @@
     };
     window.cancelAnimationFrame = function (id) { window.clearTimeout(id); };
   } catch (e) { /* the page renders normally */ }
+
+  // ---- service worker --------------------------------------------------------------------
+
+  // The Web Player's service worker downloads every part of the site in advance (about 260 files,
+  // again for each release) and keeps copies of its replies. The hidden page needs a few of them, so
+  // it reports that it has no service workers, which the Web Player checks for. A worker and the
+  // copies left by an earlier load are removed.
+  try {
+    if (navigator.serviceWorker) {
+      navigator.serviceWorker.getRegistrations().then(function (list) {
+        list.forEach(function (registration) { registration.unregister(); });
+      }).catch(function () {});
+      if (window.caches) {
+        caches.keys().then(function (names) { names.forEach(function (name) { caches.delete(name); }); }).catch(function () {});
+      }
+      delete Navigator.prototype.serviceWorker;
+    }
+  } catch (e) { log("service worker kept: " + e); }
+
+  // ---- interface -------------------------------------------------------------------------
+
+  // The Web Player creates its services (player, devices, streaming) first and hands them to React,
+  // which then builds the interface: about 1,800 elements that are drawn again with every change of
+  // the player and that load the home page, the library and their scripts. React does all of its work
+  // in empty messages (null) it sends to itself over a MessageChannel; the messages of other scripts,
+  // such as reCAPTCHA, carry data. React's first message after the player exists is kept back, so the
+  // interface is never built, and the services are read from the registry they were entered in. The
+  // interface is built as usual when the registry was not seen, or when the page is not signed in: it
+  // then leads to the sign-in page, which the host recognises.
+  var PLAYER = Symbol.for("PlayerAPI");
+  var registry = null;
+  var interfaceHeld = false;
+  var service = function (name) {
+    var entry = registry && registry.get(Symbol.for(name));
+    return (entry && entry.instance) || null;
+  };
+  var playerReady = function () {
+    var player = service("PlayerAPI");
+    return !!player && typeof player.getState === "function";
+  };
+  var signedIn = function () {
+    try {
+      return JSON.parse(atob(document.getElementById("appServerConfig").textContent)).isAnonymous === false;
+    } catch (e) { return false; }
+  };
+  try {
+    var ownSet = Map.prototype.set;
+    Map.prototype.set = function (key, value) {
+      if (key === PLAYER) {
+        registry = this;
+        Map.prototype.set = ownSet;
+      }
+      return ownSet.call(this, key, value);
+    };
+    var OwnChannel = window.MessageChannel;
+    var onmessage = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage");
+    window.MessageChannel = function () {
+      var channel = new OwnChannel();
+      Object.defineProperty(channel.port1, "onmessage", {
+        configurable: true,
+        get: function () { return onmessage.get.call(this); },
+        set: function (work) {
+          onmessage.set.call(this, function (event) {
+            if (event.data !== null || !(interfaceHeld || (playerReady() && signedIn()))) {
+              work.call(this, event);
+            } else if (!interfaceHeld) {
+              interfaceHeld = true;
+              boot();
+            }
+          });
+        }
+      });
+      return channel;
+    };
+  } catch (e) { log("the interface is built: " + e); }
 
   // Some tracks come with a short looping video that the Web Player shows beside the track. The
   // page is never on screen, so it reports that it cannot play video codecs: the player then
@@ -378,7 +456,7 @@
 
   var services = null;
 
-  // The Web Player keeps its services in a registry handed down its React tree.
+  // Where the interface is built, the Web Player's registry of services is read from its React tree.
   var findRegistry = function () {
     var root = document.getElementById("main") || document.body;
     if (!root) return null;
@@ -400,11 +478,12 @@
   };
 
   var resolve = function () {
-    var registry = findRegistry();
-    if (!registry || !registry._map) return null;
-    var keys = {};
-    registry._map.forEach(function (_, key) { if (key && key.description) keys[key.description] = key; });
-    var get = function (name) { try { return keys[name] ? registry.resolve(keys[name]) : null; } catch (e) { return null; } };
+    var get = service;
+    if (!interfaceHeld) {
+      var shown = findRegistry();
+      if (!shown || !shown._map) return null;
+      get = function (name) { try { return shown.resolve(Symbol.for(name)); } catch (e) { return null; } };
+    }
     var player = get("PlayerAPI");
     if (!player || typeof player.getState !== "function") return null;
     return { player: player, devices: get("ConnectDevicesAPI"), sdk: get("PlayerSDK") };
@@ -446,9 +525,13 @@
       positionMs: Number(s.positionAsOfTimestamp) || 0,
       timestamp: Number(s.timestamp) || Date.now(),
       durationMs: Number(s.duration) || 0,
-      active: localActive
+      active: localActive,
+      // repeat: 0 off, 1 the list, 2 one song.
+      shuffle: !!s.shuffle,
+      repeat: Number(s.repeat) || 0
     };
-    var json = JSON.stringify([state.uri, state.ad, state.paused, state.buffering, state.positionMs, state.durationMs, state.active]);
+    var json = JSON.stringify([state.uri, state.ad, state.paused, state.buffering, state.positionMs, state.durationMs, state.active,
+      state.shuffle, state.repeat]);
     if (!force && json === lastJson) return;
     lastJson = json;
     post(state);
@@ -468,10 +551,21 @@
     setTimeout(send, 400);
   };
 
+  // The player's controls act on the account's active device. These commands are meant for this
+  // page only, so they are left out while another device is the active one.
+  var here = function (name, run) {
+    return readActive().then(function () {
+      if (localActive === false) { log(name + " left out: another device is active"); return null; }
+      return run();
+    });
+  };
+
   var commands = {
-    pause: function () { return services.player.pause(); },
-    resume: function () { return services.player.resume(); },
-    seek: function (a) { return services.player.seekTo(Number(a.positionMs) || 0); },
+    pause: function () { return here("pause", function () { return services.player.pause(); }); },
+    resume: function () { return here("resume", function () { return services.player.resume(); }); },
+    seek: function (a) { return here("seek", function () { return services.player.seekTo(Number(a.positionMs) || 0); }); },
+    shuffle: function (a) { return here("shuffle", function () { return services.player.setShuffle(!!a.on); }); },
+    repeat: function (a) { return here("repeat", function () { return services.player.setRepeat(Number(a.mode) || 0); }); },
     // The page streams at its lowest quality: its audio is never heard.
     lowQuality: function () {
       var harmony = services.sdk && services.sdk.harmony;
@@ -505,6 +599,7 @@
 
   var started = Date.now();
   var boot = function () {
+    if (services) return;
     if (!document.body) { setTimeout(boot, 250); return; }
     services = resolve();
     if (!services) {

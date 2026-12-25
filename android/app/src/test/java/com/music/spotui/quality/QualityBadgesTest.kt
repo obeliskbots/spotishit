@@ -36,11 +36,14 @@ class QualityBadgesTest {
     }
 
     @Test
-    fun lossyAudioIsHighOnlyAtTransparentBitrates() {
+    fun lossyAudioIsHighOnlyAtTransparentBitratesAndNormalBelow() {
         assertEquals(QualityTier.HIGH, QualityBadges.tier("audio/vorbis", 0, 44_100, 320, "", null))
-        assertEquals(QualityTier.NONE, QualityBadges.tier("audio/vorbis", 0, 44_100, 160, "", null))
+        assertEquals(QualityTier.NORMAL, QualityBadges.tier("audio/vorbis", 0, 44_100, 160, "", null))
+        assertEquals(QualityTier.NONE, QualityBadges.tier("audio/vorbis", 0, 44_100, 24, "", null))
         assertEquals(QualityTier.HIGH, QualityBadges.tier("audio/opus", 0, 48_000, 160, "", null))
-        assertEquals(QualityTier.NONE, QualityBadges.tier("audio/mp4a-latm", 0, 44_100, 128, "", null))
+        assertEquals(QualityTier.NORMAL, QualityBadges.tier("audio/mp4a-latm", 0, 44_100, 128, "", null))
+        // A 256 kbps file with a variable bitrate averages a little less.
+        assertEquals(QualityTier.HIGH, QualityBadges.tier("audio/mp4a-latm", 0, 44_100, 251, "", null))
         assertEquals(QualityTier.ATMOS, QualityBadges.tier("audio/eac3-joc", 0, 48_000, 768, "", null))
     }
 
@@ -48,6 +51,8 @@ class QualityBadgesTest {
     fun aLossyFormatWithoutBitrateNeverClaimsLosslessFromTheSourceText() {
         assertEquals(QualityTier.NONE, QualityBadges.tier("audio/mpeg", 0, 44_100, 0, "FLAC 24-bit", null))
         assertEquals(QualityTier.HIGH, QualityBadges.tier("audio/mpeg", 0, 44_100, 0, "320 kbps", null))
+        assertEquals(QualityTier.HIGH, QualityBadges.tier("audio/mp4a-latm", 0, 44_100, 0, "NoteBurner AAC 256 kbps", null))
+        assertEquals(QualityTier.NORMAL, QualityBadges.tier("audio/mp4a-latm", 0, 44_100, 0, "Sidify AAC 128 kbps", null))
     }
 
     @Test
@@ -65,6 +70,22 @@ class QualityBadgesTest {
         assertEquals(QualityTier.LOSSLESS, QualityBadges.tier("audio/flac", 24, 96_000, 0, "", verdict(LosslessVerdict.Kind.UPSAMPLED)))
         assertEquals(QualityTier.LOSSLESS, QualityBadges.tier("audio/flac", 24, 44_100, 0, "", verdict(LosslessVerdict.Kind.PADDED)))
         assertEquals(QualityTier.LOSSLESS, QualityBadges.tier("audio/flac", 16, 44_100, 0, "", verdict(LosslessVerdict.Kind.UNSURE)))
+    }
+
+    @Test
+    fun decodedCopiesOfALossyStreamAreNeverLossless() {
+        // Direct's replay copy is a PCM file until it is compressed; the player then reports raw audio.
+        val direct = QualityBadges.isLossyStream("Direct", replayCopy = false, savedFromLossy = false)
+        assertEquals(QualityTier.NONE, QualityBadges.tier("audio/raw", 16, 44_100, 1_411, "Cached", null, direct))
+        assertEquals(QualityTier.NONE, QualityBadges.tier("audio/raw", 32, 48_000, 0, "", null, direct))
+        // The live stream keeps the tier of its bitrate.
+        assertEquals(QualityTier.HIGH, QualityBadges.tier("audio/mp4a-latm", 0, 44_100, 256, "", null, direct))
+        // The same copy shown as "Cached", and a FLAC file saved from the stream.
+        assertEquals(true, QualityBadges.isLossyStream("Downloaded", replayCopy = true, savedFromLossy = false))
+        assertEquals(true, QualityBadges.isLossyStream("Downloaded", replayCopy = false, savedFromLossy = true))
+        // A lossless download and an extension's stream keep their tier.
+        assertEquals(false, QualityBadges.isLossyStream("Downloaded", replayCopy = false, savedFromLossy = false))
+        assertEquals(false, QualityBadges.isLossyStream("Monochrome", replayCopy = false, savedFromLossy = false))
     }
 
     @Test

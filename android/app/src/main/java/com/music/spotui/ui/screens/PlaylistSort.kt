@@ -14,13 +14,20 @@ package com.music.spotui.ui.screens
 import android.content.Context
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroSurface
 import com.music.spotui.ui.theme.ZiroTextPrimary
@@ -66,8 +74,8 @@ data class PlaylistSort(val field: PlaylistSortField, val descending: Boolean = 
 
     /** The short label shown on the sort control. */
     fun label(): String = when (field) {
-        PlaylistSortField.CUSTOM -> "Sort"
-        else -> field.label + if (descending) " ↓" else " ↑"
+        PlaylistSortField.CUSTOM -> Lang.t("Sort")
+        else -> Lang.t(field.label) + if (descending) " ↓" else " ↑"
     }
 
     /** What the direction means for this field, shown in the sort sheet. */
@@ -129,12 +137,20 @@ internal fun sortSheetFields(album: Boolean, current: PlaylistSort): List<Playli
  * Orders the tracks of a playlist. Text fields compare case-insensitively.
  * Ties keep the playlist's own order, because the sort is stable. Tracks with no
  * known added date (a null [SongsModel.addedAt]) follow the dated tracks in both
- * directions, so an unknown date never moves a track to the front.
+ * directions, so an unknown date never moves a track to the front. When no date tells the
+ * tracks apart, newest first is the list's own order and oldest first is that order reversed.
+ *
+ * [newestFirst] is set for a list whose own order is already newest first (Liked Songs): its
+ * date order is then the list's order, which also holds for tracks stored without a date.
  */
-fun sortPlaylistSongs(songs: List<SongsModel>, sort: PlaylistSort): List<SongsModel> {
+fun sortPlaylistSongs(songs: List<SongsModel>, sort: PlaylistSort, newestFirst: Boolean = false): List<SongsModel> {
     val ordered: List<SongsModel> = when (sort.field) {
         PlaylistSortField.CUSTOM -> return songs
-        PlaylistSortField.ADDED -> return sortByAddedAt(songs, sort.descending)
+        PlaylistSortField.ADDED -> return when {
+            !newestFirst && songs.any { it.addedAt != songs[0].addedAt } -> sortByAddedAt(songs, sort.descending)
+            sort.descending -> songs
+            else -> songs.reversed()
+        }
         PlaylistSortField.TITLE -> songs.sortedBy { it.title.lowercase(Locale.ROOT) }
         PlaylistSortField.ARTIST -> songs.sortedBy { it.singer.lowercase(Locale.ROOT) }
         PlaylistSortField.ALBUM -> songs.sortedBy { it.album.lowercase(Locale.ROOT) }
@@ -154,8 +170,8 @@ private fun sortByAddedAt(songs: List<SongsModel>, descending: Boolean): List<So
 /**
  * Bottom sheet that lists the playlist sort fields, in the layout of the official app's "Sort by"
  * sheet ([SortBySheet]). Choosing a field starts it in its default direction (newest first for
- * Recently added). Choosing the field that is already selected toggles its direction, which is
- * shown beside the check. The custom order has no direction.
+ * Recently added). The chosen field's direction is a button beside the check, and choosing the
+ * field again does the same: both turn the order around. The custom order has no direction.
  */
 @Composable
 fun PlaylistSortSheet(current: PlaylistSort, onSelect: (PlaylistSort) -> Unit, onDismiss: () -> Unit, album: Boolean = false) {
@@ -171,14 +187,54 @@ fun PlaylistSortSheet(current: PlaylistSort, onSelect: (PlaylistSort) -> Unit, o
                 label = field.label,
                 selected = selected,
                 direction = if (selected && field != PlaylistSortField.CUSTOM) current.directionText() else null,
+                descending = if (selected && field != PlaylistSortField.CUSTOM) current.descending else null,
             ) { onSelect(next) }
         },
         onDismiss = onDismiss,
     )
 }
 
-/** One choice of a [SortBySheet]: its label, whether it is chosen, the chosen direction's words, and its action. */
-internal class SortSheetRow(val label: String, val selected: Boolean, val direction: String?, val onClick: () -> Unit)
+/**
+ * One choice of a [SortBySheet]: its label, whether it is chosen, the words beside it, and its
+ * action. With [descending] set the words are a direction, shown as a button with an arrow.
+ */
+internal class SortSheetRow(
+    val label: String,
+    val selected: Boolean,
+    val direction: String?,
+    val descending: Boolean? = null,
+    val onClick: () -> Unit,
+)
+
+/** Whether the sheet stays open after [next] is chosen: it does when only the direction of [current] changed, so it can be turned back. */
+internal fun sortSheetStays(current: PlaylistSort, next: PlaylistSort): Boolean =
+    next.field == current.field && next.descending != current.descending
+
+/** The direction of the chosen order as a button: an arrow that turns over, and what the direction means. */
+@Composable
+private fun SortDirectionButton(text: String, descending: Boolean, onClick: () -> Unit) {
+    val turn by androidx.compose.animation.core.animateFloatAsState(if (descending) 0f else 180f, label = "Direction")
+    Row(
+        Modifier
+            .padding(end = 10.dp)
+            .heightIn(min = 32.dp)
+            .clip(CircleShape)
+            .background(AppPalette.copy(alpha = 0.16f))
+            .clickable(onClick = onClick)
+            .padding(start = 10.dp, end = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size(13.dp).graphicsLayer { rotationZ = turn }) {
+            val stroke = 1.8.dp.toPx()
+            val x = size.width / 2
+            val cap = androidx.compose.ui.graphics.StrokeCap.Round
+            drawLine(AppPalette, Offset(x, size.height * 0.06f), Offset(x, size.height * 0.92f), stroke, cap)
+            drawLine(AppPalette, Offset(x, size.height * 0.92f), Offset(size.width * 0.12f, size.height * 0.54f), stroke, cap)
+            drawLine(AppPalette, Offset(x, size.height * 0.92f), Offset(size.width * 0.88f, size.height * 0.54f), stroke, cap)
+        }
+        Text(text, Modifier.padding(start = 7.dp), color = AppPalette, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
 
 /**
  * A sheet in the layout of the official app's "Sort by" sheet: a short heading ([title]), then
@@ -221,7 +277,9 @@ internal fun SortBySheet(rows: List<SortSheetRow>, onDismiss: () -> Unit, title:
                         fontSize = 16.sp,
                         maxLines = 1,
                     )
-                    if (row.direction != null) {
+                    if (row.direction != null && row.descending != null) {
+                        SortDirectionButton(com.music.spotui.stream.Lang.t(row.direction), row.descending, row.onClick)
+                    } else if (row.direction != null) {
                         Text(
                             com.music.spotui.stream.Lang.t(row.direction),
                             modifier = Modifier.padding(end = 12.dp),

@@ -127,14 +127,13 @@ internal object ArtworkPreload {
      * its crop scale, and then the row's own changes; this repeats them in that order. Neither the
      * priority nor the cache-only flag is part of the image loader's memory key.
      */
-    @Suppress("UNCHECKED_CAST")
     private fun compactRequest(manager: RequestManager, url: String): RequestBuilder<Drawable>? = runCatching {
-        val model = PlaybackArtwork.model(url, null)
+        val model = PlaybackArtwork.model(url)
         val loaded = manager.load(model).optionalCenterCrop()
         val lean = LeanArtwork.apply(loaded)
         // A cover kept as a local file is cheap to read, so only network covers are limited to
         // the disk cache.
-        (PlaybackArtwork.configureForCompose(lean) as RequestBuilder<Drawable>)
+        PlaybackArtwork.configureForCompose(lean)
             .onlyRetrieveFromCache(model !is java.io.File)
             .priority(Priority.LOW)
     }.getOrNull()

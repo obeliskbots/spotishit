@@ -41,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,8 +57,10 @@ import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
 import com.music.spotui.tvsync.PhoneDownloadCatalog
 import com.music.spotui.tvsync.RemoteDownloadEntry
+import com.music.spotui.ui.screens.songCount
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
@@ -65,6 +68,9 @@ import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.LibraryViewModel
 import com.music.spotui.ui.viewmodel.LikedSongsViewModel
 import com.music.spotui.ui.viewmodel.PlayerViewModel
+
+/** The filter for the songs on the paired phone. Its pill also says how many there are, which can change while it is chosen. */
+private const val ON_PHONE = "On Phone"
 
 private data class TvLibraryCardItem(
     val key: String,
@@ -102,7 +108,7 @@ fun TvLibraryScreen(
     onOpenSettings: () -> Unit,
     onOpenLikedSongs: () -> Unit,
     onOpenPlaylist: (id: String, name: String) -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
+    onOpenAlbum: (name: String, artist: String, id: String) -> Unit,
     onOpenArtist: (name: String, id: String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -116,23 +122,26 @@ fun TvLibraryScreen(
         PhoneDownloadCatalog.hydrate(context)
     }
 
-    var selectedFilter by remember { mutableStateOf("All") }
+    var chosenFilter by rememberSaveable { mutableStateOf("All") }
+    val selectedFilter = if (chosenFilter == ON_PHONE && phoneDownloads.isEmpty()) "All" else chosenFilter
     // Your Library opens with the first card focused.
     val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val pageFocus = LocalTvPageFocus.current
     LaunchedEffect(libraryReady(entriesResp)) {
         kotlinx.coroutines.delay(60L)
-        runCatching { firstFocus.requestFocus() }
+        pageFocus?.open { firstFocus.requestFocus() }
     }
+    val onPhoneLabel = "$ON_PHONE (${phoneDownloads.size})"
     val filters = remember(phoneDownloads.size) {
         buildList {
             add("All")
             add("Playlists")
             add("Albums")
             add("Artists")
-            if (phoneDownloads.isNotEmpty()) add("On Phone (${phoneDownloads.size})")
+            if (phoneDownloads.isNotEmpty()) add(onPhoneLabel)
         }
     }
-    val onPhoneSelected = selectedFilter.startsWith("On Phone")
+    val onPhoneSelected = selectedFilter == ON_PHONE
 
     val likedCount = (likedResp as? Response.Success)?.data?.size
     val entries = (entriesResp as? Response.Success)?.data.orEmpty().tvCollections()
@@ -143,7 +152,7 @@ fun TvLibraryScreen(
             list += TvLibraryCardItem(
                 key = "liked_songs",
                 title = "Liked Songs",
-                subtitle = if (likedCount != null) "Playlist • $likedCount songs" else "Playlist",
+                subtitle = if (likedCount != null) "Playlist • ${songCount(likedCount)}" else "Playlist",
                 imageUrl = "",
                 pinned = true,
                 isLikedSongs = true,
@@ -157,13 +166,13 @@ fun TvLibraryScreen(
             list += TvLibraryCardItem(
                 key = "entry:${entry.isPlaylist}:${entry.spotifyId}:${entry.name}",
                 title = entry.name,
-                subtitle = entry.subtitle.ifBlank { if (entry.isPlaylist) "Playlist" else "Album • ${entry.artists}" },
+                subtitle = entry.subtitle.ifBlank { if (entry.isPlaylist) "Playlist" else "Album • ${Lang.name(entry.artists)}" },
                 imageUrl = entry.coverUri,
                 circular = false,
                 category = cat,
                 onOpen = {
                     if (entry.isPlaylist) onOpenPlaylist(entry.spotifyId, entry.name)
-                    else onOpenAlbum(entry.name, entry.artists)
+                    else onOpenAlbum(entry.name, entry.artists, entry.spotifyId)
                 },
             )
         }
@@ -204,19 +213,12 @@ fun TvLibraryScreen(
             onOpenSettings = onOpenSettings,
         )
 
-        // Filter pills row (matching Screenshot 2)
-        Row(
+        TvFilterPills(
+            labels = filters,
+            selected = if (onPhoneSelected) onPhoneLabel else selectedFilter,
+            onSelect = { chosenFilter = if (it == onPhoneLabel) ON_PHONE else it },
             modifier = Modifier.padding(horizontal = TvDimens.screenPadding, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            filters.forEach { label ->
-                TvFocusPill(
-                    label = label,
-                    selected = selectedFilter == label,
-                    onClick = { selectedFilter = label },
-                )
-            }
-        }
+        )
 
         Spacer(Modifier.height(10.dp))
 
@@ -291,7 +293,7 @@ private fun TvLibraryGridCard(item: TvLibraryCardItem, modifier: Modifier = Modi
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = item.title,
+            text = Lang.name(item.title),
             color = Color.White,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
@@ -331,12 +333,13 @@ private fun PhoneDownloadsTvList(
     isPlaying: Boolean,
     onPlayTrack: (Int) -> Unit,
 ) {
+    val keys = remember(downloads) { downloads.rowKeys { "ph:${it.spotifyTrackId}:${it.title}" } }
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 36.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        itemsIndexed(downloads, key = { idx, d -> "ph:$idx:${d.spotifyTrackId}:${d.title}" }) { idx, entry ->
+        itemsIndexed(downloads, key = { idx, _ -> keys[idx] }) { idx, entry ->
             val active = entry.songId != 0 && entry.songId == currentSongId
             TvFocusableSurface(
                 onClick = { onPlayTrack(idx) },
@@ -368,7 +371,7 @@ private fun PhoneDownloadsTvList(
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = entry.title,
+                            text = Lang.name(entry.title),
                             color = if (active) AppPalette else Color.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
@@ -376,7 +379,7 @@ private fun PhoneDownloadsTvList(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = entry.singer,
+                            text = Lang.name(entry.singer),
                             color = ZiroTextSecondary,
                             fontSize = 13.sp,
                             maxLines = 1,

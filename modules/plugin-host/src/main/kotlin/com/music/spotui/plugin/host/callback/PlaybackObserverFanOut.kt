@@ -21,6 +21,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.Closeable
 
@@ -54,9 +56,10 @@ class PlaybackObserverFanOut(
     private var pendingSnapshot: PlaybackSnapshot? = null
     private var trailingFlushJob: Job? = null
 
+    private val _subscribers = MutableStateFlow(0)
+
     /** Number of currently subscribed opt-in observers. */
-    val subscriberCount: Int
-        get() = synchronized(lock) { subscriptions.size }
+    val subscribers: StateFlow<Int> = _subscribers
 
     /** Returns `true` if [pluginId] currently has an active observer subscription. */
     fun isSubscribed(pluginId: String): Boolean = synchronized(lock) {
@@ -81,6 +84,7 @@ class PlaybackObserverFanOut(
                 pluginId,
                 Subscription(pluginId, observer, binder, deathRecipient),
             )
+            _subscribers.value = subscriptions.size
             prev
         }
         unlinkQuietly(previous)
@@ -102,7 +106,7 @@ class PlaybackObserverFanOut(
             if (observer != null && current.observer.asBinderOrNull() !== observer.asBinderOrNull()) {
                 return
             }
-            subscriptions.remove(pluginId)
+            subscriptions.remove(pluginId).also { _subscribers.value = subscriptions.size }
         }
         unlinkQuietly(removed)
     }
@@ -174,6 +178,7 @@ class PlaybackObserverFanOut(
             pendingSnapshot = null
             val all = subscriptions.values.toList()
             subscriptions.clear()
+            _subscribers.value = 0
             all
         }
         removed.forEach(::unlinkQuietly)

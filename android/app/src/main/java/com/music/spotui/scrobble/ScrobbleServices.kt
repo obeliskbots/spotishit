@@ -299,7 +299,15 @@ class ListenBrainzService(
 
     override fun submit(listens: List<PendingListen>): SendResult {
         if (listens.isEmpty()) return SendResult.Done(emptyList())
-        return post(body(listens), listens.map { it.id })
+        val result = post(body(listens), listens.map { it.id })
+        // One invalid listen has the service refuse the whole request, so the others are sent without it.
+        if (listens.size == 1 || result !is SendResult.Done || result.refused.isEmpty()) return result
+        val (first, second) = listens.chunked((listens.size + 1) / 2)
+        val begun = submit(first)
+        if (begun !is SendResult.Done) return begun
+        val rest = submit(second)
+        if (rest !is SendResult.Done) return begun
+        return SendResult.Done(begun.accepted + rest.accepted, begun.refused + rest.refused)
     }
 
     private fun post(body: JSONObject, ids: List<String>): SendResult {

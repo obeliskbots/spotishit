@@ -16,8 +16,12 @@ import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.metrolist.http.SystemOrder
+import com.music.spotui.plugin.host.ServerFailures
+import com.music.spotui.plugin.host.bundle.LocalNetworkAccess
 import com.music.spotui.plugin.host.debug.ExtensionDebug
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.threads.Workers
 import java.io.Closeable
 import java.io.File
 import java.net.URI
@@ -126,6 +130,7 @@ class OrpheonEngine(
     private val httpClient = sharedHttpClient.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .dns(LocalNetworkAccess.dns(appContext, SystemOrder))
         .build()
     private var rhinoContext: RhinoContext? = null
     private var rhinoScope: Scriptable? = null
@@ -488,7 +493,7 @@ class OrpheonEngine(
         val file = File(pkg.directory, pkg.manifest.main)
         val key = "${file.absolutePath}|${file.length()}|${file.lastModified()}"
         compiledScripts[pkg.manifest.id]?.takeIf { it.key == key }?.let { return it.script }
-        val script = context.compileString(file.readText(), pkg.manifest.main, 1, null)
+        val script = context.compileString(file.readBytes().decodeToString(), pkg.manifest.main, 1, null)
         releaseSourceText(script)
         compiledScripts[pkg.manifest.id] = CompiledScript(key, script)
         return script
@@ -812,6 +817,7 @@ class OrpheonEngine(
                     "${pkg.manifest.id}: http $method $url -> ${response.code} (${output.size()}B, " +
                         "${System.currentTimeMillis() - startedAt}ms)",
                 )
+                if (ServerFailures.isStatus(response.code)) activeCallNetworkFailures.get()?.incrementAndGet()
                 RawResponse(response.code, responseHeaders, output.toString(Charsets.UTF_8.name()))
             }
         } catch (aborted: HookAbortedError) {
@@ -885,6 +891,10 @@ class OrpheonEngine(
         if (!pkg.manifest.hostAllowed(host, exactOnly = scheme == "http")) {
             Log.w(TAG, "${pkg.manifest.id}: http checkRequest host not allowed: $host (allowed=${pkg.manifest.networkHosts})")
             throw RhinoContext.reportRuntimeError("http: $host is not in this extension's network hosts")
+        }
+        if (LocalNetworkAccess.refuses(appContext, host)) {
+            Log.w(TAG, "${pkg.manifest.id}: http checkRequest local network is off: $host")
+            throw RhinoContext.reportRuntimeError("http: ${LocalNetworkAccess.REFUSED}")
         }
         if (method !in ALLOWED_METHODS) {
             Log.w(TAG, "${pkg.manifest.id}: http checkRequest bad method: $method")
@@ -975,11 +985,15 @@ class OrpheonEngine(
         return true
     }
 
+    /** The object the script stored as [entry] of the stored object [key], or null when there is none. */
+    fun storedEntry(key: String, entry: String): JSONObject? =
+        synchronized(shared.storageLock) { loadStorage().optJSONObject(key)?.optJSONObject(entry) }
+
     /** Must be called while holding [SharedState.storageLock]. */
     private fun loadStorage(): JSONObject {
         shared.storage?.let { return it }
         val values = runCatching {
-            if (storageFile.isFile) JSONObject(storageFile.readText()) else JSONObject()
+            if (storageFile.isFile) JSONObject(storageFile.readBytes().decodeToString()) else JSONObject()
         }.getOrElse { JSONObject() }
         shared.storage = values
         return values
@@ -987,7 +1001,14 @@ class OrpheonEngine(
 
     private fun saveStorage(values: JSONObject) {
         storageFile.parentFile?.mkdirs()
-        storageFile.writeText(values.toString())
+        // Written aside and renamed, so a process that ends or a storage that runs full during
+        // the write leaves the previous values.
+        val temporary = File(storageFile.path + ".tmp")
+        temporary.writeText(values.toString())
+        if (!temporary.renameTo(storageFile)) {
+            storageFile.delete()
+            temporary.renameTo(storageFile)
+        }
     }
 
     /** `myspoti.settings`, read-only; the user edits values on the extension's page. */
@@ -1165,6 +1186,7 @@ class OrpheonEngine(
                 callback = callback,
                 hidden = hidden,
                 askFirst = hidden,
+                account = !hidden,
             )
             Handler(Looper.getMainLooper()).post {
                 if (closed) return@post
@@ -1434,9 +1456,7 @@ class OrpheonEngine(
 
         /** Ends events that run past their time limit; one daemon thread for every extension. */
         private val eventWatchdog: java.util.concurrent.ScheduledExecutorService by lazy {
-            Executors.newSingleThreadScheduledExecutor { runnable ->
-                Thread(runnable, "orpheon-event-watchdog").apply { isDaemon = true }
-            }
+            Workers.timer("orpheon-event-watchdog")
         }
 
         /** Shared base OkHttp client so Orpheon HTTP calls, probes and downloads reuse one pool. */

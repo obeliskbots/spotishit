@@ -11,7 +11,6 @@
 package com.music.spotui.wrapped
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,7 +56,7 @@ import androidx.navigation.NavController
 import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.models.SpotifyPlaylist
 import com.music.spotui.cache.ThermalGuard
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.power.PowerMode
 import com.music.spotui.replay.replayYearRoute
@@ -75,6 +74,7 @@ import com.music.spotui.ui.theme.AppTitle
 import com.music.spotui.ui.theme.GridBackground
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.insidePage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -99,8 +99,11 @@ object WrappedSeason {
     fun inSeason(today: LocalDate): Boolean =
         today.month == Month.DECEMBER || (today.month == Month.JANUARY && today.dayOfMonth <= 15)
 
-    /** The year the page covers: this year in December, the year before otherwise. */
-    fun year(today: LocalDate): Int = if (today.month == Month.DECEMBER) today.year else today.year - 1
+    /**
+     * The year the page covers: this year in December, the year before otherwise. In November the
+     * page is only there when the account has its summary already, which is then this year's.
+     */
+    fun year(today: LocalDate): Int = if (today.month >= Month.NOVEMBER) today.year else today.year - 1
 }
 
 /** One yearly summary playlist: the account's own ([yours]) or one of the catalog's. */
@@ -128,8 +131,8 @@ object WrappedPlaylists {
     /** The year's listening summary of the Wrapped page, kept for a quick return to it. */
     private val years = ConcurrentHashMap<Int, ReplayYearData>()
 
-    private fun keyOf(context: Context, year: Int): Pair<Api.HomeCache.Scope, String> {
-        val scope = Api.HomeCache.scope(context.applicationContext)
+    private fun keyOf(context: Context, year: Int): Pair<HomeCache.Scope, String> {
+        val scope = HomeCache.scope(context.applicationContext)
         return scope to "${scope.key}|${scope.generation}|$year"
     }
 
@@ -140,7 +143,7 @@ object WrappedPlaylists {
 
     /** Whether the list in memory for [year] was found recently enough to show without looking again. */
     fun fresh(context: Context, year: Int): Boolean =
-        cache[keyOf(context, year).second]?.let { System.currentTimeMillis() - it.first < FRESH_MS } == true
+        cache[keyOf(context, year).second]?.let { System.currentTimeMillis() - it.first in 0 until FRESH_MS } == true
 
     /** The list stored in the offline catalog for [year], placed in memory when memory has none. */
     suspend fun stored(context: Context, year: Int): List<WrappedPlaylist>? = withContext(Dispatchers.IO) {
@@ -148,9 +151,9 @@ object WrappedPlaylists {
         val (scope, key) = keyOf(app, year)
         cache[key]?.let { return@withContext it.second }
         if (scope.key.isBlank()) return@withContext null
-        val json = runCatching { Api.HomeCache.persistent(app).extra(scope.key, partName(year)) }.getOrNull() ?: return@withContext null
+        val json = runCatching { HomeCache.persistent(app).extra(scope.key, partName(year)) }.getOrNull() ?: return@withContext null
         val saved = runCatching { decode(json) }.getOrNull() ?: return@withContext null
-        if (Api.HomeCache.isUnchanged(app, scope.key, scope.generation)) cache.putIfAbsent(key, saved)
+        if (HomeCache.isUnchanged(app, scope.key, scope.generation)) cache.putIfAbsent(key, saved)
         saved.second
     }
 
@@ -193,7 +196,7 @@ object WrappedPlaylists {
     suspend fun load(context: Context, year: Int): List<WrappedPlaylist> = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         val (scope, key) = keyOf(app, year)
-        cache[key]?.let { if (System.currentTimeMillis() - it.first < FRESH_MS) return@withContext it.second }
+        cache[key]?.let { if (System.currentTimeMillis() - it.first in 0 until FRESH_MS) return@withContext it.second }
         val signedIn = scope.key.isNotBlank() &&
             withTimeoutOrNull(8_000L) { SpotifyTokenProvider.ensureToken(app) } == true
         val catalogReady = signedIn || runCatching { SpotifyTokenProvider.ensurePublicCatalogToken(app) }.getOrDefault(false)
@@ -220,11 +223,11 @@ object WrappedPlaylists {
             }
             pick(year, library?.await().orEmpty(), searched.awaitAll().flatten())
         }
-        if (found.isNotEmpty() && Api.HomeCache.isUnchanged(app, scope.key, scope.generation)) {
+        if (found.isNotEmpty() && HomeCache.isUnchanged(app, scope.key, scope.generation)) {
             val now = System.currentTimeMillis()
             cache[key] = now to found
             if (scope.key.isNotBlank()) {
-                runCatching { Api.HomeCache.persistent(app).saveExtra(scope.key, partName(year), encode(found, now)) }
+                runCatching { HomeCache.persistent(app).saveExtra(scope.key, partName(year), encode(found, now)) }
                     .onFailure { Log.w(TAG, "Wrapped playlists were not stored", it) }
             }
         }
@@ -352,9 +355,8 @@ internal fun buildMadeForYouItems(
 ): List<MadeForYouItem> {
     val items = ArrayList<MadeForYouItem>(4)
     val minutes = yearData?.summary?.minutes ?: 0L
-    val replayCaption = if (minutes > 0L) {
-        Lang.t("{} minutes listened and top charts.")
-            .replace("{}", NumberFormat.getIntegerInstance(Locale.getDefault()).format(minutes))
+    val replayCaption = if (minutes > 1L) {
+        Lang.format("{} minutes listened and top charts.", NumberFormat.getIntegerInstance(Locale.getDefault()).format(minutes))
     } else {
         Lang.t("Your listening stats and top charts.")
     }
@@ -382,7 +384,7 @@ internal fun buildMadeForYouItems(
         items.add(
             MadeForYouItem.TopAlbum(
                 album = topAlbum,
-                caption = Lang.t("Your most played album: {}").replace("{}", topAlbum.title),
+                caption = Lang.format("Your most played album: {}", topAlbum.title),
             ),
         )
     }
@@ -399,12 +401,12 @@ internal fun formatArtistMetric(plays: Int, ms: Long): String {
         minutes >= 120L -> {
             val hours = minutes / 60L
             val rem = minutes % 60L
-            if (rem > 0L) Lang.t("{}h {}m").replaceFirst("{}", hours.toString()).replaceFirst("{}", rem.toString())
-            else Lang.t("{}h").replace("{}", hours.toString())
+            if (rem > 0L) Lang.format("{}h {}m", hours, rem)
+            else Lang.format("{}h", hours)
         }
-        minutes >= 1L -> Lang.t("{} min").replace("{}", minutes.toString())
+        minutes >= 1L -> Lang.format("{} min", minutes)
         ms > 0L -> Lang.t("Under a minute")
-        plays > 1 -> Lang.t("{} plays").replace("{}", plays.toString())
+        plays > 1 -> Lang.format("{} plays", plays)
         else -> Lang.t("1 play")
     }
 }
@@ -455,7 +457,7 @@ fun WrappedFeed(navController: NavController) {
     }
     val openAlbum = remember(navController) {
         { album: RankedEntry ->
-            navController.navigate(albumRoute(Uri.encode(album.title), album.subtitle.orEmpty()))
+            navController.navigate(albumRoute(album.title, album.subtitle.orEmpty()))
         }
     }
 
@@ -501,7 +503,7 @@ internal fun WrappedFeedContent(
     }
     val catalogPlaylists = remember(playlists) { playlists.filter { !it.yours } }
 
-    Column(modifier = modifier.fillMaxWidth().padding(top = 4.dp)) {
+    Column(modifier = modifier.insidePage().fillMaxWidth().padding(top = 4.dp)) {
         ShortcutGrid(
             tiles = shortcuts,
             still = still,
@@ -740,7 +742,7 @@ private fun YearHeroCard(
             // Places the headline in the quiet dark charcoal band cleanly beneath the upper waves.
             Spacer(Modifier.weight(0.24f))
             Text(
-                text = Lang.t("Your {} Wrapped").replace("{}", year.toString()),
+                text = Lang.format("Your {} Wrapped", year),
                 color = WrappedPalette.CardLavender,
                 fontFamily = AppTitle,
                 fontSize = 25.sp,
@@ -973,7 +975,7 @@ private fun ArtistPortraitCard(
                 .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
             Text(
-                text = artist.title,
+                text = Lang.name(artist.title),
                 color = Color.White,
                 fontFamily = AppSans,
                 fontSize = 13.5.sp,
@@ -1003,7 +1005,7 @@ private fun YearMusicSection(
     still: Boolean,
     onOpenPlaylist: (WrappedPlaylist) -> Unit,
 ) {
-    SectionHeading(Lang.t("{} in Music").replace("{}", year.toString()))
+    SectionHeading(Lang.format("{} in Music", year))
     val scrollState = rememberScrollState()
     Row(
         horizontalArrangement = Arrangement.spacedBy(14.dp),

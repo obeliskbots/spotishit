@@ -33,13 +33,14 @@ internal object AudiobookMatch {
     private val articles = setOf("the", "a", "an")
     private val brackets = Regex("""[(\[{][^)\]}]*[)\]}]""")
     private val subtitle = Regex(""":|;| - | – | — |,\s*or\b|\bor,""")
+    private val accents = Regex("""\p{M}+""")
     private val nonWord = Regex("""[^\p{L}\p{N} ]+""")
     private val dramatic = Regex("""(?i)dramati[sz]ed|dramatic""")
 
     /** [text] in lower case with accents removed. */
     fun fold(text: String): String =
         Normalizer.normalize(text, Normalizer.Form.NFD)
-            .replace(Regex("""\p{M}+"""), "")
+            .replace(accents, "")
             .lowercase(Locale.ROOT)
 
     /** The core words of a book title (see the class description). */

@@ -31,6 +31,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import com.music.spotui.R
+import com.music.spotui.stream.Lang
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -54,10 +55,10 @@ class CarHomeScreen(carContext: CarContext, link: CarLink) : CarScreen(carContex
     private class TabSpec(val id: String, val title: String, @DrawableRes val icon: Int)
 
     private val tabs = listOf(
-        TabSpec(HOME, "Home", R.drawable.car_tab_home),
-        TabSpec(LIBRARY, "Library", R.drawable.car_tab_library),
-        TabSpec(PODCASTS, "Podcasts", R.drawable.car_tab_podcasts),
-        TabSpec(SEARCH, "Search", R.drawable.car_tab_search),
+        TabSpec(HOME, Lang.t("Home"), R.drawable.car_tab_home),
+        TabSpec(LIBRARY, Lang.t("Library"), R.drawable.car_tab_library),
+        TabSpec(PODCASTS, Lang.t("Podcasts"), R.drawable.car_tab_podcasts),
+        TabSpec(SEARCH, Lang.t("Search"), R.drawable.car_tab_search),
     )
 
     private var active = HOME
@@ -74,19 +75,20 @@ class CarHomeScreen(carContext: CarContext, link: CarLink) : CarScreen(carContex
 
     /** Loads every tab; each one shows as soon as its own items arrive. */
     private fun load() {
+        load(HOME)
+        load(LIBRARY)
+        load(PODCASTS)
+    }
+
+    private fun load(tab: String) {
         scope.launch {
-            loaded[HOME] = sections(link.children(CarIds.HOME))
-            invalidate()
-        }
-        scope.launch {
-            loaded[LIBRARY] = librarySections()
-            invalidate()
-        }
-        scope.launch {
-            loaded[PODCASTS] = sections(link.children(CarIds.PODCASTS))
+            loaded[tab] = if (tab == LIBRARY) librarySections() else sections(link.children(if (tab == HOME) CarIds.HOME else CarIds.PODCASTS))
             invalidate()
         }
     }
+
+    /** Whether [tab] holds no more than its shortcuts, as after a load without a connection. */
+    private fun cameEmpty(tab: String): Boolean = loaded[tab].let { it != null && it.size <= 1 }
 
     /** Liked Songs and Downloads, then the playlists, artists and albums. */
     private suspend fun librarySections(): List<Section<*>> {
@@ -97,7 +99,7 @@ class CarHomeScreen(carContext: CarContext, link: CarLink) : CarScreen(carContex
         val out = ArrayList<Section<*>>()
         val shortcuts = RowSection.Builder()
         top.firstOrNull { it.mediaId == CarIds.LIKED }?.let { shortcuts.addItem(row(it)) }
-        shortcuts.addItem(row(folder(CarIds.DOWNLOADS, "Downloads", "Songs saved on this phone", R.drawable.car_tab_downloads)))
+        shortcuts.addItem(row(folder(CarIds.DOWNLOADS, Lang.t("Downloads"), Lang.t("Songs saved on this phone"), R.drawable.car_tab_downloads)))
         out += shortcuts.build()
         grid("Playlists", CarIds.PLAYLISTS, playlists.await(), round = false)?.let { out += it }
         grid("Artists", CarIds.ARTISTS, artists.await(), round = true)?.let { out += it }
@@ -106,20 +108,20 @@ class CarHomeScreen(carContext: CarContext, link: CarLink) : CarScreen(carContex
     }
 
     /**
-     * A grid of [items] under [title]. Long lists show their first tiles and a last tile that
-     * opens the whole list ([listId]).
+     * A grid of [items] under [title], an English text of the language tables. Long lists show
+     * their first tiles and a last tile that opens the whole list ([listId]).
      */
     private fun grid(title: String, listId: String, items: List<MediaItem>, round: Boolean): GridSection? {
         if (items.isEmpty()) return null
         val builder = GridSection.Builder()
-            .setTitle(title)
+            .setTitle(Lang.t(title))
             .setItemSize(GridSection.ITEM_SIZE_MEDIUM)
         if (round) builder.setItemImageShape(GridSection.ITEM_IMAGE_SHAPE_CIRCLE)
         if (items.size <= LIBRARY_TILES) {
             items.forEach { builder.addItem(tile(it)) }
         } else {
             items.take(LIBRARY_TILES - 1).forEach { builder.addItem(tile(it)) }
-            builder.addItem(tile(folder(listId, "See all", "${items.size} ${title.lowercase()}", R.drawable.car_playlists)))
+            builder.addItem(tile(folder(listId, Lang.t("See all"), Lang.t("${items.size} ${title.lowercase()}"), R.drawable.car_playlists)))
         }
         return builder.build()
     }
@@ -176,25 +178,25 @@ class CarHomeScreen(carContext: CarContext, link: CarLink) : CarScreen(carContex
     }
 
     private fun emptyMessage(id: String): String = when (id) {
-        PODCASTS -> "Follow shows in Spotishit and they appear here"
-        LIBRARY -> "Your library is empty"
-        else -> "Nothing to show yet. Check the phone's connection."
+        PODCASTS -> Lang.t("Follow shows in Spotishit and they appear here")
+        LIBRARY -> Lang.t("Your library is empty")
+        else -> Lang.t("Nothing to show yet. Check the phone's connection.")
     }
 
     private fun searchTemplate(): Template {
         val template = SearchTemplate.Builder(searchCallback)
-            .setSearchHint("Songs, artists, albums, podcasts")
+            .setSearchHint(Lang.t("Songs, artists, albums, podcasts"))
             .setShowKeyboardByDefault(false)
         if (query.isNotEmpty()) template.setInitialSearchText(query)
         val found = results
         when {
             searching -> template.setLoading(true)
             found != null -> {
-                val list = ItemList.Builder().setNoItemsMessage("No results for \"$query\"")
+                val list = ItemList.Builder().setNoItemsMessage(Lang.format("No results for \"{}\"", query))
                 found.take(listLimit().coerceAtLeast(SEARCH_ROWS)).forEach { item -> list.addItem(searchRow(item)) }
                 template.setItemList(list.build())
             }
-            else -> template.setItemList(ItemList.Builder().setNoItemsMessage("Search Spotishit").build())
+            else -> template.setItemList(ItemList.Builder().setNoItemsMessage(Lang.t("Search Spotishit")).build())
         }
         return template.build()
     }
@@ -202,11 +204,11 @@ class CarHomeScreen(carContext: CarContext, link: CarLink) : CarScreen(carContex
     /** A search result row: its subtitle follows what kind of result it is. */
     private fun searchRow(item: MediaItem) = row(item).let { base ->
         val kind = when (groupOf(item)) {
-            "Songs" -> "Song"
-            "Artists" -> "Artist"
-            "Albums" -> "Album"
-            "Podcasts" -> "Podcast"
-            "In your library" -> "Your library"
+            Lang.t("Songs") -> Lang.t("Song")
+            Lang.t("Artists") -> Lang.t("Artist")
+            Lang.t("Albums") -> Lang.t("Album")
+            Lang.t("Podcasts") -> Lang.t("Podcast")
+            Lang.t("In your library") -> Lang.t("Your library")
             else -> null
         }
         if (kind == null) {
@@ -249,6 +251,7 @@ class CarHomeScreen(carContext: CarContext, link: CarLink) : CarScreen(carContex
         override fun onTabSelected(tabContentId: String) {
             active = tabContentId
             invalidate()
+            if (cameEmpty(tabContentId)) load(tabContentId)
         }
     }
 

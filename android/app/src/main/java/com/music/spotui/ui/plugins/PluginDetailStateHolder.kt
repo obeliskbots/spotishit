@@ -10,220 +10,97 @@
  */
 package com.music.spotui.ui.plugins
 
+import com.music.spotui.extensions.ExtensionOverlays
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.SettingItem
-import com.music.spotui.plugin.host.trust.PluginApprovalState
+import com.music.spotui.plugin.host.PluginHost
+import com.music.spotui.plugin.host.PluginHostResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
-/**
- * Result of a declarative setting update.
- */
-enum class PluginSettingUpdateResult {
-    SAVED,
-    REJECTED,
-    UNAVAILABLE,
-}
-
-/**
- * One plugin's detail facts.
- */
+/** The facts about an installed extension that its page shows or needs. */
 data class PluginDetailInfo(
     val pluginId: String,
     val packageName: String,
-    val displayName: String,
-    val description: String,
-    val author: String,
-    val versionName: String,
     val apiVersion: Int,
-    val mode: PluginRuntimeMode,
-    val status: PluginListStatus,
     val enabled: Boolean,
-    val capabilities: List<PluginCapabilityDescription>,
-    val spotifyCredentialGranted: Boolean,
-    val spotifyCredentialGrantAvailable: Boolean,
-    val permissions: List<String>,
     val signingFingerprint: String,
     val settingsActivityAction: String?,
-    val authActivityAction: String?,
-    val pickerActivityAction: String?,
-    val dangerousReason: String?,
-    val declaredSettingsSupported: Boolean,
+    val declaresSettings: Boolean,
 )
 
-/**
- * Snapshot rendered by the plugin detail screen.
- */
+/** What an extension's page shows: its facts and the settings it declares. */
 data class PluginDetailState(
     val detail: PluginDetailInfo? = null,
     val settings: List<SettingItem> = emptyList(),
-    val settingsLoading: Boolean = false,
-    val settingsLoaded: Boolean = false,
-    val settingsFailed: Boolean = false,
-    val lastUpdate: PluginSettingUpdateResult? = null,
 )
 
 /**
- * State holder for the plugin detail screen.
- *
- * It loads static discovery data synchronously and asks the host for the plugin's declared
- * settings only when the plugin is enabled and declares the settings capability.
+ * State of an extension's page. The facts come from the catalog of installed extensions; the
+ * settings are asked from the extension itself, and only while it is enabled and declares any.
  */
-class PluginDetailStateHolder(
-    private val dependencies: PluginSettingsDependencies,
-) {
+class PluginDetailStateHolder(private val host: PluginHost) {
     private val _state = MutableStateFlow(PluginDetailState())
     val state: StateFlow<PluginDetailState> = _state.asStateFlow()
 
-    /** Loads the plugin's discovery and trust facts. */
+    /** Reads the facts of [pluginId]. The settings shown stay until they are read again. */
     fun load(pluginId: String) {
-        val plugin = dependencies.catalog.findById(pluginId)
+        val plugin = host.catalog.findById(pluginId)
         if (plugin == null) {
             _state.value = PluginDetailState()
             return
         }
-        val approvalState = dependencies.trustStore.approvalStateFor(plugin)
-        val item = installedPluginItem(plugin, dependencies.trustStore)
-        val detail = PluginDetailInfo(
-            pluginId = plugin.pluginId,
-            packageName = plugin.packageName,
-            displayName = plugin.displayName,
-            description = plugin.description,
-            author = plugin.author,
-            versionName = plugin.versionName.ifBlank { plugin.versionCode.toString() },
-            apiVersion = plugin.apiVersion,
-            mode = item.mode,
-            status = item.status,
-            enabled = item.enabled,
-            capabilities = PluginCapabilityCatalog.forMask(plugin.capabilities),
-            spotifyCredentialGranted = dependencies.credentialGrants.isGranted(
-                plugin.packageName,
-                plugin.signingCertSha256,
-            ),
-            spotifyCredentialGrantAvailable =
-                dependencies.trustStore.isPluginEnabled(plugin) &&
-                    (dependencies.trustStore.approvedCapabilitiesFor(plugin) and
-                        PluginContract.Capability.CAP_CONNECT_DEVICES) != 0,
-            permissions = dependencies.requestedPermissions(plugin),
-            signingFingerprint = plugin.signingCertSha256,
-            settingsActivityAction = plugin.settingsActivityAction,
-            authActivityAction = plugin.authActivityAction,
-            pickerActivityAction = plugin.pickerActivityAction,
-            dangerousReason = plugin.dangerousReason,
-            declaredSettingsSupported = plugin.hasCapability(
-                PluginContract.Capability.CAP_SETTINGS_SCHEMA,
-            ),
-        )
-        val previous = _state.value
-        _state.value = previous.copy(
-            detail = detail,
-            settings = if (item.enabled) previous.settings else emptyList(),
-            settingsLoaded = if (item.enabled) previous.settingsLoaded else false,
-            settingsFailed = if (item.enabled) previous.settingsFailed else false,
-            lastUpdate = null,
-        )
-        if (approvalState == PluginApprovalState.PENDING_APPROVAL ||
-            approvalState == PluginApprovalState.REVOKED_CERT_CHANGED
-        ) {
-            _state.value = _state.value.copy(settings = emptyList(), settingsLoaded = false)
+        val enabled = host.trustStore.isPluginEnabled(plugin)
+        _state.update {
+            PluginDetailState(
+                detail = PluginDetailInfo(
+                    pluginId = plugin.pluginId,
+                    packageName = plugin.packageName,
+                    apiVersion = plugin.apiVersion,
+                    enabled = enabled,
+                    signingFingerprint = plugin.signingCertSha256,
+                    settingsActivityAction = plugin.settingsActivityAction,
+                    declaresSettings = plugin.hasCapability(PluginContract.Capability.CAP_SETTINGS_SCHEMA),
+                ),
+                settings = if (enabled) it.settings else emptyList(),
+            )
         }
     }
 
-    /** Changes the separate credential grant for the current plugin certificate. */
-    suspend fun setSpotifyCredentialGrant(pluginId: String, granted: Boolean): Boolean {
-        val detail = _state.value.detail?.takeIf { it.pluginId == pluginId } ?: return false
-        val plugin = dependencies.catalog.findById(pluginId) ?: return false
-        if (!plugin.hasCapability(PluginContract.Capability.CAP_CONNECT_DEVICES) ||
-            granted && (!dependencies.trustStore.isPluginEnabled(plugin) ||
-                (dependencies.trustStore.approvedCapabilitiesFor(plugin) and
-                    PluginContract.Capability.CAP_CONNECT_DEVICES) == 0)
-        ) return false
-        dependencies.credentialGrants.setGranted(detail.packageName, detail.signingFingerprint, granted)
-        _state.value = _state.value.copy(detail = detail.copy(spotifyCredentialGranted = granted))
-        dependencies.notifySpotifyCredentialGrantChanged()
-        return true
-    }
-
-    /** Fetches the plugin's declarative setting items from the host. */
+    /** Asks the extension for its settings. */
     suspend fun loadDeclaredSettings(pluginId: String) {
-        val detail = _state.value.detail
-        if (detail == null || detail.pluginId != pluginId) load(pluginId)
-        val current = _state.value.detail ?: return
-        if (!current.enabled || !current.declaredSettingsSupported) {
-            _state.value = _state.value.copy(
-                settings = emptyList(),
-                settingsLoading = false,
-                settingsLoaded = true,
-                settingsFailed = false,
-            )
-            return
-        }
-        _state.value = _state.value.copy(
-            settingsLoading = true,
-            settingsFailed = false,
-        )
-        val result = dependencies.settingsRemote.settingsSchema(pluginId)
-        _state.value = if (result.isSuccess) {
-            _state.value.copy(
-                settings = result.getOrNull().orEmpty(),
-                settingsLoading = false,
-                settingsLoaded = true,
-                settingsFailed = false,
-            )
-        } else {
-            _state.value.copy(
-                settings = emptyList(),
-                settingsLoading = false,
-                settingsLoaded = true,
-                settingsFailed = true,
-            )
-        }
-    }
-
-    suspend fun updateBool(pluginId: String, key: String, value: Boolean): PluginSettingUpdateResult =
-        finishUpdate(
-            pluginId,
-            dependencies.settingsRemote.updateBool(pluginId, key, value).isSuccess,
-        )
-
-    suspend fun updateString(pluginId: String, key: String, value: String?): PluginSettingUpdateResult =
-        finishUpdate(
-            pluginId,
-            dependencies.settingsRemote.updateString(pluginId, key, value).isSuccess,
-        )
-
-    suspend fun updateInt(pluginId: String, key: String, value: Int): PluginSettingUpdateResult =
-        finishUpdate(
-            pluginId,
-            dependencies.settingsRemote.updateInt(pluginId, key, value).isSuccess,
-        )
-
-    suspend fun invokeAction(pluginId: String, key: String): PluginSettingUpdateResult =
-        finishUpdate(
-            pluginId,
-            dependencies.settingsRemote.invokeAction(pluginId, key).isSuccess,
-        )
-
-    private suspend fun finishUpdate(pluginId: String, success: Boolean): PluginSettingUpdateResult {
-        val result = when {
-            _state.value.detail?.enabled != true -> PluginSettingUpdateResult.UNAVAILABLE
-            success -> PluginSettingUpdateResult.SAVED
-            else -> PluginSettingUpdateResult.REJECTED
-        }
-        _state.value = _state.value.copy(lastUpdate = result)
-        if (result == PluginSettingUpdateResult.SAVED) {
-            loadDeclaredSettings(pluginId)
-            com.music.spotui.extensions.ExtensionOverlays.refreshBlockCounts(pluginId)
-        }
-        return result
-    }
-
-    /** Removes the plugin's approval and Dangerous Mode consent. */
-    fun revokeApproval(pluginId: String) {
+        if (_state.value.detail?.pluginId != pluginId) load(pluginId)
         val detail = _state.value.detail ?: return
-        dependencies.trustStore.revokeApproval(detail.packageName)
-        load(pluginId)
-        _state.value = _state.value.copy(settings = emptyList(), settingsLoaded = false)
+        val settings = if (detail.enabled && detail.declaresSettings) {
+            host.dispatcher.getSettingsSchema(pluginId).getOrNull().orEmpty()
+        } else {
+            emptyList()
+        }
+        _state.update { it.copy(settings = settings) }
+    }
+
+    suspend fun updateBool(pluginId: String, key: String, value: Boolean) =
+        finishUpdate(pluginId, host.dispatcher.updateSettingBool(pluginId, key, value))
+
+    suspend fun updateString(pluginId: String, key: String, value: String?) =
+        finishUpdate(pluginId, host.dispatcher.updateSettingString(pluginId, key, value))
+
+    suspend fun updateInt(pluginId: String, key: String, value: Int) =
+        finishUpdate(pluginId, host.dispatcher.updateSettingInt(pluginId, key, value))
+
+    suspend fun invokeAction(pluginId: String, key: String) =
+        finishUpdate(pluginId, host.dispatcher.invokeSettingAction(pluginId, key))
+
+    /**
+     * After an accepted change: one setting can change others, so they are read again, and a source
+     * that is set up differently may have songs it did not have before.
+     */
+    private suspend fun finishUpdate(pluginId: String, result: PluginHostResult<*>) {
+        if (!result.isSuccess || _state.value.detail?.enabled != true) return
+        host.dispatcher.forgetTrackMisses(pluginId)
+        loadDeclaredSettings(pluginId)
+        ExtensionOverlays.refreshBlockCounts(pluginId)
     }
 }

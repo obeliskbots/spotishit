@@ -15,22 +15,30 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.net.Uri
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import android.media.ExifInterface
 import com.metrolist.spotify.Spotify
+import com.metrolist.spotify.SpotifyLocalFile
 import com.metrolist.spotify.models.SpotifyPlaylistTrack
 import com.metrolist.spotify.models.SpotifyTrack
-import com.music.spotui.data.api.Api
+import com.music.spotui.additions.Addition
+import com.music.spotui.additions.Additions
+import com.music.spotui.play.LikeBus
+import com.music.spotui.additions.LikedAdditions
+import com.music.spotui.additions.EngineCovers
+import com.music.spotui.additions.additionKey
+import com.music.spotui.additions.songRow
+import com.music.spotui.data.api.HomeCache
+import com.music.spotui.data.api.SnapshotEdits
 import com.music.spotui.data.api.SpotifyTokenProvider
+import com.music.spotui.playlistedit.cover.PhotoOrientation
+import com.music.spotui.podcast.npv.EpisodeNow
 import com.music.spotui.stream.Lang
 import com.music.spotui.update.AppNotice
-import com.music.spotui.update.AppNoticeKind
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.SongsModel
 import kotlinx.coroutines.CancellationException
@@ -73,8 +81,11 @@ object PlaylistEdit {
     internal class TooLongToReorder : IllegalStateException("playlist too long to reorder")
 
     /**
-     * The playlist a page works on. [trackIds] are the songs it already holds and [artwork] the
-     * artwork addresses of its first songs, offered by the cover art editor.
+     * The playlist a page works on. [trackIds] are the songs it already holds ([heldIds]) and [artwork] the
+     * artwork addresses of its first songs, offered by the cover art editor. [kept] marks a
+     * playlist of somebody else: songs added to it stay on this phone ([Additions]). [gone] is the
+     * row of a song Spotify no longer plays, whose place the song chosen on the page takes. [rest]
+     * reads all songs of the playlist when [trackIds] may be its first ones alone.
      */
     data class Target(
         val id: String,
@@ -83,6 +94,9 @@ object PlaylistEdit {
         val cover: String,
         val trackIds: List<String>,
         val artwork: List<String> = emptyList(),
+        val kept: Boolean = false,
+        val gone: SongsModel? = null,
+        val rest: (suspend () -> List<String>)? = null,
     )
 
     /** The playlist whose Add songs page is open, or null. */
@@ -118,14 +132,6 @@ object PlaylistEdit {
      * automatic picture changed with the songs, so the Library shows it at once.
      */
     val coverChanges: SharedFlow<Pair<String, String>> = recovered.asSharedFlow()
-
-    private val revealed = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
-
-    /**
-     * Playlist ids with a song id, sent by the Show button of the notice after songs were added:
-     * an open page of that playlist scrolls to the song.
-     */
-    internal val reveals: SharedFlow<Pair<String, String>> = revealed.asSharedFlow()
 
     /**
      * Name, description and picture saved on the Name & details sheet, by playlist id, shown on
@@ -165,11 +171,11 @@ object PlaylistEdit {
         // given as the service's address for the same four pictures.
         val cover = PlaylistEditLogic.serviceCover(shown)
         if (cover.isBlank()) return
-        Api.HomeCache.playlists[playlistId]?.let { held ->
+        HomeCache.playlists[playlistId]?.let { held ->
             // Written back only while the map still holds the same header, so a header of
             // another account stored meanwhile is never replaced.
-            if (held.coverUri != cover && Api.HomeCache.playlists[playlistId] === held) {
-                Api.HomeCache.playlists[playlistId] = held.copy(coverUri = cover)
+            if (held.coverUri != cover && HomeCache.playlists[playlistId] === held) {
+                HomeCache.playlists[playlistId] = held.copy(coverUri = cover)
             }
         }
         recovered.tryEmit(playlistId to cover)
@@ -215,7 +221,7 @@ object PlaylistEdit {
     init {
         // Roles and adders were read with the signed-in account's token; another account can have
         // other rights on the same playlist, so both are read again after an account change.
-        Api.HomeCache.addRetireListener(Runnable {
+        HomeCache.addRetireListener(Runnable {
             synchronized(roles) {
                 roles.clear()
                 adders.clear()
@@ -228,23 +234,29 @@ object PlaylistEdit {
 
     /**
      * Keeps [role] for [playlistId] when no account change happened since [generation] was read
-     * from `Api.HomeCache.generation()`. The check and the store share the lock the retirement
+     * from `HomeCache.generation()`. The check and the store share the lock the retirement
      * listener clears under, so a role read for a replaced account is never kept. Returns false
      * when it was not kept; the caller then does not use it either (M44).
      */
     internal fun rememberRole(playlistId: String, role: PlaylistRole, generation: Long): Boolean =
         synchronized(roles) {
-            (Api.HomeCache.generation() == generation).also { if (it) roles[playlistId] = role }
+            (HomeCache.generation() == generation).also { if (it) roles[playlistId] = role }
         }
 
-    /** Keeps [byTrack] as the adders of [playlistId] under the same rule as [rememberRole]. */
-    private fun rememberAdders(playlistId: String, byTrack: Map<String, AddedBy>, generation: Long): Boolean =
+    /** Keeps the [role] stored with a playlist's description until the playlist itself is read again. */
+    internal fun rememberStoredRole(playlistId: String, role: String, generation: Long) {
+        val stored = PlaylistRole.entries.firstOrNull { it.name == role } ?: return
+        if (knownRole(playlistId) == null) rememberRole(playlistId, stored, generation)
+    }
+
+    /** Keeps [byItem] as the adders of [playlistId] under the same rule as [rememberRole]. */
+    private fun rememberAdders(playlistId: String, byItem: Map<String, AddedBy>, generation: Long): Boolean =
         synchronized(roles) {
-            (Api.HomeCache.generation() == generation).also { if (it) adders[playlistId] = byTrack }
+            (HomeCache.generation() == generation).also { if (it) adders[playlistId] = byItem }
         }
 
     /** The id of the [Target] that stands for Liked Songs on the Add songs page. */
-    internal const val LIKED_TARGET = "liked-songs"
+    internal const val LIKED_TARGET = LikedAdditions.LIST
 
     /** True when [target] is Liked Songs rather than a playlist: songs added to it are liked. */
     internal fun isLiked(target: Target): Boolean = target.id == LIKED_TARGET
@@ -299,6 +311,22 @@ object PlaylistEdit {
         val cover: String,
     )
 
+    /** What the Add songs page calls each of [songs] that a playlist holds: its track id, or the address of a local file. */
+    internal fun heldIds(songs: List<SongsModel>): List<String> =
+        songs.map { SpotifyLocalFile.of(it.url)?.address ?: it.spotifyTrackId }
+
+    /** What names [song] in a playlist: its track id, or the whole address of an episode or a local file. */
+    internal fun listedId(song: SongsModel): String =
+        EpisodeNow.episodeId(song.url)?.let { "spotify:episode:$it" }
+            ?: song.spotifyTrackId.ifBlank { song.url.takeIf(SpotifyLocalFile::isAddress).orEmpty() }
+
+    /** The same for a row read from the playlist service. */
+    private fun listedId(track: SpotifyTrack): String =
+        if (track.isLocal || track.episodeId != null) track.uri.orEmpty() else track.id
+
+    /** The address the playlist service uses for the item listed as [id]. */
+    private fun itemUri(id: String): String = if (id.startsWith("spotify:")) id else "spotify:track:$id"
+
     /** Row identity given to a song listed before its item id is known. */
     private const val PREVIEW_ROW = "row:"
 
@@ -310,7 +338,7 @@ object PlaylistEdit {
         songs.mapIndexed { index, song ->
             OrderItem(
                 uid = PREVIEW_ROW + index,
-                trackId = song.spotifyTrackId,
+                trackId = listedId(song),
                 title = song.title.ifBlank { Lang.t("Unknown song") },
                 artist = song.singer,
                 cover = song.coverUri,
@@ -333,15 +361,16 @@ object PlaylistEdit {
                 check(SpotifyTokenProvider.ensureToken(context.applicationContext)) { "not signed in" }
                 // Moving to the bottom of a list that was read only in part would move songs
                 // past the unread ones, so very long playlists are not offered for reordering.
-                readRows(playlistId, MAX_ORDER_ITEMS).map { row ->
+                readRows(playlistId, MAX_ORDER_ITEMS).mapNotNull { row ->
+                    // The playlist page shows no row for an item that is no longer available.
+                    val track = row.track ?: return@mapNotNull null
                     val uid = row.uid ?: error("item without id")
-                    val track = row.track
                     OrderItem(
                         uid = uid,
-                        trackId = track?.id.orEmpty(),
-                        title = track?.name.orEmpty().ifBlank { Lang.t("Unknown song") },
-                        artist = track?.artists.orEmpty().joinToString(", ") { it.name },
-                        cover = track?.album?.images?.minByOrNull { it.width ?: Int.MAX_VALUE }?.url.orEmpty(),
+                        trackId = listedId(track),
+                        title = track.name.ifBlank { Lang.t("Unknown song") },
+                        artist = track.artists.joinToString(", ") { it.name },
+                        cover = track.album?.images?.minByOrNull { it.width ?: Int.MAX_VALUE }?.url.orEmpty(),
                     )
                 }.distinctBy { it.uid }
             }.onFailure {
@@ -382,13 +411,13 @@ object PlaylistEdit {
     private fun showLocally(
         context: Context,
         playlistId: String,
-        scope: Api.HomeCache.Scope,
+        scope: HomeCache.Scope,
         reset: Boolean = false,
         edit: (List<SongsModel>) -> List<SongsModel>,
     ) {
         songChanges.tryEmit(SongsChange(playlistId, reset, edit))
         background.launch(heldWrites) {
-            runCatching { Api.HomeCache.editPlaylistSnapshot(context, playlistId, scope, edit) }
+            runCatching { SnapshotEdits.editPlaylist(context, playlistId, scope, edit) }
                 .onFailure { Log.w(TAG, "updating the held copy of $playlistId failed: ${it.message}") }
         }
     }
@@ -398,7 +427,7 @@ object PlaylistEdit {
      * playlist service on the next visit, without reloading open pages now.
      */
     private fun settled(context: Context, playlistId: String) {
-        Api.HomeCache.invalidatePlaylist(context.applicationContext, playlistId)
+        HomeCache.invalidatePlaylist(context.applicationContext, playlistId)
         adders.remove(playlistId)
     }
 
@@ -421,9 +450,9 @@ object PlaylistEdit {
         itemIds: Map<String, String>?,
     ) {
         val app = context.applicationContext
-        val scope = Api.HomeCache.scope(app)
+        val scope = HomeCache.scope(app)
         val wanted = after.map { it.trackId }
-        showLocally(app, playlistId, scope) { list -> PlaylistEditLogic.applyOrder(list, wanted) { it.spotifyTrackId } }
+        showLocally(app, playlistId, scope) { list -> PlaylistEditLogic.applyOrder(list, wanted, ::listedId) }
         background.launch {
             val ids = itemIds ?: run {
                 val read = orderItems(app, playlistId).getOrNull()
@@ -437,7 +466,7 @@ object PlaylistEdit {
                 saveOrder(app, playlistId, paired(before), paired(after))
             }
             when {
-                message == null -> AppNotice.success(Lang.t("Playlist updated"))
+                message == null -> Unit
                 ids == null || message in NOTHING_SAVED -> {
                     showLocally(app, playlistId, scope, reset = true) { list -> PlaylistEditLogic.restore(list, rows) { true } }
                     AppNotice.error(Lang.t(message))
@@ -471,7 +500,7 @@ object PlaylistEdit {
         if (moves.isEmpty() && dropped.isEmpty()) return@withContext null
         if (!SpotifyTokenProvider.ensureToken(context.applicationContext)) return@withContext "Sign in to change this playlist"
         if (dropped.isNotEmpty()) {
-            val refs = dropped.map { Spotify.PlaylistItemRef(uri = "spotify:track:${it.trackId}", uid = it.uid) }
+            val refs = dropped.map { Spotify.PlaylistItemRef(uri = itemUri(it.trackId), uid = it.uid) }
             val ok = Spotify.removeTracksFromPlaylist(playlistId, refs)
                 .onFailure { Log.w(TAG, "removing ${refs.size} songs from $playlistId failed: ${it.message}") }
                 .isSuccess
@@ -490,7 +519,7 @@ object PlaylistEdit {
         when {
             done == moves.size -> null
             done == 0 -> "Couldn't change the order"
-            else -> "Only part of the new order was saved"
+            else -> "Only part of the order was saved"
         }
     }
 
@@ -499,30 +528,45 @@ object PlaylistEdit {
      * playlist page and the held copy at once ([shown] is the list the page showed), and the
      * request goes on after the page closes. The playlist is read for the item ids the playlist
      * service needs, a few pages at a time; songs it no longer holds (removed elsewhere meanwhile)
-     * already count as removed. When the request fails the rows come back and the notice says so.
+     * already count as removed. When the request fails the rows come back and a notice says so.
      */
-    internal fun removeSongs(context: Context, playlistId: String, trackIds: Set<String>, shown: List<SongsModel>) {
+    internal fun removeSongs(
+        context: Context,
+        playlistId: String,
+        trackIds: Set<String>,
+        shown: List<SongsModel>,
+    ) {
         val ids = trackIds.filterTo(HashSet()) { it.isNotBlank() }
         if (ids.isEmpty()) return
         val app = context.applicationContext
-        val scope = Api.HomeCache.scope(app)
-        showLocally(app, playlistId, scope) { list -> list.filterNot { it.spotifyTrackId in ids } }
+        val scope = HomeCache.scope(app)
+        SongPlaylists.changed(playlistId, ids, present = false)
+        showLocally(app, playlistId, scope) { list -> list.filterNot { listedId(it) in ids } }
         background.launch {
             val removed = removeOnService(app, playlistId, ids)
-            when {
-                removed == null -> {
-                    showLocally(app, playlistId, scope, reset = true) { list ->
-                        PlaylistEditLogic.restore(list, shown) { it.spotifyTrackId in ids }
-                    }
-                    AppNotice.error(Lang.t("Couldn't remove the songs"))
+            if (removed == null) {
+                showLocally(app, playlistId, scope, reset = true) { list ->
+                    PlaylistEditLogic.restore(list, shown) { listedId(it) in ids }
                 }
-                removed == 0 -> AppNotice.show(
-                    Lang.t(if (ids.size == 1) "That song was already removed from this playlist" else "Those songs were already removed from this playlist"),
-                )
-                ids.size == 1 -> AppNotice.success(Lang.t("Removed 1 song"))
-                else -> AppNotice.success(Lang.t("Removed {} songs").replace("{}", ids.size.toString()))
+                SongPlaylists.changed(playlistId, ids, present = true)
+                AppNotice.error(Lang.t("Couldn't remove the songs"))
             }
         }
+    }
+
+    /**
+     * Takes the songs [rows] out of [playlistId]. Songs the listener added on this phone leave its
+     * own list; those of the playlist itself, whose rows are [listed], are removed there.
+     */
+    internal fun removeRows(context: Context, playlistId: String, rows: List<SongsModel>, listed: List<SongsModel>) {
+        val keys = rows.mapTo(HashSet()) { it.additionKey }
+        val kept = Additions.of(playlistId).filter { it.key in keys }
+        val known = listed.mapTo(HashSet()) { it.additionKey }
+        val ids = rows.filter { it.additionKey in known }.mapTo(HashSet(), ::listedId).apply { remove("") }
+        if (kept.isNotEmpty()) {
+            background.launch(Dispatchers.IO) { Additions.remove(context.applicationContext, playlistId, kept.mapTo(HashSet()) { it.key }) }
+        }
+        if (ids.isNotEmpty()) removeSongs(context, playlistId, ids, listed)
     }
 
     /**
@@ -535,9 +579,9 @@ object PlaylistEdit {
             runCatching {
                 check(SpotifyTokenProvider.ensureToken(context)) { "not signed in" }
                 val refs = readRows(playlistId, MAX_PLAYLIST_ITEMS).mapNotNull { row ->
-                    val id = row.track?.id
+                    val id = row.track?.let(::listedId)
                     val uid = row.uid
-                    if (id != null && uid != null && id in ids) Spotify.PlaylistItemRef(uri = "spotify:track:$id", uid = uid) else null
+                    if (id != null && uid != null && id in ids) Spotify.PlaylistItemRef(uri = itemUri(id), uid = uid) else null
                 }
                 if (refs.isNotEmpty()) Spotify.removeTracksFromPlaylist(playlistId, refs).getOrThrow()
                 // Either way the held copy listed songs the playlist no longer has.
@@ -551,8 +595,8 @@ object PlaylistEdit {
 
     /**
      * Adds the songs [trackIds] to the end of [playlistId], a hundred per request, in order.
-     * Returns how many were added; a failed request stops there. The rows of [songs] that were
-     * added show at once at the end of an open page of that playlist.
+     * Returns how many were added; a failed request stops there. The rows of [songs] show at once
+     * at the end of an open page of that playlist, and those that could not be added leave again.
      */
     internal suspend fun addSongs(
         context: Context,
@@ -561,9 +605,15 @@ object PlaylistEdit {
         songs: List<SongsModel> = emptyList(),
     ): Int {
         val app = context.applicationContext
-        val scope = Api.HomeCache.scope(app)
+        val scope = HomeCache.scope(app)
+        val wanted = trackIds.filter { it.isNotBlank() }
+        SongPlaylists.changed(playlistId, wanted, present = true)
+        val wantedSet = wanted.toSet()
+        // Rows the page already showed stay when the request fails.
+        val before = HomeCache.playlistSongs[playlistId]?.mapTo(HashSet()) { it.spotifyTrackId }.orEmpty()
+        appendLocally(app, playlistId, scope, songs.filter { it.spotifyTrackId in wantedSet })
         val added = withContext(Dispatchers.IO) {
-            val ids = trackIds.filter { it.isNotBlank() }
+            val ids = wanted
             if (ids.isEmpty() || !SpotifyTokenProvider.ensureToken(app)) return@withContext 0
             var added = 0
             for (chunk in ids.chunked(100)) {
@@ -575,12 +625,21 @@ object PlaylistEdit {
             }
             added
         }
-        if (added > 0) {
-            val confirmed = trackIds.filter { it.isNotBlank() }.take(added).toSet()
-            appendLocally(app, playlistId, scope, songs.filter { it.spotifyTrackId in confirmed })
-            changed(app, playlistId)
+        if (added < wanted.size) {
+            val refused = wanted.drop(added).filterTo(HashSet()) { it !in before }
+            SongPlaylists.changed(playlistId, refused, present = false)
+            for (id in refused) showLocally(app, playlistId, scope) { list -> PlaylistEditLogic.withoutLast(list, id) { it.spotifyTrackId } }
         }
+        if (added > 0) changed(app, playlistId)
         return added
+    }
+
+    /**
+     * Runs a change to the account to its end, also when the page it was asked for on is closed
+     * before the answer arrives.
+     */
+    internal fun finish(change: suspend () -> Unit) {
+        background.launch { change() }
     }
 
     /**
@@ -590,7 +649,7 @@ object PlaylistEdit {
      */
     suspend fun delete(context: Context, playlistId: String): Boolean {
         val app = context.applicationContext
-        val account = Api.HomeCache.scope(app)
+        val account = HomeCache.scope(app)
         val ok = withContext(Dispatchers.IO) {
             SpotifyTokenProvider.ensureToken(app) && Spotify.removePlaylist(playlistId)
                 .onFailure { Log.w(TAG, "deleting $playlistId failed: ${it.message}") }
@@ -600,14 +659,14 @@ object PlaylistEdit {
             AppNotice.error(Lang.t("Couldn't delete this playlist"))
             return false
         }
-        Api.HomeCache.editLibrary(app, account) { entries -> entries.filterNot { it.isPlaylist && it.spotifyId == playlistId } }
-        Api.HomeCache.libraryChanged()
+        com.music.spotui.library.LibraryFolders.playlistRemoved(app, playlistId)
+        SnapshotEdits.editLibrary(app, account) { entries -> entries.filterNot { it.isPlaylist && it.spotifyId == playlistId } }
+        SnapshotEdits.libraryChanged()
         adding = null
         editing = null
         reordering = null
         designing = null
         removed.tryEmit(playlistId)
-        com.music.spotui.update.showPlaylistDeletedNotice()
         return true
     }
 
@@ -616,7 +675,7 @@ object PlaylistEdit {
      * signed-in account, or null while that list is not loaded.
      */
     fun inLibrary(playlistId: String): Boolean? =
-        Api.HomeCache.library?.any { it.isPlaylist && it.spotifyId == playlistId }
+        HomeCache.library?.any { it.isPlaylist && it.spotifyId == playlistId }
 
     /**
      * Adds someone else's playlist to the listener's library, or removes it, and updates the held
@@ -632,10 +691,10 @@ object PlaylistEdit {
         saved: Boolean,
     ): Boolean {
         val app = context.applicationContext
-        val account = Api.HomeCache.scope(app)
+        val account = HomeCache.scope(app)
         val ok = withContext(Dispatchers.IO) {
             SpotifyTokenProvider.ensureToken(app) && if (saved) {
-                Spotify.addToLibrary(listOf("spotify:playlist:$playlistId")).isSuccess
+                Spotify.addPlaylist(playlistId).isSuccess
             } else {
                 Spotify.removePlaylist(playlistId).isSuccess
             }
@@ -644,7 +703,9 @@ object PlaylistEdit {
             AppNotice.error(Lang.t("Couldn't change Your Library"))
             return false
         }
-        Api.HomeCache.editLibrary(app, account) { entries ->
+        val folders = com.music.spotui.library.LibraryFolders
+        if (saved) folders.playlistAdded(playlistId) else folders.playlistRemoved(app, playlistId)
+        SnapshotEdits.editLibrary(app, account, added = playlistId.takeIf { saved }) { entries ->
             val others = entries.filterNot { it.isPlaylist && it.spotifyId == playlistId }
             if (saved) {
                 val subtitle = if (owner.isBlank()) "Playlist" else "Playlist • $owner"
@@ -653,8 +714,7 @@ object PlaylistEdit {
                 others
             }
         }
-        Api.HomeCache.libraryChanged()
-        AppNotice.success(Lang.t(if (saved) "Added to Your Library" else "Removed from Your Library"))
+        SnapshotEdits.libraryChanged()
         return true
     }
 
@@ -694,7 +754,7 @@ object PlaylistEdit {
 
     /** Records a change to [playlistId]: its saved copy is marked stale and open pages reload. */
     internal fun changed(context: Context, playlistId: String) {
-        Api.HomeCache.invalidatePlaylist(context.applicationContext, playlistId)
+        HomeCache.invalidatePlaylist(context.applicationContext, playlistId)
         adders.remove(playlistId)
         revisions[playlistId] = revision(playlistId) + 1
     }
@@ -709,7 +769,7 @@ object PlaylistEdit {
      */
     suspend fun role(context: Context, playlistId: String): PlaylistRole {
         roles[playlistId]?.let { return it }
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         return withContext(Dispatchers.IO) {
             runCatching {
                 if (!SpotifyTokenProvider.ensureToken(context.applicationContext)) return@runCatching null
@@ -723,18 +783,18 @@ object PlaylistEdit {
     }
 
     /**
-     * Who added each song of [playlistId], keyed by track id. Empty when one person added every
+     * Who added each row of [playlistId], keyed as [listedId] names it. Empty when one person added every
      * song, when the lookup fails or when the account was replaced during it. The answer is kept
      * for the session until the playlist changes.
      */
     suspend fun adders(context: Context, playlistId: String): Map<String, AddedBy> {
         adders[playlistId]?.let { return it }
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         return withContext(Dispatchers.IO) {
             runCatching {
                 if (!SpotifyTokenProvider.ensureToken(context.applicationContext)) return@runCatching null
                 val list = Spotify.playlistAdders(playlistId).getOrThrow()
-                PlaylistEditLogic.addersByTrack(list.map { it.itemUri to AddedBy(it.name, it.image, it.userUri) })
+                PlaylistEditLogic.addersByItem(list.map { it.itemUri to AddedBy(it.name, it.image, it.userUri) })
                     .takeIf { rememberAdders(playlistId, it, generation) }
             }.onFailure { Log.w(TAG, "adder lookup failed for $playlistId: ${it.message}") }
                 .getOrNull().orEmpty()
@@ -769,7 +829,7 @@ object PlaylistEdit {
      * held for the Liked Songs page, or else the first page read from the library.
      */
     internal suspend fun likedCandidates(context: Context): Result<List<AddCandidate>> = withContext(Dispatchers.IO) {
-        val held = Api.HomeCache.likedSongs
+        val held = HomeCache.likedSongs
         if (!held.isNullOrEmpty()) {
             return@withContext Result.success(
                 held.asSequence().filter { it.spotifyTrackId.isNotBlank() }.take(100).map { song ->
@@ -795,7 +855,7 @@ object PlaylistEdit {
      * on the device. Built once per held list.
      */
     internal fun heldLikedCandidates(): List<AddCandidate> {
-        val held = Api.HomeCache.likedSongs ?: return emptyList()
+        val held = HomeCache.likedSongs ?: return emptyList()
         heldLiked?.takeIf { it.first === held }?.let { return it.second }
         val songs = held.asSequence().filter { it.spotifyTrackId.isNotBlank() }.map { song ->
             AddCandidate(
@@ -818,7 +878,7 @@ object PlaylistEdit {
     internal suspend fun related(context: Context, trackId: String): List<AddCandidate> = withContext(Dispatchers.IO) {
         runCatching {
             SpotifyTokenProvider.ensureToken(context.applicationContext)
-            Spotify.recommendedTracks(trackId).getOrThrow().mapNotNull { candidate(it) }
+            Spotify.recommendedTracks(trackId).getOrThrow().mapNotNull { candidate(it) }.distinctBy { it.id }
         }.getOrDefault(emptyList())
     }
 
@@ -834,6 +894,15 @@ object PlaylistEdit {
             SpotifyTokenProvider.ensureToken(context.applicationContext)
             val byId = Spotify.tracksMetadata(ids).getOrThrow().mapNotNull { candidate(it) }.associateBy { it.id }
             ids.mapNotNull { byId[it] }.also { recentAhead = AheadList(ids.joinToString(","), it) }
+        }
+    }
+
+    /** The account's top songs of about the last six months, as the service ranks them. */
+    internal suspend fun mostPlayedCandidates(context: Context): Result<List<AddCandidate>> = withContext(Dispatchers.IO) {
+        runCatching {
+            SpotifyTokenProvider.ensureToken(context.applicationContext)
+            Spotify.userTopContent("MID_TERM", artistLimit = 0, trackLimit = 50).getOrThrow().tracks
+                .mapNotNull { candidate(it) }.distinctBy { it.id }
         }
     }
 
@@ -884,9 +953,9 @@ object PlaylistEdit {
      * an empty playlist, the listener's most recent liked songs. The flag tells which was used.
      */
     internal fun seedPool(target: Target, added: List<String>): Pair<List<String>, Boolean> {
-        val own = (target.trackIds + added).filter { it.isNotBlank() }
+        val own = (target.trackIds + added).filter { it.isNotBlank() && !SpotifyLocalFile.isAddress(it) }
         if (own.isNotEmpty()) return own to false
-        val liked = Api.HomeCache.likedSongs.orEmpty().map { it.spotifyTrackId }.filter { it.isNotBlank() }.take(50)
+        val liked = HomeCache.likedSongs.orEmpty().map { it.spotifyTrackId }.filter { it.isNotBlank() }.take(50)
         return liked to true
     }
 
@@ -918,24 +987,70 @@ object PlaylistEdit {
     private val songJobs = HashMap<String, Job>()
 
     /**
-     * Adds [song] to [playlistId] when [wanted] is true, or takes the copy added from the Add
+     * Adds [song] to [target] when [wanted] is true, or takes the copy added from the Add
      * page out again when it is false, as a second tap on the song's check mark does. Requests
      * for the same song run one after another in the order of the taps, and go on after the page
      * closes. [onResult] runs on the main thread with whether the request succeeded.
      */
-    internal fun setAdded(context: Context, playlistId: String, song: AddCandidate, wanted: Boolean, onResult: (Boolean) -> Unit) {
+    internal fun setAdded(context: Context, target: Target, song: AddCandidate, wanted: Boolean, onResult: (Boolean) -> Unit) {
         val app = context.applicationContext
-        val key = playlistId + ":" + song.id
+        val key = target.id + ":" + song.id
         val previous = songJobs[key]
         val job = background.launch {
             previous?.join()
-            val ok = runCatching { if (wanted) add(app, playlistId, song) else takeBack(app, playlistId, song) }
+            val ok = runCatching {
+                when {
+                    staysHere(target, song) -> keep(app, target, song, wanted)
+                    wanted -> add(app, target.id, song)
+                    else -> takeBack(app, target.id, song)
+                }
+            }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrDefault(false)
             onResult(ok)
         }
         songJobs[key] = job
         job.invokeOnCompletion { background.launch { if (songJobs[key] === job) songJobs.remove(key) } }
+    }
+
+    /**
+     * Whether [song] is kept on this phone when it is added to [target]: everything added to a
+     * playlist of somebody else, a song in the place of a removed one, and a song that is not in
+     * the Spotify catalog.
+     */
+    private fun staysHere(target: Target, song: AddCandidate): Boolean =
+        target.kept || target.gone != null || song.address.isNotEmpty()
+
+    /** Keeps [song] on this phone as part of [target], or, when it is not [wanted], no longer. */
+    private suspend fun keep(context: Context, target: Target, song: AddCandidate, wanted: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            if (wanted) {
+                // In the place of a removed song it also takes that song's date, for the sort by date.
+                val row = song.toSong().let { row -> target.gone?.let { row.copy(addedAt = it.addedAt) } ?: row }
+                Additions.add(context, target.id, listOf(Addition(row, replaces = target.gone?.additionKey.orEmpty())))
+                // An extension may take long to hand out the picture, which the song does not wait for.
+                background.launch(Dispatchers.IO) {
+                    val picture = EngineCovers.keep(context, song.address)
+                    if (picture.isNotEmpty()) Additions.cover(context, target.id, row.additionKey, picture)
+                }
+            } else {
+                Additions.remove(context, target.id, setOf(song.id))
+            }
+            // The hearts of other pages follow.
+            if (isLiked(target)) LikeBus.changed(context, song.toSong().id.toString(), wanted)
+            true
+        }
+
+    /** Adds [song], recommended under the playlist [target], to it. [refused] runs when it could not be added. */
+    internal fun addRecommended(context: Context, target: Target, song: AddCandidate, refused: () -> Unit) {
+        setAdded(context, target, song, wanted = true) { ok ->
+            if (ok) {
+                settled(context.applicationContext, target.id)
+            } else {
+                refused()
+                AppNotice.error(Lang.t("Couldn't add it"))
+            }
+        }
     }
 
     /**
@@ -949,10 +1064,10 @@ object PlaylistEdit {
             // Liking shows at once and is stored and sent by the like queue (SpotifySync.setLiked).
             val row = song.toSong()
             return withContext(Dispatchers.Main) {
-                com.music.spotui.data.api.SpotifySync.setLiked(app, row.id, row.spotifyTrackId, true)
+                com.music.spotui.data.api.SpotifySync.setLiked(app, row.id, row.spotifyTrackId, true, row)
             }
         }
-        val scope = Api.HomeCache.scope(app)
+        val scope = HomeCache.scope(app)
         appendLocally(app, playlistId, scope, listOf(song.toSong()))
         val ok = withContext(Dispatchers.IO) {
             SpotifyTokenProvider.ensureToken(app) &&
@@ -977,7 +1092,7 @@ object PlaylistEdit {
                 com.music.spotui.data.api.SpotifySync.setLiked(app, row.id, row.spotifyTrackId, false)
             }
         }
-        val scope = Api.HomeCache.scope(app)
+        val scope = HomeCache.scope(app)
         showLocally(app, playlistId, scope) { list -> PlaylistEditLogic.withoutLast(list, song.id) { it.spotifyTrackId } }
         val ok = withContext(Dispatchers.IO) {
             runCatching {
@@ -1018,31 +1133,16 @@ object PlaylistEdit {
     }
 
     /**
-     * Reports the songs added from the Add page once it closes. The open playlist page already
-     * shows them at the end, so the playlist is not read again now; the held copy is compared with
-     * the playlist service on the next visit. The notice carries Show, which scrolls an open page
-     * of the playlist to the first song added.
+     * Ends a visit to the Add page of [target] during which songs were added. The open playlist
+     * page already shows them at the end, so the playlist is not read again now; the held copy is
+     * compared with the playlist service on the next visit.
      */
-    internal fun addsDone(context: Context, target: Target, songIds: List<String>) {
-        if (songIds.isEmpty()) return
-        val name = target.name.ifBlank { Lang.t("the playlist") }
-        val text = if (songIds.size == 1) {
-            Lang.t("Added 1 song to {}").replace("{}", name)
-        } else {
-            Lang.t("Added {} songs to {}").replaceFirst("{}", songIds.size.toString()).replaceFirst("{}", name)
-        }
-        if (isLiked(target)) {
-            AppNotice.success(text)
-            return
-        }
-        settled(context.applicationContext, target.id)
-        val first = songIds.first()
-        // The notice stays a little longer than plain messages, so there is time to tap Show.
-        AppNotice.show(text, AppNoticeKind.SUCCESS, AppNotice.LONG_MS + 1_000L, Lang.t("Show"), Runnable { revealed.tryEmit(target.id to first) })
+    internal fun addsDone(context: Context, target: Target) {
+        if (!target.kept && !isLiked(target)) settled(context.applicationContext, target.id)
     }
 
     /** Shows [songs] at the end of [playlistId]'s open page and held copy, each once. */
-    private fun appendLocally(context: Context, playlistId: String, scope: Api.HomeCache.Scope, songs: List<SongsModel>) {
+    private fun appendLocally(context: Context, playlistId: String, scope: HomeCache.Scope, songs: List<SongsModel>) {
         if (songs.isEmpty()) return
         showLocally(context, playlistId, scope) { list ->
             val present = list.mapTo(HashSet()) { it.spotifyTrackId }
@@ -1052,14 +1152,13 @@ object PlaylistEdit {
     }
 
     /** A playlist row for [this] song, as the playlist page shows it until the playlist is read again. */
-    internal fun AddCandidate.toSong(): SongsModel = SongsModel(
-        id = ("track:$id").hashCode() and 0x7fffffff,
+    internal fun AddCandidate.toSong(): SongsModel = songRow(
+        track = if (address.isEmpty()) id else "",
+        address = address,
         title = title,
-        album = "",
-        singer = artists,
-        coverUri = cover,
-        url = com.music.spotui.di.SongPlayer.buildSpotifyPlayQuery(id, title, artists),
-        spotifyTrackId = id,
+        artist = artists,
+        album = album,
+        cover = cover,
         explicit = explicit,
         durationMs = durationMs,
         addedAt = System.currentTimeMillis(),
@@ -1082,20 +1181,9 @@ object PlaylistEdit {
             }
             val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
                 ?: return@runCatching null
-            val rotation = resolver.openInputStream(uri)?.use {
-                when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } ?: 0f
             val (left, top, side) = PlaylistEditLogic.centreSquare(decoded.width, decoded.height)
-            val matrix = Matrix().apply {
-                val scale = PlaylistEditLogic.COVER_SIZE.toFloat() / side
-                postScale(scale, scale)
-                if (rotation != 0f) postRotate(rotation)
-            }
+            val scale = PlaylistEditLogic.COVER_SIZE.toFloat() / side
+            val matrix = PhotoOrientation.upright(resolver, uri).apply { postScale(scale, scale) }
             val square = Bitmap.createBitmap(decoded, left, top, side, side, matrix, true)
             if (square !== decoded) decoded.recycle()
             encodeCover(square) to square
@@ -1130,7 +1218,7 @@ object PlaylistEdit {
     ): String? = withContext(Dispatchers.IO) {
         // The account is read before the requests, so the in-memory library is changed only for
         // the account the edit was made on.
-        val account = Api.HomeCache.scope(context.applicationContext)
+        val account = HomeCache.scope(context.applicationContext)
         if (!SpotifyTokenProvider.ensureToken(context.applicationContext)) {
             return@withContext "Sign in to change this playlist"
         }
@@ -1154,13 +1242,13 @@ object PlaylistEdit {
                 detailsFailed = true
             }
             if (!detailsFailed && newName != null) {
-                Api.HomeCache.editLibrary(context.applicationContext, account) { entries ->
+                SnapshotEdits.editLibrary(context.applicationContext, account) { entries ->
                     entries.map { entry ->
                         if (entry.isPlaylist && entry.spotifyId == target.id) entry.copy(name = newName) else entry
                     }
                 }
                 // The rename is announced only for the account it was made on.
-                if (Api.HomeCache.isCurrent(context.applicationContext, account.key, account.generation)) {
+                if (HomeCache.isCurrent(context.applicationContext, account.key, account.generation)) {
                     renamed.tryEmit(target.id to newName)
                 }
             }
@@ -1178,7 +1266,7 @@ object PlaylistEdit {
                         coverBefore = if (shownCover != null) target.cover else before?.coverBefore,
                         at = android.os.SystemClock.elapsedRealtime(),
                     )
-                    if (shownCover != null && Api.HomeCache.isCurrent(context.applicationContext, account.key, account.generation)) {
+                    if (shownCover != null && HomeCache.isCurrent(context.applicationContext, account.key, account.generation)) {
                         recovered.tryEmit(target.id to shownCover)
                     }
                 }
@@ -1188,7 +1276,7 @@ object PlaylistEdit {
         when {
             pictureFailed && detailsFailed -> "Couldn't save the changes"
             pictureFailed -> "Couldn't change the picture"
-            detailsFailed -> "Couldn't change the name or description"
+            detailsFailed -> "Couldn't change the details"
             else -> null
         }
     }
@@ -1222,7 +1310,7 @@ object PlaylistEdit {
      */
     suspend fun visibility(context: Context, playlistId: String): PlaylistVisibility? {
         visibilities[playlistId]?.let { return it }
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         return withContext(Dispatchers.IO) {
             runCatching {
                 if (!SpotifyTokenProvider.ensureToken(context.applicationContext)) return@runCatching null
@@ -1230,7 +1318,7 @@ object PlaylistEdit {
             }.onFailure { Log.w(TAG, "visibility lookup failed for $playlistId: ${it.message}") }
                 .getOrNull()
                 ?.also { found ->
-                    synchronized(roles) { if (Api.HomeCache.generation() == generation) visibilities[playlistId] = found }
+                    synchronized(roles) { if (HomeCache.generation() == generation) visibilities[playlistId] = found }
                 }
         }
     }
@@ -1264,10 +1352,9 @@ object PlaylistEdit {
         if (applied) {
             visibilities[playlistId] = if (public) PlaylistVisibility.PUBLIC else PlaylistVisibility.PRIVATE
             changed(app, playlistId)
-            AppNotice.success(Lang.t(if (public) "Playlist made public" else "Playlist made private"))
         } else {
             withContext(Dispatchers.Main) { if (shownVisibilities[playlistId] == wanted) shownVisibilities.remove(playlistId) }
-            AppNotice.error(Lang.t("Couldn't change who can see this playlist"))
+            AppNotice.error(Lang.t("Couldn't change who can see it"))
         }
         return applied
     }

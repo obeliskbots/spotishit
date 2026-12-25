@@ -11,6 +11,9 @@
 
 package com.music.spotui.data.cache;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -39,6 +42,41 @@ final class FeedSnapshot {
 
     FeedSnapshot(JSONObject contents) {
         this.contents = contents;
+    }
+
+    /**
+     * Reads a version 3 file as the previous build did, checking every value with the codecs
+     * the catalog reads it with. Returns null when it is malformed or written by a newer build.
+     */
+    static FeedSnapshot parse(byte[] bytes) {
+        try {
+            FeedSnapshot loaded = new FeedSnapshot(new JSONObject(new String(bytes, StandardCharsets.UTF_8)));
+            if (loaded.version() > VERSION) throw new JSONException("Unsupported snapshot version");
+            FeedSnapshotJson.validate(loaded);
+            if (loaded.version() < VERSION) {
+                Object liked = loaded.get(SnapshotParts.LIKED);
+                if (liked instanceof JSONArray tracks && hasMissingCover(tracks)) loaded.put(SnapshotParts.LIKED, null);
+                JSONObject playlists = loaded.entries("playlistSongs");
+                if (playlists != null) {
+                    Iterator<String> ids = playlists.keys();
+                    while (ids.hasNext()) {
+                        if (hasMissingCover(playlists.getJSONArray(ids.next()))) ids.remove();
+                    }
+                }
+                loaded.put("version", VERSION);
+            }
+            return loaded;
+        } catch (JSONException | ClassCastException malformed) {
+            SnapshotFiles.log("offline catalog file of an older build cannot be read: " + malformed.getMessage() + "; it is left as it is");
+            return null;
+        }
+    }
+
+    private static boolean hasMissingCover(JSONArray tracks) throws JSONException {
+        for (int i = 0; i < tracks.length(); i++) {
+            if (SnapshotParts.isBlank(tracks.getJSONObject(i).getString("coverUri"))) return true;
+        }
+        return false;
     }
 
     String accountKey() { return contents.optString("accountKey"); }

@@ -12,21 +12,28 @@
 package com.music.spotui.stream;
 
 import android.content.Context;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
-import java.lang.reflect.Field;
-import java.lang.reflect.Proxy;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
+import com.music.spotui.audio.BeatVisualizerAudioProcessor;
+import com.music.spotui.audio.CrossfadeFilterAudioProcessor;
+import com.music.spotui.audio.PlayerVolume;
+import com.music.spotui.data.entity.SongsModel;
+import com.music.spotui.data.preferences.SettingsPrefKt;
+import com.music.spotui.di.CurrentSongState;
+import com.music.spotui.di.SongPlayer;
+import com.music.spotui.di.SpotifyWebPlayer;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 /** Framework component for crossfade start. */
 public final class CrossfadeStart {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final String OWNER = "com.music.spotui.di.SongPlayer";
     private static final Runnable TICK = CrossfadeStart::tick;
     private static volatile long epoch;
     private static volatile Pending pending;
@@ -34,13 +41,19 @@ public final class CrossfadeStart {
     private static Fade fading;
     private static Pending failed;
     private static volatile Pending directFallback;
-    private static String ahead = "";
+    /** The song playing, the song after it and the queue that {@link #ahead} last prepared for. */
+    private static String aheadOf = "", aheadUrl = "";
+    private static int aheadQueue;
     private static long failedAt;
     private static int failedStreak;
     private CrossfadeStart() { }
 
     private static final class Pending {
-        Object outgoing, state, song, bundle, player, identity;
+        ExoPlayer outgoing, player;
+        CurrentSongState state;
+        SongsModel song;
+        SongPlayer.NativePlayerBundle bundle;
+        SongPlayer.NativePlaybackIdentity identity;
         String query, source, bearer, account, quality, providerId, cacheKey;
         com.music.spotui.plugin.host.media.Media3StreamSource streamSource;
         int index, outgoingId;
@@ -68,8 +81,8 @@ public final class CrossfadeStart {
         if (fading != null) return true;
         Pending p = pending;
         if (p == null) return false;
-        if (!p.ready || !(p.player instanceof androidx.media3.exoplayer.ExoPlayer player)) return true;
-        return player.getPlaybackState() == androidx.media3.common.Player.STATE_BUFFERING;
+        if (!p.ready || p.player == null) return true;
+        return p.player.getPlaybackState() == Player.STATE_BUFFERING;
     }
     public static void trigger(Context context, int milliseconds) { watch(); }
 
@@ -102,24 +115,24 @@ public final class CrossfadeStart {
             if (!p.bearer.equals(NbStream.bearer()) || !p.account.equals(NativePrefetch.account())) return false;
             // A parked outgoing session may play muted to finish its cache copy, so only the
             // outgoing player that is still the main player has to have stopped.
-            if (p.outgoing == field("player") && Boolean.TRUE.equals(PlaybackReflect.call(p.outgoing, "isPlaying"))) return false;
-            if (PlaybackReflect.call(p.player, "getPlayerError") != null) return false;
-            long state = number(p.player, "getPlaybackState");
-            if (state != androidx.media3.common.Player.STATE_READY &&
-                    (p.directAsset == null || state != androidx.media3.common.Player.STATE_BUFFERING)) return false;
+            if (p.outgoing == SongPlayer.INSTANCE.activeExoPlayer() && p.outgoing.isPlaying()) return false;
+            if (p.player.getPlayerError() != null) return false;
+            int state = p.player.getPlaybackState();
+            if (state != Player.STATE_READY &&
+                    (p.directAsset == null || state != Player.STATE_BUFFERING)) return false;
             Log.i("SpotishitCrossfade", "gapless handoff source=" + p.source
-                    + " track=" + DownloadReuse.text(p.song, "getSpotifyTrackId"));
+                    + " track=" + p.song.getSpotifyTrackId());
             start(context, p, 0);
-            boolean committed = field("player") == p.player || Boolean.TRUE.equals(field("isCrossfading"));
+            boolean committed = SongPlayer.INSTANCE.activeExoPlayer() == p.player || SongPlayer.INSTANCE.isCrossfadeActive();
             if (!committed) {
                 Log.w("SpotishitCrossfade", "handoff did not commit; falling back to normal start");
-                try { PlaybackReflect.call(owner(), "cancelCrossfade"); } catch (Exception ignored) { cancel(); }
+                dropBlend();
                 return false;
             }
             return true;
         } catch (Throwable error) {
             Log.w("SpotishitCrossfade", "handoff " + error);
-            try { PlaybackReflect.call(owner(), "cancelCrossfade"); } catch (Exception ignored) { cancel(); }
+            dropBlend();
             return false;
         }
     }
@@ -127,22 +140,23 @@ public final class CrossfadeStart {
     /** Reuses the prepared local player only when the saved track has been selected. */
     public static boolean adoptSavedStandby(Context context, String query) {
         Pending standby = pending;
-        return standby != null && "Downloaded".equals(standby.source) && !standby.cachedLocal && adoptStandby(context, query, null);
+        boolean saved = standby != null && ("Downloaded".equals(standby.source) || "Local".equals(standby.source));
+        return saved && !standby.cachedLocal && adoptStandby(context, query, null);
     }
 
     /** Consumes a completed Direct preparation for the transition it was offered for. */
     public static boolean consumePreparedDirect(String query, int songId) {
         Pending fallback = directFallback;
         if (fallback == null || !fallback.directOffer.isReady() || !fallback.query.equals(query)) return false;
-        try {
-            if (!followsOutgoing(fallback.outgoing) || number(fallback.song, "getId") != songId
-                    || !fallback.bearer.equals(NbStream.bearer()) || !fallback.account.equals(NativePrefetch.account())) return false;
-            List<?> queue = (List<?>) PlaybackReflect.value(PlaybackReflect.call(fallback.state, "getQueue"));
-            if (fallback.index >= queue.size() || number(queue.get(fallback.index - 1), "getId") != fallback.outgoingId
-                    || number(queue.get(fallback.index), "getId") != songId) return false;
-            directFallback = null;
-            return true;
-        } catch (Exception ignored) { return false; }
+        if (!followsOutgoing(fallback.outgoing) || fallback.song.getId() != songId
+                || !fallback.bearer.equals(NbStream.bearer()) || !fallback.account.equals(NativePrefetch.account())) return false;
+        List<SongsModel> queue = fallback.state.getQueue().getValue();
+        // The row after a repeated list's last song is its first one, which has no row before it.
+        if (fallback.index < 1 || fallback.index >= queue.size()
+                || queue.get(fallback.index - 1).getId() != fallback.outgoingId
+                || queue.get(fallback.index).getId() != songId) return false;
+        directFallback = null;
+        return true;
     }
 
     /**
@@ -150,12 +164,12 @@ public final class CrossfadeStart {
      * player, or the player that was the main player until the new request parked its Direct
      * session and put an empty player in its place.
      */
-    private static boolean followsOutgoing(Object outgoing) throws Exception {
-        Object current = field("player");
+    private static boolean followsOutgoing(ExoPlayer outgoing) {
+        ExoPlayer current = SongPlayer.INSTANCE.activeExoPlayer();
         return outgoing == current || PlaybackStart.replacedByParking(outgoing, current);
     }
 
-    private static boolean matchesRow(Pending candidate, Object outgoing, Object state, int index,
+    private static boolean matchesRow(Pending candidate, ExoPlayer outgoing, CurrentSongState state, int index,
                                       int outgoingId, String query) {
         return candidate != null && candidate.outgoing == outgoing && candidate.state == state
                 && candidate.index == index && candidate.outgoingId == outgoingId && candidate.query.equals(query)
@@ -163,17 +177,14 @@ public final class CrossfadeStart {
     }
 
     private static boolean isStillNext(Pending candidate) {
-        try {
-            if (directFallback != candidate || candidate.outgoing != field("player")
-                    || candidate.state != field("boundState")
-                    || Boolean.TRUE.equals(PlaybackReflect.value(PlaybackReflect.call(candidate.state, "getRepeat")))) return false;
-            List<?> queue = (List<?>) PlaybackReflect.value(PlaybackReflect.call(candidate.state, "getQueue"));
-            int id = ((Number) PlaybackReflect.value(PlaybackReflect.call(candidate.state, "getSongId"))).intValue();
-            int index = ((Number) PlaybackReflect.value(PlaybackReflect.call(candidate.state, "getSongIndex"))).intValue();
-            int next = nextIndex(queue, id, index, candidate.state);
-            return next >= 0 && matchesRow(candidate, candidate.outgoing, candidate.state, next, id,
-                    DownloadReuse.text(queue.get(next), "getUrl"));
-        } catch (Exception ignored) { return false; }
+        if (directFallback != candidate || candidate.outgoing != SongPlayer.INSTANCE.activeExoPlayer()
+                || candidate.state != SongPlayer.INSTANCE.currentState()
+                || candidate.state.getRepeat().getValue()) return false;
+        List<SongsModel> queue = candidate.state.getQueue().getValue();
+        int id = candidate.state.getSongId().getValue();
+        int next = nextIndex(queue, id, candidate.state.getSongIndex().getValue(), candidate.state);
+        return next >= 0 && matchesRow(candidate, candidate.outgoing, candidate.state, next, id,
+                queue.get(next).getUrl());
     }
 
     /**
@@ -210,8 +221,8 @@ public final class CrossfadeStart {
             MAIN.removeCallbacks(fade);
             fading = null;
         }
-        if (p.directAsset != null && p.player instanceof androidx.media3.exoplayer.ExoPlayer direct) {
-            PlaybackStart.DirectPcmTap.discardStandbyCapture(direct);
+        if (p.directAsset != null && p.player != null) {
+            PlaybackStart.DirectPcmTap.discardStandbyCapture(p.player);
         }
         if (p.streamSource != null) {
             try { p.streamSource.close(); } catch (Exception ignored) { }
@@ -232,11 +243,11 @@ public final class CrossfadeStart {
         Pending old = pending; pending = null;
         if (old != null) {
             if (old.player != null) {
-                if (old.directAsset != null && old.player instanceof androidx.media3.exoplayer.ExoPlayer direct) {
-                    PlaybackStart.DirectPcmTap.discardStandbyCapture(direct);
+                if (old.directAsset != null) {
+                    PlaybackStart.DirectPcmTap.discardStandbyCapture(old.player);
                 }
-                try { ((Map<?, ?>) field("nativeIdentityByPlayer")).remove(old.player); } catch (Exception ignored) { }
-                try { PlaybackReflect.call(old.player, "release"); } catch (Exception ignored) { }
+                SongPlayer.INSTANCE.forgetIdentity(old.player);
+                old.player.release();
             }
             if (old.streamSource != null) {
                 try { old.streamSource.close(); } catch (Exception ignored) { }
@@ -247,19 +258,27 @@ public final class CrossfadeStart {
         }
     }
 
-    private static Object owner() throws Exception { return PlaybackReflect.owner(OWNER); }
-    private static Object field(String name) throws Exception { return PlaybackReflect.field(ownerClass(), name); }
-    private static void set(String name, Object value) throws Exception {
-        Field field = ownerClass().getDeclaredField(name); field.setAccessible(true); field.set(null, value);
+    /**
+     * Ends the running blend with the song that fades in, for a Next pressed while it runs: that
+     * song is the next one and plays on alone. Returns false when no blend runs, or when it was
+     * dropped instead because the song before stays. Main thread.
+     */
+    public static boolean finishBlend() {
+        Fade fade = fading;
+        if (fade == null || fade.duration <= 0) return false;
+        MAIN.removeCallbacks(fade);
+        fade.finish = true;
+        fade.run();
+        return SongPlayer.INSTANCE.activeExoPlayer() == fade.track.player;
     }
-    /** The playback owner's class, looked up once: the watch reads its fields on every tick. */
-    private static volatile Class<?> ownerClass;
-    private static Class<?> ownerClass() throws ClassNotFoundException {
-        Class<?> type = ownerClass;
-        if (type == null) { type = Class.forName(OWNER); ownerClass = type; }
-        return type;
+
+    /** Ends the running blend, or at least the preparation when the player cannot end it. */
+    private static void dropBlend() {
+        try { SongPlayer.INSTANCE.cancelCrossfade(); } catch (RuntimeException error) { cancel(); }
     }
-    private static long number(Object object, String method) throws Exception { return ((Number) PlaybackReflect.call(object, method)).longValue(); }
+
+    /** The player object, for the calls by name in the Direct preparation. */
+    private static Object owner() throws Exception { return PlaybackReflect.owner("com.music.spotui.di.SongPlayer"); }
     static long prepareWindow(int fade) { return CrossfadeTiming.prepareWindow(fade); }
 
     public static Object directPlayer() {
@@ -267,13 +286,10 @@ public final class CrossfadeStart {
     }
 
     public static boolean nativeOwns() {
-        try {
-            Pending p = adopted;
-            if (p == null || p.player != field("player") || !p.query.equals(field("currentRequest"))
-                    || !p.bearer.equals(NbStream.bearer()) || !p.account.equals(NativePrefetch.account())) return false;
-            if (ProviderBridge.current().browserActive()) return false;
-            return true;
-        } catch (Exception ignored) { return false; }
+        Pending p = adopted;
+        if (p == null || p.player != SongPlayer.INSTANCE.activeExoPlayer() || !p.query.equals(SongPlayer.INSTANCE.getCurrentRequest())
+                || !p.bearer.equals(NbStream.bearer()) || !p.account.equals(NativePrefetch.account())) return false;
+        return !ProviderBridge.current().browserActive();
     }
     public static String source() { return nativeOwns() && !adopted.source.isEmpty() ? adopted.source : null; }
     public static String quality() { return nativeOwns() ? adopted.quality : null; }
@@ -289,10 +305,10 @@ public final class CrossfadeStart {
         Pending p = adopted;
         if (p == null) return;
         try {
-            if (p.player != field("player")) return;
-            set("currentRequest", p.query);
+            if (p.player != SongPlayer.INSTANCE.activeExoPlayer()) return;
+            SongPlayer.INSTANCE.setCurrentRequest(p.query);
             NativePrefetch.claim(p.query);
-            com.music.spotui.di.SongPlayer.INSTANCE.adoptCrossfadePluginSource(
+            SongPlayer.INSTANCE.adoptCrossfadePluginSource(
                     p.query,
                     p.cachedLocal ? null : p.providerId,
                     p.source == null ? "" : p.source,
@@ -305,25 +321,23 @@ public final class CrossfadeStart {
             // The main player now holds the key; the standby's own hold ends.
             com.music.spotui.cache.PlaybackCache.INSTANCE.drop(p.cacheHold);
             p.cacheHold = null;
-            if (p.phoneStream != null) com.music.spotui.di.SongPlayer.INSTANCE.adoptPhoneLanStandby(p.query);
+            if (p.phoneStream != null) SongPlayer.INSTANCE.adoptPhoneLanStandby(p.query);
             if (p.directAsset != null) {
-                ProtectedCodec.remember((androidx.media3.exoplayer.ExoPlayer) p.player);
+                ProtectedCodec.remember(p.player);
                 PlaybackStart.adoptDirectStandby(
-                        (androidx.media3.exoplayer.ExoPlayer) p.player, p.query,
-                        DownloadReuse.text(p.song, "getSpotifyTrackId"), p.directAsset.assetId, p.bearer,
+                        p.player, p.query,
+                        p.song.getSpotifyTrackId(), p.directAsset.assetId, p.bearer,
                         PlaybackReflect.call(p.bundle, "getFilter"), PlaybackReflect.call(p.bundle, "getVisualizer"),
-                        ((com.music.spotui.di.SongPlayer.NativePlaybackIdentity) p.identity).getToken());
+                        p.identity.getToken());
             }
-            int songId = (int) number(p.song, "getId");
-            PlaybackReflect.call(p.state, "updateSongState", DownloadReuse.text(p.song, "getCoverUri"), DownloadReuse.text(p.song, "getTitle"),
-                    DownloadReuse.text(p.song, "getSinger"), true, songId, p.index, DownloadReuse.text(p.song, "getAlbum"));
-            Context appContext = (Context) field("appCtx");
-            List<?> queue = (List<?>) PlaybackReflect.value(PlaybackReflect.call(p.state, "getQueue"));
-            if (appContext != null && queue != null) {
+            SongsModel song = p.song;
+            p.state.updateSongState(song.getCoverUri(), song.getTitle(), song.getSinger(), true, song.getId(), p.index, song.getAlbum());
+            Context appContext = SongPlayer.INSTANCE.getAppCtx();
+            if (appContext != null) {
                 // The crossfade has committed: the incoming song plays.
-                PlaybackStart.next(appContext, queue, songId, true);
+                PlaybackStart.next(appContext, p.state.getQueue().getValue(), song.getId(), true);
             }
-            Log.i("SpotishitCrossfade", "committed source=" + p.source + " track=" + DownloadReuse.text(p.song, "getSpotifyTrackId"));
+            Log.i("SpotishitCrossfade", "committed source=" + p.source + " track=" + p.song.getSpotifyTrackId());
         } catch (Exception error) { Log.w("SpotishitCrossfade", "metadata handoff " + error.getClass().getSimpleName()); }
     }
 
@@ -337,7 +351,7 @@ public final class CrossfadeStart {
             Object attempt = PlaybackReflect.field(ProtectedSpotify.class, "active");
             if (attempt != null) {
                 PlaybackReflect.call(attempt, "close", false);
-                Field active = ProtectedSpotify.class.getDeclaredField("active"); active.setAccessible(true); active.set(null, null);
+                java.lang.reflect.Field active = ProtectedSpotify.class.getDeclaredField("active"); active.setAccessible(true); active.set(null, null);
             }
         } catch (Exception error) { Log.i("SpotishitCrossfade", "outgoing observer " + error.getClass().getSimpleName()); }
     }
@@ -350,66 +364,63 @@ public final class CrossfadeStart {
         MAIN.removeCallbacks(TICK);
         long delay = -1L;
         try {
-            Object owner = owner();
-            Context context = (Context) field("appCtx");
-            Object outgoing = field("player"), state = field("boundState");
+            Context context = SongPlayer.INSTANCE.getAppCtx();
+            ExoPlayer outgoing = SongPlayer.INSTANCE.activeExoPlayer();
+            CurrentSongState state = SongPlayer.INSTANCE.currentState();
             if (context == null || outgoing == null || state == null) { cancel(); return; }
             com.music.spotui.automix.Automix.observe(outgoing);
-            com.music.spotui.automix.Automix.observe(field("secondaryPlayer"));
-            if (Boolean.TRUE.equals(field("isCrossfading"))) { delay = 500L; return; }
+            com.music.spotui.automix.Automix.observe(SongPlayer.INSTANCE.standbyExoPlayer());
+            if (SongPlayer.INSTANCE.isCrossfadeActive()) { delay = 500L; return; }
             // Preserve the prepared standby while SongPlayer is starting a handoff to it.
             Pending waiting = pending;
             if (waiting != null && waiting.outgoing == outgoing && waiting.query != null
-                    && waiting.query.equals(field("currentRequest"))
-                    && com.music.spotui.di.SongPlayer.INSTANCE.getAwaitingStart()) {
+                    && waiting.query.equals(SongPlayer.INSTANCE.getCurrentRequest())
+                    && SongPlayer.INSTANCE.getAwaitingStart()) {
                 delay = 100L;
                 return;
             }
             // Nothing to prepare while paused; playback start/resume calls watch() via listener.
-            if (!Boolean.TRUE.equals(PlaybackReflect.call(outgoing, "getPlayWhenReady"))) { cancel(); return; }
+            if (!outgoing.getPlayWhenReady()) { cancel(); return; }
             // On the TV build the standby follows the same order as a normal start: the paired
             // phone is asked first (see resolve), so crossfade and gapless starts work while the
             // phone serves the songs, and a song the phone hands back is prepared through Direct.
             ahead(context, outgoing, state);
-            int fade = ((Number) PlaybackReflect.stat("com.music.spotui.data.preferences.SettingsPrefKt", "getCrossfadeMs", context)).intValue();
+            int fade = SettingsPrefKt.getCrossfadeMs(context);
             // Automix blends songs even with Crossfade off; the Crossfade length is then its longest blend.
             boolean automix = com.music.spotui.automix.Automix.metering;
             if (automix && fade <= 0) fade = com.music.spotui.automix.AutomixPlanner.DEFAULT_FADE_MS;
             fade = SoundFx.fade(context, fade, state);
             automix = automix && fade > 0;
+            // A song played faster or slower ends sooner or later than its length says. Every wait
+            // and the length of a blend are clock time; duration and position are the song's own.
+            float speed = outgoing.getPlaybackParameters().speed;
             // Automix may start a blend up to a minute before the end, so the standby is prepared earlier.
-            int window = automix ? com.music.spotui.automix.Automix.window(fade) : fade;
-            if (Boolean.TRUE.equals(PlaybackReflect.value(PlaybackReflect.call(state, "getRepeat")))
-                    || Boolean.TRUE.equals(PlaybackReflect.call(owner, "webPlaybackActive"))) {
+            int window = automix ? com.music.spotui.automix.Automix.window(fade, speed) : fade;
+            if (state.getRepeat().getValue() || SongPlayer.INSTANCE.webPlaybackActive()) {
                 delay = CrossfadeTiming.MAX_PLAYING_WAIT_MS;
                 cancel();
                 return;
             }
-            if (!Boolean.TRUE.equals(PlaybackReflect.call(outgoing, "getPlayWhenReady"))) { cancel(); return; }
-            long duration = number(outgoing, "getDuration"), position = number(outgoing, "getCurrentPosition");
+            if (!outgoing.getPlayWhenReady()) { cancel(); return; }
+            long duration = outgoing.getDuration(), position = outgoing.getCurrentPosition();
             if (duration <= 0 || position < 0) { delay = 500L; return; }
-            long remaining = duration - position;
+            long length = CrossfadeTiming.clockTime(duration, speed), heard = CrossfadeTiming.clockTime(position, speed);
+            long remaining = length - heard;
             // While the screen is on, prepare the next track eagerly after 1.5 s for instant skips.
             // While the screen is off, wait for the normal prepare window so a second ExoPlayer,
             // decoder, and audio sink are not held alive throughout pocket playback.
             boolean eagerStandby = !com.music.spotui.BuildConfig.IS_TV
                     && !com.music.spotui.cache.BackgroundBudget.lowEndDevice(context)
                     && com.music.spotui.lyrics.SpicyPerformance.screenInteractive();
-            if (!CrossfadeTiming.shouldPrepareStandby(window, position, remaining, true, eagerStandby)) {
+            if (!CrossfadeTiming.shouldPrepareStandby(window, heard, remaining, true, eagerStandby)) {
                 delay = CrossfadeTiming.nextPlayingDelayMs(
-                        window, position, remaining, AHEAD_WINDOW_MS, eagerStandby, false, false);
+                        window, heard, remaining, AHEAD_WINDOW_MS, eagerStandby, false, false);
                 cancel();
                 return;
             }
-            List<?> queue = (List<?>) PlaybackReflect.value(PlaybackReflect.call(state, "getQueue"));
-            int id = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongId"))).intValue();
-            int index = -1;
-            try { index = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongIndex"))).intValue(); }
-            catch (Exception ignored) { }
-            if (index < 0 || index >= queue.size() || number(queue.get(index), "getId") != id) {
-                index = -1;
-                for (int i = 0; i < queue.size(); i++) if (number(queue.get(i), "getId") == id) { index = i; break; }
-            }
+            List<SongsModel> queue = state.getQueue().getValue();
+            int id = state.getSongId().getValue();
+            int index = rowOf(queue, id, state.getSongIndex().getValue());
             // After the last row the list ends, unless Repeat list starts it again from the top.
             int nextRow = index < 0 ? -1 : followingRow(queue.size(), index, state);
             if (nextRow < 0) {
@@ -417,16 +428,16 @@ public final class CrossfadeStart {
                 cancel();
                 return;
             }
-            Object song = queue.get(nextRow);
-            String query = DownloadReuse.text(song, "getUrl");
+            SongsModel song = queue.get(nextRow);
+            String query = song.getUrl();
             Pending p = pending;
             if (p != null && !matchesRow(p, outgoing, state, nextRow, id, query)) { cancel(); p = null; }
             if (!matchesRow(failed, outgoing, state, nextRow, id, query)) failed = null;
             Pending fallback = directFallback;
             if (matchesRow(fallback, outgoing, state, nextRow, id, query)
                     && !DirectDeviceVerdict.unavailable(context)) {
-                if (p == null && song instanceof com.music.spotui.data.entity.SongsModel model) {
-                    DirectPreload.INSTANCE.offer(context, model, remaining, fallback.directOffer, () -> isStillNext(fallback));
+                if (p == null) {
+                    DirectPreload.INSTANCE.offer(context, song, remaining, fallback.directOffer, () -> isStillNext(fallback));
                     Object asset = fallback.directOffer.preparedAsset();
                     if (asset instanceof ProtectedPreparation.Result prepared && !fallback.directStandbyAttempted
                             && !PlaybackStart.isInBackoff() && isStillNext(fallback)) {
@@ -446,7 +457,7 @@ public final class CrossfadeStart {
             } else {
                 directFallback = null;
             }
-            if (p == null && CrossfadeTiming.shouldPrepareStandby(window, position, remaining, true, eagerStandby)
+            if (p == null && CrossfadeTiming.shouldPrepareStandby(window, heard, remaining, true, eagerStandby)
                     && !(matchesRow(failed, outgoing, state, nextRow, id, query)
                         && SystemClock.elapsedRealtime() - failedAt < retryGapMs())) {
                 p = new Pending(); p.outgoing = outgoing; p.state = state; p.song = song; p.query = query; p.index = nextRow;
@@ -457,27 +468,30 @@ public final class CrossfadeStart {
                 Thread thread = new Thread(() -> resolve(context, preparing), "Spotishit-crossfade-prepare");
                 thread.setDaemon(true); thread.start();
             }
-            if (p != null && p.player != null && PlaybackReflect.call(p.player, "getPlayerError") instanceof Throwable error) {
-                failure(p, error);
+            if (p != null && p.player != null && p.player.getPlayerError() != null) {
+                failure(p, p.player.getPlayerError());
                 delay = CrossfadeTiming.MAX_PLAYING_WAIT_MS;
                 return;
             }
-            boolean standbyReady = p != null && p.ready && p.player != null && number(p.player, "getPlaybackState") == 3;
+            boolean standbyReady = p != null && p.ready && p.player != null && p.player.getPlaybackState() == Player.STATE_READY;
+            fade = CrossfadeTiming.fadeInto(fade, standbyReady
+                    ? CrossfadeTiming.clockTime(p.player.getDuration(), p.player.getPlaybackParameters().speed)
+                    : CrossfadeTiming.clockTime(song.getDurationMs(), speed));
             if (p != null && SystemClock.elapsedRealtime() - p.begun > 28000L && !standbyReady) {
                 failure(p, new IllegalStateException("incoming preparation timed out"));
                 delay = CrossfadeTiming.MAX_PLAYING_WAIT_MS;
                 return;
             }
             if (automix) {
-                boolean playingNow = Boolean.TRUE.equals(PlaybackReflect.call(outgoing, "isPlaying"));
+                boolean playingNow = outgoing.isPlaying();
                 com.music.spotui.automix.Automix.Decision mix = com.music.spotui.automix.Automix.decide(
-                        outgoing, queue.get(index), song, fade, duration, position, standbyReady);
+                        outgoing, queue.get(index), song, fade, duration, position, standbyReady, speed);
                 // Move the standby to where the next song will start, so the blend begins from buffered audio.
                 if (p != null && p.ready && p.player != null && p.directAsset == null && !mix.startNow
                         && mix.incomingStartMs != p.automixStart) {
                     p.automixStart = mix.incomingStartMs;
                     p.begun = SystemClock.elapsedRealtime();
-                    PlaybackReflect.call(p.player, "seekTo", mix.incomingStartMs);
+                    p.player.seekTo(mix.incomingStartMs);
                     standbyReady = false;
                 }
                 // A blend that is due waits for the standby in short steps.
@@ -487,7 +501,7 @@ public final class CrossfadeStart {
                     // A Direct standby cannot be moved, so it starts at its own beginning.
                     if (timing != null && p.directAsset != null) timing = timing.copy(timing.getStyle(), timing.getMixOutAtMs(),
                             timing.getFadeMs(), 0L, timing.getIncomingEntry(), timing.getBeatMs(), timing.getIncomingSpeed());
-                    start(context, p, Math.max(1, mix.fadeMs), p.directAsset == null ? mix.incomingStartMs : 0L, mix.bassSwap, timing);
+                    start(context, p, Math.max(1, mix.fadeMs), p.directAsset == null ? mix.incomingStartMs : 0L, mix.bassSwap, timing, speed);
                     delay = 500L;
                 }
                 return;
@@ -495,16 +509,16 @@ public final class CrossfadeStart {
             // The chosen style decides when the blend starts: a cut or a tape stop comes later
             // than a fade of the same length.
             com.music.spotui.automix.TransitionTiming timing = com.music.spotui.automix.Transitions.timing(
-                    null, null, null, duration, fade, fade, 0L);
-            int lead = (int) Math.max(1L, duration - timing.getMixOutAtMs());
-            if (fade > 0) com.music.spotui.automix.Transitions.announce(timing, duration);
+                    null, null, null, length, fade, fade, 0L);
+            int lead = (int) Math.max(1L, length - timing.getMixOutAtMs());
+            if (fade > 0) com.music.spotui.automix.Transitions.announce(timing.inSongTime(speed), duration, speed);
             delay = CrossfadeTiming.nextPlayingDelayMs(
-                    fade > 0 ? lead : fade, position, remaining, AHEAD_WINDOW_MS, eagerStandby, p != null, standbyReady);
-            boolean playing = Boolean.TRUE.equals(PlaybackReflect.call(outgoing, "isPlaying"));
+                    fade > 0 ? lead : fade, heard, remaining, AHEAD_WINDOW_MS, eagerStandby, p != null, standbyReady);
+            boolean playing = outgoing.isPlaying();
             if (p != null && fade > 0 && CrossfadeTiming.shouldStart(lead, remaining, standbyReady, playing)) {
-                int length = (int) Math.max(1, Math.min(timing.getFadeMs(), remaining));
-                start(context, p, length, 0L, false, timing.copy(timing.getStyle(), position, length, 0L,
-                        timing.getIncomingEntry(), timing.getBeatMs(), 1f));
+                int blend = (int) Math.max(1, Math.min(timing.getFadeMs(), remaining));
+                start(context, p, blend, 0L, false, timing.copy(timing.getStyle(), position, blend, 0L,
+                        timing.getIncomingEntry(), timing.getBeatMs(), 1f), speed);
                 delay = 500L;
             }
         } catch (Throwable error) { Log.w("SpotishitCrossfade", "watch " + error.getClass().getSimpleName()); cancel(); }
@@ -518,27 +532,24 @@ public final class CrossfadeStart {
      */
     public static boolean hearNext(Context context) {
         try {
-            if (Boolean.TRUE.equals(field("isCrossfading"))) return false;
-            if (!(field("player") instanceof androidx.media3.exoplayer.ExoPlayer player) || !player.getPlayWhenReady()) return false;
-            Object state = field("boundState");
-            if (state == null || Boolean.TRUE.equals(PlaybackReflect.value(PlaybackReflect.call(state, "getRepeat")))) return false;
-            List<?> queue = (List<?>) PlaybackReflect.value(PlaybackReflect.call(state, "getQueue"));
-            int id = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongId"))).intValue();
-            int index = -1;
-            try { index = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongIndex"))).intValue(); }
-            catch (Exception ignored) { }
-            if (queue == null || nextIndex(queue, id, index, state) < 0) return false;
+            if (SongPlayer.INSTANCE.isCrossfadeActive()) return false;
+            ExoPlayer player = SongPlayer.INSTANCE.activeExoPlayer();
+            if (player == null || !player.getPlayWhenReady()) return false;
+            CurrentSongState state = SongPlayer.INSTANCE.currentState();
+            if (state == null || state.getRepeat().getValue()) return false;
+            if (nextIndex(state.getQueue().getValue(), state.getSongId().getValue(), state.getSongIndex().getValue(), state) < 0) return false;
             long duration = player.getDuration(), position = player.getCurrentPosition();
             if (duration <= 0 || duration == androidx.media3.common.C.TIME_UNSET) return false;
-            int fade = ((Number) PlaybackReflect.stat("com.music.spotui.data.preferences.SettingsPrefKt", "getCrossfadeMs", context)).intValue();
+            int fade = SettingsPrefKt.getCrossfadeMs(context);
             if (com.music.spotui.automix.Automix.metering && fade <= 0) fade = com.music.spotui.automix.AutomixPlanner.DEFAULT_FADE_MS;
             fade = SoundFx.fade(context, fade, state);
             if (fade <= 0) return false;
+            fade = (int) CrossfadeTiming.songTime(fade, player.getPlaybackParameters().speed);
             com.music.spotui.automix.Transitions.Upcoming next = com.music.spotui.automix.Transitions.getUpcoming();
             long mixOut = next != null && next.getDurationMs() == duration ? next.getMixOutAtMs()
                     : com.music.spotui.automix.Transitions.timing(null, null, null, duration, fade, fade, 0L).getMixOutAtMs();
             long target = Math.max(0L, mixOut - 6_000L);
-            if (target > position) com.music.spotui.di.SongPlayer.INSTANCE.seekTo(target);
+            if (target > position) SongPlayer.INSTANCE.seekTo(target);
             watch();
             return true;
         } catch (Exception error) {
@@ -547,54 +558,63 @@ public final class CrossfadeStart {
         }
     }
 
-    static int nextIndex(List<?> queue, int id, int index, Object state) throws Exception {
-        if (index < 0 || index >= queue.size() || number(queue.get(index), "getId") != id) {
-            index = -1;
-            for (int i = 0; i < queue.size(); i++) if (number(queue.get(i), "getId") == id) { index = i; break; }
-        }
-        return index < 0 ? -1 : followingRow(queue.size(), index, state);
+    /** The row after the playing song [id], whose selected row is [index], or -1 when the list ends there. */
+    static int nextIndex(List<SongsModel> queue, int id, int index, CurrentSongState state) {
+        int row = rowOf(queue, id, index);
+        return row < 0 ? -1 : followingRow(queue.size(), row, state);
+    }
+
+    /** The row of the song [id]: [index] when the song is there, otherwise its first row, or -1. */
+    private static int rowOf(List<SongsModel> queue, int id, int index) {
+        if (index >= 0 && index < queue.size() && queue.get(index).getId() == id) return index;
+        for (int i = 0; i < queue.size(); i++) if (queue.get(i).getId() == id) return i;
+        return -1;
     }
 
     /**
      * The row that plays after [index] in a list of [size] rows: the next row, or after the last
      * row the first one while Repeat list is on, otherwise -1 because the list ends there.
      */
-    static int followingRow(int size, int index, Object state) {
+    static int followingRow(int size, int index, CurrentSongState state) {
         if (index + 1 < size) return index + 1;
-        boolean repeatList = state instanceof com.music.spotui.di.CurrentSongState
-                && ((com.music.spotui.di.CurrentSongState) state).getRepeatList();
-        return repeatList && size > 1 ? 0 : -1;
+        return state.getRepeatList() && size > 1 ? 0 : -1;
     }
 
-    private static void ahead(Context context, Object player, Object state) {
+    private static void ahead(Context context, ExoPlayer player, CurrentSongState state) {
         try {
-            if (!Boolean.TRUE.equals(PlaybackReflect.call(player, "getPlayWhenReady"))) return;
-            long duration = number(player, "getDuration"), position = number(player, "getCurrentPosition");
-            if (duration <= 0 || position < 0 || duration - position > 45000L) return;
-            if (Boolean.TRUE.equals(PlaybackReflect.value(PlaybackReflect.call(state, "getRepeat")))) return;
-            List<?> queue = (List<?>) PlaybackReflect.value(PlaybackReflect.call(state, "getQueue"));
-            int id = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongId"))).intValue();
-            int index = -1;
-            try { index = ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongIndex"))).intValue(); }
-            catch (Exception ignored) { }
-            int next = nextIndex(queue, id, index, state);
+            if (!player.getPlayWhenReady()) return;
+            long duration = player.getDuration(), position = player.getCurrentPosition();
+            if (duration <= 0 || position < 0) return;
+            if (CrossfadeTiming.clockTime(duration - position, player.getPlaybackParameters().speed) > AHEAD_WINDOW_MS) return;
+            if (state.getRepeat().getValue()) return;
+            List<SongsModel> queue = state.getQueue().getValue();
+            int next = nextIndex(queue, state.getSongId().getValue(), state.getSongIndex().getValue(), state);
             if (next < 0) return;
-            Object song = queue.get(next);
-            String key = field("currentRequest") + "|" + DownloadReuse.text(song, "getUrl") + "|" + System.identityHashCode(queue);
-            if (key.equals(ahead)) return;
-            ahead = key;
+            SongsModel song = queue.get(next);
+            String playing = SongPlayer.INSTANCE.getCurrentRequest(), url = song.getUrl();
+            int queueId = System.identityHashCode(queue);
+            if (queueId == aheadQueue && aheadUrl.equals(url) && aheadOf.equals(playing)) return;
+            aheadOf = playing;
+            aheadUrl = url;
+            aheadQueue = queueId;
             NativePrefetch.offer(java.util.Collections.singletonList(song), context, true);
         } catch (Throwable ignored) { }
     }
 
     private static void resolve(Context context, Pending p) {
         try {
-            com.music.spotui.data.entity.SongsModel model = (com.music.spotui.data.entity.SongsModel) p.song;
+            SongsModel model = p.song;
+            // A downloaded episode starts where the listener stopped, not over the end of what plays.
+            if (com.music.spotui.podcast.EpisodeDownloads.isEpisode(p.query)) {
+                MAIN.post(() -> { if (pending == p) { markFailed(p); cancel(); } });
+                return;
+            }
             String path = com.music.spotui.data.preferences.DownloadCacheKt.savedPlaybackPath(context, model, p.query);
-            p.source = "Downloaded";
-            String id = DownloadReuse.text(p.song, "getSpotifyTrackId");
+            // The label a normal start gives it (see SongPlayer.playFromLocalPath).
+            p.source = path != null && path.startsWith("content://") ? "Local" : "Downloaded";
+            String id = p.song.getSpotifyTrackId();
             if (path == null || path.isEmpty()) {
-                String cachedPath = com.music.spotui.di.SongPlayer.INSTANCE.savedDirectCachePathForStart(context, model);
+                String cachedPath = SongPlayer.INSTANCE.savedDirectCachePathForStart(context, model);
                 if (cachedPath != null && !cachedPath.isEmpty()) {
                     // A Direct playback-cache copy is labelled as the normal start path labels
                     // it ("Direct", "Cached"), never as a download the user saved.
@@ -631,10 +651,10 @@ public final class CrossfadeStart {
                 return;
             }
             if (path == null || path.isEmpty()) {
-                if (PluginRoutes.INSTANCE.streamRouted()) {
-                    com.music.spotui.di.SongPlayer.StandbyResolution resolution =
-                            com.music.spotui.di.SongPlayer.INSTANCE.resolvePluginStandby(context, model, p.query);
-                    com.music.spotui.di.SongPlayer.PluginStandby standby = resolution.getStandby();
+                if (PluginRoutes.INSTANCE.streamRouted(p.query)) {
+                    SongPlayer.StandbyResolution resolution =
+                            SongPlayer.INSTANCE.resolvePluginStandby(context, model, p.query);
+                    SongPlayer.PluginStandby standby = resolution.getStandby();
                     if (standby != null) {
                         MAIN.post(() -> preparePlugin(context, p, standby));
                         return;
@@ -658,7 +678,7 @@ public final class CrossfadeStart {
                     });
                     return;
                 }
-                if (path == null) { path = (String) suspend(owner(), "resolveStreamUrl", p.query, context, false); p.source = ""; }
+                if (path == null) { path = SongPlayer.INSTANCE.resolveStreamUrlBlocking(p.query, context); p.source = ""; }
             }
             if (path == null || path.isEmpty()) throw new IllegalStateException("no incoming source");
             String resolved = path;
@@ -666,7 +686,30 @@ public final class CrossfadeStart {
         } catch (Throwable error) { MAIN.post(() -> failure(p, error)); }
     }
 
-    private static void preparePlugin(Context context, Pending p, com.music.spotui.di.SongPlayer.PluginStandby standby) {
+    /** Creates the standby player of [p] and records which song it plays. */
+    private static void createStandby(Context context, Pending p) {
+        p.bundle = SongPlayer.INSTANCE.createPlayerWithFilter(context, false);
+        p.player = p.bundle.getPlayer();
+        p.identity = SongPlayer.INSTANCE.identify(p.player, p.query, p.song.getId());
+    }
+
+    /** Sets up the standby of [p] so it loads its song paused and without sound. */
+    private static void silence(Context context, Pending p, boolean local) {
+        SongPlayer.markPlayerLocality(p.player, local);
+        SoundFx.prepareTrack(context, p.player, p.song);
+        PlayerVolume.exo(p.player, 0f);
+        p.player.setPlayWhenReady(false);
+    }
+
+    /** [item] with the title, artist, album and cover of [song], for the media session. */
+    private static MediaItem described(MediaItem item, SongsModel song) {
+        MediaMetadata.Builder about = new MediaMetadata.Builder()
+                .setTitle(song.getTitle()).setArtist(song.getSinger()).setAlbumTitle(song.getAlbum());
+        if (!song.getCoverUri().isEmpty()) about.setArtworkUri(Uri.parse(song.getCoverUri()));
+        return item.buildUpon().setMediaMetadata(about.build()).build();
+    }
+
+    private static void preparePlugin(Context context, Pending p, SongPlayer.PluginStandby standby) {
         if (pending != p || p.epoch != epoch || !p.bearer.equals(NbStream.bearer()) || !p.account.equals(NativePrefetch.account())) {
             standby.close();
             return;
@@ -678,21 +721,15 @@ public final class CrossfadeStart {
             p.cacheKey = standby.getCacheKey();
             p.cacheHold = standby;
             p.streamSource = standby.getStreamSource();
-            p.bundle = PlaybackReflect.call(owner(), "createPlayerWithFilter", context, false);
-            p.player = PlaybackReflect.call(p.bundle, "getPlayer");
-            p.identity = PlaybackReflect.call(owner(), "newNativePlaybackIdentity", p.query, (int) number(p.song, "getId"));
-            ((Map<Object, Object>) field("nativeIdentityByPlayer")).put(p.player, p.identity);
+            createStandby(context, p);
             boolean cachedStandby = p.cacheKey != null
                     && com.music.spotui.cache.PlaybackCache.INSTANCE.isFullyCached(context, p.cacheKey);
-            com.music.spotui.di.SongPlayer.markPlayerLocality((androidx.media3.exoplayer.ExoPlayer) p.player, cachedStandby);
-            SoundFx.prepareTrack(context, (androidx.media3.exoplayer.ExoPlayer) p.player, p.song);
-            PlaybackReflect.call(p.player, "setVolume", 0f);
-            PlaybackReflect.call(p.player, "setPlayWhenReady", false);
-            ((androidx.media3.exoplayer.ExoPlayer) p.player).setMediaSource(standby.getMediaSource());
-            PlaybackReflect.call(p.player, "prepare");
+            silence(context, p, cachedStandby);
+            p.player.setMediaSource(standby.getMediaSource());
+            p.player.prepare();
             p.ready = true;
             Log.i("SpotishitCrossfade", "prepared extension standby source=" + p.source
-                    + " provider=" + p.providerId + " track=" + DownloadReuse.text(p.song, "getSpotifyTrackId"));
+                    + " provider=" + p.providerId + " track=" + p.song.getSpotifyTrackId());
         } catch (Throwable error) {
             standby.close();
             p.streamSource = null;
@@ -707,21 +744,13 @@ public final class CrossfadeStart {
             p.phoneStream = stream;
             p.source = "Phone · " + stream.getPhoneName();
             p.quality = stream.getQualityLabel();
-            p.bundle = PlaybackReflect.call(owner(), "createPlayerWithFilter", context, false);
-            p.player = PlaybackReflect.call(p.bundle, "getPlayer");
-            p.identity = PlaybackReflect.call(owner(), "newNativePlaybackIdentity", p.query, (int) number(p.song, "getId"));
-            ((Map<Object, Object>) field("nativeIdentityByPlayer")).put(p.player, p.identity);
-            androidx.media3.exoplayer.ExoPlayer player = (androidx.media3.exoplayer.ExoPlayer) p.player;
-            com.music.spotui.di.SongPlayer.markPlayerLocality(player, false);
-            SoundFx.prepareTrack(context, player, p.song);
-            player.setVolume(0f);
-            player.setPlayWhenReady(false);
-            player.setMediaSource(com.music.spotui.di.SongPlayer.INSTANCE.phoneLanStandbySource(
-                    stream, (com.music.spotui.di.SongPlayer.NativePlaybackIdentity) p.identity));
-            player.prepare();
+            createStandby(context, p);
+            silence(context, p, false);
+            p.player.setMediaSource(SongPlayer.INSTANCE.phoneLanStandbySource(stream, p.identity));
+            p.player.prepare();
             p.ready = true;
             Log.i("SpotishitCrossfade", "prepared phone standby source=" + p.source
-                    + " track=" + DownloadReuse.text(p.song, "getSpotifyTrackId"));
+                    + " track=" + p.song.getSpotifyTrackId());
         } catch (Throwable error) {
             p.phoneStream = null;
             failure(p, error);
@@ -731,26 +760,18 @@ public final class CrossfadeStart {
     private static void prepare(Context context, Pending p, String path) {
         if (pending != p || p.epoch != epoch || !p.bearer.equals(NbStream.bearer()) || !p.account.equals(NativePrefetch.account())) return;
         try {
-            p.quality = p.source.equals("Spotify") ? "AAC" : p.cachedLocal ? "Cached" : "";
+            p.quality = p.source.equals("Spotify") ? "AAC" : p.source.equals("Local") ? "Offline" : p.cachedLocal ? "Cached" : "";
             if (p.source.equals("Downloaded")) {
                 String extension = path.substring(path.lastIndexOf('.') + 1).toUpperCase(java.util.Locale.ROOT);
                 if (extension.matches("MP3|M4A|FLAC|OGG|OPUS|WAV|AAC")) p.quality = extension;
             }
-            p.bundle = PlaybackReflect.call(owner(), "createPlayerWithFilter", context, false);
-            p.player = PlaybackReflect.call(p.bundle, "getPlayer");
-            p.identity = PlaybackReflect.call(owner(), "newNativePlaybackIdentity", p.query, (int) number(p.song, "getId"));
-            ((Map<Object, Object>) field("nativeIdentityByPlayer")).put(p.player, p.identity);
+            createStandby(context, p);
             boolean localStandby = path.startsWith("/") || path.startsWith("file://") || path.startsWith("content://");
-            com.music.spotui.di.SongPlayer.markPlayerLocality((androidx.media3.exoplayer.ExoPlayer) p.player, localStandby);
-            SoundFx.prepareTrack(context, (androidx.media3.exoplayer.ExoPlayer) p.player, p.song);
-            Object item = PlaybackReflect.call(owner(), "buildMediaItem", path, null, p.identity);
-            item = StandbyDirect.metadata(item, p.song);
-            PlaybackReflect.call(p.player, "setVolume", 0f);
-            PlaybackReflect.call(p.player, "setPlayWhenReady", false);
-            PlaybackReflect.call(p.player, "setMediaItem", item);
-            PlaybackReflect.call(p.player, "prepare");
+            silence(context, p, localStandby);
+            p.player.setMediaItem(described(SongPlayer.INSTANCE.buildMediaItem(path, null, p.identity), p.song));
+            p.player.prepare();
             p.ready = true;
-            Log.i("SpotishitCrossfade", "prepared source=" + p.source + " track=" + DownloadReuse.text(p.song, "getSpotifyTrackId"));
+            Log.i("SpotishitCrossfade", "prepared source=" + p.source + " track=" + p.song.getSpotifyTrackId());
         } catch (Throwable error) { failure(p, error); }
     }
 
@@ -774,16 +795,16 @@ public final class CrossfadeStart {
         try {
             ProtectedCodec.creating(true);
             try {
-                p.bundle = PlaybackReflect.call(owner(), "createPlayerWithFilter", context, false);
+                p.bundle = (SongPlayer.NativePlayerBundle) PlaybackReflect.call(owner(), "createPlayerWithFilter", context, false);
             } finally {
                 ProtectedCodec.creating(false);
             }
-            androidx.media3.exoplayer.ExoPlayer player = (androidx.media3.exoplayer.ExoPlayer)
+            ExoPlayer player = (ExoPlayer)
                     PlaybackReflect.call(p.bundle, "getPlayer");
             p.player = player;
-            p.identity = PlaybackReflect.call(owner(), "newNativePlaybackIdentity", p.query, (int) number(p.song, "getId"));
-            ((Map<Object, Object>) field("nativeIdentityByPlayer")).put(player, p.identity);
-            com.music.spotui.di.SongPlayer.markPlayerLocality(player, false);
+            p.identity = (SongPlayer.NativePlaybackIdentity) PlaybackReflect.call(owner(), "newNativePlaybackIdentity", p.query, p.song.getId());
+            ((java.util.Map<Object, Object>) PlaybackReflect.field(SongPlayer.class, "nativeIdentityByPlayer")).put(player, p.identity);
+            SongPlayer.markPlayerLocality(player, false);
             SoundFx.prepareTrack(context, player, p.song);
             player.setVolume(0f);
             player.setPlayWhenReady(false);
@@ -792,37 +813,34 @@ public final class CrossfadeStart {
             PlaybackStart.DirectPcmTap.beginStandbyCapture(player, context, p.query, p.song);
             player.prepare();
             p.ready = true;
-            Log.i("SpotishitCrossfade", "preparing Direct standby track=" + DownloadReuse.text(p.song, "getSpotifyTrackId"));
+            Log.i("SpotishitCrossfade", "preparing Direct standby track=" + p.song.getSpotifyTrackId());
         } catch (Throwable error) { failure(p, error); }
     }
 
-    private static void start(Context context, Pending p, int fade) throws Exception {
-        start(context, p, fade, 0L, false, null);
+    private static void start(Context context, Pending p, int fade) {
+        start(context, p, fade, 0L, false, null, 1f);
     }
 
     /**
      * Starts the standby player at [from] and blends it in over [fade] milliseconds in the style
      * of [timing] (a plain fade when it is null). With [bassSwap] the two songs exchange their low
-     * ends in the middle of the blend (Automix).
+     * ends in the middle of the blend (Automix). The outgoing song plays at [outgoingSpeed].
      */
     private static void start(Context context, Pending p, int fade, long from, boolean bassSwap,
-                              com.music.spotui.automix.TransitionTiming timing) throws Exception {
-        try { PlaybackReflect.call(PlaybackReflect.owner("com.music.spotui.di.SpotifyWebPlayer"), "beginNativeHandoff"); }
-        catch (Exception error) { Log.i("SpotishitCrossfade", "browser handoff " + error.getClass().getSimpleName()); }
-        set("isCrossfading", true);
-        set("secondaryPlayer", p.player);
-        set("secondaryPlayerFilter", PlaybackReflect.call(p.bundle, "getFilter"));
-        set("secondaryPlayerVisualizer", PlaybackReflect.call(p.bundle, "getVisualizer"));
-        SoundFx.prepareTrack(context, (androidx.media3.exoplayer.ExoPlayer) p.player, p.song);
+                              com.music.spotui.automix.TransitionTiming timing, float outgoingSpeed) {
+        try { SpotifyWebPlayer.INSTANCE.beginNativeHandoff(); }
+        catch (RuntimeException error) { Log.i("SpotishitCrossfade", "browser handoff " + error.getClass().getSimpleName()); }
+        SongPlayer.INSTANCE.beginBlend(p.bundle);
+        SoundFx.prepareTrack(context, p.player, p.song);
         // At a track boundary the standby may use hardware offload like a player started directly;
         // the choice is made now, while it is still paused. An overlap keeps decoded audio.
         if (fade <= 0 && !bassSwap) {
             stopSkippedOutgoing(p);
-            com.music.spotui.di.SongPlayer.prepareBoundaryOffload(context, (androidx.media3.exoplayer.ExoPlayer) p.player);
+            SongPlayer.prepareBoundaryOffload(context, p.player);
         }
         if (p.directAsset == null) {
             com.music.spotui.automix.Automix.expect(p.player, from);
-            PlaybackReflect.call(p.player, "seekTo", from);
+            p.player.seekTo(from);
         }
         com.music.spotui.automix.TransitionStyle style = blendStyle(fade, bassSwap, timing);
         if (style.getShapesSound() && !effectsReady()) {
@@ -836,26 +854,23 @@ public final class CrossfadeStart {
         boolean playsNow = timing == null || style != timing.getStyle() || timing.getPlaysFromStart();
         // Tempo match: the incoming song plays at the outgoing song's tempo during the blend.
         float speed = timing == null || fade <= 0 ? 1f : timing.getIncomingSpeed();
-        if (Math.abs(speed - 1f) > 0.001f && p.player instanceof androidx.media3.exoplayer.ExoPlayer incoming) {
-            SoundFx.tempo(incoming, speed);
-        }
-        if (playsNow) PlaybackReflect.call(p.player, "setPlayWhenReady", true);
+        if (Math.abs(speed - 1f) > 0.001f) SoundFx.tempo(p.player, speed);
+        if (playsNow) p.player.setPlayWhenReady(true);
         pending = null; adopted = p;
         if (fade > 0) com.music.spotui.automix.Transitions.used(style);
         com.music.spotui.automix.Transitions.clearUpcoming();
-        double beatMs = timing == null ? 0d : timing.getBeatMs();
+        double beatMs = timing == null ? 0d : timing.getBeatMs() / outgoingSpeed;
         fading = new Fade(p, fade, style, entry, playsNow, beatMs, speed);
         fading.run();
         Log.i("SpotishitCrossfade", "overlap started ms=" + fade + (from > 0 ? " from=" + from : "") + " style=" + style.getId()
                 + (entry > 0 ? " entry=" + entry : "") + (Math.abs(speed - 1f) > 0.001f ? " speed=" + speed : "")
-                + " track=" + DownloadReuse.text(p.song, "getSpotifyTrackId"));
+                + " track=" + p.song.getSpotifyTrackId());
     }
 
     /** True when the outgoing player's transition processor is in its audio chain. */
     private static boolean effectsReady() {
-        try {
-            return field("currentPlayerFilter") instanceof com.music.spotui.audio.CrossfadeFilterAudioProcessor fx && fx.isActive();
-        } catch (Exception ignored) { return false; }
+        CrossfadeFilterAudioProcessor filter = SongPlayer.INSTANCE.activeFilter();
+        return filter != null && filter.isActive();
     }
 
     /**
@@ -890,8 +905,9 @@ public final class CrossfadeStart {
      */
     static void stopSkippedOutgoing(Pending p) {
         try {
-            if (!(p.outgoing instanceof androidx.media3.exoplayer.ExoPlayer player) || p.outgoing != field("player")) return;
-            if (player.getPlaybackState() == androidx.media3.common.Player.STATE_ENDED) return;
+            ExoPlayer player = p.outgoing;
+            if (player == null || player != SongPlayer.INSTANCE.activeExoPlayer()) return;
+            if (player.getPlaybackState() == Player.STATE_ENDED) return;
             if (player.getTrackSelectionParameters().audioOffloadPreferences.audioOffloadMode
                     == androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED) return;
             if (PlaybackStart.isDirectOwnedBy(player) || PlaybackStart.isDirectCodecScoped()) return;
@@ -918,48 +934,62 @@ public final class CrossfadeStart {
         final float speed;
         final int curve = SoundFx.curveMode();
         final long start = SystemClock.elapsedRealtime();
-        final com.music.spotui.audio.CrossfadeFilterAudioProcessor outgoingFx, incomingFx;
+        /** The outgoing song's position when the blend began. */
+        final long mixOutAtMs;
+        final CrossfadeFilterAudioProcessor outgoingFx, incomingFx;
         boolean incomingStarted, echoStarted;
+        /** Set to end the blend at its next step. */
+        boolean finish;
         Fade(Pending track, int duration, com.music.spotui.automix.TransitionStyle style, float entry,
              boolean incomingStarted, double beatMs, float speed) {
             this.track = track; this.duration = duration; this.style = style; this.entry = entry;
             this.incomingStarted = incomingStarted; this.beatMs = beatMs; this.speed = speed;
-            this.outgoingFx = processor("currentPlayerFilter");
-            this.incomingFx = processor("secondaryPlayerFilter");
-        }
-        private static com.music.spotui.audio.CrossfadeFilterAudioProcessor processor(String name) {
-            try {
-                return field(name) instanceof com.music.spotui.audio.CrossfadeFilterAudioProcessor fx ? fx : null;
-            } catch (Exception ignored) { return null; }
+            this.mixOutAtMs = track.outgoing == null ? 0L : track.outgoing.getCurrentPosition();
+            this.outgoingFx = SongPlayer.INSTANCE.activeFilter();
+            this.incomingFx = SongPlayer.INSTANCE.standbyFilter();
         }
         public void run() {
             try {
                 if (fading != this) return;
-                if (!Boolean.TRUE.equals(field("isCrossfading")) || field("secondaryPlayer") != track.player) {
+                if (!SongPlayer.INSTANCE.isCrossfadeActive() || SongPlayer.INSTANCE.standbyExoPlayer() != track.player) {
                     // The blend ended elsewhere (cancelled or replaced): this fade no longer runs.
                     fading = null;
                     return;
                 }
-                boolean outgoingReady = Boolean.TRUE.equals(PlaybackReflect.call(track.outgoing, "getPlayWhenReady"));
-                int outgoingState = (int) number(track.outgoing, "getPlaybackState");
-                if (CrossfadeTiming.shouldAbortFadeForPausedOutgoing(duration, outgoingReady, outgoingState)) {
+                ExoPlayer outgoing = track.outgoing;
+                // A call or another app may hold the outgoing song without pausing it; only that
+                // song's player follows audio focus, so the incoming one must not go on alone.
+                if (outgoing == null || CrossfadeTiming.shouldAbortFadeForPausedOutgoing(
+                        duration, outgoing.getPlayWhenReady()
+                                && outgoing.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                        outgoing.getPlaybackState())
+                        || CrossfadeTiming.shouldAbortFadeForStayingOutgoing(
+                        duration, mixOutAtMs, outgoing.getCurrentPosition(), track.state.getRepeat().getValue())) {
                     // The outgoing song stays: give back its full sound before the blend is dropped.
                     restoreOutgoing();
-                    PlaybackReflect.call(owner(), "cancelCrossfade"); return;
+                    SongPlayer.INSTANCE.cancelCrossfade(); return;
                 }
-                float progress = duration <= 0 ? 1f : Math.min(1f, (SystemClock.elapsedRealtime() - start) / (float) duration);
+                if (duration > 0 && track.player.getPlayerError() != null && outgoing.getPlaybackState() != Player.STATE_ENDED) {
+                    // The incoming song failed: the outgoing one plays to its end, and the next
+                    // one is then started the usual way.
+                    Log.w("SpotishitCrossfade", "incoming song failed during the blend: " + track.player.getPlayerError());
+                    markFailed(track);
+                    restoreOutgoing();
+                    SongPlayer.INSTANCE.cancelCrossfade(); return;
+                }
+                float progress = finish || duration <= 0 ? 1f : Math.min(1f, (SystemClock.elapsedRealtime() - start) / (float) duration);
                 com.music.spotui.automix.TransitionFrame frame =
                         com.music.spotui.automix.Transitions.frame(style, progress, curve, entry);
                 if (!incomingStarted && frame.getIncomingPlays()) {
                     incomingStarted = true;
-                    PlaybackReflect.call(track.player, "setPlayWhenReady", true);
+                    track.player.setPlayWhenReady(true);
                 }
-                PlaybackReflect.call(track.outgoing, "setVolume", frame.getOutgoingVolume());
-                PlaybackReflect.call(track.player, "setVolume", frame.getIncomingVolume());
-                Object oldVisualizer = field("currentPlayerVisualizer");
-                Object newVisualizer = field("secondaryPlayerVisualizer");
-                if (oldVisualizer != null) PlaybackReflect.call(oldVisualizer, "setGain", frame.getOutgoingVolume() * frame.getOutgoingDry());
-                if (newVisualizer != null) PlaybackReflect.call(newVisualizer, "setGain", frame.getIncomingVolume());
+                PlayerVolume.exo(outgoing, frame.getOutgoingVolume());
+                PlayerVolume.exo(track.player, frame.getIncomingVolume());
+                BeatVisualizerAudioProcessor oldVisualizer = SongPlayer.INSTANCE.activeVisualizer();
+                BeatVisualizerAudioProcessor newVisualizer = SongPlayer.INSTANCE.standbyVisualizer();
+                if (oldVisualizer != null) oldVisualizer.setGain(frame.getOutgoingVolume() * frame.getOutgoingDry());
+                if (newVisualizer != null) newVisualizer.setGain(frame.getIncomingVolume());
                 filter(outgoingFx, frame.getOutgoingFilter());
                 filter(incomingFx, frame.getIncomingFilter());
                 if (outgoingFx != null) {
@@ -976,33 +1006,31 @@ public final class CrossfadeStart {
                 if (progress < 1f) MAIN.postDelayed(this, 20L);
                 else {
                     fading = null;
-                    if (!incomingStarted) PlaybackReflect.call(track.player, "setPlayWhenReady", true);
+                    if (!incomingStarted) track.player.setPlayWhenReady(true);
                     // The incoming song keeps its full sound from here on; a filter left on would
                     // also keep it from hardware offload.
                     if (incomingFx != null) {
                         incomingFx.setEnabled(false);
                         incomingFx.clearEffects();
                     }
-                    PlaybackReflect.call(owner(), "finalizeCrossfade");
-                    if (Math.abs(speed - 1f) > 0.001f && track.player instanceof androidx.media3.exoplayer.ExoPlayer incoming) {
-                        TempoReturn.begin(incoming, speed);
-                    }
+                    SongPlayer.INSTANCE.finalizeCrossfade();
+                    if (Math.abs(speed - 1f) > 0.001f) TempoReturn.begin(track.player, speed);
                 }
             } catch (Throwable error) {
                 Log.w("SpotishitCrossfade", "overlap " + error);
                 try { restoreOutgoing(); } catch (Throwable ignored) { }
-                try { PlaybackReflect.call(owner(), "cancelCrossfade"); } catch (Exception ignored) { cancel(); }
+                dropBlend();
             }
         }
         /** Puts back the outgoing song's volume and sound when it keeps playing after all. */
-        private void restoreOutgoing() throws Exception {
+        private void restoreOutgoing() {
             if (outgoingFx != null) {
                 outgoingFx.setEnabled(false);
                 outgoingFx.clearEffects();
             }
-            PlaybackReflect.call(track.outgoing, "setVolume", 1f);
+            PlayerVolume.exo(track.outgoing, 1f);
         }
-        private static void filter(com.music.spotui.audio.CrossfadeFilterAudioProcessor fx,
+        private static void filter(CrossfadeFilterAudioProcessor fx,
                                    com.music.spotui.automix.TransitionFilter filter) {
             if (fx == null) return;
             if (filter == null) {
@@ -1024,26 +1052,31 @@ public final class CrossfadeStart {
         private static final int STEPS = 8;
         private static final long STEP_MS = 2_000L;
         private static TempoReturn running;
-        private final java.lang.ref.WeakReference<androidx.media3.exoplayer.ExoPlayer> player;
+        private final java.lang.ref.WeakReference<ExoPlayer> player;
         private final float from;
+        /** The factor set last; the player has another one when another song started on it. */
+        private float set;
         private int step;
-        private TempoReturn(androidx.media3.exoplayer.ExoPlayer player, float from) {
+        private TempoReturn(ExoPlayer player, float from) {
             this.player = new java.lang.ref.WeakReference<>(player); this.from = from;
+            this.set = SoundFx.tempoOf(player);
         }
-        static void begin(androidx.media3.exoplayer.ExoPlayer player, float from) {
+        static void begin(ExoPlayer player, float from) {
             if (running != null) MAIN.removeCallbacks(running);
             running = new TempoReturn(player, from);
             MAIN.postDelayed(running, STEP_MS);
         }
         public void run() {
             if (running != this) return;
-            androidx.media3.exoplayer.ExoPlayer target = player.get();
-            try {
-                if (target == null || target != field("player")) { running = null; return; }
-            } catch (Exception ignored) { running = null; return; }
+            ExoPlayer target = player.get();
+            if (target == null || target != SongPlayer.INSTANCE.activeExoPlayer() || SoundFx.tempoOf(target) != set) {
+                running = null;
+                return;
+            }
             step++;
             float factor = step >= STEPS ? 1f : from + (1f - from) * step / (float) STEPS;
             SoundFx.tempo(target, factor);
+            set = SoundFx.tempoOf(target);
             if (step < STEPS) MAIN.postDelayed(this, STEP_MS); else running = null;
         }
     }
@@ -1093,24 +1126,5 @@ public final class CrossfadeStart {
      */
     static long retryGapMs() {
         return 60000L << Math.max(0, failedStreak - 1);
-    }
-
-    private static Object continuation(CompletableFuture<Object> result) throws Exception {
-        Class<?> type = Class.forName("kotlin.coroutines.Continuation");
-        return Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, method, args) -> {
-            if (method.getName().equals("getContext")) return PlaybackReflect.owner("kotlin.coroutines.EmptyCoroutineContext");
-            if (method.getName().equals("resumeWith")) {
-                try { PlaybackReflect.stat("kotlin.ResultKt", "throwOnFailure", args[0]); result.complete(args[0]); }
-                catch (Throwable error) { result.completeExceptionally(error); }
-            }
-            return null;
-        });
-    }
-    private static Object suspend(Object target, String method, Object... args) throws Exception {
-        CompletableFuture<Object> result = new CompletableFuture<>();
-        Object[] parameters = java.util.Arrays.copyOf(args, args.length + 1); parameters[args.length] = continuation(result);
-        Object value = PlaybackReflect.call(target, method, parameters);
-        Object suspended = PlaybackReflect.stat("kotlin.coroutines.intrinsics.IntrinsicsKt", "getCOROUTINE_SUSPENDED");
-        return value == suspended ? result.get(12, TimeUnit.SECONDS) : value;
     }
 }

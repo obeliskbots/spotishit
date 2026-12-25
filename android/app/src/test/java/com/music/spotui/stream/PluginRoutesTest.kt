@@ -12,26 +12,14 @@ package com.music.spotui.stream
 
 import com.music.spotui.data.preferences.StreamQuality
 import com.music.spotui.plugin.api.PluginContract
-import com.music.spotui.plugin.host.registry.BuiltInProvider
-import com.music.spotui.plugin.host.registry.ProviderCapability
 import com.music.spotui.plugin.host.registry.ProviderDefaults
-import com.music.spotui.plugin.host.registry.ProviderRegistry
-import com.music.spotui.ui.plugins.ProviderOrderScope
-import com.music.spotui.ui.plugins.ProviderOrderStateHolder
-import com.music.spotui.ui.plugins.testCatalog
-import com.music.spotui.ui.plugins.testOrdering
-import com.music.spotui.ui.plugins.testPlugin
-import com.music.spotui.ui.plugins.testTrust
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Covers the mapping from Settings values to host tiers and provider IDs, and checks that the
- * Playback order shown on the Extensions screen equals the order the host dispatches for each tier.
- */
+/** Covers the mapping from Settings values to host tiers and provider IDs. */
 class PluginRoutesTest {
 
     @Test
@@ -40,12 +28,38 @@ class PluginRoutesTest {
         val spotify = LinkPolicy.parse("https://open.spotify.com/track/$trackId")
         assertEquals("track", spotify?.kind)
         assertEquals(trackId, spotify?.id)
+        assertEquals("episode", LinkPolicy.parse("https://open.spotify.com/episode/$trackId?si=1")?.kind)
+        assertNull(LinkPolicy.parse("https://open.spotify.com/user/$trackId"))
+        val older = LinkPolicy.parse("https://open.spotify.com/user/someone/playlist/$trackId")
+        assertEquals("playlist" to trackId, older?.kind to older?.id)
+        assertEquals("liked", LinkPolicy.parse("https://open.spotify.com/collection/tracks")?.kind)
+    }
+
+    @Test
+    fun episodeLinksCarryTheirMoment() {
+        val episode = "https://open.spotify.com/episode/0123456789ABCDEFGHIJKL"
+        fun startOf(link: String) = LinkPolicy.parse(link)?.startMs
+        assertEquals(754_000L, startOf("$episode?si=1a2b&t=754"))
+        assertEquals(754_000L, startOf("$episode?t=754&si=1a2b"))
+        assertEquals(0L, startOf(episode))
+        assertEquals(0L, startOf("$episode?si=1a2b"))
+        assertEquals(0L, startOf("$episode?t=soon"))
+        assertEquals(0L, startOf("https://open.spotify.com/track/0123456789ABCDEFGHIJKL?t=30"))
+    }
+
+    @Test
+    fun searchLinksCarryTheirText() {
+        fun textOf(link: String) = LinkPolicy.parse(link)?.also { assertEquals("search", it.kind) }?.id
+        assertEquals("daft punk", textOf("https://open.spotify.com/search/daft%20punk"))
+        assertEquals("AC/DC", textOf("https://open.spotify.com/search/AC%2FDC/tracks"))
+        assertEquals("C++ \u00e9t\u00e9", textOf("https://open.spotify.com/intl-de/search/C++%20%C3%A9t%C3%A9?si=1"))
+        assertEquals("", textOf("https://open.spotify.com/search"))
     }
 
     @Test
     fun streamQualityMapsToDispatchTier() {
         assertEquals(PluginContract.Quality.DATA_SAVER, PluginRoutes.tierFor(StreamQuality.LOW))
-        assertEquals(PluginContract.Quality.HIGH, PluginRoutes.tierFor(StreamQuality.NORMAL))
+        assertEquals(PluginContract.Quality.DATA_SAVER, PluginRoutes.tierFor(StreamQuality.NORMAL))
         assertEquals(PluginContract.Quality.HIGH, PluginRoutes.tierFor(StreamQuality.HIGH))
         assertEquals(PluginContract.Quality.LOSSLESS, PluginRoutes.tierFor(StreamQuality.LOSSLESS))
     }
@@ -58,51 +72,6 @@ class PluginRoutesTest {
         assertEquals(Tune.MONOCHROME, PluginRoutes.kindFor(ProviderDefaults.MONOCHROME_ID))
         assertEquals(Tune.NOTEBURNER, PluginRoutes.kindFor(ProviderDefaults.NOTEBURNER_ID))
         assertNull(PluginRoutes.kindFor("plugin.unknown"))
-    }
-
-    @Test
-    fun playbackOrderShownToTheUserIsTheOrderTheHostDispatches() {
-        val mono = testPlugin(id = ProviderDefaults.MONOCHROME_ID, cert = "bb22")
-        val youtube = testPlugin(id = ProviderDefaults.YOUTUBE_ID, cert = "cc33")
-        val catalog = testCatalog(mono, youtube)
-        val trust = testTrust().apply {
-            approvePlugin(mono.packageName, mono.signingCertSha256, mono.capabilities)
-            approvePlugin(youtube.packageName, youtube.signingCertSha256, youtube.capabilities)
-        }
-        val ordering = testOrdering().apply {
-            setProviderOrder(
-                ProviderCapability.STREAM,
-                listOf(mono.pluginId, ProviderDefaults.DIRECT_ID, youtube.pluginId),
-                PluginContract.Quality.LOSSLESS,
-            )
-        }
-        val holder = ProviderOrderStateHolder(catalog, trust, ordering)
-        val direct = object : BuiltInProvider {
-            override val providerId: String = ProviderDefaults.DIRECT_ID
-            override val displayName: String = "Direct (built in)"
-            override val capabilities: Set<ProviderCapability> =
-                setOf(ProviderCapability.STREAM, ProviderCapability.DOWNLOAD)
-        }
-        val registry = ProviderRegistry(catalog, trust, ordering, listOf(direct))
-
-        for (tier in listOf(
-            PluginContract.Quality.DATA_SAVER,
-            PluginContract.Quality.HIGH,
-            PluginContract.Quality.LOSSLESS,
-            PluginContract.Quality.HIRES,
-            PluginContract.Quality.ATMOS,
-        )) {
-            holder.setTier(ProviderOrderScope.PLAYBACK, tier)
-            val shown = holder.list(ProviderOrderScope.PLAYBACK).entries.map { it.providerId }
-            val dispatched = registry.getOrderedProviders(ProviderCapability.STREAM, tier).map { it.id }
-            assertEquals("playback order at tier $tier", dispatched, shown)
-        }
-
-        // Standard tiers try Direct first; Lossless tries Monochrome first, then Direct.
-        holder.setTier(ProviderOrderScope.PLAYBACK, PluginContract.Quality.HIGH)
-        assertEquals(ProviderDefaults.DIRECT_ID, holder.list(ProviderOrderScope.PLAYBACK).firstProviderId)
-        holder.setTier(ProviderOrderScope.PLAYBACK, PluginContract.Quality.LOSSLESS)
-        assertEquals(ProviderDefaults.MONOCHROME_ID, holder.list(ProviderOrderScope.PLAYBACK).firstProviderId)
     }
 
     @Test

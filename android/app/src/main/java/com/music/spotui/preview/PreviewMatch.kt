@@ -38,6 +38,7 @@ object PreviewMatch {
     private val TRAILING_FEAT = Regex("""\s+(feat|ft|featuring)\.?\s+.*$""", RegexOption.IGNORE_CASE)
     private val BRACKETS = Regex("""[(\[][^)\]]*[)\]]""")
     private val DASH_PART = Regex("""\s+-\s+.*$""")
+    private val ACCENTS = Regex("""\p{Mn}+""")
     private val NON_WORD = Regex("""[^\p{L}\p{N}]+""")
 
     /** The best result for the song [title] by [artist] of length [durationMs], or null. */
@@ -86,7 +87,7 @@ object PreviewMatch {
 
     /** Lowercase letters and digits separated by single spaces, with accents removed. */
     fun words(text: String): String {
-        val plain = Normalizer.normalize(text, Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+        val plain = Normalizer.normalize(text, Normalizer.Form.NFD).replace(ACCENTS, "")
         return NON_WORD.replace(plain.lowercase(Locale.ROOT).replace("&", " and "), " ").trim()
     }
 }

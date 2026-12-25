@@ -20,7 +20,6 @@ import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.SystemClock
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -29,6 +28,7 @@ import android.widget.TextView
 import com.music.spotui.automix.TransitionFrame
 import com.music.spotui.automix.TransitionStyle
 import com.music.spotui.automix.Transitions
+import com.music.spotui.ui.components.haptic
 import java.util.Locale
 import kotlin.math.ln
 
@@ -76,16 +76,13 @@ internal object TransitionCards {
                 card.addView(StyleSketch(c, style, selected), LinearLayout.LayoutParams(-1, dp(c, 50)))
                 val title = PlaybackSettingsUi.text(c, style.title, 14, 1, SettingsKit.TEXT)
                 card.addView(title, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(c, 8) })
-                val blurb = PlaybackSettingsUi.text(c, style.blurb, 11, 0, SettingsKit.MUTED).apply {
-                    maxLines = 3
-                    ellipsize = TextUtils.TruncateAt.END
-                }
+                val blurb = PlaybackSettingsUi.text(c, style.blurb, 11, 0, SettingsKit.MUTED)
                 card.addView(blurb, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(c, 2) })
                 card.isFocusable = true
                 card.isClickable = true
                 Lang.describe(card, style.title + ", " + style.blurb + if (selected) ", selected" else "")
                 card.setOnClickListener { v ->
-                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    v.haptic(HapticFeedbackConstants.CLOCK_TICK)
                     if (Transitions.style() != style) {
                         Transitions.setStyle(c, style)
                         SoundFx.changed()
@@ -138,9 +135,9 @@ internal object TransitionCards {
         card.addView(detail, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(c, 2) })
         card.addView(hear, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(c, 12) })
         hear.setOnClickListener { v ->
-            v.performHapticFeedback(HapticFeedbackConstants.CONFIRM.takeIf { android.os.Build.VERSION.SDK_INT >= 30 } ?: HapticFeedbackConstants.VIRTUAL_KEY)
+            v.haptic(HapticFeedbackConstants.CONFIRM.takeIf { android.os.Build.VERSION.SDK_INT >= 30 } ?: HapticFeedbackConstants.VIRTUAL_KEY)
             if (!CrossfadeStart.hearNext(c)) {
-                com.music.spotui.update.AppNotice.show(Lang.t("Play a song that has another song after it"))
+                com.music.spotui.update.AppNotice.show(Lang.t("No song after this one"))
             }
         }
         parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply {
@@ -169,19 +166,19 @@ internal object TransitionCards {
         val next = Transitions.upcoming
         if (next == null) {
             val style = Transitions.style()
-            main.text = if (style == TransitionStyle.SMART) "Smart picks a style for each pair of songs" else style.title
-            detail.text = "Planned when a song with another song after it nears its end"
+            Lang.setText(main, if (style == TransitionStyle.SMART) "Smart picks a style for each pair of songs" else style.title)
+            Lang.setText(detail, "Planned when a song with another song after it nears its end")
             hear.alpha = 0.9f
             return
         }
-        val name = if (next.style == TransitionStyle.SMART) "Smart chose ${next.chosen.title}" else next.chosen.title
+        val name = if (next.style == TransitionStyle.SMART) Lang.format("Smart chose {}", Lang.t(next.chosen.title)) else Lang.t(next.chosen.title)
         main.text = String.format(Locale.ROOT, "%s · %.1f s", name, next.fadeMs / 1000.0)
         val parts = ArrayList<String>()
         parts += "Starts at " + clock(next.mixOutAtMs)
         if (kotlin.math.abs(next.speed - 1f) > 0.001f) {
             parts += String.format(Locale.ROOT, "next song at %.1f %% speed", next.speed * 100)
         }
-        detail.text = parts.joinToString(" · ")
+        Lang.setText(detail, parts.joinToString(" · "))
         hear.alpha = 1f
     }
 

@@ -12,19 +12,20 @@
 package com.music.spotui.di
 
 import androidx.media3.common.PlaybackException
+import com.metrolist.spotify.Spotify
 import com.music.spotui.cache.DeferredStreamDataSource
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.PluginError
 import com.music.spotui.plugin.host.PluginHostError
 import com.music.spotui.plugin.host.ProviderAttemptError
 import com.music.spotui.plugin.host.registry.ProviderDefaults
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 
 class PlaybackRecoveryPolicyTest {
 
@@ -111,6 +112,13 @@ class PlaybackRecoveryPolicyTest {
                 networkOrTimeoutFailure = true,
             ),
         )
+    }
+
+    @Test
+    fun aRewindPastWhatAStreamKeepsIsNotAFailureOfItsProvider() {
+        assertTrue(PlaybackRecoveryPolicy.isRewindPastStream(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE))
+        assertFalse(PlaybackRecoveryPolicy.isRewindPastStream(PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+        assertFalse(PlaybackRecoveryPolicy.isRewindPastStream(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
     }
 
     @Test
@@ -234,10 +242,46 @@ class PlaybackRecoveryPolicyTest {
     }
 
     @Test
-    fun automaticRetriesBackOffAndStopAfterThreeAttempts() {
-        assertEquals(2_000L, PlaybackRecoveryPolicy.recoveryDelayMs(0))
-        assertEquals(5_000L, PlaybackRecoveryPolicy.recoveryDelayMs(1))
-        assertEquals(12_000L, PlaybackRecoveryPolicy.recoveryDelayMs(2))
-        assertEquals(null, PlaybackRecoveryPolicy.recoveryDelayMs(3))
+    fun automaticRetriesBackOffAndGoOnForSomeHours() {
+        val waits = generateSequence(0) { it + 1 }.map(PlaybackRecoveryPolicy::recoveryDelayMs).takeWhile { it != null }.map { it!! }.toList()
+        assertEquals(listOf(2_000L, 5_000L, 12_000L, 30_000L, 60_000L, 120_000L, 300_000L), waits.take(7))
+        assertTrue("the waits never get shorter", waits.zipWithNext().all { (first, second) -> second >= first })
+        assertTrue("${waits.sum()} ms", waits.sum() in 2 * 3_600_000L..3 * 3_600_000L)
+        assertFalse(PlaybackRecoveryPolicy.offersPlay(12_000L))
+        assertTrue(PlaybackRecoveryPolicy.offersPlay(30_000L))
+    }
+
+    @Test
+    fun aFailingServerIsToldFromAMissingSong() {
+        for (code in listOf(408, 429, 500, 502, 503, 504)) {
+            assertTrue("$code", PlaybackRecoveryPolicy.isServerFailure(IOException(Spotify.SpotifyException(code, "answer"))))
+        }
+        for (code in listOf(400, 401, 403, 404, 410, 416)) {
+            assertFalse("$code", PlaybackRecoveryPolicy.isServerFailure(Spotify.SpotifyException(code, "answer")))
+        }
+        assertFalse(PlaybackRecoveryPolicy.isServerFailure(null))
+    }
+
+    @Test
+    fun oneSourceWithAFailingServerKeepsTheSong() {
+        fun reported(code: Int, text: String, retryAfterMs: Long = 0L) = PluginHostError.PluginReported(
+            "ext", PluginError(code = code, message = text, retryAfterMs = retryAfterMs),
+        )
+        fun failed(vararg errors: PluginHostError) =
+            PluginHostError.AllProvidersFailed("stream", errors.map { ProviderAttemptError("ext", it) })
+        val missing = reported(PluginContract.ErrorCode.ERROR_NOT_FOUND, "no match")
+        for (passing in listOf(
+            reported(PluginContract.ErrorCode.ERROR_NETWORK, "could not reach the service"),
+            reported(PluginContract.ErrorCode.ERROR_NOT_FOUND, "HTTP 503"),
+            reported(PluginContract.ErrorCode.ERROR_UNKNOWN, "search answered 500"),
+            reported(PluginContract.ErrorCode.ERROR_RATE_LIMITED, "busy", retryAfterMs = 60_000L),
+            PluginHostError.Timeout("ext", "resolveStream", 8_000L),
+        )) {
+            assertTrue(passing.message, PlaybackRecoveryPolicy.isPassingPluginError(failed(missing, passing)))
+        }
+        assertFalse(PlaybackRecoveryPolicy.isPassingPluginError(failed(missing, missing)))
+        assertFalse("a source that rests for the day", PlaybackRecoveryPolicy.isPassingPluginError(
+            failed(missing, reported(PluginContract.ErrorCode.ERROR_RATE_LIMITED, "daily limit", retryAfterMs = 20 * 3_600_000L)),
+        ))
     }
 }

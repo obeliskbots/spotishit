@@ -11,11 +11,9 @@
 
 package com.music.spotui.stream;
 
-import android.app.Application;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.webkit.WebView;
+import com.music.spotui.AppProcess;
 
 /** Framework component for playback profile. */
 public final class PlaybackProfile {
@@ -33,14 +31,14 @@ public final class PlaybackProfile {
     };
     private PlaybackProfile() { }
     public static boolean secondaryProcess() {
-        return Build.VERSION.SDK_INT >= 28 && (Application.getProcessName().endsWith(":spotify_playback_auth") || lyricsProcess());
+        return AppProcess.getName().endsWith(":spotify_playback_auth") || lyricsProcess();
     }
     public static boolean lyricsProcess() {
-        return Build.VERSION.SDK_INT >= 28 && Application.getProcessName().endsWith(":spotishit_lyrics");
+        return AppProcess.getName().endsWith(":spotishit_lyrics");
     }
     public static synchronized void initialize() {
         if (!secondaryProcess() || initialized) { return; }
-        WebView.setDataDirectorySuffix(lyricsProcess() ? "spotishit_lyrics" : "spotify_playback"); initialized = true;
+        AppProcess.separateWebData(lyricsProcess() ? "spotishit_lyrics" : "spotify_playback"); initialized = true;
     }
     static void require() {
         if (!secondaryProcess()) { throw new IllegalStateException("Separate Spotify browser profile required"); }

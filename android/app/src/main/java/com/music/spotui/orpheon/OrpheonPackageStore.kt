@@ -35,6 +35,7 @@ class OrpheonPackageStore(context: Context) {
     private val appContext = context.applicationContext
     private val root = File(appContext.filesDir, "orpheon")
     private val dataRoot = File(appContext.filesDir, "orpheon-data")
+    private val stagingRoot = File(appContext.filesDir, "orpheon-staging")
 
     /** Installed packages, sorted by display name. */
     fun packages(): List<OrpheonPackage> {
@@ -98,7 +99,7 @@ class OrpheonPackageStore(context: Context) {
     private fun read(folder: File): OrpheonPackage? {
         val manifestFile = File(folder, "manifest.json")
         if (!manifestFile.isFile) return null
-        val manifest = OrpheonManifest.parse(runCatching { manifestFile.readText() }.getOrNull() ?: return null)
+        val manifest = OrpheonManifest.parse(runCatching { manifestFile.readBytes().decodeToString() }.getOrNull() ?: return null)
             ?: return null
         if (!File(folder, manifest.main).isFile) return null
         return OrpheonPackage(manifest, folder)
@@ -115,24 +116,29 @@ class OrpheonPackageStore(context: Context) {
             ?: error("manifest.json is not a valid Orpheon manifest")
         val mainPath = prefix + manifest.main
         require(entries.containsKey(mainPath)) { "The package has no ${manifest.main}" }
-        val target = writeTarget(manifest.id)
-        for ((path, bytes) in entries) {
-            if (!path.startsWith(prefix)) continue
-            val relative = path.removePrefix(prefix)
-            if (relative.isBlank() || relative.endsWith("/")) continue
-            val destination = File(target, relative)
-            destination.parentFile?.mkdirs()
-            destination.writeBytes(bytes)
+        // The files are written to a folder of their own, which takes the place of the earlier
+        // version once it is complete, so an install that fails or is cut off keeps that version.
+        val staging = stagingRoot.resolve(manifest.id)
+        staging.deleteRecursively()
+        staging.mkdirs()
+        try {
+            for ((path, bytes) in entries) {
+                if (!path.startsWith(prefix)) continue
+                val relative = path.removePrefix(prefix)
+                if (relative.isBlank() || relative.endsWith("/")) continue
+                val destination = File(staging, relative)
+                destination.parentFile?.mkdirs()
+                destination.writeBytes(bytes)
+            }
+            File(staging, "source.txt").writeText(source)
+            val target = root.resolve(manifest.id)
+            root.mkdirs()
+            target.deleteRecursively()
+            check(staging.renameTo(target)) { "The package could not be moved into place" }
+            return read(target) ?: error("The package could not be read after installing")
+        } finally {
+            staging.deleteRecursively()
         }
-        File(target, "source.txt").writeText(source)
-        return read(target) ?: error("The package could not be read after installing")
-    }
-
-    private fun writeTarget(id: String): File {
-        val target = root.resolve(id)
-        if (target.exists()) target.deleteRecursively()
-        target.mkdirs()
-        return target
     }
 
     private fun readEntries(zip: File): Map<String, ByteArray> {

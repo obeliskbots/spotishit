@@ -39,6 +39,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import java.io.File
 
 /**
  * An extension's own icon for screens built from Android views, such as the play order on the
@@ -72,14 +73,19 @@ object ExtensionIcons {
             .into(view)
     }
 
-    private fun listing(context: Context, providerId: String): ExtensionListing? = runCatching {
+    /** Where the icon of [providerId] is read from: the store's picture or the file inside the package; null without one. */
+    internal fun address(context: Context, providerId: String): String? =
+        listing(context, providerId)?.iconUrl?.takeIf { it.isNotBlank() } ?: packageIcon(providerId)?.path
+
+    /** What the store shows for the installed extension [providerId], or null. */
+    internal fun listing(context: Context, providerId: String): ExtensionListing? = runCatching {
         val store = EntryPointAccessors.fromApplication(context.applicationContext, StoreAccess::class.java).extensionStore()
         val bareId = providerId.removePrefix(OrpheonRuntime.PROVIDER_PREFIX)
         store.state.value.installed.firstOrNull { it.id == providerId || it.id == bareId }
     }.getOrNull()
 
     /** The icon file inside an installed package, used before the store has listed the extension. */
-    private fun packageIcon(providerId: String): Any? = runCatching {
+    private fun packageIcon(providerId: String): File? = runCatching {
         SpotishitPlugins.host?.bundleRepository?.findInstalled(providerId)?.iconFile
             ?: OrpheonRuntime.packageForId(providerId)?.let { OrpheonRuntime.iconFile(it) }
     }.getOrNull()

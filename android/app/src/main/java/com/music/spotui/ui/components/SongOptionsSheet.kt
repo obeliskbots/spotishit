@@ -16,6 +16,7 @@ import android.content.Intent
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -29,20 +30,32 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.local.LocalLibraryStore
 import com.music.spotui.play.LikeBus
-import com.music.spotui.stream.PlaybackArtists
+import com.music.spotui.plugin.host.registry.ProviderDefaults
+import com.music.spotui.preview.PlaylistPreviews
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.drive.DriveMenuGlyph
+import com.music.spotui.ui.drive.rememberDriveRow
 import com.music.spotui.ui.navigation.albumRoute
+import com.music.spotui.ui.navigation.artistRoute
+import com.music.spotui.ui.navigation.localAlbumRoute
+import com.music.spotui.ui.navigation.localArtistRoute
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import kotlinx.coroutines.launch
 
 /**
  * Long-press context menu for a single track, in the shared option sheet ([OptionsMenuSheet]):
- * play next, add to queue, add to a playlist, like or unlike, download, sources, go to the
- * artist or album, Spotify Code and share.
+ * play next, add to queue, add to a playlist, like or unlike, songs like this one, download, sources,
+ * go to the artist or album, Spotify Code and share. A podcast episode has "Your Episodes", its played mark
+ * and its show in place of the rows that only a song has.
  *
  * Queue operations go through [PlayerViewModel], which mutates the shared
  * (singleton) playback queue. The like toggle persists to local prefs.
+ * [onRemove] takes the song out of the playlist it is shown in, and [onFind] looks for a song that
+ * Spotify no longer plays in the other engines; each row is left out when its action is null.
+ * With [artistId], the catalog id of the first artist, "Go to artist" opens that page without a lookup.
  */
 @Composable
 fun SongOptionsSheet(
@@ -50,7 +63,11 @@ fun SongOptionsSheet(
     navController: NavController,
     context: Context,
     onDismiss: () -> Unit,
+    onRemove: (() -> Unit)? = null,
+    onFind: (() -> Unit)? = null,
+    artistId: String = "",
 ) {
+    val view = androidx.compose.ui.platform.LocalView.current
     val playerViewModel: com.music.spotui.ui.viewmodel.PlayerViewModel =
         androidx.hilt.navigation.compose.hiltViewModel()
     var liked by remember(song.id) {
@@ -62,6 +79,9 @@ fun SongOptionsSheet(
     var downloaded by remember(song.id, recognitionRev) {
         mutableStateOf(com.music.spotui.data.preferences.isDownloaded(context, song))
     }
+    // A file on the phone, also one that a playlist names, is there without a download.
+    val phoneFile = song.url.startsWith("content://")
+    val ownCopy = phoneFile || remember(song.url, recognitionRev) { com.music.spotui.local.PlaylistFiles.find(context, song.url) != null }
     var downloadingNow by remember { mutableStateOf(com.music.spotui.di.SongPlayer.isDownloading(song.url)) }
     var downloadPct by remember { mutableStateOf(com.music.spotui.di.SongPlayer.downloadProgress(song.url)) }
     var failedReason by remember { mutableStateOf<String?>(null) }
@@ -84,22 +104,15 @@ fun SongOptionsSheet(
 
     var showSources by remember { mutableStateOf(false) }
     if (showSources) {
-        com.music.spotui.stream.SongSourcesSheet(song = song, context = context, onDismiss = { showSources = false; onDismiss() })
+        SongSourcesSheet(song = song, context = context, onDismiss = { showSources = false; onDismiss() })
         return
     }
 
-    // Spotify-style "Saved in" sheet (Liked Songs + playlists, add/remove/create).
-    var showSavedIn by remember { mutableStateOf(false) }
-    if (showSavedIn) {
-        SavedInSheet(
-            song = song,
-            context = context,
-            onDismiss = { showSavedIn = false; onDismiss() },
-            onLikedChanged = { liked = it },
-        )
-        return
-    }
-
+    // A podcast episode, a file on the phone and a song of another engine are not songs of the
+    // catalog: they have no album page and no choice of sources.
+    val episodeId = com.music.spotui.podcast.npv.EpisodeNow.episodeId(song.url)
+    val engine = com.music.spotui.additions.EngineSongs.engineOf(song.url)
+    val inCatalog = episodeId == null && !phoneFile && engine == null
     val likePending = com.music.spotui.data.api.SpotifySync.isLikePending(song.id.toString())
     OptionsMenuSheet(
         onDismiss = onDismiss,
@@ -107,8 +120,8 @@ fun SongOptionsSheet(
             MenuSheetHeader(
                 cover = song.coverUri,
                 title = song.title,
-                subtitle = song.singer,
-                subtitleModifier = PlaybackArtists.singer(song, Modifier) as Modifier,
+                subtitle = Lang.name(song.singer),
+                subtitleModifier = Modifier.opensArtistsOf(song),
             )
         },
     ) {
@@ -120,24 +133,49 @@ fun SongOptionsSheet(
             playerViewModel.addToQueue(song)
             onDismiss()
         }
-        SongMenuRow(
+        if (episodeId != null) EpisodeSaveRow(episodeId, onDismiss)
+        if (inCatalog) SongMenuRow(
             MenuGlyphs.PlusCircle, "Add to playlist",
             enabled = song.spotifyTrackId.isNotBlank(), trailingArrow = true,
         ) {
-            showSavedIn = true
+            onDismiss()
+            SaveSheet.open(song)
         }
-        SongMenuRow(
+        if (onFind != null) {
+            SongMenuRow(Icons.Filled.Search, "Find", trailingArrow = true) {
+                onDismiss()
+                onFind()
+            }
+        }
+        if (onRemove != null) {
+            SongMenuRow(MenuGlyphs.MinusCircle, "Remove from this playlist") {
+                SaveHaptics.removed(view)
+                onDismiss()
+                onRemove()
+            }
+        }
+        if (SaveSheet.canSave(song.url)) SongMenuRow(
             icon = if (liked) MenuGlyphs.Checked else MenuGlyphs.PlusCircle,
             label = if (liked) "Remove from Liked Songs" else "Add to Liked Songs",
             iconTint = if (liked) ZiroRed else null,
             enabled = !likePending,
         ) {
-            // The mark changes only after the service confirms the change. The
-            // bound state is updated by LikeBus when the change is applied.
+            // The mark follows at once through LikeBus, and goes back if the change is refused.
             val target = com.music.spotui.data.preferences.LikeToggle.target(liked)
-            com.music.spotui.data.api.SpotifySync.setLiked(context, song.id, song.spotifyTrackId, target)
+            if (SaveSheet.like(context, song, target)) {
+                if (target) SaveHaptics.saved(view) else SaveHaptics.removed(view)
+            }
         }
-        SongMenuRow(
+        if (inCatalog && song.spotifyTrackId.isNotBlank()) SongMenuRow(MenuGlyphs.Alike, "More like this", trailingArrow = true) {
+            PlaylistPreviews.openLike(navController, song.spotifyTrackId, song.title, song.singer)
+            onDismiss()
+        }
+        // The download of an episode takes minutes, or waits for a connection, and can be called off.
+        val underWay = episodeId != null && !downloaded && (downloadingNow || com.music.spotui.podcast.EpisodeDownloads.isPending(song.url))
+        if (underWay) SongMenuRow(MenuGlyphs.Download, "Remove download", iconTint = ZiroRed) {
+            com.music.spotui.podcast.EpisodeDownloads.cancel(song.url)
+            onDismiss()
+        } else if (!ownCopy) SongMenuRow(
             icon = if (downloaded) MenuGlyphs.Downloaded else MenuGlyphs.Download,
             label = when {
                 downloaded -> "Downloaded — remove"
@@ -149,17 +187,7 @@ fun SongOptionsSheet(
             enabled = !downloadingNow,
         ) {
             if (downloaded) {
-                // Removes the file, its index entry, its source record and its media
-                // library row; Android asks first for a file an earlier install saved.
-                com.music.spotui.downloads.DownloadDeletion.remove(
-                    context,
-                    { com.music.spotui.downloads.DownloadDeletion.targetsFor(context, listOf(song)) },
-                ) { removed ->
-                    if (removed > 0) {
-                        downloaded = false
-                        com.music.spotui.update.AppNotice.success(com.music.spotui.stream.Lang.t("Download removed"))
-                    }
-                }
+                com.music.spotui.downloads.DownloadDeletion.remove(context, song) { downloaded = false }
             } else {
                 downloadingNow = true
                 com.music.spotui.di.SongPlayer.downloadSong(song, context) { ok ->
@@ -168,7 +196,7 @@ fun SongOptionsSheet(
                 }
             }
         }
-        if (downloaded) {
+        if (downloaded && !ownCopy && episodeId == null) {
             // Downloads the song again in the usual Downloads order; the saved file stays until the new one replaces it.
             SongMenuRow(
                 icon = MenuGlyphs.Download,
@@ -186,12 +214,17 @@ fun SongOptionsSheet(
                 }
             }
         }
+        val inDrive = if (inCatalog) rememberDriveRow(song) else null
+        if (inDrive != null) {
+            SongMenuRow(DriveMenuGlyph, inDrive.label, iconTint = if (inDrive.held) ZiroRed else null, enabled = inDrive.enabled, onClick = inDrive.onClick)
+        }
         // Asks every source for this song and shows each answer; a source can be chosen here
         // before the song plays, or the song downloaded from one source.
-        SongMenuRow(MenuGlyphs.Info, "Sources and quality", trailingArrow = true) {
+        val describedOnly = com.music.spotui.additions.EngineSongs.isDescribed(song.url)
+        if (inCatalog || describedOnly) SongMenuRow(MenuGlyphs.Info, "Sources and quality", trailingArrow = true) {
             showSources = true
         }
-        if (downloaded) {
+        if (downloaded && !ownCopy) {
             SongMenuRow(
                 icon = MenuGlyphs.Share,
                 label = "Export to Music",
@@ -213,18 +246,36 @@ fun SongOptionsSheet(
                 }
             }
         }
+        if (episodeId != null) EpisodeRows(episodeId, song, navController, playerViewModel, onDismiss)
         val artist = song.singer.substringBefore(",").trim()
-        SongMenuRow(MenuGlyphs.Artist, "Go to artist", enabled = artist.isNotBlank(), trailingArrow = true) {
-            // Resolve the exact artist (id) from the track so the name can't
-            // fuzzy-match to a different artist.
-            playerViewModel.goToArtist(song.spotifyTrackId, song.singer) { route ->
-                navController.navigate(route)
+        val hasArtist = inCatalog || engine == ProviderDefaults.YOUTUBE_ID || com.music.spotui.additions.EngineSongs.catalogOf(song.url) != null
+        if (hasArtist) SongMenuRow(MenuGlyphs.Artist, "Go to artist", enabled = artist.isNotBlank(), trailingArrow = true) {
+            if (artistId.isNotEmpty()) {
+                navController.navigate(artistRoute(artist, artistId))
+            } else {
+                // Resolve the exact artist (id) from the track so the name can't
+                // fuzzy-match to a different artist.
+                playerViewModel.goToArtist(song.spotifyTrackId, song.singer) { route ->
+                    navController.navigate(route)
+                }
             }
             onDismiss()
         }
-        SongMenuRow(MenuGlyphs.Album, "Go to album", enabled = song.album.isNotBlank(), trailingArrow = true) {
-            navController.navigate(albumRoute(song.album, song.singer))
+        if (inCatalog) SongMenuRow(MenuGlyphs.Album, "Go to album", enabled = song.album.isNotBlank(), trailingArrow = true) {
+            navController.navigate(albumRoute(song.album, song.singer, id = com.music.spotui.data.api.AlbumPageCache.ofSong(song.spotifyTrackId)))
             onDismiss()
+        }
+        // A file on the phone leads to the pages of the phone's own music.
+        val localSong = if (phoneFile) remember(song.url) { LocalLibraryStore.find(song.url) } else null
+        if (localSong != null) {
+            SongMenuRow(MenuGlyphs.Artist, "Go to artist", trailingArrow = true) {
+                navController.navigate(localArtistRoute(localSong.artist))
+                onDismiss()
+            }
+            SongMenuRow(MenuGlyphs.Album, "Go to album", trailingArrow = true) {
+                navController.navigate(localAlbumRoute(localSong.albumId, localSong.album))
+                onDismiss()
+            }
         }
         val overlayState by com.music.spotui.extensions.ExtensionOverlays.state.collectAsState()
         overlayState.songMenuActions.forEach { menuAction ->
@@ -238,7 +289,7 @@ fun SongOptionsSheet(
                 ) { count ->
                     com.music.spotui.stream.Lang.toast(
                         context.applicationContext,
-                        "Counted: ${song.title} ($count)",
+                        Lang.format("Counted ({})", count),
                         android.widget.Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -252,7 +303,7 @@ fun SongOptionsSheet(
             subtitle = song.singer,
             onDone = onDismiss,
         )
-        SongMenuRow(
+        if (inCatalog) SongMenuRow(
             MenuGlyphs.Code,
             "Show Spotify Code",
             enabled = song.spotifyTrackId.isNotBlank(),
@@ -269,12 +320,65 @@ fun SongOptionsSheet(
             // Share the track link when the id is known.
             val shareText = song.spotifyTrackId.takeIf { it.isNotBlank() }
                 ?.let { "https://open.spotify.com/track/$it" }
-                ?: "Listening to ${song.title} by ${song.singer}"
+                ?: episodeId?.let { com.music.spotui.podcast.EpisodePages.link(it) }
+                ?: song.url.takeIf { engine == ProviderDefaults.YOUTUBE_ID }
+                ?: Lang.format("Listening to {} by {}", song.title, song.singer)
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, shareText)
             }
             context.startActivity(Intent.createChooser(send, "Share"))
+            onDismiss()
+        }
+    }
+}
+
+/** Saves a podcast episode in the account's "Your Episodes" or takes it out. */
+@Composable
+internal fun EpisodeSaveRow(episodeId: String, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val saved = com.music.spotui.podcast.rememberEpisodeSaved(episodeId)
+    SongMenuRow(
+        icon = if (saved) MenuGlyphs.Checked else MenuGlyphs.PlusCircle,
+        label = if (saved) "Remove from Your Episodes" else "Add to Your Episodes",
+        iconTint = if (saved) ZiroRed else null,
+    ) {
+        com.music.spotui.podcast.YourEpisodes.change(context, episodeId, !saved)
+        onDismiss()
+    }
+}
+
+/** The played mark of a podcast episode, its page and its show, each left out on that page itself. */
+@Composable
+internal fun EpisodeRows(
+    episodeId: String,
+    song: SongsModel,
+    navController: NavController,
+    vm: com.music.spotui.ui.viewmodel.PlayerViewModel,
+    onDismiss: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val revision by com.music.spotui.podcast.PodcastProgress.revision.collectAsState()
+    val played = remember(episodeId, revision) {
+        com.music.spotui.podcast.PodcastProgress.entry(context, episodeId)?.played == true
+    }
+    SongMenuRow(
+        icon = if (played) MenuGlyphs.CrossCircle else MenuGlyphs.Checked,
+        label = if (played) "Mark as unplayed" else "Mark as played",
+    ) {
+        com.music.spotui.podcast.PodcastProgress.setPlayed(context, episodeId, !played, song.durationMs.toLong())
+        onDismiss()
+    }
+    val page = navController.currentDestination?.route.orEmpty()
+    if (!page.startsWith(com.music.spotui.ui.navigation.Routes.Episode.route + "/")) {
+        SongMenuRow(MenuGlyphs.Info, "Go to episode", trailingArrow = true) {
+            com.music.spotui.podcast.EpisodePages.open(navController, song)
+            onDismiss()
+        }
+    }
+    if (!page.startsWith(com.music.spotui.ui.navigation.Routes.Show.route + "/")) {
+        SongMenuRow(MenuGlyphs.Album, "Go to podcast", trailingArrow = true) {
+            vm.goToShow(episodeId) { route -> navController.navigate(route) }
             onDismiss()
         }
     }

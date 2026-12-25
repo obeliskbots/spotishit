@@ -22,13 +22,21 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.View
 import androidx.annotation.RequiresApi
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import com.music.spotui.di.SongPlayer
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Bit-perfect output to a USB audio interface (DAC) on Android 14 and later.
@@ -36,8 +44,8 @@ import kotlinx.coroutines.flow.StateFlow
  * Android normally mixes every app's sound at one fixed rate (often 48 kHz), so a 44.1 kHz song
  * is resampled on the way to the DAC. When the listener turns this on and a USB DAC offers the
  * platform's bit-perfect mixer behaviour ([AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT]),
- * Spotishit asks for a mixer that matches each song's sample rate and channel count right before
- * the player opens its audio output. The platform then passes the samples to the DAC unchanged
+ * Spotishit asks for a mixer that matches each song's sample rate and channel count when the
+ * song's audio output starts to play. The platform then passes the samples to the DAC unchanged
  * and mutes other sounds while the song plays; the DAC's own volume control is used.
  *
  * The player writes 16-bit PCM. When the DAC offers a 16-bit bit-perfect mode at the song's rate it
@@ -88,6 +96,24 @@ object BitPerfect {
         }
     }
 
+    /** Runs [update] on the main thread for every change of [status] while [view] is in its window. */
+    @JvmStatic
+    fun follow(view: View, update: Runnable) {
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            private var following: Job? = null
+
+            override fun onViewAttachedToWindow(v: View) {
+                following?.cancel()
+                following = CoroutineScope(Dispatchers.Main).launch { status.collect { update.run() } }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                following?.cancel()
+                following = null
+            }
+        })
+    }
+
     /** The device and format last asked for, so the same request is not repeated for every song. */
     @Volatile
     private var applied: Pair<Int, String>? = null
@@ -95,8 +121,8 @@ object BitPerfect {
     /**
      * The sample format the player's output must use for the song being configured on this
      * playback thread: 16-bit, or the 24-bit, 32-bit or floating-point format of the bit-perfect
-     * mixer that was set for it. Each player configures its output on its own thread, right after
-     * [Sink.configure] asked for the mixer, so the value is kept per thread.
+     * mixer it plays through. Each player configures its output on its own thread, inside
+     * [Sink.configure], so the value is kept per thread.
      */
     private val outputEncoding = ThreadLocal.withInitial { C.ENCODING_PCM_16BIT }
 
@@ -109,10 +135,26 @@ object BitPerfect {
 
     private var watching = false
 
+    /** Counts the moments at which a song that already plays has to ask for its mixer again. */
+    private val changes = AtomicInteger()
+
+    /** Lets the song that plays now ask for its mixer, after the switch was turned on or a DAC was connected. */
+    internal fun applyToPlayingSong() {
+        changes.incrementAndGet()
+    }
+
     /** True when the listener turned bit-perfect output on. */
     @JvmStatic
     fun isEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
+
+    /**
+     * True while the switch is on and a connected DAC offers a bit-perfect mode. Songs are then
+     * decoded in the app: compressed audio handed to the platform's decoder (offload) never passes
+     * the bit-perfect mixer.
+     */
+    @JvmStatic
+    fun needsDecodedAudio(): Boolean = _status.value.let { it.enabled && it.offered.isNotEmpty() }
 
     /** Turns bit-perfect output on or off. Off gives the output back to the platform's normal mixer. */
     @JvmStatic
@@ -120,7 +162,13 @@ object BitPerfect {
         val app = context.applicationContext
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, enabled).apply()
         init(app)
-        if (!enabled) release(app) else refreshStatus(app)
+        if (!enabled) {
+            release(app)
+        } else {
+            refreshStatus(app)
+            applyToPlayingSong()
+        }
+        SongPlayer.refreshAudioOffload()
     }
 
     /** Remembers the application context and follows USB devices being plugged in and out. */
@@ -136,13 +184,18 @@ object BitPerfect {
         val manager = app.getSystemService(AudioManager::class.java) ?: return
         manager.registerAudioDeviceCallback(object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-                if (addedDevices.any(::isUsbOutput)) refreshStatus(app)
+                if (addedDevices.any(::isUsbOutput)) {
+                    refreshStatus(app)
+                    if (isEnabled(app)) applyToPlayingSong()
+                    SongPlayer.refreshAudioOffload()
+                }
             }
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
                 if (removedDevices.any(::isUsbOutput)) {
                     applied = null
                     refreshStatus(app)
+                    SongPlayer.refreshAudioOffload()
                 }
             }
         }, Handler(Looper.getMainLooper()))
@@ -150,31 +203,128 @@ object BitPerfect {
     }
 
     /**
-     * Wraps the player's audio output so that each new format asks for a matching bit-perfect
-     * mixer before the output opens.
+     * Wraps the player's audio output so that it asks for a matching bit-perfect mixer whenever it
+     * starts to play a new format. [delay] is told how far the output is behind.
      */
-    @JvmStatic
-    fun wrap(context: Context, sink: AudioSink): AudioSink {
+    internal fun wrap(context: Context, sink: AudioSink, delay: OutputDelay): AudioSink {
         appContext = context.applicationContext
-        return Sink(sink)
+        return Sink(sink, PlatformMixers, delay)
     }
 
-    /** The player's audio output with the mixer request in front of each new format; [delegate] does the rest. */
-    class Sink(@JvmField val delegate: AudioSink) : ForwardingAudioSink(delegate) {
+    /** What [Sink] asks the platform. */
+    internal interface Mixers {
+        /** The sample format [format] has to be written in for the connected DAC's bit-perfect mode. */
+        fun encodingFor(format: Format): Int
+
+        /** Asks for the bit-perfect mixer that matches [format]. */
+        fun request(format: Format)
+    }
+
+    /**
+     * The player's audio output with the mixer request in front of each format it plays; [delegate]
+     * does the rest.
+     *
+     * The mixer belongs to the DAC, not to one player. The next song is prepared in a second player
+     * while the current one still plays, so a player that is not playing yet only chooses its
+     * sample format; asking for its mixer then would move the current song to the wrong rate.
+     */
+    class Sink internal constructor(
+        @JvmField val delegate: AudioSink,
+        private val mixers: Mixers,
+        private val delay: OutputDelay = OutputDelay(),
+    ) : ForwardingAudioSink(delegate) {
+        private class Configured(val format: Format, val bufferSize: Int, val channels: IntArray?, val encoding: Int)
+
+        private var configured: Configured? = null
+        private var playing = false
+
+        /** The value of [changes] this output was matched to. */
+        private var matched = changes.get()
+
+        /** The last buffer was not taken completely; the output expects it again before anything else. */
+        private var bufferWaits = false
+
         override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
-            runCatching { prepare(inputFormat) }.onFailure { Log.w(TAG, "mixer request failed", it) }
+            val encoding = encodingFor(inputFormat)
+            configured = Configured(inputFormat, specifiedBufferSize, outputChannels, encoding)
+            if (playing) request(inputFormat)
+            outputEncoding.set(encoding)
+            delay.configured(inputFormat)
             super.configure(inputFormat, specifiedBufferSize, outputChannels)
+        }
+
+        override fun play() {
+            playing = true
+            match()
+            super.play()
+        }
+
+        override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+            if (playing && !bufferWaits && matched != changes.get()) match()
+            return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount).also { taken ->
+                bufferWaits = !taken
+                if (taken) delay.written(presentationTimeUs)
+            }
+        }
+
+        override fun getCurrentPositionUs(sourceEnded: Boolean): Long = super.getCurrentPositionUs(sourceEnded).also(delay::heard)
+
+        /** Asks for the mixer of the configured format; the switch or the DAC may have changed since it was configured. */
+        private fun match() {
+            matched = changes.get()
+            val it = configured ?: return
+            if (encodingFor(it.format) == it.encoding) request(it.format)
+            else runCatching { configure(it.format, it.bufferSize, it.channels) }.onFailure { e -> Log.w(TAG, "output not changed", e) }
+        }
+
+        override fun flush() {
+            bufferWaits = false
+            delay.flushed()
+            super.flush()
+        }
+
+        override fun pause() {
+            playing = false
+            super.pause()
+        }
+
+        override fun reset() {
+            playing = false
+            configured = null
+            bufferWaits = false
+            delay.flushed()
+            super.reset()
+        }
+
+        private fun encodingFor(format: Format): Int =
+            runCatching { mixers.encodingFor(format) }.getOrDefault(C.ENCODING_PCM_16BIT)
+
+        private fun request(format: Format) {
+            runCatching { mixers.request(format) }.onFailure { Log.w(TAG, "mixer request failed", it) }
         }
     }
 
-    /** Asks for a mixer that matches [format] when bit-perfect output is on and a USB DAC offers it. */
-    private fun prepare(format: Format) {
-        outputEncoding.set(C.ENCODING_PCM_16BIT)
-        val context = appContext ?: return
-        if (Build.VERSION.SDK_INT < 34 || !isEnabled(context)) return
-        if (format.sampleMimeType != androidx.media3.common.MimeTypes.AUDIO_RAW) return
-        if (!watching) init(context)
-        Api34.prepare(context, format.sampleRate, format.channelCount, format.pcmEncoding)
+    /** Asks only from Android 14 on: before that, [contextFor] gives no context. */
+    @SuppressLint("NewApi")
+    private object PlatformMixers : Mixers {
+        override fun encodingFor(format: Format): Int {
+            val context = contextFor(format) ?: return C.ENCODING_PCM_16BIT
+            return Api34.encodingFor(context, format.sampleRate, format.channelCount)
+        }
+
+        override fun request(format: Format) {
+            val context = contextFor(format) ?: return
+            Api34.request(context, format.sampleRate, format.channelCount, format.pcmEncoding)
+        }
+
+        /** The context to ask with, or null when [format] does not go through a bit-perfect mixer. */
+        private fun contextFor(format: Format): Context? {
+            val context = appContext ?: return null
+            if (Build.VERSION.SDK_INT < 34 || !isEnabled(context)) return null
+            if (format.sampleMimeType != androidx.media3.common.MimeTypes.AUDIO_RAW) return null
+            if (!watching) init(context)
+            return context
+        }
     }
 
     /** Gives the USB output back to the normal mixer. */
@@ -210,8 +360,22 @@ object BitPerfect {
             runCatching { manager.getSupportedMixerAttributes(device) }.getOrDefault(emptyList())
                 .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
 
+        /** The one of [offered] for a song at [sampleRate] with [channels] channels, or null when none fits. */
+        private fun choose(offered: List<AudioMixerAttributes>, sampleRate: Int, channels: Int): AudioMixerAttributes? =
+            pickMixer(offered.map { MixerFormat(it.format.sampleRate, it.format.encoding, it.format.channelMask) }, sampleRate, channelMask(channels))
+                ?.let { picked -> offered.first { it.format.sampleRate == picked.sampleRate && it.format.encoding == picked.encoding && it.format.channelMask == picked.channelMask } }
+
+        private fun channelMask(channels: Int): Int =
+            if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+
+        fun encodingFor(context: Context, sampleRate: Int, channels: Int): Int {
+            val manager = context.getSystemService(AudioManager::class.java) ?: return C.ENCODING_PCM_16BIT
+            val device = usbOutput(manager) ?: return C.ENCODING_PCM_16BIT
+            return choose(bitPerfect(manager, device), sampleRate, channels)?.format?.encoding ?: C.ENCODING_PCM_16BIT
+        }
+
         @SuppressLint("WrongConstant")
-        fun prepare(context: Context, sampleRate: Int, channels: Int, encoding: Int) {
+        fun request(context: Context, sampleRate: Int, channels: Int, encoding: Int) {
             val manager = context.getSystemService(AudioManager::class.java) ?: return
             val device = usbOutput(manager) ?: return
             val offered = bitPerfect(manager, device)
@@ -220,11 +384,9 @@ object BitPerfect {
             // integer formats before the effects). A 16-bit mode is preferred; a DAC that offers
             // only wider modes gets the same samples widened without change (BitPerfectWidener).
             if (encoding != C.ENCODING_PCM_16BIT) Log.i(TAG, "source encoding $encoding is sent as 16-bit")
-            val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-            val choice = pickMixer(offered.map { MixerFormat(it.format.sampleRate, it.format.encoding, it.format.channelMask) }, sampleRate, mask)
-                ?.let { picked -> offered.first { it.format.sampleRate == picked.sampleRate && it.format.encoding == picked.encoding && it.format.channelMask == picked.channelMask } }
+            val choice = choose(offered, sampleRate, channels)
             val wanted = choice?.format?.encoding ?: AudioFormat.ENCODING_PCM_16BIT
-            val key = sampleRate to "${device.id}/$wanted/$mask"
+            val key = sampleRate to "${device.id}/$wanted/${channelMask(channels)}"
             if (choice == null) {
                 // The DAC offers no bit-perfect mixer for this format; the normal mixer plays it.
                 if (applied != null) {
@@ -234,15 +396,11 @@ object BitPerfect {
                 publish(context, device, sampleRate, channels, active = false, note = "Your DAC has no bit-perfect mode for ${khz(sampleRate)}", offered = describeOffered(offered))
                 return
             }
-            if (applied == key) {
-                outputEncoding.set(wanted)
-                return
-            }
+            if (applied == key) return
             val ok = runCatching { manager.setPreferredMixerAttributes(mediaAttributes(), device, choice) }
                 .onFailure { Log.w(TAG, "bit-perfect mixer request failed: ${it.javaClass.simpleName} ${it.message}") }
                 .getOrDefault(false)
             applied = if (ok) key else null
-            if (ok) outputEncoding.set(wanted)
             Log.i(TAG, "bit-perfect mixer ${if (ok) "set" else "refused"}: $sampleRate Hz, $channels ch, encoding $wanted, ${device.productName}; offered ${describeOffered(offered)}")
             publish(
                 context, device, sampleRate, channels, active = ok,
@@ -271,7 +429,14 @@ object BitPerfect {
             val name = device.productName.toString()
             val offered = describeOffered(modes)
             return if (previous.deviceName == name && previous.sampleRate > 0) {
-                previous.copy(enabled = enabled, available = true, active = enabled && previous.active, offered = offered)
+                val active = enabled && previous.active
+                previous.copy(
+                    enabled = enabled,
+                    available = true,
+                    active = active,
+                    note = if (enabled && !active) previous.note.ifEmpty { "Applies from the next song" } else previous.note,
+                    offered = offered,
+                )
             } else {
                 Status(enabled, available = true, deviceName = name, note = if (enabled) "Applies from the next song" else "", offered = offered)
             }

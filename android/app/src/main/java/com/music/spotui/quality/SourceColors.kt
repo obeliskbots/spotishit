@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import kotlin.math.pow
 
 /**
  * The colour of each playback source in Now Playing's quality badge. Spotify, downloaded and
@@ -89,9 +90,10 @@ object SourceColors {
 
     /**
      * The colour for the source the player names ([label], as `NbStream.label` gives it), with
-     * the picked colours [chosen] and the installed extensions [sources].
+     * the picked colours [chosen] and the installed extensions [sources]. A [saved] song has the
+     * colour of downloads when its source has none of its own.
      */
-    fun forSource(label: String, chosen: Map<String, Long>, sources: Map<String, Source>): Long {
+    fun forSource(label: String, chosen: Map<String, Long>, sources: Map<String, Source>, saved: Boolean = false): Long {
         val name = label.trim()
         sources[name.lowercase(Locale.ROOT)]?.let { return forExtension(it.id, it.brand, chosen) }
         return when {
@@ -99,7 +101,7 @@ object SourceColors {
             name == "Downloaded" || name == "Cached" || name == "Local" -> SPOTIFY_GREEN
             name.startsWith("Lossless") -> BUILT_IN_LOSSLESS
             name == "WebView" -> WEB_VIEW
-            else -> OTHER
+            else -> if (saved) SPOTIFY_GREEN else OTHER
         }
     }
 
@@ -111,10 +113,14 @@ object SourceColors {
         val r = (argb shr 16 and 0xFF) / 255.0
         val g = (argb shr 8 and 0xFF) / 255.0
         val b = (argb and 0xFF) / 255.0
-        val luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        val luminance = 0.2126 * light(r) + 0.7152 * light(g) + 0.0722 * light(b)
         if (luminance >= 0.25) return argb or 0xFF000000L
         val mix = ((0.25 - luminance) / 0.25 * 0.6).coerceIn(0.0, 0.6)
         fun channel(c: Double) = ((c + (1 - c) * mix) * 255).toInt().coerceIn(0, 255).toLong()
         return 0xFF000000L or (channel(r) shl 16) or (channel(g) shl 8) or channel(b)
     }
+
+    /** The amount of light that a colour channel of [value] gives off, both from 0 to 1 (sRGB). */
+    private fun light(value: Double): Double =
+        if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
 }

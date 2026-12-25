@@ -13,9 +13,13 @@ package com.music.spotui.play
 
 import android.app.Application
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.QueueDetails
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.di.TrackRepeat
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -53,7 +57,7 @@ class SmartPickerChoiceTest {
         val choice = state.latestUserChoice()
         state.noteUserChoice()
 
-        SmartPicker.insert(state, queue, 1, 0, choice, listOf(pick(98)))
+        SmartPicker.insert(state, queue, 1, rowOfSong1(state), choice, listOf(pick(98)))
 
         assertEquals(5, state.queue.value.size)
     }
@@ -64,10 +68,13 @@ class SmartPickerChoiceTest {
         val queue = LocalShuffle.queue(state)
         val choice = state.latestUserChoice()
 
-        SmartPicker.insert(state, queue, 1, 0, choice, listOf(pick(99)))
+        SmartPicker.insert(state, queue, 1, rowOfSong1(state), choice, listOf(pick(99)))
 
         assertEquals(6, state.queue.value.size)
     }
+
+    /** The row of the selected song. Smart Shuffle may have shuffled the list before the picks arrive. */
+    private fun rowOfSong1(state: CurrentSongState) = LocalShuffle.indexFor(state, LocalShuffle.queue(state), 1)
 
     private fun shuffled(): CurrentSongState {
         val state = CurrentSongState()
@@ -94,4 +101,34 @@ class SmartPickerChoiceTest {
         url = "spotify:track:smartpick$id",
         durationMs = 200_000,
     )
+
+    /** A lost connection gives no songs either; the pause of ten minutes after it left Smart Shuffle without picks. */
+    @Test
+    fun anEmptyAnswerIsNotKept() {
+        val pools = SmartPicker::class.java.getDeclaredField("POOLS").apply { isAccessible = true }.get(null) as Map<*, *>
+        val repository = ListEnd.repository
+        ListEnd.repository = null
+        try {
+            assertEquals(0, SmartPicker.radio("seed without an answer").size)
+        } finally {
+            ListEnd.repository = repository
+        }
+        assertFalse(pools.containsKey("seed without an answer"))
+    }
+
+    @Test
+    fun picksOfARestoredQueueLeaveWithSmartShuffle() {
+        val state = CurrentSongState()
+        val own = List(4) { song(it + 1) }
+        val pick = song(97).copy(spotifyTrackId = "restoredpick0000000097")
+        SongPlayer.bindState(state)
+        try {
+            state.restoreQueue(own.take(2) + pick + own.drop(2), null, true, TrackRepeat.OFF, fromSavedSession = true, details = QueueDetails(before = own))
+            state.updateSongState(own[0].coverUri, own[0].title, own[0].singer, false, own[0].id, 0, own[0].album)
+            LocalShuffle.set("off")
+            assertEquals(own.map { it.id }, state.queue.value.map { it.id })
+        } finally {
+            SongPlayer.unbindState(state)
+        }
+    }
 }

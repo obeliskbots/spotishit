@@ -22,6 +22,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -46,10 +47,44 @@ data class SpeakerState(
     val playing: Boolean = false,
     val buffering: Boolean = false,
     val row: Int = -1,
+    /** The position when something changed last; see [WatchSpeaker.positionMs] for the present one. */
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val message: String = "",
 )
+
+/** What the watch does with a state the phone published. */
+internal enum class Follow { NOTHING, STAY, RESTART, MOVE, LOAD }
+
+/**
+ * Decides how the player answers [now]. [rows] are the queue rows it holds, [current] is the row it
+ * is on and [ended] whether that song is over. [reported] is the row the watch reported as finished:
+ * the phone may still name it for a moment, and that is told from a new choice of the same song by
+ * the position, which is at the start only when the phone wants the song played again.
+ */
+internal fun follow(now: NowState, reported: Int, rows: List<Int>, current: Int?, started: Boolean, ended: Boolean): Follow {
+    val fromStart = now.playing && now.positionMs < 2_000L
+    return when {
+        now.row == reported && !fromStart -> Follow.NOTHING
+        !started -> Follow.LOAD
+        now.row == current -> if (ended && fromStart) Follow.RESTART else Follow.STAY
+        now.row in rows -> Follow.MOVE
+        else -> Follow.LOAD
+    }
+}
+
+/** Whether this is still the same song at the same place of the queue. */
+internal fun QueueEntry.isStill(other: QueueEntry): Boolean = row == other.row && trackId == other.trackId &&
+    (trackId.isNotEmpty() || title == other.title && artist == other.artist && album == other.album)
+
+/** The rows of the player's songs [held]; one whose place in [queue] another song has taken is -1. */
+internal fun rowsStillHeld(held: List<QueueEntry>, queue: List<QueueEntry>): List<Int> = held.map { entry ->
+    val there = queue.firstOrNull { it.row == entry.row }
+    if (there == null || there.isStill(entry)) entry.row else -1
+}
+
+/** How many of the songs the player holds [after] the present one are the [next] ones of the queue, in the same order. */
+internal fun nextStillHeld(after: List<QueueEntry>, next: List<QueueEntry>): Int =
+    after.zip(next).takeWhile { (held, there) -> held.isStill(there) }.size
 
 /**
  * Plays the phone's queue on the watch's own speaker or Bluetooth headphones.
@@ -64,8 +99,9 @@ data class SpeakerState(
 @OptIn(UnstableApi::class)
 object WatchSpeaker {
     private const val TAG = "SpotishitWear"
-    private const val PRELOAD_ROWS = 3
     private const val MAX_FAILURES_IN_A_ROW = 3
+    /** "Repeat once" in [NowState.repeat]. */
+    private const val REPEAT_ONCE = 2
 
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -77,15 +113,20 @@ object WatchSpeaker {
     private var player: ExoPlayer? = null
     private var controller: MediaController? = null
     private var watching: Job? = null
-    /** Queue rows of the player's items, in order. */
-    private val rows = ArrayList<Int>()
+    /** The songs of the player's items, in order. */
+    private val held = ArrayList<QueueEntry>()
     /** A row the watch reported as finished; the phone's state may still name it for a moment. */
     private var reportedRow = -1
     private var failures = 0
+    /** True after a song that could not play; the one after it starts at its beginning. */
+    private var afterFailure = false
     private var started = false
 
     /** The player, created by [WatchPlaybackService]; null while the service is not running. */
     fun player(): ExoPlayer? = player
+
+    /** Where the watch's own player is in its song now. */
+    fun positionMs(): Long = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
 
     /** Builds the player. Called by [WatchPlaybackService.onCreate]. */
     fun create(context: Context): ExoPlayer {
@@ -94,9 +135,7 @@ object WatchSpeaker {
         app = appContext
         PhoneLink.start(appContext)
         // Runs on the player's loading thread, where waiting for the phone lookup is fine.
-        val factory = PhoneChannelDataSource.Factory(appContext) {
-            phoneNodeNow ?: runBlocking { PhoneLink.phone(appContext) }.also { phoneNodeNow = it }
-        }
+        val factory = PhoneChannelDataSource.Factory(appContext) { runBlocking { PhoneLink.phone(appContext) } }
         val built = ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(ProgressiveMediaSource.Factory(factory))
             .setAudioAttributes(
@@ -119,12 +158,10 @@ object WatchSpeaker {
         player?.removeListener(listener)
         player?.release()
         player = null
-        rows.clear()
+        held.clear()
         started = false
         _state.value = SpeakerState()
     }
-
-    @Volatile private var phoneNodeNow: String? = null
 
     /**
      * Makes the watch the speaker: asks the phone to hand over and starts the playback service,
@@ -133,8 +170,7 @@ object WatchSpeaker {
     fun begin(context: Context) {
         val appContext = context.applicationContext
         app = appContext
-        _state.value = _state.value.copy(active = true, buffering = true, message = "")
-        scope.launch { phoneNodeNow = PhoneLink.phone(appContext) }
+        _state.value = _state.value.copy(active = true, buffering = true)
         PhoneLink.command(appContext, WearProtocol.Command.SPEAKER_WATCH)
         connectService(appContext)
     }
@@ -142,7 +178,7 @@ object WatchSpeaker {
     /** Hands the sound back to the phone at the watch's row and position. */
     fun handBack(context: Context) {
         val p = player
-        val row = rows.getOrNull(p?.currentMediaItemIndex ?: -1) ?: PhoneLink.now.value.row
+        val row = currentRow() ?: PhoneLink.now.value.row
         val position = p?.currentPosition ?: 0L
         PhoneLink.command(context, WearProtocol.Command.SPEAKER_PHONE + "$row:$position")
         stop()
@@ -151,10 +187,16 @@ object WatchSpeaker {
     /** Play or pause on the watch. */
     fun toggle() {
         val p = player ?: return
-        if (p.isPlaying || p.playWhenReady) p.pause() else {
-            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+        if (p.playbackState == Player.STATE_ENDED) {
+            // The last song is over: it plays again, as on the phone.
+            reportedRow = -1
+            p.seekTo(p.currentMediaItemIndex, 0L)
             p.play()
-        }
+        } else if (p.playbackState == Player.STATE_IDLE) {
+            // After an error the player still means to play, but stands.
+            p.prepare()
+            p.play()
+        } else if (p.playWhenReady) p.pause() else p.play()
     }
 
     fun seekTo(positionMs: Long) {
@@ -165,7 +207,7 @@ object WatchSpeaker {
         started = false
         player?.stop()
         player?.clearMediaItems()
-        rows.clear()
+        held.clear()
         _state.value = SpeakerState()
         controller?.release()
         controller = null
@@ -194,53 +236,60 @@ object WatchSpeaker {
             }
             return
         }
-        if (now.row == reportedRow) return
+        val rows = rowsStillHeld(held, now.queue)
+        val answer = follow(now, reportedRow, rows, rows.getOrNull(p.currentMediaItemIndex), started, p.playbackState == Player.STATE_ENDED)
+        if (answer == Follow.NOTHING) return
         reportedRow = -1
-        val current = rows.getOrNull(p.currentMediaItemIndex)
-        if (started && current == now.row) {
-            extend(now)
-            return
+        when (answer) {
+            Follow.LOAD -> load(now, firstLoad = !started && !afterFailure)
+            Follow.MOVE, Follow.RESTART -> {
+                p.seekTo(rows.indexOf(now.row), 0L)
+                p.prepare()
+                p.play()
+                extend(now)
+            }
+            else -> extend(now)
         }
-        val index = rows.indexOf(now.row)
-        if (started && index >= 0) {
-            p.seekTo(index, 0L)
-            p.play()
-            extend(now)
-            return
-        }
-        load(now, firstLoad = !started)
     }
 
     /** Loads the queue from the phone's row, at the phone's position when the watch takes over. */
     private fun load(now: NowState, firstLoad: Boolean) {
         val p = player ?: return
-        val entries = now.queue.filter { it.row >= now.row }.take(PRELOAD_ROWS + 1)
+        val entries = now.queue.filter { it.row >= now.row }
         if (entries.isEmpty()) {
-            _state.value = _state.value.copy(active = true, buffering = false, message = "Nothing to play")
+            _state.value = _state.value.copy(active = true, buffering = false)
             return
         }
-        rows.clear()
-        rows += entries.map { it.row }
+        held.clear()
+        held += entries
         val start = if (firstLoad) now.positionNow() else 0L
         p.setMediaItems(entries.map(::item), 0, start)
         p.repeatMode = if (now.repeat == 3 || now.repeat == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         p.prepare()
         p.play()
         started = true
-        _state.value = _state.value.copy(active = true, row = now.row, message = "")
+        afterFailure = false
+        _state.value = _state.value.copy(active = true, row = now.row)
     }
 
-    /** Adds the queue rows after the player's last item. */
+    /** Lets the songs after the present one be those of the phone's queue. The player loads only the next one of them. */
     private fun extend(now: NowState) {
         val p = player ?: return
-        val last = rows.lastOrNull() ?: return
-        val more = now.queue.filter { it.row > last }.take(PRELOAD_ROWS)
-        for (entry in more) {
-            p.addMediaItem(item(entry))
-            rows += entry.row
+        val first = p.currentMediaItemIndex + 1
+        val current = held.getOrNull(first - 1) ?: return
+        val next = now.queue.filter { it.row > current.row }
+        val same = nextStillHeld(held.drop(first), next)
+        if (first + same < held.size) {
+            p.removeMediaItems(first + same, held.size)
+            held.subList(first + same, held.size).clear()
         }
+        val more = next.drop(same)
+        if (more.isNotEmpty()) p.addMediaItems(more.map(::item))
+        held += more
         p.repeatMode = if (now.repeat == 3 || now.repeat == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
+
+    private fun currentRow(): Int? = held.getOrNull(player?.currentMediaItemIndex ?: -1)?.row
 
     private fun item(entry: QueueEntry): MediaItem = MediaItem.Builder()
         .setMediaId("row:${entry.row}")
@@ -254,15 +303,23 @@ object WatchSpeaker {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val p = player ?: return
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                val finished = rows.getOrNull(p.currentMediaItemIndex - 1)
+                val finished = held.getOrNull(p.currentMediaItemIndex - 1)?.row
                 if (finished != null) {
                     reportedRow = finished
                     failures = 0
                     app?.let { PhoneLink.command(it, WearProtocol.Command.WATCH_ENDED + finished) }
                 }
+            } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && PhoneLink.now.value.repeat == REPEAT_ONCE) {
+                // "Repeat once" is used up by this start; the phone switches it off as for its own player.
+                p.repeatMode = Player.REPEAT_MODE_OFF
+                app?.let { PhoneLink.command(it, WearProtocol.Command.WATCH_REPEATED) }
             }
             publish()
         }
+
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) = publish()
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) = publish()
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val p = player ?: return
@@ -271,9 +328,8 @@ object WatchSpeaker {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            val p = player ?: return
             if (playbackState == Player.STATE_ENDED && started) {
-                rows.getOrNull(p.currentMediaItemIndex)?.let { row ->
+                currentRow()?.let { row ->
                     reportedRow = row
                     app?.let { PhoneLink.command(it, WearProtocol.Command.WATCH_ENDED + row) }
                 }
@@ -282,31 +338,37 @@ object WatchSpeaker {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val p = player ?: return
-            val row = rows.getOrNull(p.currentMediaItemIndex)
+            val context = app ?: return
+            val row = currentRow()
             Log.w(TAG, "Watch playback failed on row $row: ${error.errorCodeName}")
-            failures++
-            if (failures >= MAX_FAILURES_IN_A_ROW || row == null) {
-                _state.value = _state.value.copy(playing = false, buffering = false, message = "The phone could not send these songs")
-                return
+            _state.value = _state.value.copy(playing = false, buffering = false)
+            scope.launch {
+                // With the phone out of reach every song would fail: this one waits where it is.
+                val reachable = PhoneLink.findAgain(context)
+                if (reachable && row != null && row == currentRow() && player?.playbackState == Player.STATE_IDLE) skip(context, row)
             }
-            _state.value = _state.value.copy(message = "Skipping a song the phone could not send")
-            reportedRow = -1
-            rows.clear()
-            started = false
-            app?.let { PhoneLink.command(it, WearProtocol.Command.WATCH_SKIP + row) }
         }
     }
 
-    /** Updates [state] from the player; the Now Playing screen also polls it for the position. */
-    fun publish() {
+    /** Asks the phone to move past a song that could not be played. */
+    private fun skip(context: Context, row: Int) {
+        if (++failures >= MAX_FAILURES_IN_A_ROW) return
+        reportedRow = -1
+        held.clear()
+        started = false
+        afterFailure = true
+        PhoneLink.command(context, WearProtocol.Command.WATCH_SKIP + row)
+    }
+
+    /** Updates [state] from the player. */
+    private fun publish() {
         val p = player ?: return
         _state.value = _state.value.copy(
             active = started || _state.value.active,
             playing = p.isPlaying,
             buffering = p.playbackState == Player.STATE_BUFFERING,
-            row = rows.getOrNull(p.currentMediaItemIndex) ?: -1,
-            positionMs = p.currentPosition.coerceAtLeast(0L),
+            row = currentRow() ?: -1,
+            positionMs = positionMs(),
             durationMs = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L,
         )
     }

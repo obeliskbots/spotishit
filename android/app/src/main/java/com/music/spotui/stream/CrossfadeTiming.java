@@ -18,6 +18,16 @@ public final class CrossfadeTiming {
 
     private CrossfadeTiming() { }
 
+    /** How long [songMs] of a song take by the clock while it plays at [speed]. */
+    public static long clockTime(long songMs, float speed) {
+        return speed > 0f ? Math.round(songMs / (double) speed) : songMs;
+    }
+
+    /** How much of a song is heard within [clockMs] by the clock while it plays at [speed]. */
+    public static long songTime(long clockMs, float speed) {
+        return speed > 0f ? Math.round(clockMs * (double) speed) : clockMs;
+    }
+
     /**
      * Returns how long before the end of the outgoing track the next track starts to be resolved
      * and prepared. The window covers the configured overlap plus the time a resolution needs, and
@@ -70,6 +80,26 @@ public final class CrossfadeTiming {
             int outgoingPlaybackState
     ) {
         return fadeMs > 0 && !outgoingPlayWhenReady && outgoingPlaybackState != 4;
+    }
+
+    /**
+     * The length of a blend into a song that lasts [incomingMs] by the clock (0 when unknown): at
+     * most half of that song, so a short one is not over before it is the current song.
+     */
+    public static int fadeInto(int fadeMs, long incomingMs) {
+        return incomingMs > 0 ? (int) Math.min(fadeMs, incomingMs / 2) : fadeMs;
+    }
+
+    /** How far before the start of its blend a song may be without the listener having gone back. */
+    private static final long WENT_BACK_MS = 500L;
+
+    /**
+     * Returns true when a running blend must end because the listener wants to go on hearing the
+     * outgoing song: it repeats now, or it was moved from the blend, which began at [mixOutAtMs]
+     * of the song, back to an earlier [positionMs].
+     */
+    public static boolean shouldAbortFadeForStayingOutgoing(int fadeMs, long mixOutAtMs, long positionMs, boolean repeatsSong) {
+        return fadeMs > 0 && (repeatsSong || positionMs < mixOutAtMs - WENT_BACK_MS);
     }
 
     /** Longest interval between checks while playing far from any prepare or fade boundary. */

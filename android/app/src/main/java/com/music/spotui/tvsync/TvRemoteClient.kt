@@ -12,6 +12,8 @@
 package com.music.spotui.tvsync
 
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.stream.Lang
+import com.music.spotui.update.ShownError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -102,7 +104,6 @@ object TvRemoteClient {
         songs: List<SongsModel>,
         index: Int,
         positionMs: Long,
-        contextName: String,
     ): Result<TvRemoteState> {
         // Long queues are trimmed around the current track to keep the request small.
         val start = (index - 50).coerceAtLeast(0)
@@ -112,21 +113,37 @@ object TvRemoteClient {
             .put("songs", TvRemote.songsToJson(window))
             .put("index", index - start)
             .put("positionMs", positionMs)
-            .put("context", contextName)
         return send(tv, body)
     }
 
-    /** Headers for a signed request to [tv], with the timestamp in the TV's clock. */
-    suspend fun signedHeaders(tv: PairedTv, method: String, path: String, extra: Map<String, String> = emptyMap()): Map<String, String> {
+    /**
+     * Posts what [content] returns, encrypted, to [tv]. The request is signed with the time in the
+     * TV's clock. A refusal can mean that this clock was put right since it was read, so it is read
+     * again and the request sent once more.
+     */
+    internal suspend fun post(
+        tv: PairedTv, path: String, connectTimeoutMs: Int, readTimeoutMs: Int, content: suspend () -> ByteArray,
+    ): TvLanHttp.Response {
+        val readBefore = clockOffsets.containsKey(tv.pairId)
+        val answer = postOnce(tv, path, connectTimeoutMs, readTimeoutMs, content)
+        if (answer.statusCode != 401 && answer.statusCode != 403) return answer
+        clockOffsets.remove(tv.pairId)
+        return if (readBefore) postOnce(tv, path, connectTimeoutMs, readTimeoutMs, content) else answer
+    }
+
+    private suspend fun postOnce(
+        tv: PairedTv, path: String, connectTimeoutMs: Int, readTimeoutMs: Int, content: suspend () -> ByteArray,
+    ): TvLanHttp.Response {
         val key = TvSyncCrypto.decodeBase64Url(tv.pairKeyBase64)
+        val body = TvSyncCrypto.encryptAesGcm(key, content())
         val ts = (System.currentTimeMillis() + clockOffset(tv)) / 1000L
-        val sig = TvSyncCrypto.signRequest(key, method, path, ts)
-        return buildMap {
-            putAll(extra)
-            put(TvLanHttp.HEADER_PAIR_ID, tv.pairId)
-            put(TvLanHttp.HEADER_TIMESTAMP, ts.toString())
-            put(TvLanHttp.HEADER_AUTH, sig)
-        }
+        val headers = mapOf(
+            "Content-Type" to "application/octet-stream",
+            TvLanHttp.HEADER_PAIR_ID to tv.pairId,
+            TvLanHttp.HEADER_TIMESTAMP to ts.toString(),
+            TvLanHttp.HEADER_AUTH to TvSyncCrypto.signRequest(key, "POST", path, ts),
+        )
+        return TvLanHttp.execute(tv.tvHost, tv.tvPort, "POST", path, headers, body, connectTimeoutMs, readTimeoutMs)
     }
 
     private suspend fun clockOffset(tv: PairedTv): Long {
@@ -148,23 +165,12 @@ object TvRemoteClient {
     private suspend fun send(tv: PairedTv, body: JSONObject): Result<TvRemoteState> = withContext(Dispatchers.IO) {
         runCatching {
             val key = TvSyncCrypto.decodeBase64Url(tv.pairKeyBase64)
-            body.put("sentAt", System.currentTimeMillis() + clockOffset(tv))
             body.put("nonce", UUID.randomUUID().toString())
-            val path = "/v1/remote"
-            val encrypted = TvSyncCrypto.encryptAesGcm(key, body.toString().toByteArray(StandardCharsets.UTF_8))
-            val resp = TvLanHttp.execute(
-                host = tv.tvHost,
-                port = tv.tvPort,
-                method = "POST",
-                pathAndQuery = path,
-                headers = signedHeaders(tv, "POST", path, mapOf("Content-Type" to "application/octet-stream")),
-                body = encrypted,
-                connectTimeoutMs = 2_000,
-                readTimeoutMs = 6_000,
-            )
-            if (resp.statusCode == 401) {
-                clockOffsets.remove(tv.pairId)
-                throw IllegalStateException("${tv.tvName} did not accept this phone. Pair again from the TV.")
+            val resp = post(tv, "/v1/remote", connectTimeoutMs = 2_000, readTimeoutMs = 6_000) {
+                body.put("sentAt", System.currentTimeMillis() + clockOffset(tv)).toString().toByteArray(StandardCharsets.UTF_8)
+            }
+            if (resp.statusCode == 401 || resp.statusCode == 403) {
+                throw ShownError(Lang.format("Pair {} again", tv.label))
             }
             if (!resp.isSuccessful) throw IllegalStateException("${tv.tvName} answered HTTP ${resp.statusCode}.")
             val plain = TvSyncCrypto.decryptAesGcm(key, resp.body)

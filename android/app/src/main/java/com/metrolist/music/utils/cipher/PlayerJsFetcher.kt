@@ -3,7 +3,6 @@ package com.metrolist.music.utils.cipher
 import com.metrolist.innertube.YouTube
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
 import java.io.File
@@ -248,33 +247,5 @@ object PlayerJsFetcher {
 
         Timber.tag(TAG).d("player.js downloaded: ${body.length} chars")
         return body
-    }
-
-    /**
-     * Debug method: Get cache information
-     */
-    fun getCacheInfo(): Map<String, Any?> {
-        return try {
-            val hashFile = getHashFile()
-            if (!hashFile.exists()) {
-                return mapOf("exists" to false)
-            }
-
-            val hashData = hashFile.readText().split("\n")
-            val hash = hashData.getOrNull(0)
-            val timestamp = hashData.getOrNull(1)?.toLongOrNull()
-            val cacheFile = hash?.let { getCacheFile(it) }
-
-            mapOf(
-                "exists" to true,
-                "hash" to hash,
-                "timestamp" to timestamp,
-                "ageMs" to (timestamp?.let { System.currentTimeMillis() - it }),
-                "fileExists" to (cacheFile?.exists() == true),
-                "fileSize" to (cacheFile?.length()),
-            )
-        } catch (e: Exception) {
-            mapOf("error" to e.message)
-        }
     }
 }

@@ -18,6 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import com.music.spotui.di.ExtensionStreams
 import com.music.spotui.di.SongPlayer
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -183,12 +184,12 @@ class DuplicateCopyEvictionTest {
         val length = androidx.media3.datasource.cache.ContentMetadataMutations()
         androidx.media3.datasource.cache.ContentMetadataMutations.setContentLength(length, 4L)
         cache.applyContentMetadataMutations(keep, length)
-        assertTrue("what the route found", SongPlayer.playsFromCacheAlone(context, keep, held = true))
+        assertTrue("what the route found", ExtensionStreams.playsFromCacheAlone(context, keep, held = true))
 
         cache.removeResource(keep)
         assertTrue(PlaybackCache.hold(owner, keep))
 
-        assertFalse(SongPlayer.playsFromCacheAlone(context, keep, held = true))
+        assertFalse(ExtensionStreams.playsFromCacheAlone(context, keep, held = true))
     }
 
     /**

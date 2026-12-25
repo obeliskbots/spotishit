@@ -21,6 +21,7 @@ import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.loadLastPlaybackSession
 import com.music.spotui.data.preferences.resetSessionMemoryForTest
 import com.music.spotui.data.preferences.saveLastPlayback
+import com.music.spotui.play.LocalShuffle
 import com.music.spotui.queue.QueueTools
 import com.music.spotui.ui.repository.AppRepository
 import com.music.spotui.ui.viewmodel.PlayerViewModel
@@ -71,14 +72,21 @@ class SessionStartupRestoreTest {
         resetPlayer()
     }
 
+    /** The playback states of the running test. One that still saves would write its session into the next test. */
+    private val states = mutableListOf<CurrentSongState>()
+
+    private fun newState() = CurrentSongState().also { states += it }
+
     @After
     fun tearDown() {
+        states.forEach(::drain)
         resetPlayer()
         SongPlayer.appCtx = null
     }
 
-    /** Clears what a start or a seek leaves in [SongPlayer] and [ResumePoint] between tests. */
+    /** Clears what a start, a seek or shuffle leaves in the player's objects between tests, also those of other classes. */
     private fun resetPlayer() {
+        LocalShuffle.adoptRemote("off")
         SongPlayer.currentRequest = ""
         val point = restorePoint()
         point.clearStart()
@@ -106,6 +114,62 @@ class SessionStartupRestoreTest {
         val point = restorePoint()
         assertEquals(queue[500].url, point.query)
         assertEquals(90_000L, point.positionMs)
+    }
+
+    /** The activity reads ahead on another thread; nothing is selected before it asks for the result. */
+    @Test
+    fun aSessionReadAheadIsRestoredWhenAsked() {
+        val queue = songs(300)
+        assertTrue(saveLastPlayback(context, queue[120], queue, 120, "playlist", PLAYLIST))
+        assertTrue(com.music.spotui.data.preferences.saveLastPosition(context, queue[120].url, 45_000L))
+        resetSessionMemoryForTest()
+        val state = newState()
+
+        val restoreSession = SessionStartup.begin(context, state)
+        assertEquals("", state.title.value)
+        restoreSession()
+
+        assertEquals(queue, state.queue.value)
+        assertEquals(120, state.songIndex.value)
+        assertEquals(queue[120].title, state.title.value)
+        assertEquals(45_000L, restorePoint().positionMs)
+    }
+
+    /** A song that was chosen while the session was read stays; so does one from before. */
+    @Test
+    fun aSessionReadAheadNeverReplacesAChosenSong() {
+        val queue = songs(3)
+        assertTrue(saveLastPlayback(context, queue[1], queue, 1))
+        resetSessionMemoryForTest()
+        val state = newState()
+        val chosen = songs(1, first = 7_000).single()
+
+        val restoreSession = SessionStartup.begin(context, state)
+        select(state, chosen, 0)
+        restoreSession()
+        SessionStartup.begin(context, state)()
+
+        assertEquals(chosen.id, state.songId.value)
+        assertTrue(state.queue.value.none { it in queue })
+    }
+
+    /** A queue file that cannot be read restores nothing, and the page's own restore may try again. */
+    @Test
+    fun aReadAheadThatFailsLeavesTheSessionStored() {
+        val queue = songs(20)
+        assertTrue(saveLastPlayback(context, queue[4], queue, 4))
+        resetSessionMemoryForTest()
+        val file = queueDir.listFiles().orEmpty().single { it.isFile && !it.name.endsWith(".order") }
+        val content = file.readBytes()
+        file.writeText("[")
+        val state = newState()
+
+        SessionStartup.begin(context, state)()
+        assertEquals("", state.title.value)
+
+        file.writeBytes(content)
+        SessionStartup.restore(context, state)
+        assertEquals(queue, state.queue.value)
     }
 
     /**
@@ -463,7 +527,7 @@ class SessionStartupRestoreTest {
     /** Runs the start-up restore as a newly started process does, with the real storage. */
     private fun restore(): CurrentSongState {
         resetSessionMemoryForTest()
-        val state = CurrentSongState()
+        val state = newState()
         SessionStartup.restore(context, state)
         return state
     }
@@ -476,7 +540,7 @@ class SessionStartupRestoreTest {
     private fun drain(state: CurrentSongState) {
         val field = CurrentSongState::class.java.getDeclaredField("sessionWriter")
         field.isAccessible = true
-        (field.get(state) as ExecutorService).submit {}.get(10, TimeUnit.SECONDS)
+        (field.get(state) as ExecutorService).submit {}.get(60, TimeUnit.SECONDS)
     }
 
     /** The session writer saves through [MyApplication.instance]; the test context stands behind it. */

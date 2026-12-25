@@ -13,47 +13,14 @@ package com.music.spotui.stream
 
 import android.app.Application
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.SongPlayer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-
-/** A value holder with the `getValue` accessor that [PlaybackQueue] reads by reflection. */
-class QueueTestHolder(var value: Any?)
-
-/**
- * The parts of `CurrentSongState` that [PlaybackQueue] reads and writes by reflection. A
- * metadata patch replaces the list in place, like `CurrentSongState.updateMissingCover`.
- */
-class QueueTestState(songs: List<SongsModel>, index: Int) {
-    private val queue = QueueTestHolder(songs)
-    private val songId = QueueTestHolder(songs[index].id)
-    private val songIndex = QueueTestHolder(index)
-    private val context = QueueTestHolder(null)
-
-    fun getQueue() = queue
-    fun getSongId() = songId
-    fun getSongIndex() = songIndex
-    fun getSpotifyPlaybackContext() = context
-
-    fun updateQueue(songs: List<*>, playbackContext: Any?) {
-        queue.value = songs
-        context.value = playbackContext
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    fun songs(): List<SongsModel> = queue.value as List<SongsModel>
-
-    /** Fills a blank cover of [id], as the artwork lookup does, and reports it to the queue. */
-    fun patchCover(id: Int, cover: String) {
-        val before = songs()
-        val after = before.map { if (it.id == id) it.copy(coverUri = cover) else it }
-        queue.value = after
-        PlaybackQueue.replacedList(this, before, after)
-    }
-}
 
 /**
  * Checks that a metadata patch (a cover or a length filled in later) keeps the hand-added queue
@@ -74,60 +41,83 @@ class PlaybackQueueMetadataTest {
         durationMs = 180_000,
     )
 
+    /** A new state starts at song id 0, index 0, so song 0 is the current one. */
+    private fun playing(vararg songs: SongsModel) = CurrentSongState().apply { updateQueue(songs.toList()) }
+
+    private fun CurrentSongState.ids() = queue.value.map { it.id }
+
     @Test
     fun patchedHandAddedSongIsNotDuplicatedAndClearQueueRemovesIt() {
-        val a = song(1)
+        val a = song(0)
         val b = song(2)
         val x = song(9)
-        val state = QueueTestState(listOf(a, b), 0)
+        val state = playing(a, b)
         PlaybackQueue.enqueue(state, x)
-        assertEquals(listOf(1, 9, 2), state.songs().map { it.id })
+        assertEquals(listOf(0, 9, 2), state.ids())
 
-        state.patchCover(9, "https://example.invalid/cover-x.jpg")
+        state.updateMissingCover(9, "", "https://example.invalid/cover-x.jpg")
         // The next change to the queue rebuilds it from the session; X stays once.
         val y = song(10)
         PlaybackQueue.enqueue(state, y)
-        assertEquals(listOf(1, 9, 10, 2), state.songs().map { it.id })
-        assertEquals("https://example.invalid/cover-x.jpg", state.songs()[1].coverUri)
+        assertEquals(listOf(0, 9, 10, 2), state.ids())
+        assertEquals("https://example.invalid/cover-x.jpg", state.queue.value[1].coverUri)
 
         PlaybackQueue.clearManual(state)
-        assertEquals(listOf(1, 2), state.songs().map { it.id })
+        assertEquals(listOf(0, 2), state.ids())
+    }
+
+    @Test
+    fun coversReadWhileTheSongsPlayAreFilledIn() {
+        val withCover = song(2).copy(coverUri = "/covers/own.img")
+        val state = playing(song(0), withCover, song(3))
+
+        state.updateMissingCovers(mapOf("spotify:track:queue0" to "/covers/a.img", "spotify:track:queue2" to "/covers/a.img"))
+        assertEquals("/covers/a.img", state.coverUri.value)
+        assertEquals(listOf("/covers/a.img", "/covers/own.img", ""), state.queue.value.map { it.coverUri })
+    }
+
+    @Test
+    fun aSongStartedFromAPlaylistKeepsItsOwnAlbum() {
+        val state = CurrentSongState()
+        state.replaceQueueByUser(listOf(song(0), song(1).copy(album = "")))
+
+        state.updateSongState("/covers/a.img", "Song 0", "Singer", false, 0, 0, "My playlist")
+        assertEquals("My playlist", state.album.value)
+        assertEquals("Album", state.songAlbum.value)
+        assertEquals("Album", SongPlayer.metaAlbum)
+
+        // The name of the list is no album, also when the album is not known.
+        state.updateSongState("/covers/a.img", "Song 1", "Singer", false, 1, 1, "My playlist")
+        assertEquals("", state.songAlbum.value)
     }
 
     @Test
     fun patchedListSongKeepsItsMetadataAfterClearQueue() {
-        val a = song(1)
-        val b = song(2)
-        val x = song(9)
-        val state = QueueTestState(listOf(a, b), 0)
-        PlaybackQueue.enqueue(state, x)
-
-        state.patchCover(2, "https://example.invalid/cover-b.jpg")
-        PlaybackQueue.clearManual(state)
-        assertEquals(listOf(1, 2), state.songs().map { it.id })
-        assertEquals("https://example.invalid/cover-b.jpg", state.songs()[1].coverUri)
-    }
-
-    /**
-     * The player's own state class is read with direct calls rather than by name; a hand-added
-     * song lands after the current one and is reported by the snapshot.
-     */
-    @Test
-    fun handAddedSongOnTheAppStateIsQueuedAndReported() {
-        // A new state starts at song id 0, index 0, so song 0 is the current one.
         val a = song(0)
         val b = song(2)
         val x = song(9)
-        val state = com.music.spotui.di.CurrentSongState()
-        state.updateQueue(listOf(a, b))
+        val state = playing(a, b)
+        PlaybackQueue.enqueue(state, x)
+
+        state.updateMissingCover(2, "", "https://example.invalid/cover-b.jpg")
+        PlaybackQueue.clearManual(state)
+        assertEquals(listOf(0, 2), state.ids())
+        assertEquals("https://example.invalid/cover-b.jpg", state.queue.value[1].coverUri)
+    }
+
+    /** A hand-added song lands after the current one and is reported by the snapshot. */
+    @Test
+    fun handAddedSongIsQueuedAndReported() {
+        val x = song(9)
+        val state = playing(song(0), song(2))
         assertTrue(PlaybackQueue.enqueue(state, x))
-        assertEquals(listOf(0, 9, 2), state.queue.value.map { it.id })
+        assertEquals(listOf(0, 9, 2), state.ids())
 
         val snapshot = PlaybackQueue.snapshot(state)
-        assertEquals(listOf(9), snapshot.pending.map { (it.song as SongsModel).id })
-        assertEquals(0, (snapshot.current as SongsModel).id)
+        assertEquals(listOf(9), snapshot.pending.map { it.song.id })
+        assertEquals(0, snapshot.current.id)
 
         PlaybackQueue.clearManual(state)
-        assertEquals(listOf(0, 2), state.queue.value.map { it.id })
+        assertEquals(listOf(0, 2), state.ids())
     }
 }

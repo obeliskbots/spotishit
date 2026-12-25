@@ -102,7 +102,7 @@ object BrowseTileImages {
     fun cachedPage(genre: String): List<LibraryEntry>? = saved[genre]?.items
 
     /** Whether the saved playlists of [genre] are less than a day old. */
-    fun isFresh(genre: String): Boolean = saved[genre]?.let { System.currentTimeMillis() - it.at < FRESH_MS } == true
+    fun isFresh(genre: String): Boolean = saved[genre]?.let { System.currentTimeMillis() - it.at in 0 until FRESH_MS } == true
 
     /**
      * Returns the cover URL for a browse category, or an empty string when no cover is available
@@ -229,7 +229,7 @@ object BrowseTileImages {
         runCatching {
             val file = File(app.filesDir, FILE)
             if (file.isFile) {
-                val root = JSONObject(file.readText())
+                val root = JSONObject(file.readBytes().decodeToString())
                 for (genre in root.keys()) {
                     val item = root.optJSONObject(genre) ?: continue
                     val list = item.optJSONArray("items") ?: continue

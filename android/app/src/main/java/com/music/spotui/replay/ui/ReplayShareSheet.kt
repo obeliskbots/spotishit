@@ -16,16 +16,15 @@ package com.music.spotui.replay.ui
 import com.music.spotui.replay.compat.*
 
 import com.music.spotui.R
+import com.music.spotui.stream.PublicFiles
 
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,8 +41,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +54,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -75,6 +71,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.util.Locale
 
 /**
@@ -235,47 +233,16 @@ internal fun ShareAction(
     /** The one that sends it, which is the one that should be reached for. */
     accent: Boolean,
     enabled: Boolean,
-    /**
-     * The picture has been written out: the button turns into a check and says
-     * so, rather than sitting there offering to do it again.
-     */
-    saved: Boolean = false,
-    /** What it says once [saved]; falls back to [label] when null. */
-    savedLabel: String? = null,
-    /**
-     * A non-accent button's fill in place of the theme's, with white on it —
-     * for a sheet drawn on the player's dark frost rather than on the theme.
-     */
-    plainFill: Color? = null,
-    /**
-     * Working on it — a video being made and written out: a spinner and
-     * [busyLabel] in place of the icon and label, until [saved] or back.
-     */
-    busy: Boolean = false,
-    busyLabel: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val background = when {
-        accent -> MaterialTheme.colorScheme.primary
-        plainFill != null -> plainFill
-        else -> MaterialTheme.colorScheme.surfaceVariant
-    }
-    val foreground = when {
-        accent -> MaterialTheme.colorScheme.onPrimary
-        plainFill != null -> Color.White
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    val colors = MaterialTheme.colorScheme
+    val background = if (accent) colors.primary else colors.surfaceVariant
+    val foreground = if (accent) colors.onPrimary else colors.onSurface
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (plainFill != null && !accent) {
-                    background.copy(alpha = background.alpha * if (enabled) 1f else 0.4f)
-                } else {
-                    background.copy(alpha = if (enabled) 1f else 0.4f)
-                },
-            )
+            .background(background.copy(alpha = if (enabled) 1f else 0.4f))
             .clickable(enabled = enabled, onClick = onClick)
             // The sides carried nothing but the label's own advance, so the
             // words sat against the pill's edges; the vertical rhythm is the
@@ -284,52 +251,23 @@ internal fun ShareAction(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // The icon and the word crossfade rather than swap on a frame, so the
-        // change reads as the button settling into its new state instead of
-        // flickering between two unrelated ones.
-        val state = when {
-            busy -> ActionState.BUSY
-            saved -> ActionState.SAVED
-            else -> ActionState.IDLE
-        }
-        Crossfade(targetState = state, label = "shareAction") { now ->
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (now == ActionState.BUSY) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(17.dp),
-                        strokeWidth = 2.dp,
-                        color = foreground,
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (now == ActionState.SAVED) Icons.Rounded.Check else icon,
-                        contentDescription = null,
-                        tint = foreground,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = when (now) {
-                        ActionState.BUSY -> busyLabel ?: label
-                        ActionState.SAVED -> savedLabel ?: label
-                        ActionState.IDLE -> label
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.W700,
-                    color = foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = foreground,
+            modifier = Modifier.size(19.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.W700,
+            color = foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
-
-private enum class ActionState { IDLE, BUSY, SAVED }
 
 internal fun sendIntent(uri: Uri) = Intent(Intent.ACTION_SEND)
     .setType(MIME)
@@ -357,19 +295,22 @@ internal suspend fun cacheForSharing(
         // One name, overwritten: the folder is a hand-off point, not an album,
         // and a file per share would accumulate megabytes nobody ever looks at.
         val file = File(folder, fileName)
-        FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        FileOutputStream(file).use(bitmap::writePng)
         FileProvider.getUriForFile(context, "${context.packageName}.lyricshare", file)
     }.getOrNull()
+}
+
+/** Writes the picture as a PNG. [Bitmap.compress] reports a full storage by its answer alone. */
+private fun Bitmap.writePng(output: OutputStream) {
+    if (!compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("The picture could not be written")
 }
 
 /**
  * Saves the poster to the device's pictures, where a gallery will find it.
  *
  * Through MediaStore, which from API 29 needs no permission at all for a row the
- * app created. Below that it writes into the public Pictures folder directly,
- * which is why the legacy branch exists — and why saving is offered rather than
- * assumed: on an older device it can fail on a permission this app doesn't ask
- * for until a download is started.
+ * app created. Below that [PublicFiles] writes into the public Pictures folder,
+ * after asking for the storage permission.
  */
 internal suspend fun saveToGallery(
     context: Context,
@@ -379,22 +320,26 @@ internal suspend fun saveToGallery(
 ): Boolean = withContext(Dispatchers.IO) {
     val name = "$prefix-${label.replace(' ', '-').lowercase(Locale.ROOT)}.png"
     runCatching {
+        val folder = "${Environment.DIRECTORY_PICTURES}/Spotishit"
+        if (PublicFiles.direct) {
+            PublicFiles.allowed(context, ask = true)
+            PublicFiles.create(context, folder, name, bitmap::writePng)
+            return@runCatching true
+        }
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, MIME)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_PICTURES}/Spotishit",
-                )
-            }
+            put(MediaStore.Images.Media.RELATIVE_PATH, folder)
         }
-        val uri = context.contentResolver
-            .insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: error("no row")
-        context.contentResolver.openOutputStream(uri)?.use {
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-        } ?: error("no stream")
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("no row")
+        try {
+            resolver.openOutputStream(uri)?.use(bitmap::writePng) ?: error("no stream")
+        } catch (error: Exception) {
+            // Otherwise the gallery shows the part that was written.
+            resolver.delete(uri, null, null)
+            throw error
+        }
         true
     }.getOrDefault(false)
 }

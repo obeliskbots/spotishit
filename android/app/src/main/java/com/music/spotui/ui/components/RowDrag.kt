@@ -11,8 +11,6 @@
 
 package com.music.spotui.ui.components
 
-import android.os.Build
-import android.view.View
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
@@ -36,14 +34,25 @@ internal class RowDrag(private val list: LazyListState) {
     /** How far the held row is drawn from its place in the list. */
     fun shift(): Float = held()?.let { top - it.offset } ?: 0f
 
-    fun start(itemKey: Any): Boolean {
+    /** The gesture that moves the row. */
+    private var gesture: Any? = null
+
+    /** Takes the row [itemKey] in the hand of [by], also from another gesture that held it. */
+    fun start(itemKey: Any, by: Any): Boolean {
         val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey } ?: return false
         key = itemKey
+        gesture = by
         top = info.offset.toFloat()
         return true
     }
 
-    fun end() { key = null }
+    /** Puts the row down and returns true, unless another gesture than [by] holds it by now. */
+    fun end(by: Any): Boolean {
+        if (gesture != by) return false
+        key = null
+        gesture = null
+        return true
+    }
 
     /**
      * Moves the held row by [dy] and returns the move to make, as list indexes (from, to), or
@@ -71,9 +80,4 @@ internal class RowDrag(private val list: LazyListState) {
             else -> 0f
         }
     }
-}
-
-/** Plays [constant], available from Android 11, or [fallback] on Android 10. */
-internal fun View.haptic(constant: Int, fallback: Int) {
-    performHapticFeedback(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) constant else fallback)
 }

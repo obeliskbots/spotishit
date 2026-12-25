@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,10 +78,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import com.music.spotui.replay.compat.trs
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -89,10 +93,10 @@ import com.music.spotui.R
 import com.music.spotui.replay.compat.Song
 import com.music.spotui.replay.compat.MeshGradientBackground
 import com.music.spotui.replay.compat.rememberArtworkColors
-import com.music.spotui.replay.ui.BACK_ZONE
 import com.music.spotui.replay.ui.Segment
 import com.music.spotui.replay.ui.StoryFrame
 import com.music.spotui.replay.ui.rotated
+import com.music.spotui.replay.ui.tapGoesOn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -130,7 +134,7 @@ fun ReplayYearStories(
     val slides = year.slides
     val reduceMotion by ReplayMotion.reduceAnimation.collectAsStateWithLifecycle()
 
-    var index by remember { mutableIntStateOf(0) }
+    var index by rememberSaveable { mutableIntStateOf(0) }
     var forward by remember { mutableStateOf(true) }
     var held by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
@@ -164,12 +168,13 @@ fun ReplayYearStories(
                 gate.withPermit { starts[song.videoId] = BestParts.startFor(context.applicationContext, song) }
             }
         }
-        val first = year.clips[slides.first()]
+        val opening = slides[index.coerceIn(slides.indices)]
+        val first = year.clips[opening]
         val began = System.currentTimeMillis()
         withTimeoutOrNull(BUILD_MAX_MS) {
             while (first != null && first.videoId !in starts) delay(50)
         }
-        clipOf(player, first, starts, slides.first())?.let(player::prime)
+        clipOf(player, first, starts, opening)?.let(player::prime)
         delay((BUILD_MIN_MS - (System.currentTimeMillis() - began)).coerceAtLeast(0))
         ready = true
     }
@@ -235,13 +240,15 @@ fun ReplayYearStories(
     }
 
     val palette = paletteFor(year, slide)
+    val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .then(if (paused) Modifier else Modifier.keepScreenOn()),
         contentAlignment = Alignment.Center,
     ) {
         StoryFrame {
@@ -249,7 +256,7 @@ fun ReplayYearStories(
                 Modifier
                     .fillMaxSize()
                     .background(Color(0xFF17171A))
-                    .pointerInput(Unit) {
+                    .pointerInput(rightToLeft) {
                         detectTapGestures(
                             onPress = {
                                 held = true
@@ -258,10 +265,10 @@ fun ReplayYearStories(
                             },
                             // See ReplayStories: without it every press is a tap.
                             onLongPress = {},
-                            onTap = { offset -> if (ready) step(offset.x >= size.width * BACK_ZONE) },
+                            onTap = { offset -> if (ready) step(tapGoesOn(offset.x, size.width, rightToLeft)) },
                         )
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(rightToLeft) {
                         var dragged = 0f
                         detectHorizontalDragGestures(
                             onDragStart = { dragged = 0f },
@@ -270,7 +277,7 @@ fun ReplayYearStories(
                                 change.consume()
                             },
                             onDragEnd = {
-                                if (ready && abs(dragged) > SWIPE_PX) step(ahead = dragged < 0)
+                                if (ready && abs(dragged) > SWIPE_PX) step(ahead = (dragged < 0) != rightToLeft)
                             },
                         )
                     },
@@ -282,7 +289,7 @@ fun ReplayYearStories(
                 } else {
                     AnimatedContent(
                         targetState = index,
-                        transitionSpec = { transitionInto(slides[targetState], forward, reduceMotion) },
+                        transitionSpec = { transitionInto(slides[targetState], forward, reduceMotion, rightToLeft) },
                         label = "year-slide",
                     ) { shown ->
                         val live = shown == index
@@ -340,7 +347,7 @@ fun ReplayYearStories(
  * zooming through, rising up and sweeping across, so turning a card feels like
  * a cut rather than a page.
  */
-private fun transitionInto(slide: YearSlide, forward: Boolean, reduceMotion: Boolean): ContentTransform {
+private fun transitionInto(slide: YearSlide, forward: Boolean, reduceMotion: Boolean, rightToLeft: Boolean): ContentTransform {
     if (reduceMotion) return fadeIn(tween(220)) togetherWith fadeOut(tween(180))
     val enterMs = 420
     val exitMs = 320
@@ -349,8 +356,11 @@ private fun transitionInto(slide: YearSlide, forward: Boolean, reduceMotion: Boo
             (scaleOut(tween(exitMs), targetScale = if (forward) 1.2f else 0.85f) + fadeOut(tween(exitMs)))
         1 -> (slideInVertically(tween(enterMs)) { if (forward) it / 2 else -it / 2 } + fadeIn(tween(enterMs))) togetherWith
             (slideOutVertically(tween(exitMs)) { if (forward) -it / 4 else it / 4 } + fadeOut(tween(exitMs)))
-        else -> (slideInHorizontally(tween(enterMs)) { if (forward) it else -it } + fadeIn(tween(enterMs / 2))) togetherWith
-            (slideOutHorizontally(tween(exitMs)) { if (forward) -it / 3 else it / 3 } + fadeOut(tween(exitMs)))
+        else -> {
+            val leftwards = forward != rightToLeft
+            (slideInHorizontally(tween(enterMs)) { if (leftwards) it else -it } + fadeIn(tween(enterMs / 2))) togetherWith
+                (slideOutHorizontally(tween(exitMs)) { if (leftwards) -it / 3 else it / 3 } + fadeOut(tween(exitMs)))
+        }
     }
 }
 

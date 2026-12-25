@@ -24,11 +24,16 @@ plugins {
 // Robolectric looks up its Android runtime jars in the local Maven repository each time a test JVM
 // starts, guarded by a lock file in the home directory, and parallel test JVMs on Windows
 // sometimes fail to create that lock ("Couldn't create lock file"). Once the jars that
-// Robolectric 4.14.1 uses here have been downloaded (API 34 for the tests, API 35 for reading the
-// app package), they are linked into one folder and the tests read them directly in offline mode,
+// Robolectric 4.14.1 uses here have been downloaded (API 34 for the tests, API 26 and 28 for those of
+// older versions, API 35 for reading the app package), they are linked into one folder and the tests read them directly in offline mode,
 // which avoids both the lock and the lookup. Without the jars, Robolectric downloads them as
 // before. The versions change with the Robolectric version in app/ and modules/plugin-host.
-val robolectricRuntimeJars = listOf("14-robolectric-10818077-i7", "15-robolectric-12650502-i7").map {
+val robolectricRuntimeJars = listOf(
+    "8.0.0_r4-robolectric-r1-i7",
+    "9-robolectric-4913185-2-i7",
+    "14-robolectric-10818077-i7",
+    "15-robolectric-12650502-i7",
+).map {
     File(
         System.getProperty("user.home"),
         ".m2/repository/org/robolectric/android-all-instrumented/$it/android-all-instrumented-$it.jar",
@@ -75,19 +80,22 @@ abstract class LinkFiles : DefaultTask() {
 }
 
 // testChanged: the unit tests related to the sources changed since each test task last passed
-// (see ChangedTests below). Every passing run of these tasks records the sources it
-// passed with; with testChanged on the command line, the tasks first narrow their filter to the
+// (see ChangedTests below). Every passing run of these tasks without --tests records the sources
+// it passed with; with testChanged on the command line, the tasks first narrow their filter to the
 // related test classes. The extra input keeps selective and full runs from sharing up-to-date
 // state, so testLocal after testChanged runs the whole suite again.
 val unitTestTasks = mapOf(
-    ":app" to ("testMobileDebugUnitTest" to listOf("app/src/test")),
+    ":app" to ("testMobileDebugUnitTest" to listOf("app/src/test", "app/src/testMobile")),
+    ":http" to ("test" to listOf("http/src/test")),
     ":spotify" to ("test" to listOf("spotify/src/test")),
     ":plugin-host" to ("testDebugUnitTest" to listOf("../modules/plugin-host/src/test")),
 )
 val testChangedRequested = gradle.startParameter.taskNames.any { it == "testChanged" || it.endsWith(":testChanged") }
+// A run of single classes says nothing about the others, so it records nothing.
+val singleTestsRequested = gradle.startParameter.taskRequests.any { "--tests" in it.args }
 val mainSourceRoots = listOf(
-    "app/src/main", "app/src/mobile", "app/src/debug", "wear/shared",
-    "spotify/src/main", "innertube/src/main", "../modules/plugin-host/src/main",
+    "app/src/main", "app/src/mobile", "wear/shared",
+    "http/src/main", "spotify/src/main", "innertube/src/main", "../modules/plugin-host/src/main",
 )
 unitTestTasks.forEach { (projectPath, task) ->
     val (taskName, testRoots) = task
@@ -102,7 +110,7 @@ unitTestTasks.forEach { (projectPath, task) ->
                 inputs.property("spotishit.testSelection", "changed")
                 doFirst(changedTests.selectAction())
             }
-            doLast(changedTests.recordAction())
+            if (!singleTestsRequested) doLast(changedTests.recordAction())
         }
     }
 }
@@ -116,7 +124,7 @@ tasks.register("testChanged") {
 tasks.register("testLocal") {
     group = "verification"
     description = "Runs the mobile app and Spotify unit tests."
-    dependsOn(":app:testMobileDebugUnitTest", ":spotify:test")
+    dependsOn(":app:testMobileDebugUnitTest", ":http:test", ":spotify:test")
 }
 
 tasks.register("testLocalFull") {
@@ -133,7 +141,7 @@ tasks.register("testLocalFull") {
  * Records the Kotlin and Java sources a unit test task last passed with, and selects the tests
  * that relate to the sources changed since then.
  *
- * Every passing run of a unit test task stores a hash of each source file ([recordAction],
+ * Every passing run of a whole unit test task stores a hash of each source file ([recordAction],
  * used with `doLast`). When the task runs for `testChanged` ([selectAction], used with
  * `doFirst`), it compares the sources with that record and runs only:
  *

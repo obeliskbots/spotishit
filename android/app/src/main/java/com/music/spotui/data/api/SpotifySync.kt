@@ -17,7 +17,9 @@ import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.mutableStateMapOf
 import com.metrolist.spotify.Spotify
+import com.music.spotui.additions.LikedAdditions
 import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.ConfirmedLike
 import com.music.spotui.data.preferences.ConfirmedLikeStore
 import com.music.spotui.data.preferences.addLikedSongId
@@ -60,13 +62,7 @@ object SpotifySync {
     @Volatile internal var likeTimeoutMs: Long = LIKE_TIMEOUT_MS
 
     /** Notice shown when a like change could not be stored or made. The heart shows the last stored choice. */
-    const val LIKE_UNAVAILABLE_MESSAGE = "Spotify unavailable. Liked Songs wasn't changed."
-
-    /**
-     * Track ids per playlist id, filled by [playlistTrackIds] and kept until the account data is
-     * retired (sign-in, sign-out, language change), so another account never sees them.
-     */
-    private val membershipCache = ConcurrentHashMap<String, MutableSet<String>>()
+    const val LIKE_UNAVAILABLE_MESSAGE = "Couldn't update Liked Songs"
 
     /**
      * Album library states this session changed and Spotify confirmed, by album id. Kept until the
@@ -76,14 +72,13 @@ object SpotifySync {
     private val albumSaved = ConcurrentHashMap<String, Boolean>()
 
     init {
-        Api.HomeCache.addRetireListener(Runnable {
-            membershipCache.clear()
+        HomeCache.addRetireListener(Runnable {
             albumSaved.clear()
         })
         // An account change empties the liked state every heart reads; the account signed in now
         // gets its own back at once, and taps of the previous account stop counting as pending.
-        Api.HomeCache.addRetireListener(Runnable {
-            mainHandler.post { scopePendingTaps(Api.HomeCache.generation()) }
+        HomeCache.addRetireListener(Runnable {
+            mainHandler.post { scopePendingTaps(HomeCache.generation()) }
             val app = runCatching { com.music.spotui.MyApplication.instance }.getOrNull() ?: return@Runnable
             restoreHearts(app)
         })
@@ -104,10 +99,10 @@ object SpotifySync {
      * later fetch of the list reconciles the file with the library (M43).
      */
     internal fun restoreHearts(app: Context) {
-        val account = Api.HomeCache.scope(app)
+        val account = HomeCache.scope(app)
         scope.launch {
             if (account.key.isNotBlank()) {
-                val stored = Api.HomeCache.storedLikedSongIds(app, account.key)
+                val stored = HomeCache.storedLikedSongIds(app, account.key)
                 val recent = ConfirmedLikeStore.load(app, account.key, System.currentTimeMillis())
                 val wanted = LikeQueue.wanted(app, account.owner)
                 val liked = LinkedHashSet<String>()
@@ -115,7 +110,7 @@ object SpotifySync {
                 for ((id, change) in recent) if (change.saved) liked += id
                 for ((id, choice) in wanted) if (choice) liked += id else liked -= id
                 if (liked.isNotEmpty()) {
-                    Api.HomeCache.publish(app, account.key, account.generation) {
+                    HomeCache.publish(app, account.key, account.generation) {
                         com.music.spotui.data.preferences.addLikedSongIdsQuietly(app, liked)
                     }
                 }
@@ -127,15 +122,15 @@ object SpotifySync {
     }
 
     /** True while the account [scope] was read for is still signed in and its data was not retired. */
-    private fun current(app: Context, scope: Api.HomeCache.Scope): Boolean =
-        Api.HomeCache.isCurrent(app, scope.key, scope.generation)
+    private fun current(app: Context, scope: HomeCache.Scope): Boolean =
+        HomeCache.isCurrent(app, scope.key, scope.generation)
 
     /**
      * Wraps [onDone] so that a success is reported only while the account in [account] is still
      * signed in when the answer is delivered. A change confirmed for an account that was replaced
      * meanwhile is reported as not made, so the screens of the new account do not show it.
      */
-    internal fun reportFor(app: Context, account: Api.HomeCache.Scope, onDone: (Boolean) -> Unit): (Boolean) -> Unit =
+    internal fun reportFor(app: Context, account: HomeCache.Scope, onDone: (Boolean) -> Unit): (Boolean) -> Unit =
         { ok -> onDone(ok && current(app, account)) }
 
     /**
@@ -158,7 +153,7 @@ object SpotifySync {
     private var pendingEpoch = 0
 
     /**
-     * The account data generation ([Api.HomeCache.generation]) whose taps [unstored] and
+     * The account data generation ([HomeCache.generation]) whose taps [unstored] and
      * [shownBefore] hold. Used only on the main thread.
      */
     private var pendingGeneration = -1L
@@ -188,12 +183,6 @@ object SpotifySync {
         shownBefore.clear()
     }
 
-    /** Set once the notice about changes kept while offline was shown in this process. */
-    @Volatile private var offlineNoticeShown = false
-
-    /** Set once the notice about changes that could not be sent yet was shown in this process. */
-    @Volatile private var waitNoticeShown = false
-
     /** True while a like or unlike of [songId] (a local song id) waits to be stored. */
     fun isLikePending(songId: String): Boolean = (unstored[songId] ?: 0) > 0
 
@@ -209,9 +198,12 @@ object SpotifySync {
      * [onDone] runs on the main thread with true once the change was stored while the same
      * account is still signed in, and with false otherwise. When the change cannot be stored, the
      * heart shows the last stored choice for the track again, or the state before the taps when
-     * none is stored, and [LIKE_UNAVAILABLE_MESSAGE] is shown. A track without a Spotify id, or a
-     * tap without a signed-in account, changes nothing and shows the same notice. Returns true
-     * when the change was handed to the writer.
+     * none is stored, and [LIKE_UNAVAILABLE_MESSAGE] is shown. A tap without a signed-in
+     * account changes nothing and shows the same notice. A song of another engine is kept on this
+     * phone ([LikedAdditions]); for any other track without a Spotify id the notice says that it
+     * can't be saved. Returns true when the change was handed to the writer.
+     *
+     * [song] is the row Liked Songs shows while a like waits to be sent.
      */
     @JvmOverloads
     fun setLiked(
@@ -219,16 +211,23 @@ object SpotifySync {
         songId: Int,
         trackId: String,
         liked: Boolean,
+        song: SongsModel? = null,
         onDone: (Boolean) -> Unit = {},
     ): Boolean {
         val app = context.applicationContext
         val id = songId.toString()
+        // A song of another engine is liked on this phone, with or without an account.
+        if (trackId.isBlank() && LikedAdditions.set(app, id, song, liked)) {
+            onDone(true)
+            return true
+        }
         // The account the change is made for, read when the listener asks for it. The stored
         // change, the record of the change and the local heart all belong to that account.
-        val account = Api.HomeCache.scope(app)
+        val account = HomeCache.scope(app)
         val done = reportFor(app, account, onDone)
         if (trackId.isBlank() || account.owner.isBlank() || !current(app, account)) {
-            LikeBus.failed(LIKE_UNAVAILABLE_MESSAGE)
+            // A song without a catalog id, such as a file of the phone, cannot be saved by any account.
+            LikeBus.failed(if (trackId.isBlank()) "This song can't be saved" else LIKE_UNAVAILABLE_MESSAGE)
             onDone(false)
             return false
         }
@@ -238,16 +237,14 @@ object SpotifySync {
         unstored[id] = waiting + 1
         val epoch = pendingEpoch
         if (liked) addLikedSongId(app, id) else removeLikedSongId(app, id)
-        LikedSongsViewModel.refreshIfActive()
-        val offlineAtTap = LikeQueue.offline()
         // The state shown before the taps that wait for the writer; the store keeps it as the
         // state before the run of taps unless an entry of the track already holds an earlier one.
         val before = shownBefore[id]
-        LikeQueue.put(app, account.owner, id, trackId, liked, before, account.generation) { stored, durable ->
+        LikeQueue.put(app, account.owner, id, trackId, liked, before, account.generation, song.takeIf { liked }) { stored, durable ->
             // Kept as a recent change, so a list fetched before it is sent keeps the local state.
             if (stored) holdPending(app, listOf(LikeEntry(account.owner, trackId, id, liked)), account)
             Log.i(TAG, "like change stored=$stored spotify:track:$trackId saved=$liked")
-            mainHandler.post { afterStore(app, id, account, epoch, stored, durable, offlineAtTap, done) }
+            mainHandler.post { afterStore(app, id, account, epoch, stored, durable, done) }
         }
         return true
     }
@@ -260,11 +257,10 @@ object SpotifySync {
     private fun afterStore(
         app: Context,
         songId: String,
-        account: Api.HomeCache.Scope,
+        account: HomeCache.Scope,
         epoch: Int,
         stored: Boolean,
         durable: Boolean?,
-        offlineAtTap: Boolean,
         done: (Boolean) -> Unit,
     ) {
         val left = (unstored[songId] ?: 1) - 1
@@ -281,23 +277,15 @@ object SpotifySync {
                 LikedSongsViewModel.refreshIfActive()
             }
         }
-        if (!stored) LikeBus.failed(LIKE_UNAVAILABLE_MESSAGE)
+        if (!stored) LikeBus.failed(LIKE_UNAVAILABLE_MESSAGE) else if (current(app, account)) LikedSongsViewModel.refreshIfActive()
         done(stored)
-        if (stored && offlineAtTap && !offlineNoticeShown && current(app, account)) {
-            offlineNoticeShown = true
-            com.music.spotui.update.AppNotice.show(
-                com.music.spotui.stream.Lang.t("You're offline. Liked Songs will sync when you're back online."),
-                com.music.spotui.update.AppNoticeKind.INFO,
-                com.music.spotui.update.AppNotice.LONG_MS,
-            )
-        }
     }
 
     /**
      * Records the waiting changes [entries] of [account] as recent like changes, in one write, so
      * that a library list fetched before they are sent keeps the local state.
      */
-    internal fun holdPending(app: Context, entries: List<LikeEntry>, account: Api.HomeCache.Scope) {
+    internal fun holdPending(app: Context, entries: List<LikeEntry>, account: HomeCache.Scope) {
         if (entries.isEmpty() || account.key.isBlank() || !current(app, account)) return
         val now = System.currentTimeMillis()
         ConfirmedLikeStore.recordAll(app, account.key, entries.map { ConfirmedLike(it.songId, it.trackId, it.liked, now) })
@@ -309,7 +297,7 @@ object SpotifySync {
      * stays stored and is sent again when its own account is signed in (sending a state the
      * library already holds has no effect).
      */
-    internal suspend fun sendQueuedLike(app: Context, entry: LikeEntry, account: Api.HomeCache.Scope): LikeQueue.Outcome {
+    internal suspend fun sendQueuedLike(app: Context, entry: LikeEntry, account: HomeCache.Scope): LikeQueue.Outcome {
         val outcome = sendLike(app, entry.trackId, entry.liked, account)
         if (!current(app, account)) return LikeQueue.Outcome.NOT_SENT
         return outcome
@@ -332,19 +320,19 @@ object SpotifySync {
      * the account is signed in, no tap of the track was stored after the entry was removed and no
      * tap of the song waits for the writer, so an older answer never replaces a newer choice.
      */
-    internal fun settled(app: Context, entry: LikeEntry, outcome: LikeQueue.Outcome, number: Long, account: Api.HomeCache.Scope) {
+    internal fun settled(app: Context, entry: LikeEntry, outcome: LikeQueue.Outcome, number: Long, account: HomeCache.Scope) {
         if (account.key.isBlank()) return
         val shown: Boolean = when (outcome) {
             LikeQueue.Outcome.SENT -> {
                 ConfirmedLikeStore.record(app, account.key, ConfirmedLike(entry.songId, entry.trackId, entry.liked, System.currentTimeMillis()))
-                if (entry.liked) Api.HomeCache.invalidateLikedSongs(app, account.key)
-                else Api.HomeCache.removeLikedFromSnapshot(app, account.key, setOf(entry.songId), account.generation)
+                if (entry.liked) HomeCache.invalidateLikedSongs(app, account.key)
+                else SnapshotEdits.removeLiked(app, account, setOf(entry.songId))
                 entry.liked
             }
             LikeQueue.Outcome.REFUSED -> {
                 ConfirmedLikeStore.forget(app, account.key, setOf(entry.songId))
-                Api.HomeCache.invalidateLikedSongs(app, account.key)
-                entry.before ?: (entry.songId in Api.HomeCache.storedLikedSongIds(app, account.key))
+                HomeCache.invalidateLikedSongs(app, account.key)
+                entry.before ?: (entry.songId in HomeCache.storedLikedSongIds(app, account.key))
             }
             else -> return
         }
@@ -352,7 +340,7 @@ object SpotifySync {
     }
 
     /** The part of [settled] that sets the heart, on the main thread; see there. */
-    private fun showSettled(app: Context, entry: LikeEntry, shown: Boolean, number: Long, account: Api.HomeCache.Scope) {
+    private fun showSettled(app: Context, entry: LikeEntry, shown: Boolean, number: Long, account: HomeCache.Scope) {
         if (!current(app, account)) return
         if (LikeQueue.latestTap(entry.account, entry.trackId) != number) return
         if (isLikePending(entry.songId)) return
@@ -362,32 +350,19 @@ object SpotifySync {
     }
 
     /**
-     * Shows the notices of one pass of the like worker for [account] and refreshes an open Liked
-     * Songs screen, while the account is still signed in. Each answer itself was applied by
-     * [settled] when it arrived.
+     * Refreshes an open Liked Songs screen after one pass of the like worker for [account], while
+     * the account is still signed in, and says so when a change was refused. Changes that wait for a
+     * connection are sent later without a message, as their hearts show them already. Each answer
+     * itself was applied by [settled] when it arrived.
      */
-    internal fun afterPass(app: Context, result: LikeQueue.PassResult, account: Api.HomeCache.Scope) {
+    internal fun afterPass(app: Context, result: LikeQueue.PassResult, account: HomeCache.Scope) {
         if (!current(app, account)) return
-        val waitedBefore = result.sent.any { it.waits > 0 }
+        SnapshotEdits.addLiked(app, account, result.sent.mapNotNull { it.song }.asReversed())
         mainHandler.post {
             if (!current(app, account)) return@post
             if (result.sent.isNotEmpty() || result.refused.isNotEmpty()) LikedSongsViewModel.refreshIfActive()
-            when {
-                result.refused.isNotEmpty() -> com.music.spotui.update.AppNotice.warning(
-                    if (result.refused.size == 1) com.music.spotui.stream.Lang.t("Spotify didn't accept a Liked Songs change, so it was undone")
-                    else com.music.spotui.stream.Lang.t("Spotify didn't accept {} Liked Songs changes, so they were undone").replace("{}", result.refused.size.toString()),
-                )
-                waitedBefore && result.left == 0 -> com.music.spotui.update.AppNotice.success(
-                    com.music.spotui.stream.Lang.t("Liked Songs is up to date"),
-                )
-                result.left > 0 && !waitNoticeShown && !LikeQueue.offline() -> {
-                    waitNoticeShown = true
-                    com.music.spotui.update.AppNotice.show(
-                        com.music.spotui.stream.Lang.t("Spotify couldn't be reached. Liked Songs will sync later."),
-                        com.music.spotui.update.AppNoticeKind.INFO,
-                        com.music.spotui.update.AppNotice.LONG_MS,
-                    )
-                }
+            if (result.refused.isNotEmpty()) {
+                com.music.spotui.update.AppNotice.warning(com.music.spotui.stream.Lang.t(LIKE_UNAVAILABLE_MESSAGE))
             }
         }
     }
@@ -399,7 +374,7 @@ object SpotifySync {
      */
     internal fun likeChanges(context: Context, accountKey: String): Map<String, ConfirmedLike> {
         val recent = ConfirmedLikeStore.load(context, accountKey, System.currentTimeMillis())
-        val owner = Api.HomeCache.ownerOfKey(accountKey)
+        val owner = HomeCache.ownerOfKey(accountKey)
         if (owner.isBlank()) return recent
         val waiting = LikeQueue.entries(context).filter { it.account == owner }
         if (waiting.isEmpty()) return recent
@@ -407,6 +382,13 @@ object SpotifySync {
         return LinkedHashMap(recent).apply {
             for (entry in waiting) put(entry.songId, ConfirmedLike(entry.songId, entry.trackId, entry.liked, now))
         }
+    }
+
+    /** The songs liked in the session [accountKey] that still wait to be sent, the last liked first. */
+    internal fun waitingSongs(context: Context, accountKey: String): List<SongsModel> {
+        val owner = HomeCache.ownerOfKey(accountKey)
+        if (owner.isBlank()) return emptyList()
+        return LikeQueue.entries(context).filter { it.account == owner }.mapNotNull { it.song }.asReversed()
     }
 
     /**
@@ -418,7 +400,7 @@ object SpotifySync {
      * returned, when another account signed in after the change was made; the check follows the
      * token request, so the token is the one of that account.
      */
-    private suspend fun sendLike(app: Context, trackId: String, liked: Boolean, account: Api.HomeCache.Scope): LikeQueue.Outcome {
+    private suspend fun sendLike(app: Context, trackId: String, liked: Boolean, account: HomeCache.Scope): LikeQueue.Outcome {
         val uri = "spotify:track:$trackId"
         if (!SpotifyTokenProvider.ensureToken(app)) {
             Log.w(TAG, "no token — $uri saved=$liked not sent")
@@ -481,7 +463,7 @@ object SpotifySync {
             return
         }
         val app = context.applicationContext
-        val account = Api.HomeCache.scope(app)
+        val account = HomeCache.scope(app)
         scope.launch {
             val uri = "spotify:album:$id"
             val ok = if (!SpotifyTokenProvider.ensureToken(app)) {
@@ -496,11 +478,13 @@ object SpotifySync {
             }
             if (ok && current(app, account)) {
                 albumSaved[id] = saved
-                Api.HomeCache.editLibrary(app, account) { entries ->
+                SnapshotEdits.editLibrary(app, account, added = id.takeIf { saved }) { entries ->
                     val rest = entries.filterNot { !it.isPlaylist && it.spotifyId == id }
-                    if (saved) rest + album else rest
+                    // The account lists the playlists first, then the albums, the newest of them first.
+                    val at = rest.indexOfLast { it.isPlaylist } + 1
+                    if (saved) rest.take(at) + album + rest.drop(at) else rest
                 }
-                Api.HomeCache.libraryChanged()
+                SnapshotEdits.libraryChanged()
             }
             mainHandler.post { onDone(ok && current(app, account)) }
         }
@@ -513,172 +497,26 @@ object SpotifySync {
     fun isAlbumSaved(albumId: String): Boolean? {
         if (albumId.isBlank()) return null
         albumSaved[albumId]?.let { return it }
-        val library = Api.HomeCache.library ?: return null
+        val library = HomeCache.library ?: return null
         return library.any { !it.isPlaylist && it.spotifyId == albumId }
     }
 
-    /** Follows or unfollows an artist on Spotify. */
-    fun setArtistFollowed(context: Context, artistId: String, followed: Boolean) =
-        setSaved(context, artistId, "spotify:artist:$artistId", followed)
-
-    private fun setSaved(context: Context, id: String, uri: String, saved: Boolean) {
-        if (id.isBlank()) return
-        val app = context.applicationContext
-        scope.launch {
-            if (!SpotifyTokenProvider.ensureToken(app)) {
-                Log.w(TAG, "no token — skipped syncing $uri saved=$saved")
-                return@launch
-            }
-            val result =
-                if (saved) Spotify.addToLibrary(listOf(uri))
-                else Spotify.removeFromLibrary(listOf(uri))
-            result.fold(
-                onSuccess = { Log.d(TAG, "synced $uri saved=$saved") },
-                onFailure = {
-                    Log.w(TAG, "failed syncing $uri saved=$saved", it)
-                },
-            )
-        }
-    }
-
     /**
-     * Adds a track to one of the user's playlists on Spotify. [onDone] receives
-     * true when the request succeeded. It receives false when either id is blank
-     * or when the request fails, and the failure is reported to the user.
+     * Asks Spotify whether the album [albumId] is in the library when [isAlbumSaved] cannot tell,
+     * and calls [onKnown] on the main thread with the answer.
      */
-    fun addTrackToPlaylist(
-        context: Context,
-        playlistId: String,
-        trackId: String,
-        onDone: (Boolean) -> Unit = {},
-    ) {
-        if (playlistId.isBlank() || trackId.isBlank()) {
-            onDone(false)
-            return
-        }
+    fun lookUpAlbum(context: Context, albumId: String, onKnown: (Boolean) -> Unit) {
+        if (albumId.isBlank() || isAlbumSaved(albumId) != null) return
         val app = context.applicationContext
-        val account = Api.HomeCache.scope(app)
+        val account = HomeCache.scope(app)
         scope.launch {
-            val ok = SpotifyTokenProvider.ensureToken(app) && current(app, account) &&
-                Spotify.addTracksToPlaylist(playlistId, listOf("spotify:track:$trackId")).isSuccess
-            if (ok) {
-                // Under the retirement lock, so a membership of account A is never put back after B signed in.
-                Api.HomeCache.publish(app, account.key, account.generation) { membershipCache[playlistId]?.add(trackId) }
-                Api.HomeCache.invalidatePlaylist(app, playlistId, account.key)
+            if (!SpotifyTokenProvider.ensureToken(app)) return@launch
+            val saved = Spotify.inLibrary(listOf("spotify:album:$albumId"))
+                .onFailure { Log.w(TAG, "reading album $albumId failed: ${it.message}") }.getOrNull()?.single() ?: return@launch
+            mainHandler.post {
+                // A change confirmed since the question counts more than its answer.
+                if (current(app, account)) onKnown(isAlbumSaved(albumId) ?: saved)
             }
-            if (!ok) {
-                LikeBus.failed("Could not add the track to that playlist")
-                Log.w(TAG, "failed adding track $trackId to playlist $playlistId")
-            }
-            onDone(ok && current(app, account))
         }
-    }
-
-    /**
-     * Removes every occurrence of a track from one of the user's playlists on
-     * Spotify. The playlist-scoped item ids are looked up first. [onDone] receives
-     * true when at least one occurrence was removed.
-     */
-    fun removeTrackFromPlaylist(
-        context: Context,
-        playlistId: String,
-        trackId: String,
-        onDone: (Boolean) -> Unit = {},
-    ) {
-        if (playlistId.isBlank() || trackId.isBlank()) {
-            onDone(false)
-            return
-        }
-        val app = context.applicationContext
-        val account = Api.HomeCache.scope(app)
-        scope.launch {
-            if (!SpotifyTokenProvider.ensureToken(app) || !current(app, account)) {
-                onDone(false)
-                return@launch
-            }
-            val uri = "spotify:track:$trackId"
-            // Every page of the playlist is read, so a song past the first hundred is found too.
-            val refs = ArrayList<Spotify.PlaylistItemRef>()
-            var offset = 0
-            while (offset < 10_000) {
-                val page = Spotify.playlistTracks(playlistId, limit = 100, offset = offset).getOrNull() ?: break
-                page.items
-                    .filter { it.track?.id == trackId || it.track?.uri == uri }
-                    .mapNotNullTo(refs) { pt -> pt.uid?.let { Spotify.PlaylistItemRef(uri = uri, uid = it) } }
-                offset += page.items.size
-                if (page.items.isEmpty() || offset >= page.total) break
-            }
-            val ok = refs.isNotEmpty() &&
-                Spotify.removeTracksFromPlaylist(playlistId, refs).isSuccess
-            if (ok) {
-                Api.HomeCache.publish(app, account.key, account.generation) { membershipCache[playlistId]?.remove(trackId) }
-                Api.HomeCache.removeTrackFromPlaylistSnapshot(app, playlistId, trackId, account)
-            }
-            if (!ok) Log.w(TAG, "failed removing track $trackId from playlist $playlistId")
-            onDone(ok && current(app, account))
-        }
-    }
-
-    /**
-     * Creates a playlist on Spotify and, when [trackId] is not blank, adds that
-     * track to it. [onDone] receives true when the playlist was created and the
-     * track (if any) was added.
-     */
-    fun createPlaylistWithTrack(
-        context: Context,
-        name: String,
-        trackId: String,
-        onDone: (Boolean) -> Unit = {},
-    ) {
-        if (name.isBlank()) {
-            onDone(false)
-            return
-        }
-        val app = context.applicationContext
-        val account = Api.HomeCache.scope(app)
-        scope.launch {
-            if (!SpotifyTokenProvider.ensureToken(app) || !current(app, account)) {
-                onDone(false)
-                return@launch
-            }
-            val playlist = Spotify.createPlaylist(name).getOrNull()
-            if (playlist == null || playlist.id.isBlank()) {
-                Log.w(TAG, "createPlaylist '$name' failed")
-                onDone(false)
-                return@launch
-            }
-            val ok = trackId.isBlank() ||
-                Spotify.addTracksToPlaylist(playlist.id, listOf("spotify:track:$trackId")).isSuccess
-            if (ok && trackId.isNotBlank()) {
-                Api.HomeCache.publish(app, account.key, account.generation) {
-                    membershipCache[playlist.id] = ConcurrentHashMap.newKeySet<String>().apply { add(trackId) }
-                }
-                Api.HomeCache.invalidatePlaylist(app, playlist.id, account.key)
-            }
-            onDone(ok)
-        }
-    }
-
-    /**
-     * Returns the track ids contained in [playlistId]. The first call fetches up
-     * to 100 entries from Spotify and caches the result. Without a token the
-     * result is empty and nothing is cached.
-     */
-    suspend fun playlistTrackIds(context: Context, playlistId: String): Set<String> {
-        membershipCache[playlistId]?.let { return it }
-        val app = context.applicationContext
-        val account = Api.HomeCache.scope(app)
-        if (!SpotifyTokenProvider.ensureToken(app) || !current(app, account)) return emptySet()
-        val ids = Spotify.playlistTracks(playlistId, limit = 100).getOrNull()
-            ?.items.orEmpty()
-            .mapNotNull { it.track?.id?.ifBlank { null } }
-            .toMutableSet()
-        val set = ConcurrentHashMap.newKeySet<String>().apply { addAll(ids) }
-        // A list read for an account that was replaced meanwhile is neither kept nor returned. The
-        // check and the store run under the retirement lock, so a clear cannot fall in between.
-        if (!Api.HomeCache.publish(app, account.key, account.generation) { membershipCache[playlistId] = set }) {
-            return emptySet()
-        }
-        return set
     }
 }

@@ -129,6 +129,9 @@ class ExtensionPrefetchScheduler(
         return plan.offerSequence == current
     }
 
+    /** Lets every song be offered again at once, because the offers made so far have ended. */
+    fun forgetOffers() = synchronized(lock) { recentByProviderTrack.clear() }
+
     private fun pruneLocked(now: Long) {
         while (windowTimestamps.isNotEmpty() && now - windowTimestamps.first() >= windowMs) {
             windowTimestamps.removeFirst()

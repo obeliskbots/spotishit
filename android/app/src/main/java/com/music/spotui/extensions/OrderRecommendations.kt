@@ -18,7 +18,6 @@ import com.music.spotui.plugin.host.registry.ProviderCapability
 import com.music.spotui.plugin.host.registry.ProviderDefaults
 import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.Lang
-import com.music.spotui.stream.PluginRoutes
 import java.util.Locale
 
 /**
@@ -71,7 +70,9 @@ object OrderRecommendations {
         val host = SpotishitPlugins.host ?: return null
         val timings = host.dispatcher.sourceTimings ?: return null
         val losslessTier = ProviderDefaults.isLosslessTier(tier)
-        val current = host.registry.getOrderedProviders(ProviderCapability.STREAM, qualityTier = tier).map { it.id }
+        val listed = host.registry.lineup(ProviderCapability.STREAM, tier).active.toSet()
+        val current = host.registry.getOrderedProviders(ProviderCapability.STREAM, qualityTier = tier)
+            .map { it.id }.filter { it in listed }
         if (current.size < 2) return null
         val measures = current.mapNotNull { id ->
             OrderAdvice.measureOf(timings.summary(id, losslessTier))?.let { id to it }

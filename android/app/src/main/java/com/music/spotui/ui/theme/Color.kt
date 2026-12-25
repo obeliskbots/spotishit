@@ -13,6 +13,7 @@ package com.music.spotui.ui.theme
 
 import com.music.spotui.stream.ProviderBridge
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import com.music.spotui.stream.ThemeStore
 
 /** Base background role, mapped through the active theme palette. */
@@ -64,6 +65,12 @@ val AppBackground: Color = Color(0xFF182225)
 /** Background of grid surfaces, mapped through the active theme palette. */
 val GridBackground: Color = Color(0xFF2B363A)
     get() = Color(ThemeStore.packed(field.value.toLong()).toULong())
+
+private const val PAGE_GREY = 0xffb3b3b3.toInt()
+
+/** The grey of small text on a page, or the theme's secondary text where that grey can hardly be read: on a light page. */
+val PageGrey: Color
+    get() = if (ThemeStore.contrast(PAGE_GREY, AppBackground.toArgb()) >= 3) Color(PAGE_GREY) else ZiroTextSecondary
 
 /** Accent colour used for active items and selected controls. */
 val AppPalette: Color = Color(0xFFBEEBFF)

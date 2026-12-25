@@ -53,6 +53,27 @@ class EpisodeParsersTest {
         assertEquals(0, transcript.spokenChars(2, 4900))
     }
 
+    /** What the reader does not know must not cost the listener the rest of the transcript. */
+    @Test
+    fun sectionsThatAreNotUnderstoodAreLeftOut() {
+        val body = """
+            {"version":1,"timeSyncedStatus":2,"language":null,"section":[
+              null, "a string", {"startMs":"10","title":"not an object"},
+              {"startMs":"3000.0","fallback":true,"text":{"sentence":{"text":"Later","highlight":[{"numChars":2},{"startMs":3100,"numChars":"5"}]}}},
+              {"startMs":2000,"text":{"sentence":{"text":"Earlier","highlight":null}}},
+              {"startMs":4000,"text":{"sentence":{"text":"  "}}}
+            ]}
+        """.trimIndent()
+        val transcript = EpisodeParsers.transcript(body)!!
+        assertEquals(listOf("Earlier", "Later"), transcript.lines.map { it.text })
+        assertEquals(TranscriptTiming.WORDS, transcript.timing)
+        assertEquals(listOf(WordMark(3100, 5)), transcript.lines[1].marks)
+        assertEquals("", transcript.language)
+        for (nothing in listOf(null, "", "[]", "not json", "{}", """{"section":{}}""", """{"section":null}""")) {
+            assertNull(nothing, EpisodeParsers.transcript(nothing))
+        }
+    }
+
     @Test
     fun lineTimedTranscriptMovesThroughWholeWords() {
         val body = """
@@ -123,6 +144,13 @@ class EpisodeParsersTest {
         assertEquals(listOf(0L, 330_000L, 3_723_000L), chapters.map { it.startMs })
         assertEquals(330_000L, chapters[0].endMs)
         assertEquals(4_000_000L, chapters[2].endMs)
+    }
+
+    @Test
+    fun chapterTitlesFromADescriptionAreDecoded() {
+        val description = "<p>00:00&nbsp;Q&amp;A</p><p>05:00 The &#34;Hound&#34;</p><p>10:00 It&#39;s over</p>"
+        val chapters = EpisodeParsers.chaptersFromDescription(description, 1_000_000)
+        assertEquals(listOf("Q&A", "The \"Hound\"", "It's over"), chapters.map { it.title })
     }
 
     @Test
@@ -243,5 +271,10 @@ class EpisodeParsersTest {
         assertEquals("C", chapterAt(chapters, 31_000)?.title)
         assertNull(chapterAt(listOf(Chapter("Late", 5_000, 9_000)), 1_000))
         assertNull(chapterAt(emptyList(), 1_000))
+    }
+
+    @Test
+    fun aCharacterNumberThatDoesNotExistStaysAsText() {
+        assertEquals("A &#9999999; B", EpisodeParsers.plain("&#65; &#9999999; B"))
     }
 }

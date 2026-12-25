@@ -1,3 +1,24 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="23dp" android:height="23dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M12,8.3a3.7,3.7 0 1,0 0.01,0ZM12,2.5v2.8M12,18.7v2.8M2.5,12h2.8M18.7,12h2.8M5.3,5.3l2,2M16.7,16.7l2,2M5.3,18.7l2,-2M16.7,7.3l2,-2"/>
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<!-- Settings. The icons of the tabs are 24 dp, reach from 1.5 to 22.5 and have lines 2 wide. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M9.96,4.99L10.48,2.42L13.52,2.42L14.04,4.99L15.52,5.60L17.70,4.15L19.85,6.30L18.40,8.48L19.01,9.96L21.58,10.48L21.58,13.52L19.01,14.04L18.40,15.52L19.85,17.70L17.70,19.85L15.52,18.40L14.04,19.01L13.52,21.58L10.48,21.58L9.96,19.01L8.48,18.40L6.30,19.85L4.15,17.70L5.60,15.52L4.99,14.04L2.42,13.52L2.42,10.48L4.99,9.96L5.60,8.48L4.15,6.30L6.30,4.15L8.48,5.60ZM12,8.8a3.2,3.2 0 1,0 0.01,0Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2" />
 </vector>

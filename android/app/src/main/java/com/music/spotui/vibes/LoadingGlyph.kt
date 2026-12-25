@@ -12,11 +12,6 @@ package com.music.spotui.vibes
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -27,7 +22,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -38,12 +32,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.spotui.lyrics.SpicyPerformance
+import com.music.spotui.ui.components.awaitFrameStep
 import com.music.spotui.ui.components.awaitVisible
+import com.music.spotui.ui.components.redrawnAlone
 import com.music.spotui.ui.components.rememberAnimationsActive
+import com.music.spotui.ui.components.rememberStepClock
+import com.music.spotui.ui.components.turn
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -107,25 +104,27 @@ fun LoadingGlyph(
     val active = rememberAnimationsActive(respectReducedMotion = false)
     LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
-        val start = withFrameMillis { it } - elapsed.longValue
+        val start = awaitFrameStep { it / NANOS_PER_MS } - elapsed.longValue
         while (true) {
             if (!SpicyPerformance.analyze()) {
                 awaitVisible()
                 continue
             }
             if (finish.value >= 1f) break
-            withFrameMillis { elapsed.longValue = it - start }
+            awaitFrameStep { elapsed.longValue = it / NANOS_PER_MS - start }
         }
     }
     LaunchedEffect(done) {
         if (done) finish.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
     }
     Box(modifier.size(size)) {
-        Canvas(Modifier.size(size).graphicsLayer()) {
+        Canvas(Modifier.size(size).redrawnAlone(room = stroke)) {
             drawLoading(elapsed.longValue, tint, stroke.toPx(), waiting, finish.value)
         }
     }
 }
+
+private const val NANOS_PER_MS = 1_000_000L
 
 /** Draws one frame of [LoadingGlyph]. */
 private fun DrawScope.drawLoading(elapsedMs: Long, tint: Color, strokePx: Float, waiting: Boolean, finish: Float) {
@@ -196,21 +195,14 @@ private fun DrawScope.drawLoading(elapsedMs: Long, tint: Color, strokePx: Float,
  */
 @Composable
 fun PulsingStatusDot(color: Color, pulsing: Boolean, modifier: Modifier = Modifier, size: Dp = 6.dp) {
-    val active = pulsing && rememberAnimationsActive()
-    if (!active) {
+    val clock = rememberStepClock(pulsing)
+    if (clock == null) {
         Box(modifier.size(size).drawBehind { drawCircle(color) })
         return
     }
-    val transition = rememberInfiniteTransition(label = "Status dot")
-    val wave = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "Status dot ring",
-    )
     Box(
-        modifier.size(size).graphicsLayer().drawBehind {
-            val w = wave.value
+        modifier.size(size).redrawnAlone(room = size).drawBehind {
+            val w = clock.turn(1_000)
             val r = this.size.minDimension / 2f
             drawCircle(color.copy(alpha = color.alpha * 0.45f * (1f - w)), radius = r * (1f + 1.4f * w))
             drawCircle(color, radius = r * (0.85f + 0.15f * sin(w * PI.toFloat())))

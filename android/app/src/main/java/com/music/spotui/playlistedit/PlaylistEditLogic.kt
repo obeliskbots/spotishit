@@ -11,6 +11,8 @@
 
 package com.music.spotui.playlistedit
 
+import com.music.spotui.library.FindText
+
 /** What the signed-in listener may change on a playlist. */
 enum class PlaylistRole {
     /** The listener owns the playlist: songs, details, picture and invitations. */
@@ -41,7 +43,10 @@ enum class PlaylistVisibility {
     COLLABORATIVE,
 }
 
-/** One song offered on the Add songs page. */
+/**
+ * One song offered on the Add songs page. [id] is its catalog id or, for a song of another engine,
+ * the queue address it plays from, which is then [address] as well.
+ */
 data class AddCandidate(
     val id: String,
     val title: String,
@@ -49,8 +54,10 @@ data class AddCandidate(
     val cover: String,
     val durationMs: Int,
     val explicit: Boolean,
+    val album: String = "",
+    val address: String = "",
 ) {
-    /** The address the playlist service uses for this song. */
+    /** The address the playlist service uses for this catalog song. */
     val uri: String get() = "spotify:track:$id"
 }
 
@@ -222,16 +229,16 @@ object PlaylistEditLogic {
     }
 
     /**
-     * Who added each song, keyed by track id. Only returned when at least two different people
+     * Who added each row, keyed as [PlaylistEdit.listedId] names it: by track id, or by the whole
+     * address of an episode or a local file. Only returned when at least two different people
      * added songs, since a name repeated on every row of a one-person playlist tells nothing.
      * [entries] pairs an item address (such as `spotify:track:<id>`) with its adder; the first
-     * entry for a track wins.
+     * entry for an item wins.
      */
-    fun addersByTrack(entries: List<Pair<String, AddedBy>>): Map<String, AddedBy> {
+    fun addersByItem(entries: List<Pair<String, AddedBy>>): Map<String, AddedBy> {
         if (entries.map { it.second.userUri.ifBlank { it.second.name } }.distinct().size < 2) return emptyMap()
         val out = LinkedHashMap<String, AddedBy>()
         for ((uri, adder) in entries) {
-            if (!uri.startsWith("spotify:track:")) continue
             val id = uri.removePrefix("spotify:track:")
             if (id.isNotBlank() && id !in out) out[id] = adder
         }
@@ -340,13 +347,13 @@ object PlaylistEditLogic {
      * the lists already on the device while the catalog search is still answering.
      */
     fun localMatches(query: String, pool: List<AddCandidate>, limit: Int = 20): List<AddCandidate> {
-        val words = fold(query).split(' ').filter { it.isNotBlank() }
+        val words = FindText.fold(query).split(' ').filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         val seen = HashSet<String>()
         val out = ArrayList<AddCandidate>()
         for (song in pool) {
             if (song.id.isBlank() || song.id in seen) continue
-            val text = fold(song.title + " " + song.artists)
+            val text = FindText.fold(song.title + " " + song.artists)
             if (words.all { it in text } && seen.add(song.id)) {
                 out += song
                 if (out.size >= limit) break
@@ -354,11 +361,6 @@ object PlaylistEditLogic {
         }
         return out
     }
-
-    /** [text] in lower case without accents, for matching typed words. */
-    private fun fold(text: String): String =
-        java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
 }
 
 /**

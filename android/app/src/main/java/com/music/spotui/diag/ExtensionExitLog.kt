@@ -16,7 +16,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.music.spotui.plugin.host.debug.ExtensionDebug
-import java.util.concurrent.Executors
+import com.music.spotui.threads.Workers
 
 /**
  * Writes the recorded exit reasons of the isolated extension processes (`:extN`) to the app log.
@@ -36,9 +36,7 @@ object ExtensionExitLog {
     /** Must match ExtensionSlotService.CRASH_FILE in the plugin host. */
     private const val CRASH_FILE = "spotishit-diag/last-crash.txt"
 
-    private val worker = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "ext-exit-log").apply { isDaemon = true }
-    }
+    private val worker = Workers.single("ext-exit-log")
 
     @Volatile
     private var lastLoggedTimestamp = 0L

@@ -67,15 +67,38 @@ class ArtworkKeyAndTintTest {
     }
 
     @Test
-    fun highQualityUrlUpgradesMediumAndSmallCovers() {
+    fun aSavedCoverIsFoundAtOnceAndAfterAStart() {
+        val folder = java.nio.file.Files.createTempDirectory("covers").toFile()
+        try {
+            val hash = "a1a00ee8fcd11501c446ad47"
+            val large = "https://i.scdn.co/image/ab67616d0000b273$hash"
+            val jpeg = byteArrayOf(-1, 0xD8.toByte(), 1, 2, -1, 0xD9.toByte())
+            val store = PlaybackArtworkStore(folder)
+            assertNull("nothing is saved yet", store.existing(large))
+            org.junit.Assert.assertTrue(store.save(large, jpeg))
+            val saved = store.existing(large)
+            assertEquals(6L, saved?.length())
+            assertEquals("every size of the cover has the same copy", saved, store.existing("https://i.scdn.co/image/ab67616d00004851$hash"))
+            assertNull(store.existing("https://i.scdn.co/image/other"))
+
+            assertEquals("a later start finds it", saved, PlaybackArtworkStore(folder).existing(large))
+            org.junit.Assert.assertTrue(saved!!.delete())
+            assertNull("a copy that was removed is not offered", store.existing(large))
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theLargeAddressReplacesMediumAndSmallCovers() {
         val hash = "a1a00ee8fcd11501c446ad47"
         assertEquals(
             "https://i.scdn.co/image/ab67616d0000b273$hash",
-            NowArtwork.highQualityUrl("https://i.scdn.co/image/ab67616d00001e02$hash"),
+            NowArtwork.large("https://i.scdn.co/image/ab67616d00001e02$hash"),
         )
         assertEquals(
             "https://i.scdn.co/image/ab67616d0000b273$hash",
-            NowArtwork.highQualityUrl("https://i.scdn.co/image/ab67616d00004851$hash"),
+            NowArtwork.large("https://i.scdn.co/image/ab67616d00004851$hash"),
         )
     }
 

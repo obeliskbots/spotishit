@@ -25,6 +25,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
+import com.music.spotui.ui.components.Haptics;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -121,7 +122,7 @@ final class SourceOrganizer {
                 LinearLayout row = SettingsKit.frame(c, new SettingsGlyphs("spark", SettingsKit.ACCENT, SettingsKit.dp(c, SettingsKit.ICON)));
                 TextView name = SettingsKit.text(c, "Faster order", 16, 0, SettingsKit.TEXT);
                 row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-                String saving = Lang.t("{} faster").replace("{}", advisor.seconds(found.getSavingMs()));
+                String saving = Lang.format("{} faster", advisor.seconds(found.getSavingMs()));
                 row.addView(SettingsKit.text(c, saving, 15, 0, SettingsKit.ACCENT));
                 SettingsKit.tappable(row, "Faster order", () -> {
                     List<Item> items = new ArrayList<>();
@@ -145,7 +146,7 @@ final class SourceOrganizer {
         LinearLayout view = new Divided(c);
         view.setGravity(Gravity.CENTER_VERTICAL);
         view.setMinimumHeight(SettingsKit.dp(c, 52));
-        view.setPadding(SettingsKit.dp(c, SettingsKit.INSET), 0, SettingsKit.dp(c, 4), 0);
+        view.setPaddingRelative(SettingsKit.dp(c, SettingsKit.INSET), 0, SettingsKit.dp(c, 4), 0);
         if (inOrder) {
             TextView place = SettingsKit.text(c, String.valueOf(number), 15, 1, SettingsKit.MUTED);
             place.setGravity(Gravity.CENTER);
@@ -217,6 +218,8 @@ final class SourceOrganizer {
         TextView value = SettingsKit.text(c, String.valueOf(count), 15, 0, SettingsKit.MUTED);
         row.addView(value);
         ImageView arrow = SettingsKit.chevron(c);
+        // Turned from pointing right, also where the layout runs from right to left.
+        arrow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         arrow.setRotation(open ? -90f : 90f);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(SettingsKit.dp(c, 18), SettingsKit.dp(c, 22));
         size.setMarginStart(SettingsKit.dp(c, 8));
@@ -281,7 +284,7 @@ final class SourceOrganizer {
             }));
         }
         if (items.isEmpty()) {
-            anchor.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            Haptics.play(anchor, HapticFeedbackConstants.CLOCK_TICK);
             return;
         }
         popup(c, anchor, null, items);
@@ -339,7 +342,7 @@ final class SourceOrganizer {
         window.setOutsideTouchable(true);
         window.setElevation(SettingsKit.dp(c, 12));
         window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
-        window.setAnimationStyle(android.R.style.Animation_Dialog);
+        window.setAnimationStyle(com.music.spotui.ui.motion.WindowMotion.zoom(c));
         int x = anchor.getWidth() - SettingsKit.dp(c, 230) - SettingsKit.dp(c, 8);
         window.showAsDropDown(anchor, x, -SettingsKit.dp(c, 6));
     }
@@ -448,7 +451,7 @@ final class SourceOrganizer {
             row.setTranslationZ(SettingsKit.dp(getContext(), 6));
             row.setBackgroundColor(SettingsKit.PRESSED);
             if (SettingsKit.animations()) row.animate().scaleX(1.02f).scaleY(1.02f).setDuration(120).start();
-            row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            Haptics.play(row, HapticFeedbackConstants.LONG_PRESS);
         }
 
         private void move(float y) {
@@ -473,7 +476,7 @@ final class SourceOrganizer {
             }
             if (next == target) return;
             target = next;
-            row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            Haptics.play(row, HapticFeedbackConstants.CLOCK_TICK);
             int height = row.getHeight();
             for (int i = lo; i <= hi; i++) {
                 if (i == from) continue;

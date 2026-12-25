@@ -18,6 +18,7 @@ import com.music.spotui.data.preferences.getCellularQuality
 import com.music.spotui.data.preferences.getDownloadQuality
 import com.music.spotui.data.preferences.getWifiQuality
 import com.music.spotui.plugin.api.PluginContract
+import com.music.spotui.plugin.host.registry.ProviderDefaults
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,21 +67,17 @@ class QualityOrderTest {
     fun storedValuesMapToTheTierTheHostDispatchesOn() {
         assertEquals(PluginContract.Quality.LOSSLESS, QualityOrder.tierFor("LOSSLESS"))
         assertEquals(PluginContract.Quality.HIGH, QualityOrder.tierFor("HIGH"))
-        // Streaming Data saver is stored as NORMAL, which the host asks at the High tier.
-        assertEquals(PluginContract.Quality.HIGH, QualityOrder.tierFor("NORMAL"))
-        // Download Data saver is stored as LOW, the Data saver tier.
+        // Data saver is stored as NORMAL for streaming and as LOW for downloads.
+        assertEquals(PluginContract.Quality.DATA_SAVER, QualityOrder.tierFor("NORMAL"))
         assertEquals(PluginContract.Quality.DATA_SAVER, QualityOrder.tierFor("LOW"))
         assertEquals(PluginContract.Quality.HIGH, QualityOrder.tierFor(null))
         assertEquals(PluginContract.Quality.HIGH, QualityOrder.tierFor("something else"))
     }
 
     @Test
-    fun losslessTiersAndNames() {
+    fun losslessTiers() {
         assertTrue(QualityOrder.losslessTier(PluginContract.Quality.LOSSLESS))
         assertFalse(QualityOrder.losslessTier(PluginContract.Quality.HIGH))
-        assertEquals("Lossless", QualityOrder.tierName(PluginContract.Quality.LOSSLESS))
-        assertEquals("High", QualityOrder.tierName(PluginContract.Quality.HIGH))
-        assertEquals("Data saver", QualityOrder.tierName(PluginContract.Quality.DATA_SAVER))
     }
 
     @Test
@@ -88,5 +85,25 @@ class QualityOrderTest {
         assertTrue(QualityOrder.rows(context, false, PluginContract.Quality.HIGH).isEmpty())
         assertEquals(null, QualityOrder.first(context, true, PluginContract.Quality.LOSSLESS))
         assertFalse(QualityOrder.move(context, false, PluginContract.Quality.HIGH, 0, 1))
+        assertFalse(QualityOrder.directFirst(context))
+        QualityOrder.setDirectFirst(context, true)
+    }
+
+    @Test
+    fun directGoesBehindTheLosslessSourcesAndReturnsToItsPlace() {
+        fun row(id: String, lossless: Boolean = false) = QualityOrder.Row(id, id, id, lossless, false, false)
+        val rows = listOf(
+            row("flac", lossless = true),
+            row(ProviderDefaults.DIRECT_ID),
+            row("a"),
+            row("b"),
+            row(ProviderDefaults.YOUTUBE_ID),
+        )
+        assertEquals(1, QualityOrder.front(rows, PluginContract.Quality.LOSSLESS))
+        assertEquals(0, QualityOrder.front(rows, PluginContract.Quality.HIGH))
+        assertEquals(2, QualityOrder.placeBehind(rows, PluginContract.Quality.LOSSLESS, 1))
+        // Without a kept place, or with one that no longer exists, Direct stays before YouTube.
+        assertEquals(3, QualityOrder.placeBehind(rows, PluginContract.Quality.LOSSLESS, rows.size))
+        assertEquals(3, QualityOrder.placeBehind(rows, PluginContract.Quality.HIGH, rows.size))
     }
 }

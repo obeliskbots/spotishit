@@ -42,7 +42,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -81,6 +80,9 @@ import com.music.spotui.replay.compat.ReplayIcons
 import com.music.spotui.replay.compat.MeshGradientBackground
 import com.music.spotui.replay.compat.rememberArtworkColors
 import com.music.spotui.replay.compat.AccentRed
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.window.acrossPage
+import com.music.spotui.ui.window.pagePadding
 
 /** Whether the Replay page is being shown in dark mode (vs light). */
 @Composable
@@ -91,11 +93,8 @@ private fun isDarkMode(): Boolean =
  * The Replay page: four headline cards, four charts and a way to play or share
  * the lot.
  *
- * ## Two ways in to the same numbers
- *
- * The headline cards also live on the Library page, where each one opens this
- * page at its matching chart. They remain here as Replay's own visual summary;
- * the ranked lists below answer the follow-up questions those cards provoke.
+ * The headline cards are the summary and open the story at their own card; the
+ * ranked lists below answer the follow-up questions those cards provoke.
  *
  * ## Why the page is washed in the top song's colours
  *
@@ -127,7 +126,6 @@ fun ReplayScreen(
     /** Plays a song from the "On Spotify" chart, with the rest of that chart queued after it. */
     onPlaySpotifySong: (List<Song>, Song) -> Unit = { _, _ -> },
     listState: LazyListState = rememberLazyListState(),
-    landingPage: ReplayStoryPage = ReplayStoryPage.INTRO,
 ) {
     val context = LocalContext.current
     val summary = state.summary
@@ -138,24 +136,14 @@ fun ReplayScreen(
     val topAlbums = trs(R.string.rp_top_albums)
     val topGenres = trs(R.string.rp_top_genres)
 
-    // Library cards open this same page, but category cards should land on the
-    // corresponding chart rather than making the user find it again. Wait for
-    // a loaded summary because the loading/empty layouts do not contain these
-    // keyed sections yet.
-    //
-    // Once only per opening, though. Back from an artist or album opened off
-    // this page composes it again, and landing a second time threw away
-    // wherever it had been scrolled to. Saveable, so it outlives that trip —
+    // Another period begins at the top. Once only: back from an artist or album
+    // opened off this page composes it again, and scrolling a second time threw
+    // away wherever it had been scrolled to. Saveable, so it outlives that trip —
     // the page's state is kept while it is on the back stack.
-    var landed by rememberSaveable(landingPage, state.period) { mutableStateOf(false) }
-    LaunchedEffect(landingPage, state.period, summary == null) {
+    var landed by rememberSaveable(state.period) { mutableStateOf(false) }
+    LaunchedEffect(state.period, summary == null) {
         if (landed) return@LaunchedEffect
-        val target = when {
-            landingPage == ReplayStoryPage.INTRO || landingPage == ReplayStoryPage.MINUTES -> 0
-            summary == null || summary.isEmpty -> 0
-            else -> replayChartIndex(summary, landingPage)
-        }
-        listState.scrollToItem(target)
+        listState.scrollToItem(0)
         if (summary != null) landed = true
     }
 
@@ -386,28 +374,21 @@ private fun PeriodPicker(selected: ReplayPeriod, onSelect: (ReplayPeriod) -> Uni
 
 // ── The cards ───────────────────────────────────────────────────────────────
 
-/**
- * The wallet of cards, wherever it is drawn.
- *
- * It lives on the Library page rather than here — see [ReplayScreen]'s note on
- * where each half of Replay belongs — but it is defined alongside the page it
- * summarises, because the two have to keep saying the same thing.
- */
+/** The wallet of cards at the top of the page. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ReplayCardRow(
+private fun ReplayCardRow(
     cards: List<ReplayHeroCard>,
     holder: String,
     memberSince: String?,
     onCardClick: (ReplayStoryPage) -> Unit,
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(horizontal = PAGE_GUTTER + 4.dp),
 ) {
     val rowState = rememberLazyListState()
     LazyRow(
-        modifier = modifier,
+        modifier = modifier.acrossPage(),
         state = rowState,
-        contentPadding = contentPadding,
+        contentPadding = pagePadding(side = PAGE_GUTTER + 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
     ) {
@@ -423,23 +404,6 @@ internal fun ReplayCardRow(
                 modifier = Modifier.width(300.dp),
             )
         }
-    }
-}
-
-/**
- * Lazy-list index of a chart title after the heading, card row and Replay action.
- * Each preceding chart contributes its title, visible rows and trailing gap.
- */
-private fun replayChartIndex(summary: ReplaySummary, page: ReplayStoryPage): Int {
-    val songs = summary.songRows(CHART_LENGTH)
-    val artists = summary.artistRows(CHART_LENGTH)
-    fun span(rows: List<ReplayRow>): Int = if (rows.isEmpty()) 0 else rows.size + 2
-
-    return when (page) {
-        ReplayStoryPage.SONGS -> 3
-        ReplayStoryPage.ARTISTS -> 3 + span(songs)
-        ReplayStoryPage.ALBUMS -> 3 + span(songs) + span(artists)
-        else -> 0
     }
 }
 
@@ -601,7 +565,7 @@ private fun RankRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                text = title,
+                text = Lang.name(title),
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.W600,
                 color = textColor,
@@ -610,7 +574,7 @@ private fun RankRow(
             )
             subtitle?.let {
                 Text(
-                    text = it,
+                    text = Lang.name(it),
                     style = MaterialTheme.typography.bodyMedium,
                     color = textVariant,
                     maxLines = 1,
@@ -664,7 +628,7 @@ private fun ReplayChartRow(row: ReplayRow, circular: Boolean, dark: Boolean, onC
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                text = row.title,
+                text = Lang.name(row.title),
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.W600,
                 color = textColor,
@@ -712,7 +676,7 @@ private fun Habits(summary: ReplaySummary, dark: Boolean) {
             Note(
                 trs(
                     R.string.rp_biggest_day_note,
-                    formatDay(context, it),
+                    formatDay(it),
                     formatListening(context, summary.busiestDayMs),
                 ),
                 dark,

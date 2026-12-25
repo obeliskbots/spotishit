@@ -33,6 +33,9 @@ data class SpotifyTrack(
     @SerialName("is_playable") val isPlayable: Boolean? = null,
 ) {
     val isrc: String? get() = externalIds?.isrc
+
+    /** The id of the podcast episode this playlist row holds, or null for a song. */
+    val episodeId: String? get() = uri?.takeIf { it.startsWith("spotify:episode:") }?.substringAfterLast(":")
 }
 
 @Serializable

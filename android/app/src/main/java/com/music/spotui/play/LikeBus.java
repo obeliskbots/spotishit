@@ -16,18 +16,43 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.widget.Toast;
+import androidx.compose.runtime.MutableState;
+import com.music.spotui.AppContext;
+import com.music.spotui.data.preferences.LikedSongPrefKt;
+import com.music.spotui.di.CurrentSongState;
+import com.music.spotui.stream.PlaybackCommands;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 
 /** Framework component for like bus. */
 public final class LikeBus {
     private static final String TAG = "LikeBus";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final List<Object[]> STATES = new ArrayList<Object[]>();
-    private static final ThreadLocal<Object[]> PENDING = new ThreadLocal<Object[]>();
-    private static volatile Object service;
+    private static final List<Bound> STATES = new ArrayList<Bound>();
+    private static final ThreadLocal<Expected> PENDING = new ThreadLocal<Expected>();
+    private static volatile PlaybackCommands service;
+
+    /** A like control that shows whether the song [id] is liked. */
+    private static final class Bound {
+        final WeakReference<MutableState<Boolean>> state;
+        final String id;
+
+        Bound(MutableState<Boolean> state, String id) {
+            this.state = new WeakReference<MutableState<Boolean>>(state);
+            this.id = id;
+        }
+    }
+
+    /** The song whose state is read for a control that is about to be bound. */
+    private static final class Expected {
+        final String id;
+        final long at = System.currentTimeMillis();
+
+        Expected(String id) {
+            this.id = id;
+        }
+    }
 
     /**
      * Raised after every change of the liked state that controls show: a single song
@@ -41,71 +66,56 @@ public final class LikeBus {
     private LikeBus() {
     }
 
-    public static void attach(Object value) {
+    public static void attach(PlaybackCommands value) {
         service = value;
     }
 
     /** Forgets [value] when it is still the attached service, so a destroyed service is not kept. */
-    public static void detach(Object value) {
+    public static void detach(PlaybackCommands value) {
         if (service == value) {
             service = null;
         }
     }
 
-    static Object service() {
-        return service;
-    }
-
     public static boolean expect(Context context, String id) {
-        boolean liked = context.getSharedPreferences("LikedSongs", 0).contains(id);
-        PENDING.set(new Object[] {id, Long.valueOf(System.currentTimeMillis())});
+        boolean liked = LikedSongPrefKt.isSongLiked(context, id);
+        PENDING.set(new Expected(id));
         return liked;
     }
 
-    public static void bind(Object state) {
-        Object[] pending = PENDING.get();
+    public static void bind(MutableState<Boolean> state) {
+        Expected pending = PENDING.get();
         PENDING.remove();
-        if (pending == null || state == null) {
-            return;
-        }
-        if (System.currentTimeMillis() - ((Long) pending[1]).longValue() > 250) {
+        if (pending == null || state == null || System.currentTimeMillis() - pending.at > 250) {
             return;
         }
         synchronized (STATES) {
-            Iterator<Object[]> it = STATES.iterator();
-            while (it.hasNext()) {
-                if (((WeakReference<?>) it.next()[0]).get() == null) {
-                    it.remove();
-                }
-            }
-            STATES.add(new Object[] {new WeakReference<Object>(state), pending[0]});
+            STATES.removeIf(bound -> bound.state.get() == null);
+            STATES.add(new Bound(state, pending.id));
         }
     }
 
     public static void changed(Context context, String id, boolean liked) {
-        List<Object> targets = new ArrayList<Object>();
-        synchronized (STATES) {
-            for (Object[] entry : STATES) {
-                Object state = ((WeakReference<?>) entry[0]).get();
-                if (state != null && id.equals(entry[1])) {
-                    targets.add(state);
-                }
+        for (Bound bound : bound()) {
+            MutableState<Boolean> state = bound.state.get();
+            if (state != null && id.equals(bound.id)) {
+                state.setValue(liked);
             }
         }
-        for (Object state : targets) {
-            Refl.setState(state, Boolean.valueOf(liked));
-        }
-        try {
-            Object current = LocalShuffle.state();
-            if (current != null && String.valueOf(LocalShuffle.songId(current)).equals(id)) {
-                Refl.setState(Refl.call(current, "getLikeState"), Boolean.valueOf(liked));
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "like state failed: " + error);
+        CurrentSongState current = LocalShuffle.state();
+        if (current != null && String.valueOf(LocalShuffle.songId(current)).equals(id)) {
+            current.updateLikeState(liked);
         }
         bumpRevision();
         refreshNotification();
         SearchOverlay.likesChanged();
+    }
+
+    /** The bound controls; their states are set outside the lock. */
+    private static List<Bound> bound() {
+        synchronized (STATES) {
+            return new ArrayList<Bound>(STATES);
+        }
     }
 
     /** Raises {@link #REVISION}; safe from any thread. */
@@ -117,31 +127,19 @@ public final class LikeBus {
 
     /**
      * Sets every bound like control, and the like state of the song playing now, to the state the
-     * `LikedSongs` preference file holds, for a change of the whole file such as an account
+     * `LikedSongs` preference file and the liked songs of other engines give, for a change of the whole file such as an account
      * change (see SpotifySync.restoreHearts). Call this from the main thread.
      */
     public static void reloadAll(Context context) {
-        android.content.SharedPreferences liked = context.getSharedPreferences("LikedSongs", 0);
-        List<Object[]> targets = new ArrayList<Object[]>();
-        synchronized (STATES) {
-            for (Object[] entry : STATES) {
-                Object state = ((WeakReference<?>) entry[0]).get();
-                if (state != null) {
-                    targets.add(new Object[] {state, entry[1]});
-                }
+        for (Bound bound : bound()) {
+            MutableState<Boolean> state = bound.state.get();
+            if (state != null) {
+                state.setValue(LikedSongPrefKt.isSongLiked(context, bound.id));
             }
         }
-        for (Object[] target : targets) {
-            Refl.setState(target[0], Boolean.valueOf(liked.contains((String) target[1])));
-        }
-        try {
-            Object current = LocalShuffle.state();
-            if (current != null) {
-                String id = String.valueOf(LocalShuffle.songId(current));
-                Refl.setState(Refl.call(current, "getLikeState"), Boolean.valueOf(liked.contains(id)));
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "like state failed: " + error);
+        CurrentSongState current = LocalShuffle.state();
+        if (current != null) {
+            current.updateLikeState(LikedSongPrefKt.isSongLiked(context, String.valueOf(LocalShuffle.songId(current))));
         }
         bumpRevision();
         refreshNotification();
@@ -149,19 +147,10 @@ public final class LikeBus {
     }
 
     public static void refreshNotification() {
-        final Object target = service;
-        if (target == null) {
-            return;
+        final PlaybackCommands target = service;
+        if (target != null) {
+            MAIN.post(target::refreshSystemMediaButtons);
         }
-        MAIN.post(new Runnable() {
-            public void run() {
-                try {
-                    Refl.call(target, "refreshSystemMediaButtons");
-                } catch (Throwable error) {
-                    Log.w(TAG, "refresh failed: " + error);
-                }
-            }
-        });
     }
 
     public static boolean usable(String trackId) {
@@ -169,7 +158,7 @@ public final class LikeBus {
     }
 
     public static void failed(final String message) {
-        final Context context = Refl.app();
+        final Context context = AppContext.get();
         if (context == null) {
             return;
         }
@@ -178,12 +167,5 @@ public final class LikeBus {
                 com.music.spotui.stream.Lang.toast(context, message, Toast.LENGTH_SHORT).show();
             }
         });
-    }
-
-    public static void playlistToggle(String playlistId, String trackId, boolean removing) {
-        Log.i(TAG, (removing ? "remove " : "add ") + trackId + " playlist=" + playlistId);
-        if (!usable(trackId)) {
-            failed("This track cannot be saved to a playlist");
-        }
     }
 }

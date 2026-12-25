@@ -11,8 +11,11 @@
 
 package com.music.spotui.play;
 
+import com.music.spotui.data.entity.SongsModel;
+
+/** What shuffle, smart picks and the play history read of a queue song. */
 final class Song {
-    final Object model;
+    final SongsModel model;
     final int id;
     final String sid;
     final String title;
@@ -20,17 +23,17 @@ final class Song {
     final String album;
     final long durMs;
 
-    private Song(Object model) {
+    private Song(SongsModel model) {
         this.model = model;
-        this.id = num(Refl.call(model, "getId"));
-        this.sid = str(Refl.call(model, "getSpotifyTrackId"));
-        this.title = str(Refl.call(model, "getTitle"));
-        this.artist = str(Refl.call(model, "getSinger"));
-        this.album = str(Refl.call(model, "getAlbum"));
-        this.durMs = num(Refl.call(model, "getDurationMs"));
+        this.id = model.getId();
+        this.sid = model.getSpotifyTrackId();
+        this.title = model.getTitle();
+        this.artist = model.getSinger();
+        this.album = model.getAlbum();
+        this.durMs = model.getDurationMs();
     }
 
-    static Song of(Object model) {
+    static Song of(SongsModel model) {
         return model == null ? null : new Song(model);
     }
 
@@ -41,13 +44,5 @@ final class Song {
 
     boolean spotify() {
         return sid.length() == 22;
-    }
-
-    private static int num(Object value) {
-        return value instanceof Number ? ((Number) value).intValue() : 0;
-    }
-
-    private static String str(Object value) {
-        return value == null ? "" : String.valueOf(value);
     }
 }

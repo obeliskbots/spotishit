@@ -17,10 +17,14 @@ import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.Looks
 import com.music.spotui.stream.SeekStudio
 import com.music.spotui.stream.ThemeStore
+import com.music.spotui.ui.theme.AppFonts
+import com.music.spotui.ui.theme.FontChoice
+import kotlin.math.abs
 
 /**
  * Everything the Customize editor can change, read from the stores that hold it: the Vibes
- * choices, the colour theme and black mode, the interface style, the Home glow and the seek bar.
+ * choices, the colour theme and black mode, the interface style, the Home glow, the seek bar, the
+ * Home layout, the fonts and the styles of Your Library and Now Playing.
  * Two snapshots are equal when the app looks the same, which is how the editor knows whether a
  * tap changed anything, what Undo puts back and whether Cancel has anything to discard.
  */
@@ -35,7 +39,12 @@ internal data class AppearanceSnapshot(
     val seek: String,
     /** The Home layout ([com.music.spotui.home.HomeModules.Arrangement.encode]). */
     val home: String = "",
-)
+    val fonts: FontChoice = FontChoice(),
+    /** The choices for Your Library and Now Playing. */
+    val pages: PageStyle = PageStyle(),
+    /** Whether Your Library is shown as a grid. */
+    val grid: Boolean = false,
+) : java.io.Serializable
 
 /** Reads, changes and restores the appearance stores for the Customize editor. */
 internal object Appearance {
@@ -56,6 +65,9 @@ internal object Appearance {
             glowCustom = if (glow.contains(GLOW_CUSTOM)) glow.getInt(GLOW_CUSTOM, 0) else null,
             seek = SeekStudio.state(context),
             home = com.music.spotui.home.HomeModules.let { it.init(context); it.state.value.encode() },
+            fonts = AppFonts.let { it.load(context); it.choice },
+            pages = PageStyles.let { it.load(context); it.current },
+            grid = PageStyles.grid,
         )
     }
 
@@ -78,6 +90,9 @@ internal object Appearance {
         if (snapshot.glowCustom != null) glow.putInt(GLOW_CUSTOM, snapshot.glowCustom) else glow.remove(GLOW_CUSTOM)
         glow.apply()
         SeekStudio.restore(context, snapshot.seek)
+        if (AppFonts.choice != snapshot.fonts) AppFonts.save(context, snapshot.fonts)
+        if (PageStyles.current != snapshot.pages) PageStyles.save(context, snapshot.pages)
+        if (PageStyles.grid != snapshot.grid) PageStyles.setGrid(context, snapshot.grid)
         if (snapshot.home.isNotEmpty() && com.music.spotui.home.HomeModules.state.value.encode() != snapshot.home) {
             com.music.spotui.home.HomeModules.restore(context, snapshot.home)
         }
@@ -86,7 +101,8 @@ internal object Appearance {
     /**
      * Puts the whole look back to how a new install starts: seasonal decorations and no falling
      * effects, Midnight Iris without black mode, the default style, the default Home glow and the
-     * default seek bar. Vibrate on taps is the listener's own preference and is kept.
+     * default seek bar, Montserrat, and the standard Library and Now Playing. Vibrate on taps, the
+     * order of Home and the grid or list of Your Library are the listener's own and are kept.
      */
     fun resetAll(context: Context) {
         Vibes.save(context, VibeSettings(haptics = Vibes.saved.haptics))
@@ -96,6 +112,8 @@ internal object Appearance {
         LookUi.init(context)
         HomeGlow.prefs(context).edit().remove(HomeGlow.KEY).remove(GLOW_CUSTOM).apply()
         SeekStudio.restore(context, "")
+        AppFonts.save(context, FontChoice())
+        PageStyles.save(context, PageStyle())
     }
 
     /** The ten colours the app draws with now, black mode included, in [ThemeStore.ROLES] order. */
@@ -111,10 +129,7 @@ internal object Appearance {
     const val OWN_COLOURS = "Your colour"
 
     /** A full colour theme grown from one [seed] colour, with the editor's balanced settings. */
-    fun grow(seed: Int): String = ThemeStore.encode(ThemeStore.generate(seed, 0.6f, 0.5f, 0.5f, 0))
-
-    /** The seed colour of a hue picked on the rainbow strip, from 0 to 360. */
-    fun seedForHue(hue: Float): Int = ThemeStore.color(hue, 0.62f, 1f)
+    fun grow(seed: Int): String = ThemeStore.encode(ColourMatch.around(seed))
 
     /**
      * Changes the interface style by hand. The result is saved as a style of the listener's own
@@ -128,43 +143,37 @@ internal object Appearance {
         LookUi.init(context)
     }
 
-    /** Applies ready-made interface style [index] ([Looks.PRESETS]) without its colours. */
-    fun applyStyle(context: Context, index: Int) {
-        if (index !in Looks.PRESETS.indices) return
-        if (!Looks.save(context, Looks.sane(Looks.preset(index)))) return
-        LookUi.init(context)
+    /**
+     * The settings a ready-made bar style changes: the tab bar, the Now Playing bar and their
+     * glass. The song colour of the Now Playing bar, the corners and the cards are chosen on their
+     * own.
+     */
+    private val BAR_KEYS = Looks.KEYS.indices.filter { i ->
+        i != Looks.MINI_COLOUR && Looks.KEYS[i].id !in Looks.HIDDEN_KEYS && Looks.KEYS[i].section.let { it == Looks.NAV || it == Looks.MINI || it == Looks.GLASS }
+    } + Looks.STRIP
+
+    /** Whether [look] has the bars of [style], with what [Looks.sane] adjusts for the rest of the look. */
+    fun hasBars(look: Looks.Look, style: Looks.Look): Boolean =
+        withBars(look, style).let { wanted -> BAR_KEYS.all { abs(look.f(it) - wanted.f(it)) < 1e-3f } }
+
+    /** [look] with the bars of [style]. */
+    fun withBars(look: Looks.Look, style: Looks.Look): Looks.Look {
+        val next = look.copy("Custom")
+        BAR_KEYS.forEach { next.set(it, style.f(it)) }
+        // The gap at the sides follows the tab bar, except in the classic look, which has its own.
+        next.set(Looks.MINI_MARGIN, style.f(Looks.MINI_MARGIN))
+        return Looks.sane(next)
+    }
+
+    /** Applies the bars of [style] and leaves everything else as it is. */
+    fun applyBars(context: Context, style: Looks.Look) {
+        if (Looks.save(context, withBars(Looks.active(context), style))) LookUi.init(context)
     }
 
     /** Applies the colours [palette] (in [ThemeStore] text format) under [name]. */
     fun applyPalette(context: Context, name: String, palette: String) {
         if (ThemeStore.current(context) != palette || ThemeStore.currentName(context) != name) ThemeStore.apply(context, name, palette)
     }
-
-    /** The black and green colours of the classic Spotify client. */
-    val ogSpotifyPalette: String get() = ThemeStore.paletteNamed(ThemeStore.OG_SPOTIFY) ?: ThemeStore.DEFAULT_PALETTE
-
-    /**
-     * Makes the app look like the classic Spotify client: its black and green colours, the plain
-     * Classic style (a docked tab bar and a plain mini player), no glow behind Home, the thin seek
-     * bar, a plain white play button, solid Classic filter chips, and no decorations, falling
-     * effects, snow or tap animations.
-     * Vibrate on taps is kept. One Undo step puts everything back.
-     */
-    fun ogSpotify(context: Context) {
-        applyPalette(context, ThemeStore.OG_SPOTIFY, ogSpotifyPalette)
-        if (ThemeStore.amoled(context)) ThemeStore.amoled(context, false)
-        applyStyle(context, Looks.PRESETS.indexOf("Classic").coerceAtLeast(0))
-        HomeGlow.set(context, HomeGlow.DARK)
-        SeekStudio.restore(context, "")
-        Vibes.save(context, VibeSettings(
-            decor = Decor.NONE, snow = SnowCap.OFF, particles = Particles.OFF, button = ButtonStyle.CLASSIC,
-            glyph = Glyph.FADE, press = Press.OFF, skip = Skip.SLIDE, art = Art.STILL, likeBurst = false,
-            tabBounce = false, haptics = Vibes.saved.haptics, chips = ChipStyle.CLASSIC,
-        ))
-    }
-
-    /** True while the OG Spotify colours are in use. */
-    fun isOgSpotify(context: Context): Boolean = ThemeStore.current(context) == ogSpotifyPalette
 
     /** A glow colour for a hue picked on the glow strip, from 0 to 360. */
     fun glowForHue(hue: Float): Int = ThemeStore.color(hue, 0.78f, 0.55f)
@@ -187,7 +196,8 @@ internal object Appearance {
 
     /** The hanging decorations shown before "See all". */
     val FEATURED_DECOR = listOf(
-        Decor.NONE, Decor.SEASONAL, Decor.LIGHTS, Decor.DISCO, Decor.STARS, Decor.BUNTING, Decor.BLOSSOM, Decor.JELLYFISH,
+        Decor.NONE, Decor.SEASONAL, Decor.CHERRY, Decor.WISTERIA, Decor.ROSES, Decor.SUNFLOWERS, Decor.HOLLY, Decor.NEON, Decor.BALLOONS, Decor.BUTTERFLIES,
+        Decor.CANDLES, Decor.AURORA,
     )
 
     /** The falling effects shown before "See all". */
@@ -195,7 +205,4 @@ internal object Appearance {
         Particles.OFF, Particles.SEASONAL, Particles.SNOW, Particles.HEARTS, Particles.CONFETTI, Particles.STARS,
         Particles.BUBBLES, Particles.PETALS,
     )
-
-    /** How many glow colours show before "See all": the first seven presets and no glow. */
-    const val FEATURED_GLOWS = 8
 }

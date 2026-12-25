@@ -11,7 +11,6 @@
 package com.music.spotui.replay
 
 import android.content.Context
-import android.net.Uri
 import com.music.spotui.replay.compat.ReplayIcons
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -21,7 +20,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -63,9 +61,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.music.spotui.additions.EngineSongs
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.PhoneList
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.local.PlaylistFiles
 import com.music.spotui.stream.NativePrefetch
 import com.music.spotui.replay.compat.ReplayMotion
 import com.music.spotui.replay.compat.Song
@@ -77,8 +78,10 @@ import com.music.spotui.replay.ui.rememberReplayState
 import com.music.spotui.replay.ui.year.ReplayYearHost
 import com.music.spotui.replay.ui.year.rememberReplayYear
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
+import com.music.spotui.ui.window.pagePadding
 
 /** The Replay page with the year story of [year] opened at once (from Wrapped). */
 fun replayYearRoute(year: Int): String = "replay?year=$year"
@@ -105,12 +108,18 @@ fun ReplayRoute(navController: NavController, onImmersive: (Boolean) -> Unit = {
     com.music.spotui.ui.HiddenUiRelease.KeepWhile(story != null, "Replay story")
 
     val (replay, setPeriod) = rememberReplayState(active = true, pageOpen = true)
-    val year = rememberReplayYear(active = true, forYear = openYear)
+    // Without any listening in that year there is no story, and the page itself is shown.
+    val year = rememberReplayYear(active = true, forYear = openYear, onEmpty = { yearOpen = false })
     val holder = remember { ProfileCache.name?.takeIf { it.isNotBlank() }.orEmpty() }
 
-    // The year story plays its own clips, so the music pauses while it is open.
-    LaunchedEffect(yearOpen) {
-        if (yearOpen && SongPlayer.isPlaying()) runCatching { SongPlayer.togglePlayback() }
+    // The year story plays its own clips, so the music pauses while it is open and goes on afterwards.
+    val yearShown = yearOpen && year != null
+    var musicWaits by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(yearShown) {
+        if (yearShown && SongPlayer.playsOrWaits()) {
+            musicWaits = true
+            runCatching { SongPlayer.pause() }
+        }
     }
 
     LaunchedEffect(story, sharing, yearOpen) { onImmersive(story != null || sharing || yearOpen) }
@@ -131,13 +140,13 @@ fun ReplayRoute(navController: NavController, onImmersive: (Boolean) -> Unit = {
                 onPlaySong = { song -> playTopSongs(context, replay.summary?.songs?.map { it.song }.orEmpty(), song) },
                 onOpenArtist = { id, name -> navController.navigate(artistRoute(name, id.orEmpty())) },
                 onOpenAlbum = { _, title, artist, _ ->
-                    navController.navigate(albumRoute(Uri.encode(title), artist.orEmpty()))
+                    navController.navigate(albumRoute(title, artist.orEmpty()))
                 },
                 onShare = {
                     sharePage = null
                     sharing = true
                 },
-                contentPadding = PaddingValues(top = top + TOP_BAR_HEIGHT, bottom = bottom + BOTTOM_SPACE),
+                contentPadding = pagePadding(top = top + TOP_BAR_HEIGHT, bottom = bottom + BOTTOM_SPACE),
                 onPlaySpotifySong = { chart, song -> playTopSongs(context, chart, song) },
             )
 
@@ -185,6 +194,10 @@ fun ReplayRoute(navController: NavController, onImmersive: (Boolean) -> Unit = {
                 open = yearOpen,
                 onClose = {
                     yearOpen = false
+                    if (musicWaits) {
+                        musicWaits = false
+                        runCatching { SongPlayer.play() }
+                    }
                     if (openYear != null) navController.popBackStack()
                 },
             )
@@ -242,10 +255,16 @@ private fun TopBar(yearLabel: String?, onBack: () -> Unit, onYear: () -> Unit) {
 internal fun playTopSongs(context: Context, chart: List<Song>, start: Song) {
     val target = start.toSongsModel() ?: return
     val songs = chart.ifEmpty { listOf(start) }.mapNotNull { it.toSongsModel() }
-    val index = songs.indexOfFirst { it.url == target.url }.coerceAtLeast(0)
+    val list = PhoneList(Lang.t("Replay"), Routes.Replay.route)
+    playSongs(context, songs, songs.indexOfFirst { it.url == target.url }.coerceAtLeast(0), list)
+}
+
+/** Queues [songs], those of [list] when they come from one, and starts at [index]. */
+internal fun playSongs(context: Context, songs: List<SongsModel>, index: Int = 0, list: PhoneList? = null) {
     val first = songs.getOrNull(index) ?: return
     val state = SongPlayer.currentState() ?: return
     state.replaceQueueByUser(songs)
+    list?.let(state::nameStartedList)
     SongPlayer.markNextPlayOrigin("user")
     SongPlayer.playSong(first.url, context)
     runCatching { NativePrefetch.row(first) }
@@ -254,11 +273,13 @@ internal fun playTopSongs(context: Context, chart: List<Song>, start: Song) {
 
 /** The player queue entry for a Replay track, or null when it cannot be played again. */
 internal fun Song.toSongsModel(): SongsModel? {
+    PlaylistFiles.songOf(videoId, thumbnailUrl.orEmpty())?.let { return it }
     val spotifyId = videoId.takeIf { SPOTIFY_ID.matches(it) }
     val url = when {
         localUri != null -> localUri
         spotifyId != null -> SongPlayer.buildSpotifyPlayQuery(spotifyId, title, artist)
         videoId.startsWith("content://") || videoId.startsWith("file://") -> videoId
+        EngineSongs.engineOf(videoId) != null -> videoId
         else -> return null
     }
     return SongsModel(

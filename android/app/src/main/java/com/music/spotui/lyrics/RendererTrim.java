@@ -11,6 +11,7 @@
 
 package com.music.spotui.lyrics;
 
+import android.graphics.Canvas;
 import android.graphics.HardwareRenderer;
 import android.graphics.PixelFormat;
 import android.graphics.RecordingCanvas;
@@ -18,21 +19,70 @@ import android.graphics.RenderNode;
 import android.hardware.HardwareBuffer;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Build;
 import android.os.SystemClock;
+import android.util.Log;
+import androidx.annotation.RequiresApi;
+import com.music.spotui.threads.Workers;
+import com.music.spotui.ui.HiddenUiRelease;
+import java.util.concurrent.ExecutorService;
 
+/** Frees the drawing caches of the render thread by drawing two small frames outside of any window. */
 final class RendererTrim {
+    private static final String LOG_TAG = "SpicyMemory";
+    private static final ExecutorService WORK = Workers.single("spotishit-renderer-trim");
+
     private RendererTrim() {}
 
+    /** Runs one pass off the main thread, because a pass waits until the graphics are done with it. */
+    static void start(String logged) {
+        WORK.execute(() -> Log.i(LOG_TAG, logged + " " + release()));
+    }
+
+    /**
+     * Runs one pass off the main thread while a window of the app is visible, and returns the freed
+     * pages to the system. {@code done} runs on the same thread afterwards.
+     */
+    static void startShown(Runnable done) {
+        WORK.execute(() -> {
+            String result = release();
+            NativeMemory.purge();
+            done.run();
+            Log.i(LOG_TAG, "Idle screen renderer caches released " + result);
+        });
+    }
+
+    /** Runs one pass on the calling thread and returns a short description of the result. */
     static String release() {
         // A process whose main activity was released has no window; a pass would only create a
         // new GPU context.
-        if (!SpicyPerformance.analyze() && com.music.spotui.ui.HiddenUiRelease.isReleased()) return "skipped-no-window";
+        if (!SpicyPerformance.analyze() && HiddenUiRelease.isReleased()) return "skipped-no-window";
         long begun = SystemClock.elapsedRealtime();
-        String cpu = "cpu-kept-visible";
-        if (!SpicyPerformance.analyze()) {
-            try { android.graphics.Canvas.class.getDeclaredMethod("freeCaches").invoke(null); cpu = "cpu-released"; }
-            catch (Throwable error) { cpu = "cpu-unavailable-" + error.getClass().getSimpleName(); }
+        String text = freeTextCaches();
+        // A renderer without a window exists since Android 10.
+        if (Build.VERSION.SDK_INT < 29) return text;
+        try {
+            int[] frames = drawFrames();
+            return text + "-frames" + frames[0] + "/" + frames[1]
+                    + "-" + (SystemClock.elapsedRealtime() - begun) + "ms";
+        } catch (Throwable error) {
+            return text + "-unavailable-" + error.getClass().getSimpleName();
         }
+    }
+
+    /** Frees the caches of shaped text and glyphs, which the main thread fills. */
+    private static String freeTextCaches() {
+        try {
+            Canvas.class.getDeclaredMethod("freeCaches").invoke(null);
+            return "cpu-released";
+        } catch (Throwable error) {
+            return "cpu-unavailable-" + error.getClass().getSimpleName();
+        }
+    }
+
+    /** Draws two frames of one pixel without a window and returns what the renderer said to each. */
+    @RequiresApi(29)
+    static int[] drawFrames() {
         ImageReader reader = null;
         HardwareRenderer renderer = null;
         RenderNode node = null;
@@ -51,13 +101,18 @@ final class RendererTrim {
             int second = renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
             Image image = reader.acquireLatestImage();
             if (image != null) image.close();
-            return cpu + "-frames" + first + "/" + second + "-" + (SystemClock.elapsedRealtime() - begun) + "ms";
-        } catch (Throwable error) {
-            return cpu + "-unavailable-" + error.getClass().getSimpleName();
+            return new int[] {first, second};
         } finally {
-            if (renderer != null) try { renderer.destroy(); } catch (Throwable ignored) {}
-            if (node != null) try { node.discardDisplayList(); } catch (Throwable ignored) {}
-            if (reader != null) try { reader.close(); } catch (Throwable ignored) {}
+            if (renderer != null) quietly(renderer::destroy);
+            if (node != null) quietly(node::discardDisplayList);
+            if (reader != null) quietly(reader::close);
+        }
+    }
+
+    private static void quietly(Runnable release) {
+        try {
+            release.run();
+        } catch (Throwable ignored) {
         }
     }
 }

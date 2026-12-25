@@ -49,7 +49,7 @@ class AlacToFlacTest {
     private fun alacSamples(bytes: ByteArray): Array<IntArray> {
         val config = requireNotNull(AlacReader.config(bytes))
         val channels = Array(config.channels) { ArrayList<Int>() }
-        AlacReader.decode(bytes, 0, bytes.size, config) { frame ->
+        AlacReader.decode(SlidingBytes.of(bytes), config) { frame ->
             for (ch in 0 until config.channels) for (i in 0 until frame.blockSize) channels[ch] += frame.samples[ch][i]
             true
         }
@@ -155,8 +155,6 @@ class AlacToFlacTest {
         val target = File(folder.root, "none.flac")
         assertNull(AlacToFlac.convert(flac, target))
         assertFalse(target.exists() && target.length() > 0)
-        assertFalse(AlacToFlac.isAlac(flac))
-        assertTrue(AlacToFlac.isAlac(write("a.m4a", fixture("tone_24_48_stereo_alac.m4a"))))
     }
 
     @Test

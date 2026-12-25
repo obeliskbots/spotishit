@@ -13,9 +13,9 @@ package com.music.spotui.automix
 
 import android.content.Context
 import android.util.Log
+import com.music.spotui.threads.Workers
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.Executors
 
 /**
  * Keeps the song shapes Automix has learned, in memory and as small JSON files under
@@ -31,9 +31,7 @@ object AutomixStore {
     private val MISSING = Any()
 
     @Volatile private var app: Context? = null
-    private val worker = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "Spotishit-automix").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
-    }
+    private val worker = Workers.single("Spotishit-automix", Thread.MIN_PRIORITY)
     private val memory = object : LinkedHashMap<String, Any>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?) = size > MEMORY
     }

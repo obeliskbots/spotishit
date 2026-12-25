@@ -30,7 +30,7 @@ import java.util.Locale
  * header.
  *
  * [hydrate] restores the values saved by the previous session from the
- * [Api.HomeCache] account record, so the header is populated before the network
+ * [HomeCache] account record, so the header is populated before the network
  * call finishes. [ensure] then fetches the current profile through the `me`
  * request once per process (or again when only the saved copy was restored)
  * and writes the result back to the account record. The properties are Compose
@@ -48,7 +48,7 @@ object ProfileCache {
     /**
      * True while the displayed values come from the saved copy and not from a live profile
      * request. Like [name] and [imageUrl], it changes only under the account data lock
-     * ([Api.HomeCache.underAccountLock]), so a change for the previous account cannot interleave
+     * ([HomeCache.underAccountLock]), so a change for the previous account cannot interleave
      * with an account change.
      */
     @Volatile
@@ -77,8 +77,8 @@ object ProfileCache {
             if (name != null && !restoredFromSnapshot) return@launch
             // The key is read (and the in-memory data checked against it) before the generation,
             // so the generation already counts a drop caused by a language change.
-            val accountKey = Api.HomeCache.scopedAccountKey(app)
-            val generation = Api.HomeCache.generation()
+            val accountKey = HomeCache.scopedAccountKey(app)
+            val generation = HomeCache.generation()
             synchronized(fetchLock) {
                 if (fetchingFor == generation) return@launch
                 fetchingFor = generation
@@ -94,7 +94,7 @@ object ProfileCache {
                 profileSource().onSuccess { user ->
                     val account = user.toAccountModel()
                     android.util.Log.i("SpotishitProfile", "profile picture ${pictureKind(account.imageUrl)}, ${user.images.size} size(s)")
-                    Api.HomeCache.saveAccount(context, accountKey, generation, account) {
+                    HomeCache.saveAccount(context, accountKey, generation, account) {
                         name = account.name
                         imageUrl = account.imageUrl
                         restoredFromSnapshot = false
@@ -109,7 +109,7 @@ object ProfileCache {
     }
 
     /**
-     * Forgets the displayed profile. Called only by [Api.HomeCache.retireAccount], with the
+     * Forgets the displayed profile. Called only by [HomeCache.retireAccount], with the
      * account data lock held, whenever the account data is retired (sign-in, sign-out, account
      * switch, language change), so the header never shows the previous account.
      */
@@ -126,9 +126,9 @@ object ProfileCache {
      * the account data was retired.
      */
     fun hydrate() {
-        Api.HomeCache.underAccountLock {
+        HomeCache.underAccountLock {
             if (name != null) return@underAccountLock
-            val account = Api.HomeCache.account ?: return@underAccountLock
+            val account = HomeCache.account ?: return@underAccountLock
             if (account.name.isBlank() && account.imageUrl.isBlank()) return@underAccountLock
             name = account.name
             imageUrl = account.imageUrl

@@ -328,7 +328,7 @@ public class PlaybackStartBackoffTest {
         assertFalse(state.visible(false));
         state.state(3); // STATE_READY before first frame
         assertFalse(state.visible(false));
-        state.firstFrame();
+        state.firstFrame(0L);
         assertTrue(state.visible(false));
         state.state(2); // transient STATE_BUFFERING on loop seam must NOT hide video
         assertTrue(state.visible(false));
@@ -336,9 +336,9 @@ public class PlaybackStartBackoffTest {
         assertTrue(state.visible(false));
         state.state(1); // STATE_IDLE clears visibility
         assertFalse(state.visible(false));
-        state.firstFrame();
+        state.firstFrame(0L);
         assertTrue(state.visible(false));
-        state.error();
+        state.error(0L);
         assertFalse(state.visible(false));
     }
 

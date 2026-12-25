@@ -19,7 +19,8 @@ package com.music.spotui.data.api
  * tracks are kept; the one used longest ago is dropped first.
  */
 internal class CanvasUrlCache(private val limit: Int) {
-    private class Answer(val url: String?)
+    /** The [url] of a track's Canvas, or null for a track that has none. */
+    class Answer(val url: String?)
 
     private val answers = object : LinkedHashMap<String, Answer>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Answer>?): Boolean = size > limit
@@ -30,11 +31,14 @@ internal class CanvasUrlCache(private val limit: Int) {
      * exception from [fetch] reaches the caller and leaves nothing behind.
      */
     suspend fun lookup(trackId: String, fetch: suspend () -> String?): String? {
-        synchronized(answers) { answers[trackId] }?.let { return it.url }
+        kept(trackId)?.let { return it.url }
         val url = fetch()
         synchronized(answers) { answers[trackId] = Answer(url) }
         return url
     }
+
+    /** The kept answer for [trackId], or null when nobody has asked yet. */
+    fun kept(trackId: String): Answer? = synchronized(answers) { answers[trackId] }
 
     /** The number of tracks with a kept answer. */
     val size: Int get() = synchronized(answers) { answers.size }

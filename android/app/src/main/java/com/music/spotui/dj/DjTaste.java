@@ -108,11 +108,26 @@ final class DjTaste {
     final Set<String> loved = new HashSet<String>();
     final List<DjThumb> thumbs;
 
-    DjTaste(long now, TimeZone zone, List<DjPlay> plays, Set<String> liked, Map<String, DjTrack> catalog, Map<String, DjFeatures> features, DjGraph graph) {
+    DjTaste(
+            long now,
+            TimeZone zone,
+            List<DjPlay> plays,
+            Set<String> liked,
+            Map<String, DjTrack> catalog,
+            Map<String, DjFeatures> features,
+            DjGraph graph) {
         this(now, zone, plays, liked, catalog, features, graph, null);
     }
 
-    DjTaste(long now, TimeZone zone, List<DjPlay> plays, Set<String> liked, Map<String, DjTrack> catalog, Map<String, DjFeatures> features, DjGraph graph, List<DjThumb> thumbs) {
+    DjTaste(
+            long now,
+            TimeZone zone,
+            List<DjPlay> plays,
+            Set<String> liked,
+            Map<String, DjTrack> catalog,
+            Map<String, DjFeatures> features,
+            DjGraph graph,
+            List<DjThumb> thumbs) {
         this.now = now;
         this.thumbs = thumbs == null ? new ArrayList<DjThumb>() : thumbs;
         this.part = partOf(now, zone);
@@ -530,7 +545,11 @@ final class DjTaste {
             }
         }
         if (shortTerm) {
-            Collections.sort(list, (x, y) -> x.recentCompletes != y.recentCompletes ? Integer.compare(y.recentCompletes, x.recentCompletes) : Double.compare(y.shortScore, x.shortScore));
+            Collections.sort(
+                    list,
+                    (x, y) -> x.recentCompletes != y.recentCompletes
+                            ? Integer.compare(y.recentCompletes, x.recentCompletes)
+                            : Double.compare(y.shortScore, x.shortScore));
         } else {
             Collections.sort(list, (x, y) -> Double.compare(score(y, false), score(x, false)));
         }
@@ -543,7 +562,9 @@ final class DjTaste {
 
     boolean recent(String sid) {
         Stat t = tracks.get(sid);
-        return t != null && t.lastTs > 0 && now - t.lastTs < 7 * DAY && t.weekPlays >= 1 && t.lastCompleteTs > 0 && now - t.lastCompleteTs < 10 * DAY;
+        return t != null
+                && t.lastTs > 0 && now - t.lastTs < 7 * DAY && t.weekPlays >= 1
+                && t.lastCompleteTs > 0 && now - t.lastCompleteTs < 10 * DAY;
     }
 
     List<Stat> skipProne(int n) {
@@ -593,7 +614,8 @@ final class DjTaste {
             out.append(" over ").append(Math.max(1, (now - firstPlay) / DAY)).append(" days");
         }
         out.append(", ").append(liked.size()).append(" liked songs.\n");
-        out.append("Right now it is ").append(PART_NAMES[part]).append(". Most listening happens in the ").append(PART_NAMES[activePart()]).append(".\n");
+        out.append("Right now it is ").append(PART_NAMES[part])
+                .append(". Most listening happens in the ").append(PART_NAMES[activePart()]).append(".\n");
         out.append("Current favorite artists: ").append(names(topArtists(true, 10))).append('\n');
         out.append("All-time favorite artists: ").append(names(topArtists(false, 12))).append('\n');
         List<Stat> obsessions = topTracks(true, 6);

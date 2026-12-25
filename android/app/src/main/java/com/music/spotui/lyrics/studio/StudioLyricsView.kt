@@ -34,8 +34,10 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
+import com.music.spotui.stream.Lang
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -43,7 +45,6 @@ import kotlin.math.roundToInt
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -83,9 +85,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableLongState
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -94,7 +97,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,7 +110,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -118,12 +120,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.lyrics.LyricsSurface
-import com.music.spotui.lyrics.LyricsImport
 import com.music.spotui.lyrics.SpicyArt
 import com.music.spotui.lyrics.SpicyLyrics
+import com.music.spotui.ui.components.PartialComposeView
+import com.music.spotui.ui.components.awaitFrameStep
+import com.music.spotui.ui.components.awaitTextFrame
+import com.music.spotui.ui.components.awaitVisible
+import com.music.spotui.ui.theme.tightened
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.delay
@@ -167,6 +174,8 @@ class StudioUiState {
     var isPlaying by mutableStateOf(false)
     var durationMs by mutableLongStateOf(0L)
     var active by mutableStateOf(false)
+    /** Whether the settings sheet or the menu of a line is open; the host reads it. */
+    var menuOpen = false
     var cover by mutableStateOf<ImageBitmap?>(null)
     /** The small pre-blurred copy of the cover, for the blurred cover background and lyric cards. */
     var blurred by mutableStateOf<ImageBitmap?>(null)
@@ -187,6 +196,24 @@ class StudioUiState {
      * pixels; zeros with gesture navigation. The full-screen controls stay clear of it.
      */
     var buttons by mutableStateOf(NavigationButtons.NONE)
+}
+
+/** Reads where the lyrics came from and how their timing was adjusted. */
+internal fun studioTimingFrom(data: JSONObject?): StudioTiming {
+    val info = data?.optJSONObject("timingInfo")
+        ?: return StudioTiming(source = data?.optString("source").orEmpty(), sourceUrl = data?.optString("sourceUrl").orEmpty())
+    return StudioTiming(
+        trackOffsetMs = info.optInt("trackOffsetMs"),
+        autoApplied = info.optBoolean("autoApplied"),
+        autoOffsetMs = info.optLong("autoOffsetMs"),
+        autoReference = info.optString("autoReference"),
+        autoChecked = info.optBoolean("autoChecked"),
+        recording = info.optString("recording"),
+        recordingDeltaMs = info.optLong("recordingDeltaMs"),
+        recordingShiftMs = info.optLong("recordingShiftMs"),
+        source = data.optString("source"),
+        sourceUrl = data.optString("sourceUrl"),
+    )
 }
 
 /** The space system navigation buttons take on the screen's edges, in pixels. */
@@ -221,31 +248,16 @@ class StudioLyricsView(
     private var blurredSource: android.graphics.Bitmap? = null
 
     init {
-        val compose = ComposeView(context)
-        compose.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-        compose.setContent {
-            StudioScreen(state, inline, object : StudioActions {
-                override fun seek(ms: Long) = bridge.action("seek", (ms + state.config.offsetMs).coerceAtLeast(0L).toDouble())
-                override fun action(name: String) = bridge.action(name, 0.0)
-                override fun setTiming(track: String, ms: Int) = bridge.setTiming(track, ms)
-                override fun saveSetting(key: String, value: Any) = bridge.saveSetting(key, value)
-                override fun importTtml() = LyricsImport.pick(bridge)
-                override fun removeTtml() = LyricsImport.remove(bridge)
-                override fun ttmlStatus(): String = LyricsImport.status(bridge)
-                override fun setCatalogKey(key: String) = bridge.setCatalogKey(key)
-                override fun openCatalogDashboard() = bridge.openCatalogDashboard()
-                override fun note(message: String) {
-                    state.note = message
-                    state.noteSerial++
-                }
-                override fun applyLook(index: Int) = bridge.applyLyricsLook(index)
-                override fun resetLook() = bridge.resetLyricsLook()
-            })
+        val compose = PartialComposeView(context) {
+            StudioScreen(state, inline, BridgeActions(bridge, state))
         }
+        compose.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         addView(compose, LayoutParams(-1, -1))
     }
 
     override fun view(): View = this
+
+    override fun showsSettings(): Boolean = state.menuOpen
 
     /**
      * On the small card, a press that starts on the full-screen button belongs to that button:
@@ -293,7 +305,7 @@ class StudioLyricsView(
         this.data = data
         state.loading = isLoading && data == null
         state.status = status.orEmpty()
-        state.timing = timingOf(data)
+        state.timing = studioTimingFrom(data)
         state.translationNote = com.music.spotui.lyrics.LyricsTranslator.note(data?.optJSONObject("translationInfo"))
         rebuild()
     }
@@ -305,23 +317,6 @@ class StudioLyricsView(
         if (config.backing) lines = lines.withBackgroundVocals()
         if (config.dots && lines.any { it.timeMs > 0 }) lines = lines.withInstrumentalGaps()
         state.lines = lines
-    }
-
-    private fun timingOf(data: JSONObject?): StudioTiming {
-        val info = data?.optJSONObject("timingInfo")
-            ?: return StudioTiming(source = data?.optString("source").orEmpty(), sourceUrl = data?.optString("sourceUrl").orEmpty())
-        return StudioTiming(
-            trackOffsetMs = info.optInt("trackOffsetMs"),
-            autoApplied = info.optBoolean("autoApplied"),
-            autoOffsetMs = info.optLong("autoOffsetMs"),
-            autoReference = info.optString("autoReference"),
-            autoChecked = info.optBoolean("autoChecked"),
-            recording = info.optString("recording"),
-            recordingDeltaMs = info.optLong("recordingDeltaMs"),
-            recordingShiftMs = info.optLong("recordingShiftMs"),
-            source = data.optString("source"),
-            sourceUrl = data.optString("sourceUrl"),
-        )
     }
 
     override fun configure(json: JSONObject?) {
@@ -497,28 +492,34 @@ private fun nowMs(frameNanos: Long): Double {
 }
 
 @Composable
-private fun rememberStudioClock(state: StudioUiState): MutableLongState {
+private fun rememberLyricsClock(state: StudioUiState): LyricsClock {
     val track = state.trackId
-    val clock = remember(track) { mutableLongStateOf(Snapshot.withoutReadObservation { state.reading.positionMs }) }
-    val engine = remember(track) { StudioLyricClock(Snapshot.withoutReadObservation { clock.longValue }) }
+    val clock = remember(track) { LyricsClock(Snapshot.withoutReadObservation { state.reading.positionMs }) }
+    val engine = remember(track) { StudioLyricClock(clock.positionMs) }
     val running = state.isPlaying && state.active
     LaunchedEffect(engine, state.active) {
         snapshotFlow { state.reading }.collect { reading ->
-            engine.observe(reading, SystemClock.elapsedRealtimeNanos() / 1_000_000.0, state.active)?.let { clock.longValue = it }
+            engine.observe(reading, SystemClock.elapsedRealtimeNanos() / 1_000_000.0, state.active)?.let { clock.moveTo(it) }
         }
     }
     LaunchedEffect(engine, running) {
         if (!running) return@LaunchedEffect
         engine.restart()
+        var drawnAt = 0L
+        var moving = true
         // One callback object for every frame, instead of a new one per frame.
-        val onFrame: (Long) -> Unit = { frame -> clock.longValue = engine.frame(nowMs(frame), state.reading) }
+        val onFrame: (Long) -> Unit = { frame ->
+            moving = clock.moveTo(engine.frame(nowMs(frame), state.reading))
+            drawnAt = frame
+        }
         while (true) {
             if (!com.music.spotui.lyrics.SpicyPerformance.analyze()) {
-                com.music.spotui.ui.components.awaitVisible()
+                awaitVisible()
                 engine.restart()
                 continue
             }
-            withFrameNanos(onFrame)
+            // Between two lines, and in lyrics that are lit line by line, nothing moves for a while.
+            if (moving) awaitTextFrame(drawnAt, onFrame) else awaitFrameStep(onFrame = onFrame)
         }
     }
     return clock
@@ -550,12 +551,27 @@ private fun rememberControlsVisibility(autoHide: Boolean, playing: Boolean, held
     return controls
 }
 
-/** Calls [onTouch] for every finger that goes down, without taking the touch from the content. */
-private fun Modifier.noticeTouches(onTouch: () -> Unit): Modifier = pointerInput(Unit) {
+/**
+ * Calls [onTouch] for every finger that goes down, and leaves the touch to the content. Only a tap
+ * at a height for which [reserved] was true when the finger went down is kept from the content.
+ */
+private fun Modifier.noticeTouches(onTouch: () -> Unit, reserved: (fromBottom: Float) -> Boolean): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
+        var kept: PointerInputChange? = null
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
-            if (event.type == PointerEventType.Press) onTouch()
+            val change = event.changes.first()
+            when (event.type) {
+                PointerEventType.Press -> {
+                    kept = change.takeIf { event.changes.size == 1 && reserved(size.height - it.position.y) }
+                    onTouch()
+                }
+                PointerEventType.Release -> {
+                    val down = kept ?: continue
+                    if (change.id == down.id && (change.position - down.position).getDistance() <= viewConfiguration.touchSlop) change.consume()
+                    kept = null
+                }
+            }
         }
     }
 }
@@ -601,9 +617,14 @@ internal fun studioHighlight(config: StudioConfig, accent: Color?): Color =
 
 @Composable
 private fun StudioScreen(state: StudioUiState, inline: Boolean, actions: StudioActions) {
-    val clock = rememberStudioClock(state)
+    val clock = rememberLyricsClock(state)
     var sheetOpen by remember { mutableStateOf(false) }
     var menuLine by remember { mutableStateOf<StudioLine?>(null) }
+    val menuOpen = sheetOpen || menuLine != null
+    DisposableEffect(menuOpen) {
+        state.menuOpen = menuOpen
+        onDispose { state.menuOpen = false }
+    }
     var pinchSize by remember { mutableStateOf<Int?>(null) }
     val config = state.config
     LaunchedEffect(config.sizePercent) { pinchSize = null }
@@ -615,7 +636,7 @@ private fun StudioScreen(state: StudioUiState, inline: Boolean, actions: StudioA
     val playing = state.isPlaying && state.active
     // The screen is kept on by the lyrics host (SpicyLyrics.applyAwake), for every renderer.
     val autoHide = !inline && config.controls == StudioPrefs.CONTROLS_AUTO
-    val controls = rememberControlsVisibility(autoHide, playing, sheetOpen || menuLine != null)
+    val controls = rememberControlsVisibility(autoHide, playing, menuOpen)
     // While the controls show over the lines (auto-hiding controls), the lines fade out above
     // them instead of running under the seek line and buttons.
     val footerHeight = remember { mutableIntStateOf(0) }
@@ -626,7 +647,8 @@ private fun StudioScreen(state: StudioUiState, inline: Boolean, actions: StudioA
         Box(
             Modifier.fillMaxSize()
                 .then(if (inline && ownBackground) Modifier.clip(RoundedCornerShape(25.dp)) else Modifier)
-                .then(if (autoHide) Modifier.noticeTouches(controls::touch) else Modifier),
+                // A tap where the hidden controls are brings them back; it does not play the line there.
+                .then(if (autoHide) Modifier.noticeTouches(controls::touch) { footerShown.value == 0f && it <= footerHeight.intValue } else Modifier),
         ) {
             StudioBackground(state, config)
             // With button navigation the background reaches behind the buttons, while the lines
@@ -733,8 +755,19 @@ internal fun fixedSp(dp: Float): TextUnit = with(LocalDensity.current) { dp.dp.t
 private fun CoverArt(cover: ImageBitmap?, size: Dp, radius: Dp, elevation: Dp) {
     Box(
         Modifier.size(size)
-            .then(if (elevation > 0.dp) Modifier.shadow(elevation, RoundedCornerShape(radius), ambientColor = Color.Black.copy(alpha = 0.27f), spotColor = Color.Black.copy(alpha = 0.27f)) else Modifier)
-            .clip(RoundedCornerShape(radius)).background(Color(0xFF211B2B)),
+            .then(
+                if (elevation > 0.dp) {
+                    Modifier.shadow(
+                        elevation,
+                        RoundedCornerShape(radius),
+                        ambientColor = Color.Black.copy(alpha = 0.27f),
+                        spotColor = Color.Black.copy(alpha = 0.27f),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(RoundedCornerShape(radius)).background(Color(0xFF282828)),
     ) {
         if (cover != null) Image(cover, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
     }
@@ -770,13 +803,23 @@ private fun Header(state: StudioUiState, inline: Boolean, config: StudioConfig) 
         Column(Modifier.weight(1f)) {
             val titleSize = if (inline) 17f else (width * 0.055f).coerceIn(18f, 25f)
             Text(
-                state.title,
-                style = TextStyle(fontFamily = font, fontWeight = FontWeight.Bold, fontSize = fixedSp(titleSize), lineHeight = fixedSp(titleSize * 1.18f), letterSpacing = fixedSp(-0.35f)),
+                Lang.name(state.title),
+                style = TextStyle(
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = fixedSp(titleSize),
+                    lineHeight = fixedSp(titleSize * 1.18f),
+                    letterSpacing = tightened(fixedSp(-0.35f)),
+                ),
                 color = Color.White, maxLines = if (inline) 2 else 3, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                state.artist,
-                style = TextStyle(fontFamily = font, fontSize = fixedSp(if (inline) 12f else 14f), lineHeight = fixedSp(if (inline) 16.8f else 19.6f)),
+                Lang.name(state.artist),
+                style = TextStyle(
+                    fontFamily = font,
+                    fontSize = fixedSp(if (inline) 12f else 14f),
+                    lineHeight = fixedSp(if (inline) 16.8f else 19.6f),
+                ),
                 color = Color.White.copy(alpha = 0.65f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = if (inline) 6.dp else 8.dp),
             )
@@ -796,12 +839,17 @@ private fun CompactHeader(state: StudioUiState, inline: Boolean, gutter: Dp) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                state.title,
-                style = TextStyle(fontFamily = font, fontWeight = FontWeight.Bold, fontSize = fixedSp(if (inline) 14f else 16f), letterSpacing = fixedSp(-0.2f)),
+                Lang.name(state.title),
+                style = TextStyle(
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = fixedSp(if (inline) 14f else 16f),
+                    letterSpacing = tightened(fixedSp(-0.2f)),
+                ),
                 color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                state.artist,
+                Lang.name(state.artist),
                 style = TextStyle(fontFamily = font, fontSize = fixedSp(12f)),
                 color = Color.White.copy(alpha = 0.65f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
@@ -824,7 +872,7 @@ private fun Credits(state: StudioUiState, onSettings: () -> Unit) {
         if (timing.source.isNotEmpty()) {
             val link = timing.sourceUrl.takeIf { it.startsWith("https://") }
             Text(
-                "Lyrics from ${timing.source}",
+                Lang.format("Lyrics from {}", timing.source),
                 style = if (link == null) noteStyle else noteStyle.copy(textDecoration = TextDecoration.Underline),
                 color = Color.White.copy(alpha = if (link == null) 0.5f else 0.62f),
                 modifier = Modifier.padding(vertical = 2.dp).then(
@@ -858,7 +906,15 @@ internal fun timingNotes(timing: StudioTiming): List<String> {
     }
     when (timing.recording) {
         "aligned" -> notes += "Aligned to this recording (${seconds(timing.recordingShiftMs, signed = true)})"
-        "differs" -> notes += "This recording is ${seconds(abs(timing.recordingDeltaMs), signed = false)} ${if (timing.recordingDeltaMs > 0) "longer" else "shorter"} than the catalog version, so the timing may be off"
+        // Two complete sentences, so that each is found in the language tables.
+        "differs" -> {
+            val difference = seconds(abs(timing.recordingDeltaMs), signed = false)
+            notes += if (timing.recordingDeltaMs > 0) {
+                "This recording is $difference longer than the catalog version, so the timing may be off"
+            } else {
+                "This recording is $difference shorter than the catalog version, so the timing may be off"
+            }
+        }
     }
     if (timing.trackOffsetMs != 0) notes += "Your timing for this song: ${seconds(timing.trackOffsetMs.toLong(), signed = true)}"
     return notes
@@ -961,11 +1017,21 @@ private fun GlyphButton(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.size(box).graphicsLayer { scaleX = press; scaleY = press }.clip(CircleShape).background(background)
+            Modifier
+                .size(box)
+                .graphicsLayer {
+                    scaleX = press
+                    scaleY = press
+                }
+                .clip(CircleShape).background(background)
                 .background(if (pressed) Color.White.copy(alpha = 0.08f) else Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size(iconSize).graphicsLayer { this.alpha = alpha; compositingStrategy = CompositingStrategy.Offscreen }) { icon(Color.White) }
+            val layer = Modifier.size(iconSize).graphicsLayer {
+                this.alpha = alpha
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+            Canvas(layer) { icon(Color.White) }
         }
     }
 }
@@ -980,17 +1046,23 @@ private const val COMPACT_FOOTER_HEIGHT_DP = 680
 @Composable
 private fun Footer(
     state: StudioUiState,
-    clock: MutableLongState,
+    clock: LyricsClock,
     actions: StudioActions,
     bottomButtons: Dp,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val duration = state.durationMs
+    // The line starts under the elapsed time, which is on the right in a right-to-left layout.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var dragging by remember(state.trackId) { mutableStateOf(false) }
     val dragFraction = remember(state.trackId) { mutableFloatStateOf(0f) }
-    val currentSecond by remember(clock, state) {
-        derivedStateOf { (clock.longValue + state.config.offsetMs).coerceAtLeast(0L) / 1000L }
+    val currentSecond = rememberSongSecond(clock, state.config.offsetMs)
+    // The seek line follows the song in steps too small to see, so it is redrawn a few times a
+    // second instead of on every frame.
+    val screenWidth = LocalWindowInfo.current.containerSize.width
+    val seekPosition = rememberClockValue(clock, state.config.offsetMs, duration, screenWidth) { now ->
+        seekLinePosition(now + state.config.offsetMs, duration, screenWidth)
     }
     val font = LocalStudioFont.current
     val timeStyle = TextStyle(fontFamily = font, fontSize = fixedSp(10f), fontFeatureSettings = "tnum")
@@ -1019,7 +1091,7 @@ private fun Footer(
             ),
     ) {
         Row(Modifier.fillMaxWidth()) {
-            TimeLabel(clock, state, dragging, dragFraction, timeStyle)
+            TimeLabel(currentSecond, state, dragging, dragFraction, timeStyle)
             Spacer(Modifier.weight(1f))
             Text(clockText(duration), style = timeStyle, color = Color.White.copy(alpha = 0.54f))
         }
@@ -1029,7 +1101,7 @@ private fun Footer(
                     contentDescription = "Playback position"
                     if (duration > 0) {
                         progressBarRangeInfo = ProgressBarRangeInfo(
-                            (currentSecond * 1000f).coerceAtMost(duration.toFloat()), 0f..duration.toFloat(),
+                            (currentSecond.longValue * 1000f).coerceAtMost(duration.toFloat()), 0f..duration.toFloat(),
                         )
                         setProgress { position ->
                             actions.seek(position.toLong() - state.config.offsetMs)
@@ -1037,31 +1109,37 @@ private fun Footer(
                         }
                     }
                 }
-                .pointerInput(state.trackId, duration) {
+                .pointerInput(state.trackId, duration, rtl) {
                     detectTapGestures { offset ->
-                        if (duration > 0) actions.seek((offset.x / size.width * duration).toLong() - state.config.offsetMs)
+                        val at = (offset.x / size.width).let { if (rtl) 1f - it else it }
+                        if (duration > 0) actions.seek((at * duration).toLong() - state.config.offsetMs)
                     }
                 }
-                .pointerInput(state.trackId, duration) {
+                .pointerInput(state.trackId, duration, rtl) {
+                    fun at(x: Float) = (x / size.width).coerceIn(0f, 1f).let { if (rtl) 1f - it else it }
                     detectHorizontalDragGestures(
-                        onDragStart = { dragging = true; dragFraction.floatValue = (it.x / size.width).coerceIn(0f, 1f) },
+                        onDragStart = {
+                            dragging = true
+                            dragFraction.floatValue = at(it.x)
+                        },
                         onDragEnd = {
                             dragging = false
                             if (duration > 0) actions.seek((dragFraction.floatValue * duration).toLong() - state.config.offsetMs)
                         },
                         onDragCancel = { dragging = false },
-                    ) { change, _ -> dragFraction.floatValue = (change.position.x / size.width).coerceIn(0f, 1f) }
+                    ) { change, _ -> dragFraction.floatValue = at(change.position.x) }
                 },
         ) {
             val unit = size.height / 25f
-            val position = clock.longValue + state.config.offsetMs
+            val position = seekPosition.longValue
             val fraction = if (dragging) dragFraction.floatValue else if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
             val y = size.height / 2f
             val start = 4f * unit
             val end = size.width - 4f * unit
-            val x = start + (end - start) * fraction
+            val from = if (rtl) end else start
+            val x = if (rtl) end - (end - start) * fraction else start + (end - start) * fraction
             drawLine(Color.White.copy(alpha = 0.22f), Offset(start, y), Offset(end, y), 3f * unit, StrokeCap.Round)
-            drawLine(Color.White.copy(alpha = 0.93f), Offset(start, y), Offset(x, y), 3f * unit, StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = 0.93f), Offset(from, y), Offset(x, y), 3f * unit, StrokeCap.Round)
             drawCircle(Color.White, radius = (if (dragging) 6f else 4f) * unit, center = Offset(x, y))
         }
         Row(Modifier.fillMaxWidth().padding(top = if (compact) 4.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1071,18 +1149,27 @@ private fun Footer(
             Spacer(Modifier.width(12.dp))
             val playing = state.isPlaying
             Box(
-                Modifier.size(playSize).shadow(16.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.13f), spotColor = Color.Black.copy(alpha = 0.13f))
+                Modifier.size(playSize).shadow(
+                    16.dp,
+                    CircleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.13f),
+                    spotColor = Color.Black.copy(alpha = 0.13f),
+                )
                     .clip(CircleShape).background(Color.White.copy(alpha = 0.93f))
                     .clickable(onClickLabel = if (playing) "Pause" else "Play") { actions.action("play") }
                     .semantics { contentDescription = if (playing) "Pause" else "Play" },
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(Modifier.size(if (compact) 24.dp else 28.dp)) { drawGlyph(if (playing) Glyphs.PAUSE else Glyphs.PLAY, Color(0xFF2C1826), fill = true) }
+                Canvas(Modifier.size(if (compact) 24.dp else 28.dp)) {
+                    drawGlyph(if (playing) Glyphs.PAUSE else Glyphs.PLAY, Color(0xFF2C1826), fill = true)
+                }
             }
             Spacer(Modifier.width(12.dp))
             GlyphButton("Next track", stepButton, 24.dp, onClick = { actions.action("next") }) { drawGlyph(Glyphs.NEXT, it, fill = true) }
             Spacer(Modifier.weight(1f))
-            GlyphButton("Return to player", sideButton, 24.dp, alpha = 0.65f, onClick = { actions.action("fullscreen") }) { drawGlyph(Glyphs.COLLAPSE, it, fill = false) }
+            GlyphButton("Return to player", sideButton, 24.dp, alpha = 0.65f, onClick = { actions.action("fullscreen") }) {
+                drawGlyph(Glyphs.COLLAPSE, it, fill = false)
+            }
         }
     }
 }
@@ -1128,12 +1215,23 @@ internal object InlineButtonArea {
     }
 }
 
+/** The second of the song that is playing, for a position shown [offsetMs] earlier. */
 @Composable
-private fun TimeLabel(clock: MutableLongState, state: StudioUiState, dragging: Boolean, fraction: FloatState, style: TextStyle) {
-    val seconds by remember(clock, state) {
-        derivedStateOf { ((clock.longValue + state.config.offsetMs).coerceAtLeast(0L)) / 1000L }
-    }
-    val shown = if (dragging) (fraction.floatValue * state.durationMs).toLong() / 1000L else seconds
+private fun rememberSongSecond(clock: LyricsClock, offsetMs: Int): LongState =
+    rememberClockValue(clock, offsetMs) { (it + offsetMs).coerceAtLeast(0L) / 1000L }
+
+/**
+ * [positionMs] rounded down to a step that moves the handle of a seek line by at most half a pixel,
+ * for a song of [durationMs] and a line no wider than [widthPx].
+ */
+internal fun seekLinePosition(positionMs: Long, durationMs: Long, widthPx: Int): Long {
+    val step = durationMs / (widthPx.coerceAtLeast(1) * 2L)
+    return if (step <= 1L) positionMs else Math.floorDiv(positionMs, step) * step
+}
+
+@Composable
+private fun TimeLabel(second: LongState, state: StudioUiState, dragging: Boolean, fraction: FloatState, style: TextStyle) {
+    val shown = if (dragging) (fraction.floatValue * state.durationMs).toLong() / 1000L else second.longValue
     Text(clockText(shown * 1000L), style = style, color = Color.White.copy(alpha = 0.54f))
 }
 

@@ -72,41 +72,11 @@ class WidgetRulesTest {
     }
 
     @Test
-    fun backgroundCornerIsAFixedTwentySixDpAtAnyWidgetSize() {
-        // The result is in bitmap pixels; scaled back to the widget it is 26 dp at every size.
-        // A 4x2 widget (250x132 dp, 312x165 px bitmap) and a 4x3 one (250x205 dp, 312x256 px).
-        val small = WidgetRules.backgroundCornerPx(312, 165, 132)
-        assertEquals(165f * WidgetRules.BACKGROUND_CORNER_DP / 132f, small, 0.001f)
-        assertEquals(WidgetRules.BACKGROUND_CORNER_DP, small * 132f / 165f, 0.001f)
-        val large = WidgetRules.backgroundCornerPx(312, 256, 205)
-        assertEquals(WidgetRules.BACKGROUND_CORNER_DP, large * 205f / 256f, 0.001f)
-        // A tall widget must not turn into a pill: the radius stays far below half the height.
-        val tall = WidgetRules.backgroundCornerPx(312, 512, 410)
-        assertEquals(WidgetRules.BACKGROUND_CORNER_DP, tall * 410f / 512f, 0.001f)
-        // A very short bitmap is capped at half of its shorter side.
-        assertEquals(5f, WidgetRules.backgroundCornerPx(40, 10, 20), 0.001f)
-    }
-
-    @Test
-    fun tileCornersAreEightDpOfTheFortyFourDpCover() {
-        assertEquals(8f / 44f, WidgetRules.tileCornerFraction(), 0.0001f)
-        assertEquals(8f, WidgetRules.tileCornerFraction() * 44f, 0.001f)
-    }
-
-    @Test
     fun secondRowIsShownOnlyWhenThereAreTilesForIt() {
         val four = WidgetRules.tiles((1..3).map { WidgetShortcut("p$it", "playlist", "P$it", "") }, 8)
         assertTrue(four.size <= WidgetRules.TILES_PER_ROW)
         val eight = WidgetRules.tiles((1..7).map { WidgetShortcut("p$it", "playlist", "P$it", "") }, 8)
         assertTrue(eight.size > WidgetRules.TILES_PER_ROW)
-    }
-
-    @Test
-    fun tileCountIsOneRowOrTwoByHeight() {
-        assertEquals(4, WidgetRules.tileCount(132))
-        assertEquals(4, WidgetRules.tileCount(179))
-        assertEquals(8, WidgetRules.tileCount(180))
-        assertEquals(8, WidgetRules.tileCount(206))
     }
 
     @Test

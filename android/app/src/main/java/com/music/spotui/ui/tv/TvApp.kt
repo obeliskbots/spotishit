@@ -15,26 +15,31 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
 import com.music.spotui.tvsync.PhoneDownloadCatalog
 import com.music.spotui.tvsync.TvPairingServer
 import com.music.spotui.tvsync.TvRemote
 import com.music.spotui.tvsync.TvSyncStore
+import com.music.spotui.ui.components.awaitVisibleOr
 import com.music.spotui.ui.theme.SpotuiTheme
 import com.music.spotui.ui.viewmodel.AlbumViewModel
 import com.music.spotui.ui.viewmodel.ArtistViewModel
@@ -45,23 +50,28 @@ import com.music.spotui.ui.viewmodel.LyricsViewModel
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.ui.viewmodel.PlaylistViewModel
 import com.music.spotui.ui.viewmodel.SearchViewModel
+import com.music.spotui.ui.viewmodel.ShowViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 
 /** Navigation destinations within the Spotishit TV 10-foot interface. */
 sealed class TvDestination {
     data class Pairing(val allowCancel: Boolean = false) : TvDestination()
-    object ManualLogin : TvDestination()
-    object Home : TvDestination()
-    object Search : TvDestination()
-    object Library : TvDestination()
-    object LikedSongs : TvDestination()
+    data object ManualLogin : TvDestination()
+    data object Home : TvDestination()
+    data object Search : TvDestination()
+    data object Library : TvDestination()
+    data object LikedSongs : TvDestination()
     data class Playlist(val id: String, val name: String) : TvDestination()
-    data class Album(val name: String, val artist: String) : TvDestination()
+    /** [id] is the release, or a song of it (AlbumPageCache.ofSong): several releases can share a name. */
+    data class Album(val name: String, val artist: String, val id: String = "") : TvDestination()
     data class Artist(val name: String, val id: String) : TvDestination()
+    data class Show(val id: String, val name: String) : TvDestination()
     data class Category(val genre: String, val title: String) : TvDestination()
-    object NowPlaying : TvDestination()
-    object Settings : TvDestination()
+    data object NowPlaying : TvDestination()
+    data object Settings : TvDestination()
 }
 
 /**
@@ -75,6 +85,7 @@ sealed class TvDestination {
 @Composable
 fun TvApp() {
     val context = LocalContext.current
+    //noinspection RememberReturnType
     remember { TvPerf.init(context) }
     val themeRevision by TvSyncStore.themeRevision.collectAsState()
     val phoneOnline by TvSyncStore.phoneOnline.collectAsState()
@@ -86,37 +97,30 @@ fun TvApp() {
     val playlistViewModel: PlaylistViewModel = hiltViewModel()
     val albumViewModel: AlbumViewModel = hiltViewModel()
     val artistViewModel: ArtistViewModel = hiltViewModel()
+    val showViewModel: ShowViewModel = hiltViewModel()
     val searchViewModel: SearchViewModel = hiltViewModel()
     val lyricsViewModel: LyricsViewModel = hiltViewModel()
     val categoryViewModel: com.music.spotui.ui.viewmodel.CategoryViewModel = hiltViewModel()
 
-    val signedInInitially = remember { SpotifySession.spDc(context).isNotBlank() }
-    val backStack = remember {
-        mutableStateListOf<TvDestination>(
-            if (signedInInitially) TvDestination.Home else TvDestination.Pairing(allowCancel = false),
-        )
+    // A TV that is paired with a phone without an account is set up as well.
+    val setUp = remember { SpotifySession.spDc(context).isNotBlank() || TvSyncStore.pairedPhone(context) != null }
+    val savedPages = rememberSaveableStateHolder()
+    val pages = remember {
+        TvPages(if (setUp) TvDestination.Home else TvDestination.Pairing(allowCancel = false), savedPages)
     }
-    var playingFromContext by remember { mutableStateOf("") }
 
     fun navigateTo(dest: TvDestination) {
-        if (backStack.lastOrNull() == dest) return
+        if (pages.current == dest) return
         if (dest == TvDestination.Home || dest == TvDestination.Search || dest == TvDestination.Library) {
-            backStack.clear()
-            backStack.add(dest)
+            pages.startOver(dest)
         } else {
-            backStack.add(dest)
+            pages.open(dest)
         }
     }
 
-    fun popBack() {
-        if (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
-        }
-    }
+    BackHandler(enabled = pages.canGoBack) { pages.back() }
 
-    BackHandler(enabled = backStack.size > 1) {
-        popBack()
-    }
+    TvPlaybackNotices()
 
     // Lets the paired phone control playback and start tracks on this TV (see TvRemote).
     DisposableEffect(playerViewModel) {
@@ -127,9 +131,8 @@ fun TvApp() {
                 com.music.spotui.play.LocalShuffle.set(if (on) "shuffle" else "off")
             }
             override fun setRepeat(on: Boolean) = playerViewModel.updateRepeatState(on)
-            override fun playQueue(songs: List<SongsModel>, index: Int, contextName: String) {
+            override fun playQueue(songs: List<SongsModel>, index: Int) {
                 val song = songs.getOrNull(index) ?: return
-                playingFromContext = contextName
                 playerViewModel.updateQueue(songs)
                 playerViewModel.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, song.album)
                 SongPlayer.markNextPlayOrigin("user")
@@ -141,7 +144,7 @@ fun TvApp() {
                 return TvRemote.Snapshot(
                     title = playerViewModel.currentSongTitle.value,
                     artist = playerViewModel.currentSongSinger.value,
-                    album = playerViewModel.currentSongAlbum.value,
+                    album = playerViewModel.songAlbum.value,
                     coverUri = playerViewModel.currentSongCoverUri.value,
                     spotifyTrackId = queue.firstOrNull { it.id == id }?.spotifyTrackId.orEmpty(),
                     playing = playerViewModel.currentSongPlayingState.value,
@@ -157,7 +160,7 @@ fun TvApp() {
 
     // The paired phone shows this TV as its playback device and controls it (see TvPhoneLink).
     LaunchedEffect(playerViewModel) {
-        androidx.compose.runtime.snapshotFlow {
+        snapshotFlow {
             playerViewModel.currentSongId.value to playerViewModel.currentSongPlayingState.value
         }.collect { com.music.spotui.tvsync.TvPhoneLink.stateChanged(context) }
     }
@@ -168,7 +171,11 @@ fun TvApp() {
         while (true) {
             // While the phone cannot be reached it is looked for more often, so the TV reconnects
             // soon after the phone is back on the Wi-Fi.
+            val commands = TvSyncStore.phoneCommands.value
             kotlinx.coroutines.delay(if (TvSyncStore.phoneOnline.value) 60_000L else 20_000L)
+            // While the app is hidden, no music plays and the phone does not use this TV, nothing
+            // needs the list, and each request would wake the phone as well.
+            awaitVisibleOr(merge(snapshotFlow { playerViewModel.currentSongPlayingState.value }, TvSyncStore.phoneCommands.map { it != commands }))
             withContext(Dispatchers.IO) {
                 runCatching { PhoneDownloadCatalog.refreshFromPhone(context, force = false) }
             }
@@ -198,151 +205,82 @@ fun TvApp() {
     val nowPlayingCover by playerViewModel.currentSongCoverUri
     val isPlaying by playerViewModel.currentSongPlayingState
 
-    // Reading themeRevision inside SpotuiTheme forces clean recomposition after phone theme sync.
-    @Suppress("UNUSED_VARIABLE")
-    val activeThemeRev = themeRevision
+    // Reading themeRevision here forces clean recomposition after phone theme sync, which may
+    // bring another language as well.
+    val rightToLeft = remember(themeRevision) { Lang.isRightToLeft() }
 
-    SpotuiTheme {
-        Box(modifier = Modifier.fillMaxSize()) {
-            when (val current = backStack.lastOrNull() ?: TvDestination.Home) {
-                is TvDestination.Pairing -> TvPairingScreen(
-                    allowCancel = current.allowCancel,
-                    onPairedAndSynced = {
-                        homeViewModel.refresh()
-                        libraryViewModel.refresh()
-                        likedSongsViewModel.refresh()
-                        backStack.clear()
-                        backStack.add(TvDestination.Home)
-                    },
-                    onManualSignIn = { backStack.add(TvDestination.ManualLogin) },
-                    onCancel = { popBack() },
-                )
+    // The television's screensaver would otherwise cover the player in the middle of a song. Once
+    // the music is paused, its timer starts again.
+    val awake = if (isPlaying) Modifier.keepScreenOn() else Modifier
 
-                TvDestination.ManualLogin -> {
-                    TvSignInScreen(
-                        onSignedIn = {
+    TvTheme(rightToLeft) {
+        Box(modifier = Modifier.fillMaxSize().then(awake)) {
+            pages.Show { current ->
+                when (current) {
+                    is TvDestination.Pairing -> TvPairingScreen(
+                        allowCancel = current.allowCancel,
+                        onPairedAndSynced = {
                             homeViewModel.refresh()
                             libraryViewModel.refresh()
-                            backStack.clear()
-                            backStack.add(TvDestination.Home)
+                            likedSongsViewModel.refresh()
+                            pages.startOver(TvDestination.Home)
                         },
-                        onBack = { popBack() },
+                        onManualSignIn = { pages.open(TvDestination.ManualLogin) },
+                        onCancel = { pages.back() },
                     )
-                }
 
-                TvDestination.Home -> TvHomeScreen(
-                    homeViewModel = homeViewModel,
-                    libraryViewModel = libraryViewModel,
-                    account = account,
-                    nowPlayingTitle = nowPlayingTitle,
-                    nowPlayingArtist = nowPlayingArtist,
-                    nowPlayingCover = nowPlayingCover,
-                    isPlaying = isPlaying,
-                    phoneOnline = phoneOnline,
-                    onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
-                    onSelectSearch = { navigateTo(TvDestination.Search) },
-                    onSelectLibrary = { navigateTo(TvDestination.Library) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenLikedSongs = {
-                        playingFromContext = "Liked Songs"
-                        navigateTo(TvDestination.LikedSongs)
-                    },
-                    onOpenPlaylist = { id, name ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Playlist(id, name))
-                    },
-                    onOpenAlbum = { name, artist ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Album(name, artist))
-                    },
-                    onOpenArtist = { name, id ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Artist(name, id))
-                    },
-                )
+                    TvDestination.ManualLogin -> {
+                        TvSignInScreen(
+                            onSignedIn = {
+                                homeViewModel.refresh()
+                                libraryViewModel.refresh()
+                                pages.startOver(TvDestination.Home)
+                            },
+                            onBack = { pages.back() },
+                        )
+                    }
 
-                TvDestination.Search -> TvSearchScreen(
-                    searchViewModel = searchViewModel,
-                    account = account,
-                    nowPlayingTitle = nowPlayingTitle,
-                    nowPlayingArtist = nowPlayingArtist,
-                    nowPlayingCover = nowPlayingCover,
-                    isPlaying = isPlaying,
-                    phoneOnline = phoneOnline,
-                    onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
-                    onSelectHome = { navigateTo(TvDestination.Home) },
-                    onSelectLibrary = { navigateTo(TvDestination.Library) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenAlbum = { name, artist ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Album(name, artist))
-                    },
-                    onOpenArtist = { name, id ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Artist(name, id))
-                    },
-                    onOpenCategory = { genre, title -> navigateTo(TvDestination.Category(genre, title)) },
-                )
+                    TvDestination.Home -> TvHomeScreen(
+                        homeViewModel = homeViewModel,
+                        libraryViewModel = libraryViewModel,
+                        account = account,
+                        nowPlayingTitle = nowPlayingTitle,
+                        nowPlayingArtist = nowPlayingArtist,
+                        nowPlayingCover = nowPlayingCover,
+                        isPlaying = isPlaying,
+                        phoneOnline = phoneOnline,
+                        onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
+                        onSelectSearch = { navigateTo(TvDestination.Search) },
+                        onSelectLibrary = { navigateTo(TvDestination.Library) },
+                        onOpenSettings = { navigateTo(TvDestination.Settings) },
+                        onOpenLikedSongs = { navigateTo(TvDestination.LikedSongs) },
+                        onOpenPlaylist = { id, name -> navigateTo(TvDestination.Playlist(id, name)) },
+                        onOpenAlbum = { name, artist, id -> navigateTo(TvDestination.Album(name, artist, id)) },
+                        onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
+                    )
 
-                is TvDestination.Category -> TvCategoryScreen(
-                    genre = current.genre,
-                    title = current.title,
-                    categoryViewModel = categoryViewModel,
-                    account = account,
-                    nowPlayingTitle = nowPlayingTitle,
-                    nowPlayingArtist = nowPlayingArtist,
-                    nowPlayingCover = nowPlayingCover,
-                    isPlaying = isPlaying,
-                    phoneOnline = phoneOnline,
-                    onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
-                    onSelectHome = { navigateTo(TvDestination.Home) },
-                    onSelectSearch = { navigateTo(TvDestination.Search) },
-                    onSelectLibrary = { navigateTo(TvDestination.Library) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenPlaylist = { id, name ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Playlist(id, name))
-                    },
-                )
+                    TvDestination.Search -> TvSearchScreen(
+                        searchViewModel = searchViewModel,
+                        account = account,
+                        nowPlayingTitle = nowPlayingTitle,
+                        nowPlayingArtist = nowPlayingArtist,
+                        nowPlayingCover = nowPlayingCover,
+                        isPlaying = isPlaying,
+                        phoneOnline = phoneOnline,
+                        onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
+                        onSelectHome = { navigateTo(TvDestination.Home) },
+                        onSelectLibrary = { navigateTo(TvDestination.Library) },
+                        onOpenSettings = { navigateTo(TvDestination.Settings) },
+                        onOpenAlbum = { name, artist, id -> navigateTo(TvDestination.Album(name, artist, id)) },
+                        onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
+                        onOpenShow = { id, name -> navigateTo(TvDestination.Show(id, name)) },
+                        onOpenCategory = { genre, title -> navigateTo(TvDestination.Category(genre, title)) },
+                    )
 
-                TvDestination.Library -> TvLibraryScreen(
-                    libraryViewModel = libraryViewModel,
-                    likedSongsViewModel = likedSongsViewModel,
-                    playerViewModel = playerViewModel,
-                    account = account,
-                    nowPlayingTitle = nowPlayingTitle,
-                    nowPlayingArtist = nowPlayingArtist,
-                    nowPlayingCover = nowPlayingCover,
-                    isPlaying = isPlaying,
-                    phoneOnline = phoneOnline,
-                    onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
-                    onSelectHome = { navigateTo(TvDestination.Home) },
-                    onSelectSearch = { navigateTo(TvDestination.Search) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenLikedSongs = {
-                        playingFromContext = "Liked Songs"
-                        navigateTo(TvDestination.LikedSongs)
-                    },
-                    onOpenPlaylist = { id, name ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Playlist(id, name))
-                    },
-                    onOpenAlbum = { name, artist ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Album(name, artist))
-                    },
-                    onOpenArtist = { name, id ->
-                        playingFromContext = name
-                        navigateTo(TvDestination.Artist(name, id))
-                    },
-                )
-
-                TvDestination.LikedSongs,
-                is TvDestination.Playlist,
-                is TvDestination.Album,
-                is TvDestination.Artist -> {
-                    val detailChrome = TvDetailChrome(
-                        playerViewModel = playerViewModel,
+                    is TvDestination.Category -> TvCategoryScreen(
+                        genre = current.genre,
+                        title = current.title,
+                        categoryViewModel = categoryViewModel,
                         account = account,
                         nowPlayingTitle = nowPlayingTitle,
                         nowPlayingArtist = nowPlayingArtist,
@@ -354,44 +292,98 @@ fun TvApp() {
                         onSelectSearch = { navigateTo(TvDestination.Search) },
                         onSelectLibrary = { navigateTo(TvDestination.Library) },
                         onOpenSettings = { navigateTo(TvDestination.Settings) },
-                        onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
-                        onOpenAlbum = { name, artist -> navigateTo(TvDestination.Album(name, artist)) },
+                        onOpenPlaylist = { id, name -> navigateTo(TvDestination.Playlist(id, name)) },
                     )
-                    when (current) {
-                        TvDestination.LikedSongs -> TvLikedSongsScreen(likedSongsViewModel, detailChrome)
-                        is TvDestination.Playlist -> TvPlaylistScreen(current.id, current.name, playlistViewModel, detailChrome)
-                        is TvDestination.Album -> TvAlbumScreen(current.name, current.artist, albumViewModel, detailChrome)
-                        is TvDestination.Artist -> TvArtistScreen(current.name, current.id, artistViewModel, detailChrome)
-                        else -> Unit
+
+                    TvDestination.Library -> TvLibraryScreen(
+                        libraryViewModel = libraryViewModel,
+                        likedSongsViewModel = likedSongsViewModel,
+                        playerViewModel = playerViewModel,
+                        account = account,
+                        nowPlayingTitle = nowPlayingTitle,
+                        nowPlayingArtist = nowPlayingArtist,
+                        nowPlayingCover = nowPlayingCover,
+                        isPlaying = isPlaying,
+                        phoneOnline = phoneOnline,
+                        onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
+                        onSelectHome = { navigateTo(TvDestination.Home) },
+                        onSelectSearch = { navigateTo(TvDestination.Search) },
+                        onOpenSettings = { navigateTo(TvDestination.Settings) },
+                        onOpenLikedSongs = { navigateTo(TvDestination.LikedSongs) },
+                        onOpenPlaylist = { id, name -> navigateTo(TvDestination.Playlist(id, name)) },
+                        onOpenAlbum = { name, artist, id -> navigateTo(TvDestination.Album(name, artist, id)) },
+                        onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
+                    )
+
+                    TvDestination.LikedSongs,
+                    is TvDestination.Playlist,
+                    is TvDestination.Album,
+                    is TvDestination.Artist,
+                    is TvDestination.Show -> {
+                        val detailChrome = TvDetailChrome(
+                            playerViewModel = playerViewModel,
+                            account = account,
+                            nowPlayingTitle = nowPlayingTitle,
+                            nowPlayingArtist = nowPlayingArtist,
+                            nowPlayingCover = nowPlayingCover,
+                            isPlaying = isPlaying,
+                            phoneOnline = phoneOnline,
+                            onOpenNowPlaying = { navigateTo(TvDestination.NowPlaying) },
+                            onSelectHome = { navigateTo(TvDestination.Home) },
+                            onSelectSearch = { navigateTo(TvDestination.Search) },
+                            onSelectLibrary = { navigateTo(TvDestination.Library) },
+                            onOpenSettings = { navigateTo(TvDestination.Settings) },
+                            onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
+                            onOpenAlbum = { name, artist, id -> navigateTo(TvDestination.Album(name, artist, id)) },
+                            onOpenShow = { id, name -> navigateTo(TvDestination.Show(id, name)) },
+                        )
+                        when (current) {
+                            TvDestination.LikedSongs -> TvLikedSongsScreen(likedSongsViewModel, detailChrome)
+                            is TvDestination.Playlist -> TvPlaylistScreen(current.id, current.name, playlistViewModel, detailChrome)
+                            is TvDestination.Album -> TvAlbumScreen(current.name, current.artist, current.id, albumViewModel, detailChrome)
+                            is TvDestination.Artist -> TvArtistScreen(current.name, current.id, artistViewModel, detailChrome)
+                            is TvDestination.Show -> TvShowScreen(current.id, current.name, showViewModel, detailChrome)
+                            else -> Unit
+                        }
                     }
+
+                    TvDestination.NowPlaying -> TvNowPlayingScreen(
+                        playerViewModel = playerViewModel,
+                        lyricsViewModel = lyricsViewModel,
+                        account = account,
+                        phoneOnline = phoneOnline,
+                        onSelectHome = { navigateTo(TvDestination.Home) },
+                        onSelectSearch = { navigateTo(TvDestination.Search) },
+                        onSelectLibrary = { navigateTo(TvDestination.Library) },
+                        onOpenSettings = { navigateTo(TvDestination.Settings) },
+                        onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
+                        onOpenAlbum = { name, artist, id -> navigateTo(TvDestination.Album(name, artist, id)) },
+                        onOpenShow = { id, name -> navigateTo(TvDestination.Show(id, name)) },
+                        onBack = { pages.back() },
+                    )
+
+                    TvDestination.Settings -> TvSettingsScreen(
+                        account = account,
+                        accountScope = accountScope,
+                        onBack = { pages.back() },
+                        onOpenPairing = { navigateTo(TvDestination.Pairing(allowCancel = true)) },
+                        onLoggedOut = {
+                            pages.startOver(TvDestination.Pairing(allowCancel = false))
+                        },
+                    )
                 }
-
-                TvDestination.NowPlaying -> TvNowPlayingScreen(
-                    playerViewModel = playerViewModel,
-                    lyricsViewModel = lyricsViewModel,
-                    account = account,
-                    phoneOnline = phoneOnline,
-                    playingFromContext = playingFromContext,
-                    onSelectHome = { navigateTo(TvDestination.Home) },
-                    onSelectSearch = { navigateTo(TvDestination.Search) },
-                    onSelectLibrary = { navigateTo(TvDestination.Library) },
-                    onOpenSettings = { navigateTo(TvDestination.Settings) },
-                    onOpenArtist = { name, id -> navigateTo(TvDestination.Artist(name, id)) },
-                    onOpenAlbum = { name, artist -> navigateTo(TvDestination.Album(name, artist)) },
-                    onBack = { popBack() },
-                )
-
-                TvDestination.Settings -> TvSettingsScreen(
-                    account = account,
-                    accountScope = accountScope,
-                    onBack = { popBack() },
-                    onOpenPairing = { navigateTo(TvDestination.Pairing(allowCancel = true)) },
-                    onLoggedOut = {
-                        backStack.clear()
-                        backStack.add(TvDestination.Pairing(allowCancel = false))
-                    },
-                )
             }
         }
+    }
+}
+
+/**
+ * The app's theme, laid out in the reading direction of the app's language. The language comes from
+ * the phone, so it can be another one than the television's, which Android follows.
+ */
+@Composable
+internal fun TvTheme(rightToLeft: Boolean, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalLayoutDirection provides if (rightToLeft) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+        SpotuiTheme(content = content)
     }
 }

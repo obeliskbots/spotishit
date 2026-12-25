@@ -11,12 +11,12 @@
 
 package com.metrolist.spotify.models
 
-import kotlinx.serialization.Serializable
-
-@Serializable
+/** What the catalog search found for one text, one list per kind; a kind without results is null or empty. */
 data class SpotifySearchResult(
     val tracks: SpotifyPaging<SpotifyTrack>? = null,
     val playlists: SpotifyPaging<SpotifyPlaylist>? = null,
     val albums: SpotifyPaging<SpotifyAlbum>? = null,
     val artists: SpotifyPaging<SpotifyArtist>? = null,
+    val shows: List<SpotifyHomeFeedItem.Show> = emptyList(),
+    val episodes: List<SpotifyEpisodeDetails> = emptyList(),
 )

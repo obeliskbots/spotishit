@@ -102,15 +102,15 @@ class BackgroundBudgetTest {
 
     @Test
     fun dataSaverAndLowBatteryStopSpeculativeWork() {
-        listOf(
-            idealWifi.copy(batteryPercent = 15),
-            idealWifi.copy(unmetered = false, dataSaver = true),
-        ).forEach { state ->
+        val lowBattery = idealWifi.copy(batteryPercent = 15)
+        val dataSaver = idealWifi.copy(unmetered = false, dataSaver = true)
+        listOf(lowBattery, dataSaver).forEach { state ->
             assertTrue(BackgroundBudget.allows(state, Work.NEXT))
-            assertTrue(BackgroundBudget.allows(state, Work.QUEUE))
             assertFalse(state.toString(), BackgroundBudget.allows(state, Work.VISIBLE))
             assertFalse(state.toString(), BackgroundBudget.allows(state, Work.CONTEXT))
         }
+        assertTrue(BackgroundBudget.allows(lowBattery, Work.QUEUE))
+        assertFalse("songs after the next one cost data", BackgroundBudget.allows(dataSaver, Work.QUEUE))
         val chargingLow = idealWifi.copy(batteryPercent = 15, charging = true)
         assertTrue(BackgroundBudget.allows(chargingLow, Work.VISIBLE))
     }

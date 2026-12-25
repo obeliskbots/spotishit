@@ -17,6 +17,7 @@ import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.models.SpotifyInternalToken
 import com.metrolist.spotify.models.SpotifyShowDetails
 import com.metrolist.spotify.models.SpotifyUser
+import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.podcast.Podcasts
 import com.music.spotui.stream.PlaybackAccounts
@@ -26,6 +27,7 @@ import com.music.spotui.ui.screens.HomeFacets
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -67,9 +69,9 @@ class AccountRetireTest {
             Result.success(SpotifyInternalToken("token-for-$spDc", System.currentTimeMillis() + 3_600_000L))
         }
         // Each test has its own files folder, so the catalog is opened in this one.
-        Api.HomeCache.forgetCatalogForTest()
+        HomeCache.forgetCatalogForTest()
         SpotifySession.changeSession(context, "", "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
     }
 
     @After
@@ -81,7 +83,7 @@ class AccountRetireTest {
         Podcasts.followSender = defaultFollowSender
         Podcasts.audioSource = defaultAudio
         SpotifySession.changeSession(context, "", "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
         Spotify.accessToken = null
     }
 
@@ -160,20 +162,20 @@ class AccountRetireTest {
     @Test
     fun scopeReadDuringTheSessionChangeIsAlreadyOutOfDate() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        var seen: Api.HomeCache.Scope? = null
+        var seen: HomeCache.Scope? = null
         // The reader runs while the session change stores its cookies, after the first raise of
         // the generation; it still sees the previous session's key.
-        Api.HomeCache.retireAccount(context) { seen = Api.HomeCache.scope(context) }
+        HomeCache.retireAccount(context) { seen = HomeCache.scope(context) }
         val scope = seen!!
-        assertFalse(Api.HomeCache.isCurrent(context, scope.key, scope.generation))
-        assertFalse(Api.HomeCache.isUnchanged(context, scope.key, scope.generation))
-        assertTrue(Api.HomeCache.scope(context).let { Api.HomeCache.isCurrent(context, it.key, it.generation) })
+        assertFalse(HomeCache.isCurrent(context, scope.key, scope.generation))
+        assertFalse(HomeCache.isUnchanged(context, scope.key, scope.generation))
+        assertTrue(HomeCache.scope(context).let { HomeCache.isCurrent(context, it.key, it.generation) })
     }
 
     @Test
     fun storingFollowedShowsKeepsTheCopiesOfOtherAccounts() = runBlocking {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val ownerA = Api.HomeCache.accountOwner(context)
+        val ownerA = HomeCache.accountOwner(context)
         Podcasts.followedSource = { Result.success(listOf(SpotifyShowDetails(id = "show-a", name = "Show A"))) }
         Podcasts.refreshFollowed(context, force = true)
 
@@ -198,7 +200,7 @@ class AccountRetireTest {
             SpotifySession.changeSession(context, "cookie-$n", "")
             Podcasts.followedSource = { Result.success(listOf(SpotifyShowDetails(id = "show-$n", name = "Show $n"))) }
             Podcasts.refreshFollowed(context, force = true)
-            Api.HomeCache.accountOwner(context)
+            HomeCache.accountOwner(context)
         }
         val stored = prefs.all.keys.filter { it.startsWith("followed_shows:") }.toSet()
         assertEquals(owners.takeLast(Podcasts.MAX_FOLLOWED_OWNERS).map { "followed_shows:$it" }.toSet(), stored)
@@ -209,7 +211,7 @@ class AccountRetireTest {
         SpotifySession.changeSession(context, "cookie-6", "")
         Podcasts.refreshFollowed(context, force = true)
         val after = prefs.all.keys.filter { it.startsWith("followed_shows:") }.toSet()
-        assertEquals(setOf(owners[4], owners[2], Api.HomeCache.accountOwner(context)).map { "followed_shows:$it" }.toSet(), after)
+        assertEquals(setOf(owners[4], owners[2], HomeCache.accountOwner(context)).map { "followed_shows:$it" }.toSet(), after)
     }
 
     @Test
@@ -256,7 +258,7 @@ class AccountRetireTest {
     fun likeConfirmedForThePreviousAccountIsReportedAsNotMade() {
         SpotifySession.changeSession(context, "cookie-a", "")
         val reported = mutableListOf<Boolean>()
-        val forA = SpotifySync.reportFor(context, Api.HomeCache.scope(context)) { reported += it }
+        val forA = SpotifySync.reportFor(context, HomeCache.scope(context)) { reported += it }
         forA(true)
         assertEquals("a success for the signed-in account is reported", listOf(true), reported)
 
@@ -264,7 +266,7 @@ class AccountRetireTest {
         // Account A's confirmation arrives after account B signed in: B's screens do not show it.
         forA(true)
         assertEquals(listOf(true, false), reported)
-        val forB = SpotifySync.reportFor(context, Api.HomeCache.scope(context)) { reported += it }
+        val forB = SpotifySync.reportFor(context, HomeCache.scope(context)) { reported += it }
         forB(true)
         forB(false)
         assertEquals(listOf(true, false, true, false), reported)
@@ -273,7 +275,7 @@ class AccountRetireTest {
     @Test
     fun playlistRolesOfThePreviousAccountAreReadAgain() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val generationA = Api.HomeCache.generation()
+        val generationA = HomeCache.generation()
         com.music.spotui.playlistedit.PlaylistEdit.rememberRole("pl1", com.music.spotui.playlistedit.PlaylistRole.OWNER, generationA)
         assertEquals(com.music.spotui.playlistedit.PlaylistRole.OWNER, com.music.spotui.playlistedit.PlaylistEdit.knownRole("pl1"))
 
@@ -282,8 +284,30 @@ class AccountRetireTest {
         // A role lookup that started for account A and answers after the switch is not kept.
         com.music.spotui.playlistedit.PlaylistEdit.rememberRole("pl1", com.music.spotui.playlistedit.PlaylistRole.OWNER, generationA)
         assertNull(com.music.spotui.playlistedit.PlaylistEdit.knownRole("pl1"))
-        com.music.spotui.playlistedit.PlaylistEdit.rememberRole("pl1", com.music.spotui.playlistedit.PlaylistRole.CONTRIBUTOR, Api.HomeCache.generation())
+        com.music.spotui.playlistedit.PlaylistEdit.rememberRole("pl1", com.music.spotui.playlistedit.PlaylistRole.CONTRIBUTOR, HomeCache.generation())
         assertEquals(com.music.spotui.playlistedit.PlaylistRole.CONTRIBUTOR, com.music.spotui.playlistedit.PlaylistEdit.knownRole("pl1"))
+    }
+
+    /** The request ended with the page, and the show left the listener's podcasts again. */
+    @Test
+    fun aShowFollowedJustBeforeItsPageClosesIsFollowed() = runBlocking {
+        SpotifySession.changeSession(context, "cookie-a", "")
+        Podcasts.followedSource = { Result.success(emptyList()) }
+        Podcasts.refreshFollowed(context, force = true)
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        Podcasts.followSender = { _, _ ->
+            asked.complete(Unit)
+            runCatching { answer.await() }.isSuccess
+        }
+        val show = com.music.spotui.podcast.ShowInfo("show-new", "New", "", "", "", false)
+        val page = async(Dispatchers.Default) { Podcasts.setFollowed(context, show, true) }
+        withTimeout(5_000L) { asked.await() }
+        page.cancel()
+        answer.complete(Unit)
+        page.join()
+        assertEquals(listOf("show-new"), Podcasts.followed.value?.map { it.id })
+        assertNotNull(followedStored())
     }
 
     @Test
@@ -333,11 +357,11 @@ class AccountRetireTest {
         ProfileCache.profileSource = { Result.success(SpotifyUser(id = "a", displayName = "Listener A")) }
         ProfileCache.ensure(context).join()
         assertEquals("Listener A", ProfileCache.name)
-        assertEquals("Listener A", Api.HomeCache.account?.name)
+        assertEquals("Listener A", HomeCache.account?.name)
 
         SpotifySession.changeSession(context, "cookie-b", "")
         assertNull(ProfileCache.name)
-        assertNull(Api.HomeCache.account)
+        assertNull(HomeCache.account)
 
         // A profile request of account A that ends after the next switch changes nothing.
         SpotifySession.changeSession(context, "cookie-a", "")
@@ -354,46 +378,70 @@ class AccountRetireTest {
         release.complete(Unit)
         request.join()
         assertNull(ProfileCache.name)
-        assertNull(Api.HomeCache.account)
-        val keyB = Api.HomeCache.accountCacheKey(context)
-        assertNull(Api.HomeCache.persistent(context).account(keyB))
+        assertNull(HomeCache.account)
+        val keyB = HomeCache.accountCacheKey(context)
+        assertNull(HomeCache.persistent(context).account(keyB))
     }
 
     @Test
     fun libraryEditsReadForThePreviousAccountAreRefused() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val keyA = Api.HomeCache.accountCacheKey(context)
-        val scopeA = Api.HomeCache.scope(context)
-        assertTrue(Api.HomeCache.publish(context, keyA, scopeA.generation) {
-            Api.HomeCache.playlistSongs["pl1"] = songs(0, 3)
+        val keyA = HomeCache.accountCacheKey(context)
+        val scopeA = HomeCache.scope(context)
+        assertTrue(HomeCache.publish(context, keyA, scopeA.generation) {
+            HomeCache.playlistSongs["pl1"] = songs(0, 3)
         })
 
         SpotifySession.changeSession(context, "cookie-b", "")
-        val scopeB = Api.HomeCache.scope(context)
+        val scopeB = HomeCache.scope(context)
         // B sees the same shared playlist, including the track A is about to remove.
-        assertTrue(Api.HomeCache.publish(context, scopeB.key, scopeB.generation) {
-            Api.HomeCache.library = emptyList()
-            Api.HomeCache.playlistSongs["pl1"] = songs(0, 2)
+        assertTrue(HomeCache.publish(context, scopeB.key, scopeB.generation) {
+            HomeCache.library = emptyList()
+            HomeCache.playlistSongs["pl1"] = songs(0, 2)
         })
         // A rename or a removal that account A confirmed arrives after the switch.
-        assertFalse(Api.HomeCache.editLibrary(context, scopeA) { error("account A's edit must not run") })
-        Api.HomeCache.removeTrackFromPlaylistSnapshot(context, "pl1", songs(0, 1).single().spotifyTrackId, scopeA)
-        assertEquals("account A's removal does not change B's list", 2, Api.HomeCache.playlistSongs["pl1"]?.size)
-        Api.HomeCache.removeTrackFromPlaylistSnapshot(context, "pl1", songs(1, 1).single().spotifyTrackId)
-        assertEquals("an edit for the signed-in account still applies", 1, Api.HomeCache.playlistSongs["pl1"]?.size)
-        assertTrue(Api.HomeCache.editLibrary(context, scopeB) { it })
+        assertFalse(SnapshotEdits.editLibrary(context, scopeA) { error("account A's edit must not run") })
+        SnapshotEdits.editPlaylist(context, "pl1", scopeA, without(songs(0, 1).single()))
+        assertEquals("account A's removal does not change B's list", 2, HomeCache.playlistSongs["pl1"]?.size)
+        SnapshotEdits.editPlaylist(context, "pl1", scopeB, without(songs(1, 1).single()))
+        assertEquals("an edit for the signed-in account still applies", 1, HomeCache.playlistSongs["pl1"]?.size)
+        assertTrue(SnapshotEdits.editLibrary(context, scopeB) { it })
+    }
+
+    /** A visit to the library in the moment before a change was saved showed and saved the list without it. */
+    @Test
+    fun aChangeOfTheLibraryIsKeptWhileItIsNotSavedYet() {
+        val before = listOf("one", "two").map { LibraryEntry(it, it, "Playlist", "", isPlaylist = true) }
+        for (inMemory in listOf(true, false)) {
+            SpotifySession.changeSession(context, "cookie-edit-$inMemory", "")
+            val scope = HomeCache.scope(context)
+            HomeCache.persistent(context).saveLibrary(scope.key, before)
+            assertTrue(HomeCache.publish(context, scope.key, scope.generation) { HomeCache.library = before.takeIf { inMemory } })
+            // The change is saved only after the lock is released.
+            val shown = HomeCache.underListLock {
+                assertTrue(SnapshotEdits.editLibrary(context, scope) { list -> list.filterNot { it.spotifyId == "two" } })
+                runBlocking { LibraryPages(context).entries(false).first() }
+            }
+            if (inMemory) assertFalse("two" in (shown as Response.Success).data.map { it.spotifyId })
+            val until = System.currentTimeMillis() + 5_000L
+            fun saved() = HomeCache.persistent(context).library(scope.key).orEmpty().map { it.spotifyId }
+            while ("two" in saved() && System.currentTimeMillis() < until) Thread.sleep(10)
+            assertTrue("one" in saved())
+            assertFalse("saved, in memory before: $inMemory", "two" in saved())
+            assertFalse("in memory", "two" in HomeCache.library.orEmpty().map { it.spotifyId })
+        }
     }
 
     @Test
     fun eachAccountKeepsItsCatalogAcrossSwitchesAndABareSessionClear() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val keyA = Api.HomeCache.accountCacheKey(context)
-        val catalog = Api.HomeCache.persistent(context)
+        val keyA = HomeCache.accountCacheKey(context)
+        val catalog = HomeCache.persistent(context)
         val saved = catalog.saveLikedSongs(keyA, songs(0, 3))
         assertTrue("saved: ${catalog.lastSaveError}", saved)
 
         SpotifySession.changeSession(context, "cookie-b", "")
-        val keyB = Api.HomeCache.accountCacheKey(context)
+        val keyB = HomeCache.accountCacheKey(context)
         assertTrue(catalog.saveLikedSongs(keyB, songs(10, 2)))
         assertFalse("a late save for account A is refused", catalog.saveLikedSongs(keyA, songs(20, 1)))
         assertEquals(songs(10, 2), catalog.likedSongs(keyB))
@@ -401,7 +449,7 @@ class AccountRetireTest {
 
         // Switching back finds account A's lists without any merge, and B's stay.
         SpotifySession.changeSession(context, "cookie-a", "")
-        assertEquals(songs(0, 3), Api.HomeCache.persistent(context).likedSongs(keyA))
+        assertEquals(songs(0, 3), HomeCache.persistent(context).likedSongs(keyA))
         assertEquals(songs(10, 2), catalog.likedSongs(keyB))
 
         // Clearing the session alone removes nothing (the Log out actions also ask for the
@@ -416,18 +464,19 @@ class AccountRetireTest {
     @Test
     fun logOutRemovalRemovesOnlyTheSignedOutCatalog() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val keyA = Api.HomeCache.accountCacheKey(context)
-        val ownerA = Api.HomeCache.accountOwner(context)
-        val catalog = Api.HomeCache.persistent(context)
+        val keyA = HomeCache.accountCacheKey(context)
+        val ownerA = HomeCache.accountOwner(context)
+        val catalog = HomeCache.persistent(context)
         assertTrue(catalog.saveLikedSongs(keyA, songs(0, 3)))
         SpotifySession.changeSession(context, "cookie-b", "")
-        val keyB = Api.HomeCache.accountCacheKey(context)
+        val keyB = HomeCache.accountCacheKey(context)
         assertTrue(catalog.saveLikedSongs(keyB, songs(10, 2)))
 
         // Account B logs out: the session is cleared, then its catalog removal is asked for.
-        val ownerB = Api.HomeCache.accountOwner(context)
+        val ownerB = HomeCache.accountOwner(context)
         SpotifySession.changeSession(context, "", "")
-        Api.HomeCache.forgetSignedOutCatalog(context, ownerB)
+        SignedOutCatalogs.mark(context, ownerB)
+        SignedOutCatalogs.remove(context, ownerB)
         val removals = java.io.File(context.filesDir, "feed_snapshot/removals")
         val until = System.currentTimeMillis() + 5_000L
         while (catalog.likedSongs(keyB) != null || (removals.list()?.isNotEmpty() == true)) {
@@ -441,14 +490,14 @@ class AccountRetireTest {
     @Test
     fun delayedCatalogRemovalLeavesALoginThatSignedInAgain() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val keyA = Api.HomeCache.accountCacheKey(context)
-        val ownerA = Api.HomeCache.accountOwner(context)
-        val catalog = Api.HomeCache.persistent(context)
+        val keyA = HomeCache.accountCacheKey(context)
+        val ownerA = HomeCache.accountOwner(context)
+        val catalog = HomeCache.persistent(context)
         assertTrue(catalog.saveLikedSongs(keyA, songs(0, 3)))
 
         // A logs out as SpotifySession.logOut does it: the removal is recorded, then the session
         // is cleared. The removal thread is held back.
-        Api.HomeCache.markCatalogRemoval(context, ownerA)
+        SignedOutCatalogs.mark(context, ownerA)
         SpotifySession.changeSession(context, "", "")
 
         // The same login signs in again; its list is read and updated through the same catalog
@@ -462,64 +511,64 @@ class AccountRetireTest {
         assertTrue(catalog.removeLogin(ownerA))
 
         // Reopened, A's updated list is there.
-        Api.HomeCache.forgetCatalogForTest()
+        HomeCache.forgetCatalogForTest()
         SpotifySession.changeSession(context, "cookie-a", "")
-        assertEquals("H38: the updated list of the returning login is kept", songs(0, 5), Api.HomeCache.persistent(context).likedSongs(keyA))
+        assertEquals("H38: the updated list of the returning login is kept", songs(0, 5), HomeCache.persistent(context).likedSongs(keyA))
     }
 
     @Test
     fun firstPageOfALaterFetchNeverReplacesACompleteListOfTheSameLength() {
-        val liked = Api.HomeCache.LIKED_LIST
+        val liked = HomeCache.LIKED_LIST
         val complete = songs(0, 3)
         // The record follows the list memory holds (M40), so the list is placed in memory first.
-        Api.HomeCache.likedSongs = complete
-        Api.HomeCache.markComplete(liked, complete)
+        HomeCache.likedSongs = complete
+        HomeCache.markComplete(liked, complete)
         // A cold fetch's first page has the same length as the complete list in memory.
-        assertFalse(Api.HomeCache.pageMayReplace(liked, complete, songs(0, 3)))
-        assertFalse(Api.HomeCache.pageMayReplace(liked, complete, songs(0, 5)))
+        assertFalse(HomeCache.pageMayReplace(liked, complete, songs(0, 3)))
+        assertFalse(HomeCache.pageMayReplace(liked, complete, songs(0, 5)))
         // A partial list, or one read from disk, is still filled or extended by the rows loaded so far.
-        assertTrue(Api.HomeCache.pageMayReplace(liked, null, songs(0, 3)))
-        assertTrue(Api.HomeCache.pageMayReplace(liked, songs(0, 2), songs(0, 3)))
-        assertFalse(Api.HomeCache.pageMayReplace(liked, songs(0, 4), songs(0, 3)))
+        assertTrue(HomeCache.pageMayReplace(liked, null, songs(0, 3)))
+        assertTrue(HomeCache.pageMayReplace(liked, songs(0, 2), songs(0, 3)))
+        assertFalse(HomeCache.pageMayReplace(liked, songs(0, 4), songs(0, 3)))
 
         // A removal from a complete list in memory leaves a complete list.
         SpotifySession.changeSession(context, "cookie-a", "")
-        val scope = Api.HomeCache.scope(context)
+        val scope = HomeCache.scope(context)
         val playlist = songs(0, 3)
-        assertTrue(Api.HomeCache.publish(context, scope.key, scope.generation) {
-            Api.HomeCache.playlistSongs["pl1"] = playlist
-            Api.HomeCache.markComplete("playlist:pl1", playlist)
+        assertTrue(HomeCache.publish(context, scope.key, scope.generation) {
+            HomeCache.playlistSongs["pl1"] = playlist
+            HomeCache.markComplete("playlist:pl1", playlist)
         })
-        Api.HomeCache.removeTrackFromPlaylistSnapshot(context, "pl1", playlist.first().spotifyTrackId)
-        val remaining = Api.HomeCache.playlistSongs["pl1"]
+        SnapshotEdits.editPlaylist(context, "pl1", scope, without(playlist.first()))
+        val remaining = HomeCache.playlistSongs["pl1"]
         assertEquals(2, remaining?.size)
-        assertTrue(Api.HomeCache.isComplete("playlist:pl1", remaining))
-        assertFalse(Api.HomeCache.pageMayReplace("playlist:pl1", remaining, songs(0, 2)))
+        assertTrue(HomeCache.isComplete("playlist:pl1", remaining))
+        assertFalse(HomeCache.pageMayReplace("playlist:pl1", remaining, songs(0, 2)))
         // After an account change nothing is known to be complete.
         SpotifySession.changeSession(context, "cookie-b", "")
-        assertFalse(Api.HomeCache.isComplete("playlist:pl1", remaining))
+        assertFalse(HomeCache.isComplete("playlist:pl1", remaining))
     }
 
     @Test
     fun listSavedWhileANewerFetchStartsIsAlsoShown() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val key = Api.HomeCache.accountCacheKey(context)
-        val generation = Api.HomeCache.generation()
+        val key = HomeCache.accountCacheKey(context)
+        val generation = HomeCache.generation()
         val list = "playlist:pl3"
-        val older = Api.HomeCache.startListFetch(list)
+        val older = HomeCache.startListFetch(list)
         var newer = 0L
         var shown = false
         // A newer fetch starts while the older one writes its list to disk.
         assertTrue(
-            Api.HomeCache.completeList(
+            HomeCache.completeList(
                 context, key, generation, list, older,
-                save = { newer = Api.HomeCache.startListFetch(list) },
+                save = { newer = HomeCache.startListFetch(list) },
                 publishMemory = { shown = true },
             ),
         )
         assertTrue("memory follows the list on disk", shown)
-        Api.HomeCache.finishListFetch(list, older)
-        Api.HomeCache.finishListFetch(list, newer)
+        HomeCache.finishListFetch(list, older)
+        HomeCache.finishListFetch(list, newer)
     }
 
     // ------------------------------------------------------------------------------------
@@ -530,47 +579,47 @@ class AccountRetireTest {
     @Test
     fun likedRemovalKeepsAPartialListPartialAndACompleteListComplete() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val scope = Api.HomeCache.scope(context)
-        val catalog = Api.HomeCache.persistent(context)
+        val scope = HomeCache.scope(context)
+        val catalog = HomeCache.persistent(context)
         val partial = songs(0, 4)
         assertTrue(catalog.savePartialLikedSongs(scope.key, partial))
-        assertTrue(Api.HomeCache.publish(context, scope.key, scope.generation) { Api.HomeCache.likedSongs = partial })
+        assertTrue(HomeCache.publish(context, scope.key, scope.generation) { HomeCache.likedSongs = partial })
 
-        Api.HomeCache.removeLikedFromSnapshot(context, scope.key, setOf("1", "2"), scope.generation)
-        assertEquals(listOf(0, 3), Api.HomeCache.likedSongs?.map { it.id })
-        assertFalse(Api.HomeCache.isComplete(Api.HomeCache.LIKED_LIST, Api.HomeCache.likedSongs))
+        SnapshotEdits.removeLiked(context, scope, setOf("1", "2"))
+        assertEquals(listOf(0, 3), HomeCache.likedSongs?.map { it.id })
+        assertFalse(HomeCache.isComplete(HomeCache.LIKED_LIST, HomeCache.likedSongs))
         assertEquals(listOf(0, 3), catalog.likedSongs(scope.key)?.map { it.id })
         assertTrue("the stored list is still partial", catalog.savePartialLikedSongs(scope.key, songs(0, 2)))
 
         // A complete list stays complete in memory and on disk.
         val full = songs(10, 3)
         assertTrue(catalog.saveLikedSongs(scope.key, full))
-        assertTrue(Api.HomeCache.publish(context, scope.key, scope.generation) {
-            Api.HomeCache.likedSongs = full
-            Api.HomeCache.markComplete(Api.HomeCache.LIKED_LIST, full)
+        assertTrue(HomeCache.publish(context, scope.key, scope.generation) {
+            HomeCache.likedSongs = full
+            HomeCache.markComplete(HomeCache.LIKED_LIST, full)
         })
-        Api.HomeCache.removeLikedFromSnapshot(context, scope.key, "11", scope.generation)
-        assertEquals(listOf(10, 12), Api.HomeCache.likedSongs?.map { it.id })
-        assertTrue(Api.HomeCache.isComplete(Api.HomeCache.LIKED_LIST, Api.HomeCache.likedSongs))
+        SnapshotEdits.removeLiked(context, scope, setOf("11"))
+        assertEquals(listOf(10, 12), HomeCache.likedSongs?.map { it.id })
+        assertTrue(HomeCache.isComplete(HomeCache.LIKED_LIST, HomeCache.likedSongs))
         assertFalse("a first page never replaces it", catalog.savePartialLikedSongs(scope.key, songs(10, 1)))
     }
 
     @Test
     fun completeListRecordsFollowThePlaylistsMemoryHolds() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val scope = Api.HomeCache.scope(context)
+        val scope = HomeCache.scope(context)
         for (index in 0 until 10) {
             val rows = songs(index * 10, 2)
-            Api.HomeCache.publish(context, scope.key, scope.generation) {
-                Api.HomeCache.playlistSongs["pl$index"] = rows
-                Api.HomeCache.markComplete("playlist:pl$index", rows)
+            HomeCache.publish(context, scope.key, scope.generation) {
+                HomeCache.playlistSongs["pl$index"] = rows
+                HomeCache.markComplete("playlist:pl$index", rows)
             }
         }
         assertTrue(
-            "no record outlives its playlist in memory: ${Api.HomeCache.completeListCountForTest()}",
-            Api.HomeCache.completeListCountForTest() <= 6,
+            "no record outlives its playlist in memory: ${HomeCache.completeListCountForTest()}",
+            HomeCache.completeListCountForTest() <= 6,
         )
-        assertTrue(Api.HomeCache.isComplete("playlist:pl9", Api.HomeCache.playlistSongs["pl9"]))
+        assertTrue(HomeCache.isComplete("playlist:pl9", HomeCache.playlistSongs["pl9"]))
     }
 
     @Test
@@ -581,9 +630,9 @@ class AccountRetireTest {
 
     private fun returningAccountGetsItsHeartsBack() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val keyA = Api.HomeCache.accountCacheKey(context)
-        val ownerA = Api.HomeCache.accountOwner(context)
-        assertTrue(Api.HomeCache.persistent(context).saveLikedSongs(keyA, songs(0, 3)))
+        val keyA = HomeCache.accountCacheKey(context)
+        val ownerA = HomeCache.accountOwner(context)
+        assertTrue(HomeCache.persistent(context).saveLikedSongs(keyA, songs(0, 3)))
         // A waiting unlike of song 1 and a waiting like of song 50, made while A was signed in.
         LikeQueue.admit(context, ownerA, "1", "t1", false)
         LikeQueue.admit(context, ownerA, "50", "t50", true)
@@ -637,16 +686,19 @@ class AccountRetireTest {
     @Test
     fun playlistRoleReadForTheReplacedAccountIsNotReturned() {
         SpotifySession.changeSession(context, "cookie-a", "")
-        val generationA = Api.HomeCache.generation()
+        val generationA = HomeCache.generation()
         SpotifySession.changeSession(context, "cookie-b", "")
         assertFalse(com.music.spotui.playlistedit.PlaylistEdit.rememberRole("pl2", com.music.spotui.playlistedit.PlaylistRole.OWNER, generationA))
-        assertTrue(com.music.spotui.playlistedit.PlaylistEdit.rememberRole("pl2", com.music.spotui.playlistedit.PlaylistRole.OWNER, Api.HomeCache.generation()))
+        assertTrue(com.music.spotui.playlistedit.PlaylistEdit.rememberRole("pl2", com.music.spotui.playlistedit.PlaylistRole.OWNER, HomeCache.generation()))
     }
 
     /** The stored followed shows of the signed-in account, kept under its own id. */
     private fun followedStored(): String? =
         context.getSharedPreferences("spotishit_podcasts", Context.MODE_PRIVATE)
-            .getString("followed_shows:" + Api.HomeCache.accountOwner(context), null)
+            .getString("followed_shows:" + HomeCache.accountOwner(context), null)
+
+    private fun without(song: SongsModel): (List<SongsModel>) -> List<SongsModel> =
+        { songs -> songs.filterNot { it.spotifyTrackId == song.spotifyTrackId } }
 
     private fun songs(first: Int, count: Int) = (first until first + count).map { i ->
         SongsModel(i, "Song $i", "Album", "Artist", "", "spotify:track:$i", "t$i")

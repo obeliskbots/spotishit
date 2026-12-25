@@ -10,7 +10,12 @@
  */
 package com.music.spotui.orpheon
 
+import android.net.Uri
 import android.util.Base64
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import java.io.ByteArrayInputStream
 
 /**
  * Lossless DASH answers of Orpheon `audio-source` hooks.
@@ -35,8 +40,8 @@ object OrpheonDash {
 
     /**
      * Decodes [base64] and checks that it is a DASH manifest of the documented form. Returns null
-     * when it is not valid base64, larger than 1 MB, not an MPD, or has segment addresses that
-     * are not https.
+     * when it is not valid base64, larger than 1 MB, not an MPD, has segment addresses that are
+     * not https, or cannot be read by the player.
      */
     fun parse(base64: String?): Manifest? {
         val compact = base64?.filterNot { it.isWhitespace() }?.takeIf { it.isNotEmpty() } ?: return null
@@ -48,10 +53,21 @@ object OrpheonDash {
         if (!xml.contains("SegmentTemplate")) return null
         val addresses = Regex("""(?:initialization|media)\s*=\s*"([^"]*)"""").findAll(xml).map { it.groupValues[1] }.toList()
         if (addresses.isEmpty() || addresses.any { !it.replace("&amp;", "&").startsWith("https://") }) return null
+        if (!playable(bytes)) return null
         val codecs = Regex("""codecs\s*=\s*"([^"]*)"""").findAll(xml).map { it.groupValues[1].lowercase() }.toList()
         val flac = codecs.any { it.startsWith("flac") } || (codecs.isEmpty() && xml.contains("audio/flac"))
         return Manifest(compact, xml, durationMs(xml), flac)
     }
+
+    /**
+     * Whether the player's own parser reads [manifest] as a complete recording. The player is given
+     * the manifest on the main thread, where a manifest it cannot read would end the app.
+     */
+    @OptIn(UnstableApi::class)
+    private fun playable(manifest: ByteArray): Boolean = runCatching {
+        val read = DashManifestParser().parse(Uri.EMPTY, ByteArrayInputStream(manifest))
+        !read.dynamic && read.periodCount > 0
+    }.getOrDefault(false)
 
     /** True when [url] is a manifest address made by [Manifest.dataUri]. */
     fun isDataUri(url: String?): Boolean = url?.startsWith(DATA_PREFIX) == true

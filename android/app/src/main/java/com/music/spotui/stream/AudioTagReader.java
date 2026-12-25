@@ -30,9 +30,16 @@ import java.util.Locale;
  */
 public final class AudioTagReader {
     private static final int MAX_MOOV_BYTES = 64 * 1024 * 1024;
-    private static final int MAX_OGG_SCAN_BYTES = 512 * 1024;
     private static final int MAX_VORBIS_COMMENT_BYTES = 8 * 1024 * 1024;
+    private static final int FIRST_OGG_SCAN_BYTES = 512 * 1024;
+
+    /** The longest comments with the page headers that lie between their parts. */
+    private static final int MAX_OGG_SCAN_BYTES = MAX_VORBIS_COMMENT_BYTES + 128 * 1024;
     private static final int MAX_ID3_BYTES = 16 * 1024 * 1024;
+    private static final int ID3_HEADER_BYTES = 10;
+
+    /** The head and the comments of a stream are among its first packets. */
+    private static final int MAX_OGG_PACKETS = 4;
 
     private AudioTagReader() { }
 
@@ -218,7 +225,7 @@ public final class AudioTagReader {
         if (count >= 4) {
             if (head[0] == 'f' && head[1] == 'L' && head[2] == 'a' && head[3] == 'C') return ".flac";
             if (head[0] == 'O' && head[1] == 'g' && head[2] == 'g' && head[3] == 'S') return ".ogg";
-            if (head[0] == 'I' && head[1] == 'D' && head[2] == '3') return ".mp3";
+            if (head[0] == 'I' && head[1] == 'D' && head[2] == '3') return isFlacAfterId3(file) ? ".flac" : ".mp3";
             if (count >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F'
                     && head[8] == 'W' && head[9] == 'A' && head[10] == 'V' && head[11] == 'E') return ".wav";
             if (count >= 8 && head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p') return ".m4a";
@@ -226,11 +233,20 @@ public final class AudioTagReader {
         return ext == null ? "" : ext;
     }
 
+    /** Some programs write an ID3 tag, which belongs to MP3, in front of a FLAC stream. */
+    private static boolean isFlacAfterId3(File file) throws IOException {
+        try (InputStream in = new FileInputStream(file)) {
+            skipFully(in, id3End(file));
+            return startsWithAscii(readUpTo(in, 4), "fLaC");
+        }
+    }
+
     // ---- FLAC ----
 
     private static void readFlac(File file, Builder builder) throws IOException {
         builder.lossless = true;
         try (InputStream in = new FileInputStream(file)) {
+            skipFully(in, id3End(file));
             byte[] magic = readUpTo(in, 4);
             if (magic.length < 4 || magic[0] != 'f' || magic[1] != 'L' || magic[2] != 'a' || magic[3] != 'C') return;
             boolean last = false;
@@ -298,29 +314,36 @@ public final class AudioTagReader {
     private static void readOgg(File file, Builder builder) throws IOException {
         try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
             long fileLen = raf.length();
-            int scanLen = (int) Math.min(fileLen, MAX_OGG_SCAN_BYTES);
-            byte[] head = new byte[scanLen];
-            raf.readFully(head);
-
-            List<byte[]> packets = extractOggPackets(head);
             int preSkip = 0;
             boolean isOpus = false;
             boolean isVorbis = false;
-            for (byte[] packet : packets) {
-                if (!isOpus && !isVorbis && packet.length >= 19 && startsWithAscii(packet, "OpusHead")) {
-                    isOpus = true;
-                    preSkip = ((packet[10] & 0xFF)) | ((packet[11] & 0xFF) << 8);
-                    builder.sampleRateHz = 48000;
-                } else if (!isOpus && !isVorbis && packet.length >= 16 && packet[0] == 1 && startsWithAsciiOffset(packet, 1, "vorbis")) {
-                    isVorbis = true;
-                    builder.sampleRateHz = le32(packet, 12);
-                } else if (isOpus && packet.length >= 8 && startsWithAscii(packet, "OpusTags")) {
-                    parseVorbisComments(packet, 8, packet.length, builder);
-                    break;
-                } else if (isVorbis && packet.length >= 7 && packet[0] == 3 && startsWithAsciiOffset(packet, 1, "vorbis")) {
-                    parseVorbisComments(packet, 7, packet.length, builder);
-                    break;
+            boolean commented = false;
+            // A cover is kept inside the comments and can make them several megabytes long, so more
+            // of the file is read when they go on after the part read so far.
+            for (int scan = FIRST_OGG_SCAN_BYTES; !commented; scan *= 4) {
+                byte[] head = new byte[(int) Math.min(fileLen, Math.min(scan, MAX_OGG_SCAN_BYTES))];
+                raf.seek(0L);
+                raf.readFully(head);
+                List<byte[]> packets = extractOggPackets(head);
+                for (byte[] packet : packets) {
+                    if (!isOpus && !isVorbis && packet.length >= 19 && startsWithAscii(packet, "OpusHead")) {
+                        isOpus = true;
+                        preSkip = ((packet[10] & 0xFF)) | ((packet[11] & 0xFF) << 8);
+                        builder.sampleRateHz = 48000;
+                    } else if (!isOpus && !isVorbis && packet.length >= 16 && packet[0] == 1 && startsWithAsciiOffset(packet, 1, "vorbis")) {
+                        isVorbis = true;
+                        builder.sampleRateHz = le32(packet, 12);
+                    } else if (isOpus && packet.length >= 8 && startsWithAscii(packet, "OpusTags")) {
+                        parseVorbisComments(packet, 8, packet.length, builder);
+                        commented = true;
+                        break;
+                    } else if (isVorbis && packet.length >= 7 && packet[0] == 3 && startsWithAsciiOffset(packet, 1, "vorbis")) {
+                        parseVorbisComments(packet, 7, packet.length, builder);
+                        commented = true;
+                        break;
+                    }
                 }
+                if (packets.size() >= MAX_OGG_PACKETS || head.length == fileLen || head.length == MAX_OGG_SCAN_BYTES) break;
             }
 
             if ((isOpus || isVorbis) && builder.durationMs <= 0L && builder.sampleRateHz > 0) {
@@ -340,11 +363,12 @@ public final class AudioTagReader {
         }
     }
 
+    /** The packets that are complete in {@code data}, up to {@link #MAX_OGG_PACKETS}. */
     private static List<byte[]> extractOggPackets(byte[] data) {
         List<byte[]> packets = new ArrayList<>();
         ByteArrayOutputStream current = new ByteArrayOutputStream();
         int cursor = 0;
-        while (cursor + 27 <= data.length && packets.size() < 4) {
+        while (cursor + 27 <= data.length && packets.size() < MAX_OGG_PACKETS) {
             if (data[cursor] != 'O' || data[cursor + 1] != 'g' || data[cursor + 2] != 'g' || data[cursor + 3] != 'S') {
                 cursor++;
                 continue;
@@ -363,7 +387,7 @@ public final class AudioTagReader {
                 if (segLen < 255) {
                     packets.add(current.toByteArray());
                     current.reset();
-                    if (packets.size() >= 4) return packets;
+                    if (packets.size() >= MAX_OGG_PACKETS) return packets;
                 }
             }
             cursor = segCursor;
@@ -397,38 +421,26 @@ public final class AudioTagReader {
     };
     private static final int[] MP3_SAMPLE_RATES_V1 = {44100, 48000, 32000, 0};
 
+    /** Where the ID3 tag at the start of [file] ends, or 0 for a file without one. */
+    private static long id3End(File file) throws IOException {
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] header = readUpTo(in, ID3_HEADER_BYTES);
+            if (header.length < ID3_HEADER_BYTES || !startsWithAscii(header, "ID3")) return 0L;
+            int size = syncsafe(header, 6);
+            boolean footer = (header[3] & 0xFF) == 4 && (header[5] & 0x10) != 0;
+            long end = (long) ID3_HEADER_BYTES + size + (footer ? ID3_HEADER_BYTES : 0);
+            return size > 0 && size <= MAX_ID3_BYTES && end <= file.length() ? end : 0L;
+        }
+    }
+
     private static void readMp3(File file, Builder builder) throws IOException {
         try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
             long fileLen = raf.length();
-            if (fileLen < 10) return;
-            byte[] header = new byte[10];
-            raf.readFully(header);
-            long audioOffset = 0L;
-            if (header[0] == 'I' && header[1] == 'D' && header[2] == '3') {
-                int major = header[3] & 0xFF;
-                int flags = header[5] & 0xFF;
-                int size = syncsafe(header, 6);
-                if (size > 0 && size <= MAX_ID3_BYTES && 10L + size <= fileLen) {
-                    audioOffset = 10L + size;
-                    if ((major == 3 || major == 4) && (flags & 0x80) == 0) {
-                        byte[] body = new byte[size];
-                        raf.readFully(body);
-                        int cursor = 0;
-                        if ((flags & 0x40) != 0 && size >= 4) {
-                            int extSize = major == 4 ? syncsafe(body, 0) : (int) u32(body, 0);
-                            if (extSize >= 4 && extSize < size) cursor = extSize;
-                        }
-                        while (cursor + 10 <= size) {
-                            if (body[cursor] == 0) break;
-                            String id = new String(body, cursor, 4, StandardCharsets.ISO_8859_1);
-                            int length = major == 4 ? syncsafe(body, cursor + 4) : (int) u32(body, cursor + 4);
-                            if (length < 0 || cursor + 10 + length > size || !id.matches("[A-Z0-9]{4}")) break;
-                            byte[] frameData = Arrays.copyOfRange(body, cursor + 10, cursor + 10 + length);
-                            parseId3Frame(id, frameData, builder);
-                            cursor += 10 + length;
-                        }
-                    }
-                }
+            long audioOffset = id3End(file);
+            if (audioOffset > 0L) {
+                byte[] tag = new byte[(int) audioOffset];
+                raf.readFully(tag);
+                readId3(tag, builder);
             }
             if (audioOffset < fileLen) {
                 int probeLen = (int) Math.min(8192L, fileLen - audioOffset);
@@ -440,35 +452,95 @@ public final class AudioTagReader {
         }
     }
 
+    /** Reads the frames of [tag], a whole ID3 tag of version 2.2, 2.3 or 2.4 with its header. */
+    private static void readId3(byte[] tag, Builder builder) {
+        int major = tag[3] & 0xFF;
+        int flags = tag[5] & 0xFF;
+        // In version 2.2 the second flag says that the tag is compressed, in a way never defined.
+        if (major < 2 || major > 4 || (major == 2 && (flags & 0x40) != 0)) return;
+        byte[] body = Arrays.copyOfRange(tag, ID3_HEADER_BYTES, tag.length);
+        boolean unsynchronised = (flags & 0x80) != 0;
+        if (unsynchronised && major < 4) body = resynchronise(body);
+        int cursor = 0;
+        if (major > 2 && (flags & 0x40) != 0 && body.length >= 4) {
+            // Version 2.3 does not count the four bytes that hold the size.
+            int extSize = major == 4 ? syncsafe(body, 0) : (int) u32(body, 0) + 4;
+            if (extSize >= 4 && extSize < body.length) cursor = extSize;
+        }
+        int idLength = major == 2 ? 3 : 4;
+        int headerLength = major == 2 ? 6 : 10;
+        while (cursor + headerLength <= body.length && body[cursor] != 0) {
+            String id = new String(body, cursor, idLength, StandardCharsets.ISO_8859_1);
+            int length = switch (major) {
+                case 2 -> (int) (u32(body, cursor + 2) & 0xFFFFFF);
+                case 3 -> (int) u32(body, cursor + 4);
+                default -> syncsafe(body, cursor + 4);
+            };
+            int start = cursor + headerLength;
+            if (length < 0 || length > body.length - start || !id.matches("[A-Z0-9]+")) break;
+            byte[] data = Arrays.copyOfRange(body, start, start + length);
+            if (major == 4) data = plainFrame(data, body[cursor + 9] & 0xFF, unsynchronised);
+            parseId3Frame(id, data, builder);
+            cursor = start + length;
+        }
+    }
+
+    /** The content of a frame of version 2.4, whose [format] flags say what was added to it. */
+    private static byte[] plainFrame(byte[] data, int format, boolean unsynchronised) {
+        byte[] content = (format & 0x01) != 0 && data.length >= 4 ? Arrays.copyOfRange(data, 4, data.length) : data;
+        return unsynchronised || (format & 0x02) != 0 ? resynchronise(content) : content;
+    }
+
+    /** Takes out the zeros that keep a tag from looking like the start of an MP3 frame. */
+    private static byte[] resynchronise(byte[] data) {
+        byte[] out = new byte[data.length];
+        int length = 0;
+        for (int i = 0; i < data.length; i++) {
+            if (data[i] == 0 && i > 0 && (data[i - 1] & 0xFF) == 0xFF) continue;
+            out[length++] = data[i];
+        }
+        return Arrays.copyOf(out, length);
+    }
+
+    /** Takes one frame; version 2.2 has names of three letters. */
     private static void parseId3Frame(String id, byte[] data, Builder builder) {
         switch (id) {
             case "TIT2":
+            case "TT2":
                 builder.acceptTag("TITLE", decodeId3Text(data));
                 break;
             case "TPE1":
+            case "TP1":
                 builder.acceptTag("ARTIST", decodeId3Text(data));
                 break;
             case "TALB":
+            case "TAL":
                 builder.acceptTag("ALBUM", decodeId3Text(data));
                 break;
             case "TSRC":
+            case "TRC":
                 builder.acceptTag("ISRC", decodeId3Text(data));
                 break;
             case "TLEN":
+            case "TLE":
                 builder.acceptTag("TLEN", decodeId3Text(data));
                 break;
-            case "TXXX": {
+            case "TXXX":
+            case "TXX": {
                 String[] pair = decodeId3Txxx(data);
                 builder.acceptTag(pair[0], pair[1]);
                 break;
             }
             case "COMM":
+            case "COM":
                 builder.acceptTag("COMMENT", decodeId3Comment(data));
                 break;
             case "USLT":
+            case "ULT":
                 builder.hasLyrics = true;
                 break;
             case "APIC":
+            case "PIC":
                 builder.hasArtwork = true;
                 break;
             default:

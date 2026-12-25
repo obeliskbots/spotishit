@@ -11,10 +11,12 @@
 package com.music.spotui.connect.auth
 
 import android.content.Context
+import android.net.ConnectivityManager
 import com.metrolist.spotify.Spotify
 import com.music.spotui.connect.SpotifyMode
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.api.SpotifyTokenProvider as AppSpotifyTokenProvider
+import com.music.spotui.net.ActiveNetwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
@@ -34,6 +36,9 @@ interface SpotifyTokenProvider {
     fun refreshToken(rejectedAccessToken: String?): SpotifyToken?
     fun markRejected(accessToken: String)
     fun clearRejection()
+
+    /** Whether there is no token because the sign-in service fails, so that asking again later can help. */
+    fun serviceFails(): Boolean = false
 }
 
 /**
@@ -87,7 +92,15 @@ class CoreSpotifyTokenProvider(
         rejectedBearer = null
     }
 
+    override fun serviceFails(): Boolean = AppSpotifyTokenProvider.serviceFails()
+
+    /**
+     * Requests a token. While a song plays this is called with every update of the player, so
+     * nothing is sent without a network; the first call after it is back requests the token.
+     */
     private fun mintToken(): SpotifyToken? {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java)
+        if (manager != null && ActiveNetwork.capabilities(manager) == null) return null
         val ok = runCatching {
             runBlocking(Dispatchers.IO) {
                 AppSpotifyTokenProvider.ensureToken(appContext)

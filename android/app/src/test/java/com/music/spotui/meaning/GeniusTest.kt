@@ -92,6 +92,13 @@ class GeniusTest {
     }
 
     @Test
+    fun aShortLineIsNotTheMiddleOfAnother() {
+        assertTrue(GeniusMatch.forLine(listOf(note("Nobody knows the trouble I've seen")), "No").isEmpty())
+        assertEquals(1, GeniusMatch.forLine(listOf(note("No!\nI won't go")), "No").size)
+        assertEquals(1, GeniusMatch.forLine(listOf(note("我爱你一万年")), "我爱你").size)
+    }
+
+    @Test
     fun parsesSearchAboutAndReferents() {
         val search = """{"response":{"sections":[{"type":"top_hit","hits":[]},{"type":"song","hits":[
             {"result":{"id":1063,"title":"Bohemian Rhapsody","artist_names":"Queen","path":"/Queen-bohemian-rhapsody-lyrics",

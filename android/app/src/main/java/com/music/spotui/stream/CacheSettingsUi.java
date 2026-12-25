@@ -27,6 +27,7 @@ import android.widget.TextView;
 import com.music.spotui.cache.CacheSettings;
 import com.music.spotui.cache.PlaybackCache;
 import com.music.spotui.cache.StorageBudget;
+import com.music.spotui.ui.components.Haptics;
 import com.music.spotui.update.AppNotice;
 import java.util.ArrayList;
 import java.util.List;
@@ -212,7 +213,7 @@ final class CacheSettingsUi {
     /** Draws [reading] into the meter's views. */
     private static void show(Context context, Meter meter, Reading reading) {
         meter.shown = reading;
-        meter.used.setText(CacheSettings.INSTANCE.format(reading.total) + " " + Lang.t("of") + " " + CacheSettings.INSTANCE.format(reading.effective));
+        meter.used.setText(Lang.format("{} of {}", CacheSettings.INSTANCE.format(reading.total), CacheSettings.INSTANCE.format(reading.effective)));
         meter.bar.removeAllViews();
         for (Part part : reading.parts) {
             View segment = new View(context);
@@ -342,9 +343,8 @@ final class CacheSettingsUi {
         SettingsKit.block(content, limitHero(context, automatic ? CacheSettings.INSTANCE.format(facts.suggested) : CacheSettings.formatLimit(current), automatic, facts.used));
 
         SettingsKit.group(content);
-        SettingsKit.choice(content, null, "Automatic", CacheSettings.INSTANCE.format(facts.suggested) + " " + Lang.t("now"), automatic, true, () -> {
+        SettingsKit.choice(content, null, "Automatic", Lang.format("{} now", CacheSettings.INSTANCE.format(facts.suggested)), automatic, true, () -> {
             CacheSettings.INSTANCE.useAutomaticLimit(context);
-            AppNotice.show(context, Lang.t("Storage limit set to Automatic"));
             redo.run();
         });
 
@@ -360,7 +360,7 @@ final class CacheSettingsUi {
             if (bytes > facts.max) detail = (detail.isEmpty() ? "" : detail + " · ") + Lang.t("more than fits now");
             else if (bytes <= facts.outsideAt.applyAsLong(bytes)) detail = (detail.isEmpty() ? "" : detail + " · ") + Lang.t("no room for cached songs");
             SettingsKit.choice(content, null, CacheSettings.formatLimit(bytes), detail, !automatic && bytes == current, true,
-                    () -> apply(context, bytes, facts, redo));
+                    () -> apply(context, bytes, redo));
         }
 
         SettingsKit.header(content, "Custom size");
@@ -378,7 +378,7 @@ final class CacheSettingsUi {
         unitsSize.setMarginStart(SettingsKit.dp(context, 8));
         row.addView(units, unitsSize);
         // The footer under the field shows the accepted range, and explains a size that cannot be used.
-        String range = Lang.t("At least 250 MB") + " · " + Lang.t("{} fits now").replace("{}", CacheSettings.INSTANCE.format(facts.max));
+        String range = Lang.t("At least 250 MB") + " · " + Lang.format("{} fits now", CacheSettings.INSTANCE.format(facts.max));
         TextView[] note = new TextView[1];
         Runnable set = () -> {
             long bytes = CacheSettings.parseLimit(field.getText().toString(), gigabytes[0]);
@@ -394,7 +394,7 @@ final class CacheSettingsUi {
                 return;
             }
             hideKeyboard(field);
-            apply(context, bytes, facts, redo);
+            apply(context, bytes, redo);
         };
         android.widget.Button button = SettingsKit.button(context, "Set", true, set);
         button.setPadding(SettingsKit.dp(context, 18), 0, SettingsKit.dp(context, 18), 0);
@@ -434,12 +434,9 @@ final class CacheSettingsUi {
         });
     }
 
-    /** Saves [bytes] as the limit, says so, and draws the page again with its check. */
-    private static void apply(Context context, long bytes, LimitFacts facts, Runnable redo) {
+    /** Saves [bytes] as the limit and draws the page again with its check. */
+    private static void apply(Context context, long bytes, Runnable redo) {
         CacheSettings.INSTANCE.setLimitBytes(context, bytes);
-        String text = Lang.t("Storage limit set to {}").replace("{}", CacheSettings.formatLimit(bytes));
-        if (bytes > facts.max) text += " · " + Lang.t("{} fits now").replace("{}", CacheSettings.INSTANCE.format(facts.max));
-        AppNotice.show(context, text);
         redo.run();
     }
 
@@ -451,7 +448,7 @@ final class CacheSettingsUi {
         block.setPadding(side, SettingsKit.dp(context, 16), side, SettingsKit.dp(context, 16));
         TextView value = SettingsKit.text(context, limit, 34, 2, SettingsKit.TEXT);
         block.addView(value, new LinearLayout.LayoutParams(-1, -2));
-        String line = (automatic ? Lang.t("Automatic") + " · " : "") + CacheSettings.INSTANCE.format(used) + " " + Lang.t("in use");
+        String line = (automatic ? Lang.t("Automatic") + " · " : "") + Lang.format("{} in use", CacheSettings.INSTANCE.format(used));
         TextView detail = SettingsKit.text(context, line, 14, 0, SettingsKit.MUTED);
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-1, -2);
         gap.topMargin = SettingsKit.dp(context, 4);
@@ -463,6 +460,7 @@ final class CacheSettingsUi {
     /** The field a size is typed into: digits and one decimal separator, a point or a comma. */
     private static EditText sizeField(Context context) {
         EditText field = new EditText(context);
+        Haptics.follow(field);
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         field.setKeyListener(DigitsKeyListener.getInstance("0123456789.,"));
@@ -480,7 +478,7 @@ final class CacheSettingsUi {
         android.graphics.drawable.GradientDrawable caret = new android.graphics.drawable.GradientDrawable();
         caret.setColor(SettingsKit.ACCENT);
         caret.setSize(SettingsKit.dp(context, 2), SettingsKit.dp(context, 20));
-        field.setTextCursorDrawable(caret);
+        if (android.os.Build.VERSION.SDK_INT >= 29) field.setTextCursorDrawable(caret);
         Lang.setHint(field, "Size");
         Lang.describe(field, "Custom size");
         return field;
@@ -545,12 +543,11 @@ final class CacheSettingsUi {
     private static void confirmClear(Context context, Runnable done) {
         CheckBox history = new CheckBox(context);
         history.setText(Lang.t("Also forget what the cache learned about my listening"));
-        int pad = PlaybackSetupUi.dp(context, 20);
-        history.setPadding(pad / 2, pad / 2, pad, 0);
-        AlertDialog.Builder dialog = new AlertDialog.Builder(context);
+        history.setPaddingRelative(SettingsKit.dp(context, 8), 0, 0, 0);
+        AlertDialog.Builder dialog = AppAlert.builder(context);
         Lang.title(dialog, "Clear playback cache?");
         Lang.message(dialog, "Cached songs are removed and will stream again when played. Downloaded songs are kept.");
-        dialog.setView(history);
+        dialog.setView(AppAlert.inLine(history));
         Lang.positive(dialog, "Clear", (d, which) -> {
             Context app = context.getApplicationContext();
             boolean forget = history.isChecked();

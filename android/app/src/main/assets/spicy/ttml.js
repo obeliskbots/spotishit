@@ -1,1 +1,33 @@
-(()=>{const bridge=window.Spotishit;const dialog=document.getElementById("lyrics-settings");const status=document.getElementById("ttml-status");const add=document.getElementById("ttml-import");const remove=document.getElementById("ttml-remove");if(!bridge||!dialog||!status||!add||!remove)return;let timer=0;function refresh(){let state;try{state=JSON.parse(bridge.ttmlStatus?bridge.ttmlStatus():"{}")}catch(e){state={}}status.textContent=state.message||"";remove.hidden=!state.imported;add.textContent=state.imported?"Replace TTML":"Import TTML";add.disabled=!!state.busy}function poll(){clearTimeout(timer);if(!dialog.open)return;refresh();timer=setTimeout(poll,700)}add.addEventListener("click",()=>{bridge.importTtml&&bridge.importTtml();setTimeout(poll,300)});remove.addEventListener("click",()=>{bridge.removeTtml&&bridge.removeTtml();setTimeout(poll,300)});new MutationObserver(()=>{if(dialog.open)poll()}).observe(dialog,{attributes:true,attributeFilter:["open"]});document.addEventListener("visibilitychange",()=>{if(!document.hidden&&dialog.open)poll()})})();
+/*
+ * The "Your TTML" part of the lyrics settings, and word to the app when the settings open or close.
+ * The page can run in its own process, so it only sends actions; the app answers "ttml-status" by
+ * calling ttmlState.
+ */
+(() => {
+  const bridge = window.Spotishit;
+  const dialog = document.getElementById("lyrics-settings");
+  const status = document.getElementById("ttml-status");
+  const add = document.getElementById("ttml-import");
+  const remove = document.getElementById("ttml-remove");
+  if (!bridge || !dialog || !status || !add || !remove) return;
+  let timer = 0;
+  window.ttmlState = state => {
+    status.textContent = state.message || "";
+    remove.hidden = !state.imported;
+    add.textContent = state.imported ? "Replace TTML" : "Import TTML";
+    add.disabled = !!state.busy;
+  };
+  function poll() {
+    clearTimeout(timer);
+    if (!dialog.open) return;
+    bridge.action("ttml-status", 0);
+    timer = setTimeout(poll, 700);
+  }
+  add.addEventListener("click", () => bridge.action("ttml-import", 0));
+  remove.addEventListener("click", () => bridge.action("ttml-remove", 0));
+  new MutationObserver(() => {
+    bridge.action("settings", dialog.open ? 1 : 0);
+    poll();
+  }).observe(dialog, { attributes: true, attributeFilter: ["open"] });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+})();

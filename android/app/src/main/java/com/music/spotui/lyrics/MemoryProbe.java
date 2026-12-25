@@ -31,247 +31,381 @@ import java.io.Writer;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
-/** Framework component for memory probe. */
+/**
+ * Measures the memory and threads of the running app for a developer with a computer. A broadcast,
+ * which only the shell may send, names the operation in "op", a word for the file in "tag" and a
+ * value in "arg". The answer goes to the log; longer ones go into a file in the app's external folder.
+ */
 public final class MemoryProbe {
     public static final String ACTION = "com.music.spotishit.MEMORY_PROBE";
+
+    /** Only the shell and the system hold this permission. */
+    private static final String SENDER_PERMISSION = "android.permission.DUMP";
+
+    /** Operations that touch views or the players, or that measure drawing on the main thread. */
+    private static final Set<String> MAIN_THREAD_OPERATIONS =
+            Set.of("eval", "main", "trim", "hwframe");
+
+    private static final int LONGEST_ANSWER = 1500;
+    private static final int STACK_DEPTH = 14;
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static Application application;
-    private static boolean installed;
-    private static boolean loaded;
-    private static native long nativeDropClean(int mask, boolean dry);
-    private static native int nativePurge(boolean all);
+
+    private MemoryProbe() {}
 
     public static synchronized void install(Context context) {
-        if (installed || context == null) return;
+        if (application != null || context == null) return;
         Context app = context.getApplicationContext();
         if (!(app instanceof Application)) return;
         application = (Application) app;
-        installed = true;
         BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
             public void onReceive(Context ignored, Intent intent) {
-                String op = intent.getStringExtra("op");
+                String operation = intent.getStringExtra("op");
                 String tag = intent.getStringExtra("tag");
-                String arg = intent.getStringExtra("arg");
-                run(op == null ? "smaps" : op, tag == null ? String.valueOf(SystemClock.uptimeMillis()) : tag, arg);
+                run(
+                        operation == null ? "smaps" : operation,
+                        tag == null ? String.valueOf(SystemClock.uptimeMillis()) : tag,
+                        intent.getStringExtra("arg"));
             }
         };
         IntentFilter filter = new IntentFilter(ACTION);
-        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, filter, "android.permission.DUMP", null, Context.RECEIVER_EXPORTED);
-        else app.registerReceiver(receiver, filter, "android.permission.DUMP", null);
+        if (Build.VERSION.SDK_INT >= 33) {
+            app.registerReceiver(receiver, filter, SENDER_PERMISSION, null, Context.RECEIVER_EXPORTED);
+        } else {
+            //noinspection UnspecifiedRegisterReceiverFlag
+            app.registerReceiver(receiver, filter, SENDER_PERMISSION, null);
+        }
     }
 
-    private static File folder() {
-        File dir = application.getExternalFilesDir("memprobe");
-        if (dir != null) dir.mkdirs();
-        return dir;
-    }
-
-    private static void run(final String op, final String tag, final String arg) {
-        if (op.equals("eval") || op.equals("trim") || op.equals("main") || op.equals("hwframe")) {
-            MAIN.post(new Runnable() { public void run() { execute(op, tag, arg); } });
+    private static void run(String operation, String tag, String argument) {
+        if (MAIN_THREAD_OPERATIONS.contains(operation)) {
+            MAIN.post(() -> execute(operation, tag, argument));
             return;
         }
-        Thread worker = new Thread(new Runnable() { public void run() { execute(op, tag, arg); } }, "Spotishit-probe");
+        Thread worker = new Thread(() -> execute(operation, tag, argument), "Spotishit-probe");
         worker.setDaemon(true);
         worker.start();
     }
 
-    private static void execute(String op, String tag, String arg) {
+    private static void execute(String operation, String tag, String argument) {
         long begun = SystemClock.elapsedRealtime();
         String result;
         try {
-            if (op.equals("smaps")) result = smaps(tag);
-            else if (op.equals("threads")) result = threads(tag);
-            else if (op.equals("hprof")) result = hprof(tag);
-            else if (op.equals("eval") || op.equals("main")) result = eval(arg);
-            else if (op.equals("trim")) { application.onTrimMemory(Integer.parseInt(arg)); result = "trimmed " + arg; }
-            else if (op.equals("dropclean") || op.equals("dryclean")) {
-                if (!loaded) { System.loadLibrary("spotmemory"); loaded = true; }
-                result = "kib=" + nativeDropClean(Integer.parseInt(arg), op.equals("dryclean"));
-            }
-            else if (op.equals("purge")) {
-                if (!loaded) { System.loadLibrary("spotmemory"); loaded = true; }
-                result = "purge=" + nativePurge(true) + " nativeAllocatedKiB=" + Debug.getNativeHeapAllocatedSize() / 1024;
-            }
-            else if (op.equals("hwframe")) result = hwframe();
-            else if (op.equals("gc")) { Runtime.getRuntime().gc(); System.runFinalization(); Runtime.getRuntime().gc(); result = "gc nativeAllocatedKiB=" + Debug.getNativeHeapAllocatedSize() / 1024; }
-            else result = "unknown op";
+            result = answer(operation, tag, argument);
         } catch (Throwable error) {
             result = "failed " + error;
         }
-        Log.i("SpotishitProbe", op + " " + tag + " " + result + " elapsedMs=" + (SystemClock.elapsedRealtime() - begun));
+        long elapsed = SystemClock.elapsedRealtime() - begun;
+        Log.i("SpotishitProbe", operation + " " + tag + " " + result + " elapsedMs=" + elapsed);
     }
 
-    private static String hwframe() {
-        android.media.ImageReader reader = android.media.ImageReader.newInstance(1, 1, android.graphics.PixelFormat.RGBA_8888, 2,
-                android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT | android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
-        android.graphics.HardwareRenderer renderer = new android.graphics.HardwareRenderer();
-        android.graphics.RenderNode node = new android.graphics.RenderNode("SpotishitTrim");
-        try {
-            node.setPosition(0, 0, 1, 1);
-            android.graphics.RecordingCanvas canvas = node.beginRecording();
-            canvas.drawColor(0xff000000);
-            node.endRecording();
-            renderer.setContentRoot(node);
-            renderer.setSurface(reader.getSurface());
-            int first = renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
-            int second = renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
-            android.media.Image image = reader.acquireLatestImage();
-            if (image != null) image.close();
-            return "frames=" + first + "," + second;
-        } finally {
-            renderer.destroy();
-            node.discardDisplayList();
-            reader.close();
+    private static String answer(String operation, String tag, String argument) throws Exception {
+        switch (operation) {
+            case "smaps":
+                return MemoryMaps.read().writeTo(new File(folder(), "smaps-" + tag + ".tsv"));
+            case "threads":
+                return threads(new File(folder(), "threads-" + tag + ".txt"));
+            case "hprof":
+                return hprof(new File(folder(), "heap-" + tag + ".hprof"));
+            case "eval":
+            case "main":
+                return eval(argument);
+            case "trim":
+                application.onTrimMemory(Integer.parseInt(argument));
+                return "trimmed " + argument;
+            case "dropclean":
+                return "kib=" + NativeMemory.dropClean(Integer.parseInt(argument));
+            case "dryclean":
+                return "kib=" + NativeMemory.cleanSize(Integer.parseInt(argument));
+            case "purge":
+                return "purge=" + NativeMemory.purge() + " " + nativeHeap();
+            case "hwframe":
+                return hiddenFrames();
+            case "gc":
+                Runtime.getRuntime().gc();
+                System.runFinalization();
+                Runtime.getRuntime().gc();
+                return "gc " + nativeHeap();
+            default:
+                return "unknown op";
         }
     }
 
+    private static String nativeHeap() {
+        return "nativeAllocatedKiB=" + Debug.getNativeHeapAllocatedSize() / 1024;
+    }
+
+    private static File folder() {
+        File folder = application.getExternalFilesDir("memprobe");
+        if (folder != null) folder.mkdirs();
+        return folder;
+    }
+
+    private static String hiddenFrames() {
+        if (Build.VERSION.SDK_INT < 29) return "needs Android 10";
+        int[] frames = RendererTrim.drawFrames();
+        return "frames=" + frames[0] + "," + frames[1];
+    }
+
+    /**
+     * Follows a path from a class to a value: "class|field|method(argument)|#size". An argument is a
+     * whole number, true, false or a text; "#size" and "#class" describe the value reached so far.
+     */
     private static String eval(String expression) throws Exception {
         if (expression == null) return "null";
-        String[] parts = expression.split("\\|");
+        String[] steps = expression.split("\\|");
+        Class<?> start = Class.forName(steps[0].trim());
         Object value = null;
-        Class<?> type = null;
-        for (int index = 0; index < parts.length; index++) {
-            String part = parts[index].trim();
-            if (index == 0) { type = Class.forName(part); continue; }
-            boolean call = part.endsWith(")");
-            int paren = part.indexOf('(');
-            String name = call ? part.substring(0, paren) : part;
-            String argument = call ? part.substring(paren + 1, part.length() - 1) : "";
-            Class<?> owner = value == null ? type : value.getClass();
-            Object target = value;
-            if (name.equals("#size") && value != null) { value = value instanceof Collection ? ((Collection<?>) value).size() : value instanceof Map ? ((Map<?, ?>) value).size() : value instanceof Object[] ? ((Object[]) value).length : -1; continue; }
-            if (name.equals("#class") && value != null) { value = value.getClass().getName(); continue; }
-            if (call) {
+        for (int index = 1; index < steps.length; index++) {
+            String step = steps[index].trim();
+            if (value != null && step.equals("#size")) {
+                value = sizeOf(value);
+                continue;
+            }
+            if (value != null && step.equals("#class")) {
+                value = value.getClass().getName();
+                continue;
+            }
+            Class<?> owner = value == null ? start : value.getClass();
+            if (step.endsWith(")")) {
+                int open = step.indexOf('(');
+                String name = step.substring(0, open);
+                Object[] arguments = arguments(step.substring(open + 1, step.length() - 1));
+                Class<?>[] types = typesOf(arguments);
                 Method method = null;
-                Class<?>[] types = argument.isEmpty() ? new Class<?>[0] : argument.matches("-?[0-9]+") ? new Class<?>[]{int.class} : argument.equals("true") || argument.equals("false") ? new Class<?>[]{boolean.class} : new Class<?>[]{String.class};
-                Object[] values = argument.isEmpty() ? new Object[0] : types[0] == int.class ? new Object[]{Integer.parseInt(argument)} : types[0] == boolean.class ? new Object[]{Boolean.parseBoolean(argument)} : new Object[]{argument};
-                for (Class<?> c = owner; c != null && method == null; c = c.getSuperclass()) {
-                    try { method = c.getDeclaredMethod(name, types); } catch (NoSuchMethodException ignored) {}
+                for (Class<?> type = owner; type != null && method == null; type = type.getSuperclass()) {
+                    try {
+                        method = type.getDeclaredMethod(name, types);
+                    } catch (NoSuchMethodException ignored) {
+                    }
                 }
                 if (method == null) method = owner.getMethod(name, types);
                 method.setAccessible(true);
-                value = method.invoke(target, values);
+                value = method.invoke(value, arguments);
             } else {
                 Field field = null;
-                for (Class<?> c = owner; c != null && field == null; c = c.getSuperclass()) {
-                    try { field = c.getDeclaredField(name); } catch (NoSuchFieldException ignored) {}
+                for (Class<?> type = owner; type != null && field == null; type = type.getSuperclass()) {
+                    try {
+                        field = type.getDeclaredField(step);
+                    } catch (NoSuchFieldException ignored) {
+                    }
                 }
-                if (field == null) throw new NoSuchFieldException(name);
+                if (field == null) throw new NoSuchFieldException(step);
                 field.setAccessible(true);
-                value = field.get(target);
+                value = field.get(value);
             }
         }
         String text = String.valueOf(value);
-        return text.length() > 1500 ? text.substring(0, 1500) + "..." : text;
+        return text.length() > LONGEST_ANSWER ? text.substring(0, LONGEST_ANSWER) + "..." : text;
     }
 
-    private static long number(String line) {
-        long value = 0;
-        boolean seen = false;
-        for (int i = 0; i < line.length(); i++) {
-            char c = line.charAt(i);
-            if (c >= '0' && c <= '9') { value = value * 10 + (c - '0'); seen = true; }
-            else if (seen) break;
+    private static int sizeOf(Object value) {
+        if (value instanceof Collection) return ((Collection<?>) value).size();
+        if (value instanceof Map) return ((Map<?, ?>) value).size();
+        if (value instanceof Object[]) return ((Object[]) value).length;
+        return -1;
+    }
+
+    private static Object[] arguments(String text) {
+        if (text.isEmpty()) return new Object[0];
+        if (text.matches("-?[0-9]+")) return new Object[] {Integer.parseInt(text)};
+        if (text.equals("true") || text.equals("false")) return new Object[] {Boolean.parseBoolean(text)};
+        return new Object[] {text};
+    }
+
+    private static Class<?>[] typesOf(Object[] arguments) {
+        Class<?>[] types = new Class<?>[arguments.length];
+        for (int i = 0; i < arguments.length; i++) {
+            Class<?> type = arguments[i].getClass();
+            types[i] = type == Integer.class ? int.class : type == Boolean.class ? boolean.class : type;
         }
-        return value;
+        return types;
     }
 
-    private static String smaps(String tag) throws IOException {
-        Map<String, long[]> byName = new HashMap<String, long[]>();
-        List<String> big = new ArrayList<String>();
-        long[] total = new long[10];
-        String header = null;
-        long[] current = null;
-        try (BufferedReader reader = new BufferedReader(new FileReader("/proc/self/smaps"), 65536)) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                int colon = line.indexOf(':');
-                boolean field = colon > 0 && colon < 20 && line.indexOf(' ') > colon && Character.isUpperCase(line.charAt(0));
-                if (!field) {
-                    if (current != null) finish(header, current, byName, big, total);
-                    header = line;
-                    current = new long[10];
-                    continue;
-                }
-                if (current == null) continue;
-                String key = line.substring(0, colon);
-                int slot = key.equals("Rss") ? 0 : key.equals("Pss") ? 1 : key.equals("Shared_Clean") ? 2 : key.equals("Shared_Dirty") ? 3
-                        : key.equals("Private_Clean") ? 4 : key.equals("Private_Dirty") ? 5 : key.equals("Anonymous") ? 6 : key.equals("Swap") ? 7 : key.equals("SwapPss") ? 8 : -1;
-                if (slot >= 0) current[slot] = number(line);
-            }
-            if (current != null) finish(header, current, byName, big, total);
-        }
-        List<Map.Entry<String, long[]>> entries = new ArrayList<Map.Entry<String, long[]>>(byName.entrySet());
-        entries.sort((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]));
-        File out = new File(folder(), "smaps-" + tag + ".tsv");
-        try (Writer writer = new FileWriter(out)) {
-            writer.write("name\tvmas\trss\tpss\tsharedClean\tsharedDirty\tprivateClean\tprivateDirty\tanonymous\tswap\tswapPss\n");
-            writer.write("TOTAL\t" + total[9]);
-            for (int i = 0; i < 9; i++) writer.write("\t" + total[i]);
-            writer.write("\n");
-            for (Map.Entry<String, long[]> entry : entries) {
-                long[] v = entry.getValue();
-                if (v[0] == 0 && v[7] == 0) continue;
-                writer.write(entry.getKey() + "\t" + v[9]);
-                for (int i = 0; i < 9; i++) writer.write("\t" + v[i]);
-                writer.write("\n");
-            }
-            writer.write("\nVMAS_OVER_256KIB\n");
-            for (String row : big) writer.write(row + "\n");
-        }
-        return "rssKiB=" + total[0] + " pssKiB=" + total[1] + " swapKiB=" + total[7] + " file=" + out;
+    private static String hprof(File file) throws IOException {
+        Debug.dumpHprofData(file.getAbsolutePath());
+        return "file=" + file + " bytes=" + file.length();
     }
 
-    private static void finish(String header, long[] values, Map<String, long[]> byName, List<String> big, long[] total) {
-        if (header == null) return;
-        String[] fields = header.trim().split("\\s+", 6);
-        String name = fields.length >= 6 ? fields[5] : "[anonymous]";
-        String perms = fields.length > 1 ? fields[1] : "";
-        long[] sum = byName.get(name);
-        if (sum == null) { sum = new long[10]; byName.put(name, sum); }
-        for (int i = 0; i < 9; i++) { sum[i] += values[i]; total[i] += values[i]; }
-        sum[9]++;
-        total[9]++;
-        if (values[0] >= 256) big.add(fields[0] + "\t" + perms + "\t" + name + "\trss=" + values[0] + "\tpc=" + values[4] + "\tpd=" + values[5] + "\tsc=" + values[2] + "\tsd=" + values[3] + "\tanon=" + values[6] + "\tswap=" + values[7]);
-    }
-
-    private static String threads(String tag) throws IOException {
+    /** Writes the processor time of every thread and the stacks of the Java threads. */
+    private static String threads(File file) throws IOException {
         File[] tasks = new File("/proc/self/task").listFiles();
-        StringBuilder text = new StringBuilder("tid\tname\tstate\tutimeTicks\tstimeTicks\n");
-        long sum = 0;
-        if (tasks != null) for (File task : tasks) {
-            try (BufferedReader reader = new BufferedReader(new FileReader(new File(task, "stat")))) {
-                String line = reader.readLine();
-                if (line == null) continue;
-                int open = line.indexOf('('), close = line.lastIndexOf(')');
-                String name = line.substring(open + 1, close);
-                String[] rest = line.substring(close + 2).split(" ");
-                long user = Long.parseLong(rest[11]), system = Long.parseLong(rest[12]);
-                sum += user + system;
-                text.append(task.getName()).append('\t').append(name).append('\t').append(rest[0]).append('\t').append(user).append('\t').append(system).append('\n');
-            } catch (Throwable ignored) {}
+        StringBuilder table = new StringBuilder("tid\tname\tstate\tutimeTicks\tstimeTicks\n");
+        long ticks = 0;
+        if (tasks != null) {
+            for (File task : tasks) ticks += addThread(task, table);
         }
+        try (Writer writer = new FileWriter(file)) {
+            writer.write(table.toString());
+            writer.write("\nJAVA STACKS\n");
+            writer.write(javaStacks());
+        }
+        return "threads=" + (tasks == null ? 0 : tasks.length) + " cpuTicks=" + ticks + " file=" + file;
+    }
+
+    /** Adds the thread's row and returns its processor time; a thread that has ended has neither. */
+    private static long addThread(File task, StringBuilder table) {
+        try (BufferedReader reader = new BufferedReader(new FileReader(new File(task, "stat")))) {
+            String line = reader.readLine();
+            if (line == null) return 0;
+            // The name stands in brackets and may itself contain brackets and spaces.
+            int nameEnd = line.lastIndexOf(')');
+            String name = line.substring(line.indexOf('(') + 1, nameEnd);
+            String[] values = line.substring(nameEnd + 2).split(" ");
+            String state = values[0];
+            long user = Long.parseLong(values[11]);
+            long system = Long.parseLong(values[12]);
+            String[] row = {task.getName(), name, state, String.valueOf(user), String.valueOf(system)};
+            table.append(String.join("\t", row)).append('\n');
+            return user + system;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static String javaStacks() {
         StringBuilder stacks = new StringBuilder();
         for (Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
             Thread thread = entry.getKey();
-            stacks.append("\n\"").append(thread.getName()).append("\" ").append(thread.getState()).append(" daemon=").append(thread.isDaemon()).append('\n');
+            stacks.append("\n\"").append(thread.getName()).append("\" ").append(thread.getState())
+                    .append(" daemon=").append(thread.isDaemon()).append('\n');
             StackTraceElement[] trace = entry.getValue();
-            for (int i = 0; i < Math.min(trace.length, 14); i++) stacks.append("    at ").append(trace[i]).append('\n');
+            for (int i = 0; i < Math.min(trace.length, STACK_DEPTH); i++) {
+                stacks.append("    at ").append(trace[i]).append('\n');
+            }
         }
-        File out = new File(folder(), "threads-" + tag + ".txt");
-        try (Writer writer = new FileWriter(out)) { writer.write(text.toString()); writer.write("\nJAVA STACKS\n"); writer.write(stacks.toString()); }
-        return "threads=" + (tasks == null ? 0 : tasks.length) + " cpuTicks=" + sum + " file=" + out;
+        return stacks.toString();
     }
 
-    private static String hprof(String tag) throws IOException {
-        File out = new File(folder(), "heap-" + tag + ".hprof");
-        Debug.dumpHprofData(out.getAbsolutePath());
-        return "file=" + out + " bytes=" + out.length();
+    /** The memory areas of the process as the kernel lists them, added up by the file they belong to. */
+    static final class MemoryMaps {
+        /** The values that are added up, by their names in the kernel's list and in the written file. */
+        private static final String[] FIELDS = {
+            "Rss", "Pss", "Shared_Clean", "Shared_Dirty", "Private_Clean", "Private_Dirty",
+            "Anonymous", "Swap", "SwapPss"
+        };
+        private static final String COLUMNS =
+                "name\tvmas\trss\tpss\tsharedClean\tsharedDirty\tprivateClean\tprivateDirty\tanonymous\tswap\tswapPss\n";
+        private static final int RSS = 0;
+        private static final int PSS = 1;
+        private static final int SHARED_CLEAN = 2;
+        private static final int SHARED_DIRTY = 3;
+        private static final int PRIVATE_CLEAN = 4;
+        private static final int PRIVATE_DIRTY = 5;
+        private static final int ANONYMOUS = 6;
+        private static final int SWAP = 7;
+
+        /** From this size on, in KiB, an area is also listed by itself. */
+        private static final long LARGE_KIB = 256;
+
+        private final Map<String, Sum> sums = new HashMap<>();
+        private final Sum total = new Sum();
+        private final List<String> large = new ArrayList<>();
+
+        private static final class Sum {
+            final long[] kib = new long[FIELDS.length];
+            long areas;
+
+            void add(long[] values) {
+                for (int i = 0; i < kib.length; i++) kib[i] += values[i];
+                areas++;
+            }
+
+            String row(String name) {
+                StringBuilder row = new StringBuilder(name).append('\t').append(areas);
+                for (long value : kib) row.append('\t').append(value);
+                return row.append('\n').toString();
+            }
+        }
+
+        static MemoryMaps read() throws IOException {
+            try (BufferedReader reader = new BufferedReader(new FileReader("/proc/self/smaps"), 65536)) {
+                return read(reader);
+            }
+        }
+
+        static MemoryMaps read(BufferedReader reader) throws IOException {
+            MemoryMaps maps = new MemoryMaps();
+            String area = null;
+            long[] values = new long[FIELDS.length];
+            String line;
+            while ((line = reader.readLine()) != null) {
+                int colon = line.indexOf(':');
+                boolean isValue = colon > 0 && colon < 20
+                        && line.indexOf(' ') > colon
+                        && Character.isUpperCase(line.charAt(0));
+                if (!isValue) {
+                    if (area != null) maps.add(area, values);
+                    area = line;
+                    values = new long[FIELDS.length];
+                    continue;
+                }
+                int field = Arrays.asList(FIELDS).indexOf(line.substring(0, colon));
+                if (field >= 0) values[field] = firstNumber(line);
+            }
+            if (area != null) maps.add(area, values);
+            return maps;
+        }
+
+        /** Counts an area. Its line holds the addresses, the permissions and, sixth, the file if there is one. */
+        private void add(String area, long[] values) {
+            String[] parts = area.trim().split("\\s+", 6);
+            String name = parts.length >= 6 ? parts[5] : "[anonymous]";
+            String permissions = parts.length > 1 ? parts[1] : "";
+            sums.computeIfAbsent(name, first -> new Sum()).add(values);
+            total.add(values);
+            if (values[RSS] < LARGE_KIB) return;
+            large.add(parts[0] + "\t" + permissions + "\t" + name
+                    + "\trss=" + values[RSS]
+                    + "\tpc=" + values[PRIVATE_CLEAN]
+                    + "\tpd=" + values[PRIVATE_DIRTY]
+                    + "\tsc=" + values[SHARED_CLEAN]
+                    + "\tsd=" + values[SHARED_DIRTY]
+                    + "\tanon=" + values[ANONYMOUS]
+                    + "\tswap=" + values[SWAP]);
+        }
+
+        private static long firstNumber(String line) {
+            long value = 0;
+            boolean seen = false;
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                if (c >= '0' && c <= '9') {
+                    value = value * 10 + (c - '0');
+                    seen = true;
+                } else if (seen) {
+                    break;
+                }
+            }
+            return value;
+        }
+
+        /** Writes the sums, the largest first, and the large areas. Returns the totals in one line. */
+        String writeTo(File file) throws IOException {
+            List<Map.Entry<String, Sum>> entries = new ArrayList<>(sums.entrySet());
+            entries.sort((a, b) -> Long.compare(b.getValue().kib[RSS], a.getValue().kib[RSS]));
+            try (Writer writer = new FileWriter(file)) {
+                writer.write(COLUMNS);
+                writer.write(total.row("TOTAL"));
+                for (Map.Entry<String, Sum> entry : entries) {
+                    Sum sum = entry.getValue();
+                    if (sum.kib[RSS] == 0 && sum.kib[SWAP] == 0) continue;
+                    writer.write(sum.row(entry.getKey()));
+                }
+                writer.write("\nVMAS_OVER_256KIB\n");
+                for (String row : large) writer.write(row + "\n");
+            }
+            return "rssKiB=" + total.kib[RSS] + " pssKiB=" + total.kib[PSS]
+                    + " swapKiB=" + total.kib[SWAP] + " file=" + file;
+        }
     }
 }

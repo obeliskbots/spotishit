@@ -10,6 +10,7 @@
  */
 package com.music.spotui.plugin.host.binding
 
+import android.os.DeadObjectException
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.IPlaybackObserver
 import com.music.spotui.plugin.host.conditions.DeviceConditions
@@ -184,6 +185,99 @@ class BindingManagerTest {
     }
 
     @Test
+    fun idleSessionIsToldToRestOnceAndStaysBound() = runBlocking {
+        val plugin = TestPluginFixtures.exampleToneDiscovered()
+        val trustStore = PluginTrustStore(InMemoryPluginTrustStorage()).apply {
+            approvePlugin(plugin.packageName, plugin.signingCertSha256, plugin.capabilities)
+        }
+        val connector = FakePluginServiceConnector()
+        lateinit var handle: FakeServiceBindingHandle
+        connector.register(plugin.componentName) {
+            FakeServiceBindingHandle(ExampleTonePluginFixtureBinder()).also { handle = it }
+        }
+        val manager = PluginBindingManager(
+            connector = connector,
+            trustStore = trustStore,
+            observerFanOut = PlaybackObserverFanOut(),
+            deviceConditionsProvider = FakeDeviceConditionsProvider(),
+            timeoutConfig = HostTimeoutConfig(idleUnbindTimeoutMs = 60_000L, idleRestAfterMs = 50L),
+            mainThreadGuard = MainThreadGuard { false },
+        )
+        try {
+            // A call that is still running is no idle time.
+            manager.execute(plugin, "matchTrack", 2_000L) {
+                Thread.sleep(150L)
+                assertEquals(0, handle.restCount)
+                PluginHostResult.Success(Unit)
+            }
+            withTimeout(2_000L) { while (handle.restCount == 0) delay(10L) }
+            delay(150L)
+            assertEquals(1, handle.restCount)
+            assertTrue(manager.isBound(plugin.pluginId))
+            assertEquals(0, handle.unbindCount)
+
+            // The next call begins a new idle time.
+            manager.execute(plugin, "matchTrack", 2_000L) { PluginHostResult.Success(Unit) }
+            withTimeout(2_000L) { while (handle.restCount == 1) delay(10L) }
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun aSessionThatOnlyAStreamHoldsRestsAsWell() = runBlocking {
+        val plugin = TestPluginFixtures.exampleToneDiscovered()
+        val trustStore = PluginTrustStore(InMemoryPluginTrustStorage()).apply {
+            approvePlugin(plugin.packageName, plugin.signingCertSha256, plugin.capabilities)
+        }
+        val connector = FakePluginServiceConnector()
+        lateinit var handle: FakeServiceBindingHandle
+        connector.register(plugin.componentName) {
+            FakeServiceBindingHandle(ExampleTonePluginFixtureBinder()).also { handle = it }
+        }
+        val manager = PluginBindingManager(
+            connector = connector,
+            trustStore = trustStore,
+            observerFanOut = PlaybackObserverFanOut(),
+            deviceConditionsProvider = FakeDeviceConditionsProvider(),
+            timeoutConfig = HostTimeoutConfig(idleUnbindTimeoutMs = 60_000L, idleRestAfterMs = 50L),
+            mainThreadGuard = MainThreadGuard { false },
+        )
+        try {
+            assertTrue(manager.acquireSession(plugin) is PluginHostResult.Success)
+            val stream = manager.holdLease(plugin.pluginId)
+            manager.execute(plugin, "resolveStream", 2_000L) { PluginHostResult.Success(Unit) }
+            withTimeout(2_000L) { while (handle.restCount == 0) delay(10L) }
+            delay(150L)
+            assertEquals(1, handle.restCount)
+
+            // Not while a call runs, even when another one has just ended.
+            manager.execute(plugin, "matchTrack", 2_000L) {
+                runBlocking { manager.execute(plugin, "getSettingsSchema", 2_000L) { PluginHostResult.Success(Unit) } }
+                Thread.sleep(150L)
+                assertEquals(1, handle.restCount)
+                PluginHostResult.Success(Unit)
+            }
+            withTimeout(2_000L) { while (handle.restCount == 1) delay(10L) }
+
+            // The end of the stream begins the idle window, which has a rest of its own.
+            stream.close()
+            withTimeout(2_000L) { while (handle.restCount == 2) delay(10L) }
+            assertTrue(manager.isBound(plugin.pluginId))
+
+            // A call that its process did not survive does not count as running in the next one.
+            manager.execute<Unit>(plugin, "matchTrack", 2_000L) { throw DeadObjectException() }
+            assertTrue(manager.acquireSession(plugin) is PluginHostResult.Success)
+            manager.holdLease(plugin.pluginId).use {
+                manager.execute(plugin, "resolveStream", 2_000L) { PluginHostResult.Success(Unit) }
+                withTimeout(2_000L) { while (handle.restCount == 0) delay(10L) }
+            }
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
     fun idlePolicyShortensTheWindowForAnIdleSession() = runBlocking {
         val plugin = TestPluginFixtures.exampleToneDiscovered()
         val trustStore = PluginTrustStore(InMemoryPluginTrustStorage()).apply {
@@ -223,6 +317,32 @@ class BindingManagerTest {
             assertTrue(manager.acquireSession(plugin) is PluginHostResult.Success)
             delay(200L)
             assertTrue(manager.isBound(plugin.pluginId))
+        } finally {
+            manager.close()
+        }
+    }
+
+    /** An extension that was started for the lyrics of a song stayed for a minute after each song. */
+    @Test
+    fun anExtensionThatOnlyRanErrandsClosesSooner() = runBlocking {
+        val plugin = TestPluginFixtures.exampleToneDiscovered()
+        val (manager, _) = shortIdleManager(plugin, PlaybackObserverFanOut(), windowMs = 60_000L)
+        manager.errandIdleMs = 150L
+        suspend fun call(operation: String) =
+            assertTrue(manager.execute(plugin, operation, timeoutMs = 1_000L) { PluginHostResult.Success(Unit) } is PluginHostResult.Success)
+        try {
+            call("fetchLyrics")
+            awaitUnbound(manager, plugin.pluginId)
+
+            // A stream keeps its extension, whatever else is asked of it, until its process has ended.
+            call("startDownload")
+            call("resolveStream")
+            call("fetchLyrics")
+            delay(500L)
+            assertTrue(manager.isBound(plugin.pluginId))
+            manager.unbind(plugin.pluginId)
+            call("fetchLyrics")
+            awaitUnbound(manager, plugin.pluginId)
         } finally {
             manager.close()
         }
@@ -301,6 +421,31 @@ class BindingManagerTest {
             lease.close()
             lease.close()
             awaitUnbound(manager, plugin.pluginId)
+        } finally {
+            manager.close()
+        }
+    }
+
+    /** An update waits for the song that the old version still sends, but not without end. */
+    @Test
+    fun aSessionInUseIsUnboundOnceItIsAtRestOrTheTimeIsUp() = runBlocking {
+        val plugin = TestPluginFixtures.exampleToneDiscovered()
+        val (manager, _) = shortIdleManager(plugin, PlaybackObserverFanOut(), 60_000L)
+        try {
+            val song = manager.holdLease(plugin.pluginId)
+            assertTrue(manager.acquireSession(plugin) is PluginHostResult.Success)
+            val update = async(Dispatchers.Default) { manager.unbindAtRest(plugin.pluginId, 30_000L) }
+            delay(200L)
+            assertTrue("the song is still sent", manager.isBound(plugin.pluginId))
+            song.close()
+            withTimeout(5_000L) { update.await() }
+            assertFalse(manager.isBound(plugin.pluginId))
+
+            manager.holdLease(plugin.pluginId).use {
+                assertTrue(manager.acquireSession(plugin) is PluginHostResult.Success)
+                withTimeout(5_000L) { manager.unbindAtRest(plugin.pluginId, 100L) }
+                assertFalse(manager.isBound(plugin.pluginId))
+            }
         } finally {
             manager.close()
         }
@@ -451,6 +596,39 @@ class BindingManagerTest {
             }
             assertTrue(result is PluginHostResult.Success)
             assertEquals(listOf("bind1", "unbound1", "bind2"), events.take(3))
+        } finally {
+            manager.close()
+        }
+    }
+
+    /** An extension was updated while it started, and the song that had asked it ended as if the listener had stopped it. */
+    @Test
+    fun aCallThatWaitsForAnExtensionFailsWhenThatIsClosedMeanwhile() = runBlocking {
+        val plugin = TestPluginFixtures.exampleToneDiscovered()
+        val trustStore = PluginTrustStore(InMemoryPluginTrustStorage()).apply {
+            approvePlugin(plugin.packageName, plugin.signingCertSha256, plugin.capabilities)
+        }
+        val starting = java.util.concurrent.CountDownLatch(1)
+        val connector = FakePluginServiceConnector()
+        connector.register(plugin.componentName) {
+            starting.countDown()
+            Thread.sleep(200L)
+            FakeServiceBindingHandle(ExampleTonePluginFixtureBinder())
+        }
+        val manager = PluginBindingManager(
+            connector = connector,
+            trustStore = trustStore,
+            observerFanOut = PlaybackObserverFanOut(),
+            deviceConditionsProvider = FakeDeviceConditionsProvider(),
+            mainThreadGuard = MainThreadGuard { false },
+        )
+        try {
+            val call = async(Dispatchers.IO) { manager.execute(plugin, "matchTrack", 3_000L) { PluginHostResult.Success(Unit) } }
+            starting.await()
+            manager.unbind(plugin.pluginId)
+            val error = (call.await() as PluginHostResult.Failure).error
+            assertTrue("$error", error is PluginHostError.BindingFailed)
+            assertTrue("the next call starts it again", manager.acquireSession(plugin) is PluginHostResult.Success)
         } finally {
             manager.close()
         }
@@ -1498,9 +1676,9 @@ class BindingManagerTest {
             assertEquals(1, connector.bindCalls[plugin.componentName])
 
             currentHandle?.simulateDeath()
-            delay(150L)
-            assertEquals(2, connector.bindCalls[plugin.componentName])
-            assertTrue(manager.isBound(plugin.pluginId))
+            withTimeout(5_000L) {
+                while (connector.bindCalls[plugin.componentName] != 2 || !manager.isBound(plugin.pluginId)) delay(10L)
+            }
 
             // Coroutine cancellation interrupts long IPC wait cleanly.
             val job = async(Dispatchers.Default) {

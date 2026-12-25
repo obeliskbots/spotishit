@@ -11,73 +11,190 @@
 
 package com.music.spotui.lyrics;
 
+import android.app.Activity;
 import android.os.SystemClock;
 import android.util.Log;
+import com.music.spotui.di.SpotifyWebPlayer;
+import com.music.spotui.stream.ProviderBridge;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Method;
 import org.json.JSONObject;
-import android.app.Activity;
+import org.mozilla.geckoview.GeckoSession;
 
-/** Framework component for resource browser. */
+/**
+ * Rests the web player's page while it only plays: after 2.5 s without need for its picture the
+ * page is inactive and loses its surface, while its media, document and connection to the app go
+ * on.
+ */
 public final class ResourceBrowser {
-    private static WeakReference<Object> current=new WeakReference<Object>(null);
-    private static Method active,focused,priority,settings;
+    private static final String LOG_TAG = "SpicyMemory";
+
+    /** How long nothing has to need the page's picture before the page rests. */
+    private static final long REST_AFTER_MS = 2500;
+
+    /** Priority of the page's process while its page is needed, and while it only plays. */
+    private static final int PRIORITY_HIGH = 1;
+
+    private static final int PRIORITY_DEFAULT = 0;
+
+    /** The page that the fields below describe. */
+    private static WeakReference<GeckoSession> current = new WeakReference<>(null);
+
+    /** Whether the page was last set active, or null when this class has not set it yet. */
     private static Boolean applied;
+
+    /** Whether the page rests. */
     private static boolean inactive;
+
     private static boolean restoring;
+
+    /** Since when nothing needs the page's picture, or 0 while something does. */
     private static long hiddenSince;
-    private static com.music.spotui.di.SpotifyWebPlayer player(){return com.music.spotui.di.SpotifyWebPlayer.INSTANCE;}
-    public static boolean deferSurface(){try{return !restoring&&inactive&&!player().getBrowserVisible()&&!com.music.spotui.di.SpotifyWebPlayer.browserShownForLogin&&com.music.spotui.di.SpotifyWebPlayer.geckoSession!=null;}catch(Throwable ignored){return false;}}
-    public static void restoreSurface(){
-        try{if(com.music.spotui.di.SpotifyWebPlayer.geckoView!=null)return;Activity activity=player().getHostActivity();if(activity==null||activity.isDestroyed())return;restoring=true;inactive=false;hiddenSince=0;player().attach(activity);Log.i("SpicyMemory","Firefox surface restored from retained session without navigating");}
-        catch(Throwable error){Log.w("SpicyMemory","Browser surface restore unavailable: "+error.getClass().getSimpleName());}
-        finally{restoring=false;}
+
+    private static SpotifyWebPlayer player() {
+        return SpotifyWebPlayer.INSTANCE;
     }
-    private static boolean eligible()throws Exception{
-        if(player().getBrowserVisible()||com.music.spotui.di.SpotifyWebPlayer.browserShownForLogin||!player().getPageReady()||!player().getControlBridgeConnected()||player().getResumeSeekPending()||player().getShuffleTransitionPending())return false;
-        if(player().getPlaybackRequested()&&!player().getBrowserReportedPlaying())return false;
-        Object pending=player().getPendingRouteCommand();
-        if(pending instanceof JSONObject){String type=((JSONObject)pending).optString("type");if(!type.equals("pause")&&!type.equals("mute")&&!type.equals("release")&&!type.equals("setCrossfadeDuration"))return false;}
-        return true;
+
+    /** Whether the page rests, so that an activity need not give it a surface. */
+    public static boolean deferSurface() {
+        try {
+            return !restoring
+                    && inactive
+                    && !player().getBrowserVisible()
+                    && !SpotifyWebPlayer.browserShownForLogin
+                    && SpotifyWebPlayer.geckoSession != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
-    private static void select(Object session)throws Exception{
-        if(current.get()==session)return;
-        current=new WeakReference<Object>(session);applied=null;inactive=false;hiddenSince=0;
-        Class<?> type=session.getClass();
-        active=type.getMethod("setActive",boolean.class);
-        focused=type.getMethod("setFocused",boolean.class);
-        priority=type.getMethod("setPriorityHint",int.class);
-        settings=type.getMethod("getSettings");
+
+    /** Gives a resting page its surface back before it is shown. */
+    public static void restoreSurface() {
+        try {
+            if (SpotifyWebPlayer.geckoView != null) return;
+            Activity activity = player().getHostActivity();
+            if (activity == null || activity.isDestroyed()) return;
+            restoring = true;
+            inactive = false;
+            hiddenSince = 0;
+            player().attach(activity);
+            Log.i(LOG_TAG, "Firefox surface restored from retained session without navigating");
+        } catch (Throwable error) {
+            warn("Browser surface restore unavailable", error);
+        } finally {
+            restoring = false;
+        }
     }
-    private static void apply(Object session,boolean enabled)throws Exception{
-        if(Boolean.valueOf(enabled).equals(applied))return;
-        active.invoke(session,enabled);applied=enabled;
+
+    /**
+     * Whether the page may rest: it is not shown, has loaded and has nothing left to do but play.
+     */
+    private static boolean eligible() {
+        if (player().getBrowserVisible()
+                || SpotifyWebPlayer.browserShownForLogin
+                || !player().getPageReady()
+                || !player().getControlBridgeConnected()
+                || player().getResumeSeekPending()
+                || player().getShuffleTransitionPending()) {
+            return false;
+        }
+        if (player().getPlaybackRequested() && !player().getBrowserReportedPlaying()) return false;
+        Object pending = player().getPendingRouteCommand();
+        return !(pending instanceof JSONObject)
+                || SpicyIdle.needsNoPage(((JSONObject) pending).optString("type"));
     }
-    public static void setActive(Object session,boolean requested){
-        if(session==null)return;
-        try{select(session);if(inactive&&!eligible()){inactive=false;hiddenSince=0;}apply(session,requested&&!inactive);}
-        catch(Throwable error){try{session.getClass().getMethod("setActive",boolean.class).invoke(session,requested);}catch(Throwable ignored){}Log.w("SpicyMemory","Browser visibility request unavailable: "+error.getClass().getSimpleName());}
+
+    private static void select(GeckoSession session) {
+        if (current.get() == session) return;
+        current = new WeakReference<>(session);
+        applied = null;
+        inactive = false;
+        hiddenSince = 0;
     }
-    public static void tick(){
-        if(com.music.spotui.stream.ProviderBridge.current().browserActive())return;
-        try{
-            Object session=com.music.spotui.di.SpotifyWebPlayer.geckoSession;
-            if(session==null){current.clear();inactive=false;applied=null;hiddenSince=0;return;}
-            select(session);long now=SystemClock.uptimeMillis();
-            if(!eligible()){
-                hiddenSince=0;
-                if(inactive){inactive=false;apply(session,true);priority.invoke(session,1);Log.i("SpicyMemory","Firefox rendering restored for visible page or pending transport");}
+
+    private static void apply(GeckoSession session, boolean active) {
+        if (Boolean.valueOf(active).equals(applied)) return;
+        session.setActive(active);
+        applied = active;
+    }
+
+    /**
+     * Sets {@code session} active as {@code requested}, except that a resting page stays inactive.
+     */
+    public static void setActive(GeckoSession session, boolean requested) {
+        if (session == null) return;
+        try {
+            select(session);
+            if (inactive && !eligible()) {
+                inactive = false;
+                hiddenSince = 0;
+            }
+            apply(session, requested && !inactive);
+        } catch (Throwable error) {
+            try {
+                session.setActive(requested);
+            } catch (Throwable ignored) {
+            }
+            warn("Browser visibility request unavailable", error);
+        }
+    }
+
+    /**
+     * Lets the page rest, or wakes it, as its state asks for. {@link SpicyIdle} calls this every 2
+     * s.
+     */
+    public static void tick() {
+        if (ProviderBridge.current().browserActive()) return;
+        try {
+            GeckoSession session = SpotifyWebPlayer.geckoSession;
+            if (session == null) {
+                forgetPage();
                 return;
             }
-            if(hiddenSince==0)hiddenSince=now;
-            if(!inactive&&now-hiddenSince>=2500){
-                Object config=settings.invoke(session);
-                config.getClass().getMethod("setSuspendMediaWhenInactive",boolean.class).invoke(config,false);
-                focused.invoke(session,false);priority.invoke(session,0);inactive=true;apply(session,false);
-                Activity activity=player().getHostActivity();
-                if(com.music.spotui.di.SpotifyWebPlayer.geckoView!=null){player().detachSurfaceForIdle();player().setHostActivity(activity);}
-                Log.i("SpicyMemory","Hidden Firefox rendering inactive; media, document and control bridge retained");
+            select(session);
+            long now = SystemClock.uptimeMillis();
+            if (!eligible()) {
+                hiddenSince = 0;
+                if (inactive) wake(session);
+                return;
             }
-        }catch(Throwable error){Log.w("SpicyMemory","Browser visibility check unavailable: "+error.getClass().getSimpleName());}
+            if (hiddenSince == 0) hiddenSince = now;
+            if (!inactive && now - hiddenSince >= REST_AFTER_MS) rest(session);
+        } catch (Throwable error) {
+            warn("Browser visibility check unavailable", error);
+        }
+    }
+
+    private static void forgetPage() {
+        current.clear();
+        inactive = false;
+        applied = null;
+        hiddenSince = 0;
+    }
+
+    private static void wake(GeckoSession session) {
+        inactive = false;
+        apply(session, true);
+        session.setPriorityHint(PRIORITY_HIGH);
+        Log.i(LOG_TAG, "Firefox rendering restored for visible page or pending transport");
+    }
+
+    private static void rest(GeckoSession session) {
+        session.getSettings().setSuspendMediaWhenInactive(false);
+        session.setFocused(false);
+        session.setPriorityHint(PRIORITY_DEFAULT);
+        inactive = true;
+        apply(session, false);
+        Activity activity = player().getHostActivity();
+        if (SpotifyWebPlayer.geckoView != null) {
+            player().detachSurfaceForIdle();
+            player().setHostActivity(activity);
+        }
+        Log.i(
+                LOG_TAG,
+                "Hidden Firefox rendering inactive; media, document and control bridge retained");
+    }
+
+    private static void warn(String message, Throwable error) {
+        Log.w(LOG_TAG, message + ": " + error.getClass().getSimpleName());
     }
 }

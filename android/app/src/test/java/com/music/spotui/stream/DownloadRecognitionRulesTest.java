@@ -29,6 +29,31 @@ import static org.junit.Assert.assertTrue;
  */
 public final class DownloadRecognitionRulesTest {
 
+    /** Plain ASCII text takes a shorter way, which must end at the same text as the general rule. */
+    @Test
+    public void asciiTextIsNormalizedAsTheGeneralRuleDoes() {
+        java.util.Random random = new java.util.Random(7);
+        String letters = "aBcZ09  ''&&-_().,/!";
+        for (int round = 0; round < 5_000; round++) {
+            StringBuilder text = new StringBuilder();
+            for (int i = random.nextInt(14); i > 0; i--) text.append(letters.charAt(random.nextInt(letters.length())));
+            String expected = text.toString().toLowerCase(java.util.Locale.ROOT).replace("'", "").replace("&", " and ")
+                    .replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+            assertEquals(text.toString(), expected, DownloadRecognitionRules.normalizePlain(text.toString()));
+        }
+    }
+
+    /** Titles without anything to remove skip the patterns; words that only look alike stay. */
+    @Test
+    public void titlesKeepWordsThatOnlyResembleATag() {
+        assertEquals("a feather left behind", DownloadRecognitionRules.normalizeTitle("A Feather Left Behind"));
+        assertEquals("defeat", DownloadRecognitionRules.normalizeTitle("Defeat"));
+        assertEquals("song", DownloadRecognitionRules.normalizeTitle("Song FT. Someone"));
+        assertEquals("song", DownloadRecognitionRules.normalizeTitle("Song Featuring Someone"));
+        assertEquals("song", DownloadRecognitionRules.normalizeTitle("Song \u2013 2011 Remaster"));
+        assertEquals("cafe del mar", DownloadRecognitionRules.normalizeTitle("Caf\u00e9 del Mar"));
+    }
+
     private static DownloadRecognitionRules.AudioCandidate candidate(
             String path,
             String spotifyTrackId,

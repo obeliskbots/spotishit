@@ -57,6 +57,11 @@ class ShowViewModel @Inject constructor(
     /** True when the show or its first page could not be read. */
     val error: StateFlow<Boolean> = _error
 
+    private val _moreFailed = MutableStateFlow(false)
+
+    /** True when the page after the listed episodes could not be read; [loadMore] asks for it again. */
+    val moreFailed: StateFlow<Boolean> = _moreFailed
+
     private val _following = MutableStateFlow(false)
     val following: StateFlow<Boolean> = _following
 
@@ -75,8 +80,11 @@ class ShowViewModel @Inject constructor(
         if (showKey == showId) return
         showKey = showId
         nextOffset = 0
+        pageJob?.cancel()
+        _show.value = null
         _episodes.value = emptyList()
         _error.value = false
+        _moreFailed.value = false
         _loading.value = true
         val app = context.applicationContext
         Podcasts.loadStored(app)
@@ -84,10 +92,11 @@ class ShowViewModel @Inject constructor(
         viewModelScope.launch {
             Podcasts.show(app, showId)
                 .onSuccess {
+                    if (showKey != showId) return@launch
                     _show.value = it
                     _following.value = it.followed
                 }
-                .onFailure { if (_episodes.value.isEmpty()) _error.value = true }
+                .onFailure { if (showKey == showId && _episodes.value.isEmpty()) _error.value = true }
         }
         loadMore(app)
     }
@@ -98,6 +107,7 @@ class ShowViewModel @Inject constructor(
         val offset = nextOffset ?: return
         if (pageJob?.isActive == true) return
         _loading.value = true
+        _moreFailed.value = false
         pageJob = viewModelScope.launch {
             Podcasts.episodes(context.applicationContext, _show.value, id, offset)
                 .onSuccess { (items, next) ->
@@ -108,7 +118,7 @@ class ShowViewModel @Inject constructor(
                     nextOffset = next
                     _error.value = false
                 }
-                .onFailure { if (offset == 0) _error.value = true }
+                .onFailure { if (offset == 0) _error.value = true else _moreFailed.value = true }
             _loading.value = false
         }
     }

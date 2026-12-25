@@ -13,10 +13,12 @@
  */
 package com.music.spotui.replay.stats
 
+import com.music.spotui.data.AtomicFiles
 import com.music.spotui.replay.compat.*
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import com.metrolist.spotify.Spotify
 import com.music.spotui.BuildConfig
@@ -32,8 +34,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToStream
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -94,8 +99,8 @@ object ArtistFacts {
     /** artist (lowercased) → what is known about them. */
     private val known = ConcurrentHashMap<String, StoredArtist>()
 
-    /** Names already queued this session, so a track on repeat asks once. */
-    private val queued = ConcurrentHashMap.newKeySet<String>()
+    /** Artists that were asked about in this process, with the time, so a track on repeat asks once. */
+    private val asked = ConcurrentHashMap<String, Long>()
 
     private val requests = Channel<String>(Channel.UNLIMITED)
 
@@ -203,23 +208,25 @@ object ArtistFacts {
         if (!ready) return
         val key = key(artist)
         if (key.isEmpty() || key.length > MAX_NAME_LENGTH) return
-        val entry = known[key]
-        if (entry != null && !entry.wants()) return
-        if (!queued.add(key)) return
+        if (!wantsCard(known[key]) && !wantsGenres(known[key])) return
+        // An answer that did not come, for want of a connection, is asked for again after a while.
+        val now = SystemClock.elapsedRealtime()
+        val before = asked[key]
+        if (before != null && now - before < ASK_AGAIN_MS) return
+        asked[key] = now
         requests.trySend(artist.trim())
     }
 
-    /** What is still worth asking about for this artist. */
-    private fun StoredArtist.wants(): Boolean {
-        // A miss is remembered too, or an artist neither service has heard of is
-        // asked about on every play forever. It expires, because the reason for
-        // a miss is as often a dropped connection as an unknown artist.
-        val wantsCard = browseId == null &&
-            System.currentTimeMillis() - cardAt > TimeUnit.DAYS.toMillis(RETRY_DAYS)
-        val wantsGenres = genresAvailable && genres.isEmpty() &&
-            System.currentTimeMillis() - genresAt > TimeUnit.DAYS.toMillis(RETRY_DAYS)
-        return wantsCard || wantsGenres
-    }
+    // What is still worth asking. A miss is remembered too, or an artist neither service has heard
+    // of is asked about on every play for ever. It expires, because artists are added to both.
+
+    private fun wantsCard(entry: StoredArtist?): Boolean =
+        entry == null || entry.browseId == null && isOld(entry.cardAt)
+
+    private fun wantsGenres(entry: StoredArtist?): Boolean =
+        genresAvailable && (entry == null || entry.genres.isEmpty() && isOld(entry.genresAt))
+
+    private fun isOld(at: Long): Boolean = System.currentTimeMillis() - at !in 0..TimeUnit.DAYS.toMillis(RETRY_DAYS)
 
     // ── The lookups ─────────────────────────────────────────────────────────
 
@@ -229,22 +236,23 @@ object ArtistFacts {
      * Serial and slow on purpose: this is background enrichment for a page that
      * may not be opened for months, and it shares the catalog session with
      * playback. Nothing here is worth a millisecond of a stream's
-     * latency.
+     * latency, nor waking the radio of a phone that lies in a pocket.
      */
     private suspend fun worker() {
         for (name in requests) {
-            val existing = known[key(name)]
-            if (existing?.browseId == null) {
+            com.music.spotui.net.RadioUse.awake()
+            val before = known[key(name)]
+            if (wantsCard(before)) {
                 runCatching { fetchCard(name) }
                     .onFailure { Log.w(TAG, "Artist lookup failed: ${it.javaClass.simpleName}") }
             }
-            if (genresAvailable && existing?.genres.isNullOrEmpty()) {
+            if (wantsGenres(before)) {
                 runCatching { fetchGenres(name) }
                     .onFailure { Log.w(TAG, "Genre lookup failed: ${it.javaClass.simpleName}") }
             }
             // Published straight away so an open Replay picks the answer up;
             // the disk copy follows on its own timer, above.
-            _revision.value++
+            if (known[key(name)] != before) _revision.value++
             delay(REQUEST_SPACING_MS)
         }
     }
@@ -259,8 +267,9 @@ object ArtistFacts {
      */
     private suspend fun fetchCard(name: String) {
         if (!SpotifyTokenProvider.ensurePublicCatalogToken(appContext)) return
-        val hit = Spotify.search(name, types = listOf("artist"), limit = 3).getOrNull()
-            ?.artists?.items
+        // Without an answer nothing is known, so nothing is remembered either.
+        val answer = Spotify.search(name, types = listOf("artist"), limit = 3).getOrThrow()
+        val hit = answer.artists?.items
             ?.firstOrNull { it.name.equals(name, ignoreCase = true) }
         val entry = known[key(name)] ?: StoredArtist(key = key(name))
         known[key(name)] = entry.copy(
@@ -281,16 +290,8 @@ object ArtistFacts {
             "&api_key=${Uri.encode(BuildConfig.LASTFM_API_KEY)}" +
             "&autocorrect=1&format=json"
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        val body = http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return
-            response.body.string()
-        }
-
-        val tags = runCatching {
-            Json.parseToJsonElement(body).jsonObject["toptags"]
-                ?.jsonObject?.get("tag")?.jsonArray
-                ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content }
-        }.getOrNull().orEmpty()
+        val body = http.newCall(request).execute().use { it.body.string() }
+        val tags = tagsIn(body) ?: return
 
         val genres = tags.asSequence()
             .mapNotNull { canonical(it) }
@@ -302,6 +303,18 @@ object ArtistFacts {
         known[key(name)] = entry.copy(genres = genres, genresAt = System.currentTimeMillis())
         markDirty()
     }
+
+    /** The tags in Last.fm's answer [body], none for a name it does not know, or null when it could not answer. */
+    internal fun tagsIn(body: String): List<String>? = runCatching {
+        val answer = Json.parseToJsonElement(body).jsonObject
+        val error = answer["error"]?.jsonPrimitive?.intOrNull
+        when (error) {
+            null -> answer.getValue("toptags").jsonObject["tag"]?.jsonArray.orEmpty()
+                .mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content }
+            UNKNOWN_NAME -> emptyList()
+            else -> null
+        }
+    }.getOrNull()
 
     /**
      * A tag as a genre, or null if it isn't one.
@@ -329,7 +342,7 @@ object ArtistFacts {
     private fun load() {
         if (!ready || !file.exists()) return
         runCatching {
-            json.decodeFromString(Stored.serializer(), file.readText())
+            json.decodeFromString(Stored.serializer(), file.readBytes().decodeToString())
         }.onSuccess { stored ->
             stored.artists.forEach { known[it.key] = it }
         }.onFailure {
@@ -338,6 +351,7 @@ object ArtistFacts {
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     private fun save() {
         if (!ready || !dirty) return
         dirty = false
@@ -347,7 +361,7 @@ object ArtistFacts {
                     .sortedByDescending { maxOf(it.cardAt, it.genresAt) }
                     .take(MAX_ARTISTS),
             )
-            file.writeText(json.encodeToString(Stored.serializer(), stored))
+            AtomicFiles.write(file) { json.encodeToStream(Stored.serializer(), stored, it) }
         }.onFailure { Log.w(TAG, "Could not write artist cache", it) }
     }
 
@@ -375,6 +389,10 @@ object ArtistFacts {
     private const val REQUEST_SPACING_MS = 1_500L
     private const val SAVE_INTERVAL_MS = 5_000L
     private const val RETRY_DAYS = 14L
+    private const val ASK_AGAIN_MS = 60 * 60 * 1_000L
+
+    /** Last.fm's error number for a name it does not know; the others say that it could not answer. */
+    private const val UNKNOWN_NAME = 6
 
     /**
      * Genres whose display name isn't just their words capitalised.

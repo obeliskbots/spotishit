@@ -11,6 +11,7 @@
 
 package com.music.spotui.qs
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.SharedPreferences
@@ -75,6 +76,7 @@ class PlaybackTileService : TileService() {
     }
 
     /** Starts PlaybackService through [WidgetControl] and resumes the last session. */
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun startPlayback(args: Bundle) {
         val intent = Intent(this, WidgetControl::class.java)
             .setAction("com.music.spotui.qs.TOGGLE")
@@ -114,7 +116,7 @@ class PlaybackTileService : TileService() {
             t = Lang::t,
         )
         tile.label = look.label
-        tile.subtitle = look.subtitle
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) tile.subtitle = look.subtitle
         tile.state = if (look.active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.icon = Icon.createWithResource(this, if (look.playIcon) R.drawable.wgt_ic_play else R.drawable.wgt_ic_pause)
         tile.contentDescription = look.description

@@ -16,14 +16,18 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
+import com.music.spotui.di.SongPlayer;
+import com.music.spotui.threads.Workers;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Compresses completed PCM WAV playback-cache copies into compact AAC-LC M4A files on a
@@ -36,13 +40,9 @@ final class DirectCacheTranscoder {
     private static final int AAC_BITRATE = 192_000;
     private static final long MIN_M4A_BYTES = 32L * 1024L;
     private static final long CODEC_TIMEOUT_US = 10_000L;
+    private static final long CLOSED_CHECK_MS = 30_000L;
 
-    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "spotishit-direct-encode");
-        t.setDaemon(true);
-        t.setPriority(Thread.MIN_PRIORITY + 1);
-        return t;
-    });
+    private static final ExecutorService WORKER = Workers.single("spotishit-direct-encode", Thread.MIN_PRIORITY + 1);
 
     private DirectCacheTranscoder() {
     }
@@ -59,6 +59,7 @@ final class DirectCacheTranscoder {
             File tmp = null;
             try {
                 if (!wavFile.isFile() || wavFile.length() < 64L * 1024L) return;
+                writeThrough(wavFile);
                 tmp = PlaybackStart.DirectPcmTap.createCachePart(wavFile.getParentFile(), baseName + "-enc-", ".m4a.part");
                 long wavSize = wavFile.length();
                 if (!encodeWavToM4a(wavFile, tmp) || !tmp.isFile() || tmp.length() < MIN_M4A_BYTES) {
@@ -88,9 +89,7 @@ final class DirectCacheTranscoder {
                         songObj,
                         m4aFile.getAbsolutePath(),
                         m4aFile.length());
-                // Delete the large WAV copy once the M4A entry is registered. Even if a player had
-                // the WAV open, Linux unlinks keep the open file descriptor valid until close.
-                wavFile.delete();
+                deleteWhenClosed(wavFile);
                 Log.i(TAG, "Compressed Direct playback cache " + wavFile.getName() + " (" + (wavSize / 1024)
                         + " KB) -> " + m4aFile.getName() + " (" + (m4aFile.length() / 1024) + " KB)");
                 com.music.spotui.cache.PlaybackCache.INSTANCE.scheduleSweep(5_000L);
@@ -100,6 +99,26 @@ final class DirectCacheTranscoder {
                         + ": " + error.getClass().getSimpleName());
             }
         });
+    }
+
+    /** Waits until the bytes of [file] are on the storage. */
+    private static void writeThrough(File file) throws IOException {
+        try (RandomAccessFile copy = new RandomAccessFile(file, "rw")) {
+            copy.getFD().sync();
+        }
+    }
+
+    /**
+     * Removes the large WAV copy once no player has it open. A player that seeks opens its file
+     * again, so removing the file under it would end the song there. Package-private for tests.
+     */
+    static void deleteWhenClosed(File wavFile) {
+        if (SongPlayer.isReadingFile(wavFile.getPath())) {
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(() -> WORKER.execute(() -> deleteWhenClosed(wavFile)), CLOSED_CHECK_MS);
+        } else {
+            wavFile.delete();
+        }
     }
 
     /** Encodes a 16-bit PCM WAV file into an AAC-LC MP4 container. Package-private for tests. */

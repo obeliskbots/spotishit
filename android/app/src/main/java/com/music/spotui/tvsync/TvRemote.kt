@@ -50,7 +50,7 @@ object TvRemote {
         fun previous()
         fun setShuffle(on: Boolean)
         fun setRepeat(on: Boolean)
-        fun playQueue(songs: List<SongsModel>, index: Int, contextName: String)
+        fun playQueue(songs: List<SongsModel>, index: Int)
         fun snapshot(): Snapshot
         fun openNowPlaying()
     }
@@ -103,7 +103,7 @@ object TvRemote {
                 "seekBy" -> {
                     val target = SongPlayer.getCurrentPosition() + command.optLong("deltaMs", 0L)
                     val duration = SongPlayer.getDuration()
-                    SongPlayer.seekTo(if (duration > 0L) target.coerceIn(0L, duration - 500L) else target.coerceAtLeast(0L))
+                    SongPlayer.seekTo(if (duration > 0L) target.coerceIn(0L, (duration - 500L).coerceAtLeast(0L)) else target.coerceAtLeast(0L))
                 }
                 "volume" -> {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -130,7 +130,7 @@ object TvRemote {
                         // The handoff names its start position, the beginning included, so an
                         // earlier position for the same song is not reused.
                         SongPlayer.handOverStart(songs[index].url, position)
-                        c.playQueue(songs, index, command.optString("context"))
+                        c.playQueue(songs, index)
                         c.openNowPlaying()
                     }
                 }
@@ -194,7 +194,7 @@ object TvRemote {
             if (full) {
                 val playing = SongPlayer.currentState()
                 val queue = playing?.queue?.value.orEmpty()
-                val index = queue.indexOfFirst { it.id == playing?.songId?.value }
+                val index = playing?.currentRow() ?: -1
                 val start = (index - 50).coerceAtLeast(0)
                 out.put("queue", songsToJson(queue.subList(start, (start + 200).coerceAtMost(queue.size))))
                 out.put("queueIndex", if (index >= 0) index - start else -1)

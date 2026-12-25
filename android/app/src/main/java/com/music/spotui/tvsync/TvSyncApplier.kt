@@ -20,15 +20,13 @@ import com.music.spotui.di.PlaybackTransitionGuard
 import com.music.spotui.extensions.BundleExtensionStore
 import com.music.spotui.modes.AppModes
 import com.music.spotui.orpheon.OrpheonRuntime
-import com.music.spotui.plugin.host.registry.SharedPreferencesProviderOrderingStorage
-import com.music.spotui.plugins.SpotishitPlugins
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.Looks
 import com.music.spotui.stream.ThemeStore
 import com.music.spotui.stream.TvSyncStreamBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -115,7 +113,7 @@ object TvSyncApplier {
                 LookUi.init(app)
                 TvSyncStore.bumpThemeRevision()
                 val themeLabel = snapshot.theme?.name?.takeIf { it.isNotBlank() } ?: "Default"
-                steps += "Theme & choices applied ($themeLabel)"
+                steps += Lang.format("Theme & choices applied ({})", themeLabel)
             }
 
             // 3. Playback & download provider order
@@ -140,8 +138,7 @@ object TvSyncApplier {
 
                 // 4a. Orpheon JS extensions fetched directly from the paired phone
                 if (ext.orpheon.isNotEmpty()) {
-                    emit("Downloading ${ext.orpheon.size} Orpheon extension(s) from phone…")
-                    val orpheonPrefs = app.getSharedPreferences("orpheon_extensions", Context.MODE_PRIVATE)
+                    emit(Lang.format("Downloading {} Orpheon extension(s) from phone…", ext.orpheon.size))
                     for (item in ext.orpheon) {
                         val existing = OrpheonRuntime.packageForId(item.id)
                         val needsInstall = existing == null || existing.manifest.version != item.version
@@ -165,41 +162,15 @@ object TvSyncApplier {
                         } else {
                             installedCount++
                         }
-                        val edit = orpheonPrefs.edit()
-                        edit.putBoolean("${item.id}:enabled", item.enabled)
-                        for ((k, v) in item.settings) edit.putString("${item.id}:$k", v)
-                        for ((k, v) in item.boolSettings) edit.putBoolean("${item.id}:$k", v)
-                        edit.commit()
+                        ExtensionSetup.applySettings(app, item)
                     }
                     OrpheonRuntime.refresh()
                 }
 
                 // 4b. Sandboxed .sxt bundles installed via verified catalog + settings sync
                 if (ext.bundles.isNotEmpty()) {
-                    emit("Installing ${ext.bundles.size} extension bundle(s)…")
-                    val host = SpotishitPlugins.host
-                    val store = BundleExtensionStore(app)
-                    runCatching { store.refreshCatalog(force = true) }
-                    for (bundle in ext.bundles) {
-                        val current = host?.bundleRepository?.findInstalled(bundle.id)
-                        if (current == null || (bundle.version.isNotBlank() && current.activeVersion != bundle.version)) {
-                            runCatching { store.install(bundle.id) }
-                        }
-                        val nowInstalled = host?.bundleRepository?.findInstalled(bundle.id)
-                        if (nowInstalled != null) {
-                            installedCount++
-                            if (!bundle.kvJson.isNullOrBlank()) {
-                                runCatching {
-                                    nowInstalled.dataDir.mkdirs()
-                                    File(nowInstalled.dataDir, "kv.json")
-                                        .writeText(bundle.kvJson, StandardCharsets.UTF_8)
-                                    host.bundleRepository.storageBrokerFor(bundle.id).reloadFromDisk()
-                                }
-                            }
-                            runCatching { store.setEnabled(bundle.id, bundle.enabled) }
-                        }
-                    }
-                    host?.refreshDiscoveryAndReconcile()
+                    emit(Lang.format("Installing {} extension bundle(s)…", ext.bundles.size))
+                    installedCount += ExtensionSetup.installBundles(app, ext.bundles)
                 }
 
                 // Re-apply provider order after registering synced providers so ranks match phone.
@@ -211,7 +182,7 @@ object TvSyncApplier {
                 steps += if (totalExt == 0) {
                     "No extra extensions on phone"
                 } else {
-                    "Synced $installedCount of $totalExt extension(s)"
+                    Lang.format("Synced {} of {} extension(s)", installedCount, totalExt)
                 }
             }
 
@@ -220,7 +191,7 @@ object TvSyncApplier {
                 emit("Indexing phone downloads for Wi-Fi playback…")
                 PhoneDownloadCatalog.update(app, snapshot.downloads)
                 PhoneDownloadCatalog.markPhoneReachable()
-                steps += "${snapshot.downloads.size} phone download(s) ready to stream"
+                steps += Lang.format("{} phone download(s) ready to stream", snapshot.downloads.size)
             } else {
                 PhoneDownloadCatalog.clear(app)
             }
@@ -238,7 +209,7 @@ object TvSyncApplier {
             // A changed session was already retired when it was stored above; an unchanged one
             // keeps its account data.
 
-            val summary = "Synced with ${updatedPhone.phoneName}"
+            val summary = Lang.format("Synced with {}", updatedPhone.phoneName)
             onProgress(
                 TvSyncProgress(
                     active = false,
@@ -270,21 +241,13 @@ object TvSyncApplier {
         val pairKey = runCatching { TvSyncCrypto.decodeBase64Url(phone.pairKeyBase64) }.getOrNull()
             ?: return@withContext Result.failure(IllegalStateException("Stored pairing key is invalid."))
 
-        TvSyncStore.updateSyncProgress(TvSyncProgress(active = true, stage = "Connecting to ${phone.phoneName}…"))
+        TvSyncStore.updateSyncProgress(TvSyncProgress(active = true, stage = Lang.format("Connecting to {}…", phone.phoneName)))
 
         val path = "/v1/sync"
         var host = phone.phoneHost
         var port = phone.phonePort
         var resp = runCatching {
-            TvLanHttp.execute(
-                host = host,
-                port = port,
-                method = "GET",
-                pathAndQuery = path,
-                headers = TvLanHttp.signedHeaders(phone.pairId, pairKey, "GET", path),
-                connectTimeoutMs = 2_000,
-                readTimeoutMs = 15_000,
-            )
+            TvLanHttp.askPhone(phone, pairKey, "GET", path, connectTimeoutMs = 2_000, readTimeoutMs = 15_000)
         }.getOrNull()
 
         if (resp == null) {
@@ -294,22 +257,14 @@ object TvSyncApplier {
                 port = relocated.second
                 TvSyncStore.updatePairedPhoneEndpoint(app, host, port)
                 resp = runCatching {
-                    TvLanHttp.execute(
-                        host = host,
-                        port = port,
-                        method = "GET",
-                        pathAndQuery = path,
-                        headers = TvLanHttp.signedHeaders(phone.pairId, pairKey, "GET", path),
-                        connectTimeoutMs = 2_000,
-                        readTimeoutMs = 15_000,
-                    )
+                    TvLanHttp.askPhone(phone, pairKey, "GET", path, 2_000, 15_000, host, port)
                 }.getOrNull()
             }
         }
 
         if (resp == null || !resp.isSuccessful) {
             PhoneDownloadCatalog.markPhoneUnreachable()
-            val msg = "Couldn't reach ${phone.phoneName} on Wi-Fi. Open Spotishit on your phone and try again."
+            val msg = Lang.format("Couldn't reach {} on Wi-Fi. Open Spotishit on your phone and try again.", phone.phoneName)
             TvSyncStore.updateSyncProgress(TvSyncProgress(active = false, error = msg))
             return@withContext Result.failure(IllegalStateException(msg))
         }
@@ -318,7 +273,7 @@ object TvSyncApplier {
             val plain = TvSyncCrypto.decryptAesGcm(pairKey, resp.body)
             TvSyncStore.json.decodeFromString<TvSyncSnapshot>(String(plain, StandardCharsets.UTF_8))
         }.getOrElse { err ->
-            val msg = "Sync data from ${phone.phoneName} could not be verified: ${err.message}"
+            val msg = Lang.format("Sync data from {} could not be verified: {}", phone.phoneName, err.message)
             TvSyncStore.updateSyncProgress(TvSyncProgress(active = false, error = msg))
             return@withContext Result.failure(IllegalStateException(msg))
         }
@@ -329,15 +284,7 @@ object TvSyncApplier {
     private fun fetchOrpheonZipFromPhone(phone: PairedPhone, pairKey: ByteArray, extId: String): ByteArray? {
         val path = "/v1/orpheon/${TvLanHttp.encodeUrlComponent(extId)}.zip"
         val resp = runCatching {
-            TvLanHttp.execute(
-                host = phone.phoneHost,
-                port = phone.phonePort,
-                method = "GET",
-                pathAndQuery = path,
-                headers = TvLanHttp.signedHeaders(phone.pairId, pairKey, "GET", path),
-                connectTimeoutMs = 2_000,
-                readTimeoutMs = 20_000,
-            )
+            TvLanHttp.askPhone(phone, pairKey, "GET", path, connectTimeoutMs = 2_000, readTimeoutMs = 20_000)
         }.getOrNull() ?: return null
         if (!resp.isSuccessful || resp.body.isEmpty()) return null
         return runCatching { TvSyncCrypto.decryptAesGcm(pairKey, resp.body) }.getOrNull()
@@ -372,17 +319,8 @@ object TvSyncApplier {
         }
     }
 
-    private fun applyProviderOrder(context: Context, orderMap: Map<String, List<String>>) {
-        val prefs = context.getSharedPreferences(
-            SharedPreferencesProviderOrderingStorage.DEFAULT_PREFS_NAME,
-            Context.MODE_PRIVATE,
-        )
-        val edit = prefs.edit().clear()
-        for ((key, ids) in orderMap) {
-            val arr = JSONArray()
-            ids.distinct().forEach { arr.put(it) }
-            edit.putString(key, arr.toString())
-        }
-        edit.commit()
+    /** Takes over the phone's source orders, unless the listener arranged the sources on this TV. */
+    internal fun applyProviderOrder(context: Context, orderMap: Map<String, List<String>>) {
+        if (!TvSyncStore.hasOwnOrder(context)) ExtensionSetup.setOrder(context, orderMap)
     }
 }

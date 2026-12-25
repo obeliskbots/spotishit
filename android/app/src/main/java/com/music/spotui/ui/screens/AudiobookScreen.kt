@@ -28,7 +28,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -44,8 +43,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -54,9 +55,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -100,9 +99,9 @@ import com.music.spotui.di.Palette
 import com.music.spotui.podcast.PodcastProgress
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
+import com.music.spotui.ui.components.AppModalBottomSheet
 import com.music.spotui.ui.components.BeatReactiveTrackTitle
 import com.music.spotui.ui.components.ResilientArtworkImage
-import com.music.spotui.ui.extensions.langFormat
 import com.music.spotui.ui.navigation.audiobookRoute
 import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.theme.AppBackground
@@ -111,6 +110,8 @@ import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.AudiobookViewModel
 import com.music.spotui.ui.viewmodel.AudiobookViewModel.Recording
+import com.music.spotui.ui.window.acrossPage
+import com.music.spotui.ui.window.pagePadding
 
 /** The colour of the free label and of finished chapters. */
 private val FreeGreen = Color(0xFF30D158)
@@ -145,7 +146,7 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
     var chooserOpen by remember { mutableStateOf(false) }
 
     val cover = shown.cover.ifBlank { free?.book?.cover.orEmpty() }
-    var tint by remember { mutableStateOf(Color(0xFF3A3A3A)) }
+    var tint by remember { mutableStateOf(Palette.known(cover) ?: Color(0xFF3A3A3A)) }
     val backdrop by animateColorAsState(tint, tween(500), label = "book-tint")
     LaunchedEffect(cover) {
         if (cover.isNotBlank()) Palette().extractTintColor(context, cover) { tint = it }
@@ -189,7 +190,7 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
     Box(Modifier.fillMaxSize().background(AppBackground)) {
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(bottom = bottomChromeInset() + 24.dp),
+        contentPadding = pagePadding(bottom = bottomChromeInset() + 24.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(0f to backdrop.copy(alpha = 0.8f), 0.5f to AppBackground)),
@@ -213,7 +214,7 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
                 )
                 Spacer(Modifier.height(20.dp))
                 Text(
-                    text = shown.title,
+                    text = Lang.name(shown.title),
                     color = Color.White,
                     fontSize = 25.sp,
                     lineHeight = 29.sp,
@@ -224,7 +225,7 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
                 )
                 if (shown.author.isNotBlank()) {
                     Spacer(Modifier.height(5.dp))
-                    Text(shown.author, color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Lang.name(shown.author), color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 readersLine(free?.book, details?.narrators.orEmpty())?.let { line ->
                     Spacer(Modifier.height(3.dp))
@@ -235,7 +236,7 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
                     StatusBadge(recording)
                     free?.book?.let { b ->
                         if (b.totalSeconds > 0) MetaChip(length(b.totalSeconds * 1000L))
-                        MetaChip(if (b.chapters.size == 1) Lang.t("1 chapter") else langFormat("{} chapters", b.chapters.size))
+                        MetaChip(if (b.chapters.size == 1) Lang.t("1 chapter") else Lang.format("{} chapters", b.chapters.size))
                     }
                 }
                 Spacer(Modifier.height(18.dp))
@@ -300,7 +301,7 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
                             .padding(16.dp)
                             .animateContentSize(),
                     ) {
-                        Text(Lang.t("About this book"), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(Lang.t("About this book"), color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         Text(
                             about,
@@ -318,10 +319,10 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
         if (free != null) {
             item(key = "chapters-title") {
                 Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
-                    Text(Lang.t("Chapters"), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(Lang.t("Chapters"), color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
                     val done = entries.values.count { it?.played == true }
-                    if (done > 0) Text(langFormat("{} of {} heard", done, chapters.size), color = ZiroTextSecondary, fontSize = 13.sp)
+                    if (done > 0) Text(Lang.format("{} of {} heard", done, chapters.size), color = ZiroTextSecondary, fontSize = 13.sp)
                 }
             }
             itemsIndexed(chapters, key = { _, c -> "c" + c.number }) { index, chapter ->
@@ -341,13 +342,13 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
         if (recording == Recording.NotFree && suggestions.isNotEmpty()) {
             item(key = "suggestions") {
                 Text(
-                    if (suggestionsByAuthor) langFormat("Free from {}", shown.author) else Lang.t("Free classics"),
-                    color = Color.White,
+                    if (suggestionsByAuthor) Lang.format("Free from {}", shown.author) else Lang.t("Free classics"),
+                    color = ZiroTextPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 10.dp),
                 )
-                LazyRow(contentPadding = PaddingValues(horizontal = 14.dp)) {
+                LazyRow(modifier = Modifier.acrossPage(), contentPadding = pagePadding(side = 14.dp)) {
                     items(suggestions.size) { i ->
                         val s = suggestions[i]
                         BookCard(s) { navController.navigate(audiobookRoute(s.id, s.title, s.author, s.cover)) }
@@ -376,7 +377,7 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = Lang.t("Back"), tint = Color.White)
         }
         Text(
-            text = shown.title,
+            text = Lang.name(shown.title),
             color = Color.White,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
@@ -408,10 +409,10 @@ fun AudiobookScreen(navController: NavController, book: BookRef) {
 private fun readersLine(book: LibriVoxBook?, narrators: List<String>): String? {
     val readers = book?.readers.orEmpty()
     return when {
-        readers.size == 1 -> langFormat("Read by {}", readers.first())
-        readers.size in 2..3 -> langFormat("Read by {}", readers.joinToString(", "))
-        readers.size > 3 -> langFormat("Read by {} volunteers", readers.size)
-        book == null && narrators.isNotEmpty() -> langFormat("Narrated by {}", narrators.take(2).joinToString(", "))
+        readers.size == 1 -> Lang.format("Read by {}", readers.first())
+        readers.size in 2..3 -> Lang.format("Read by {}", readers.joinToString(", "))
+        readers.size > 3 -> Lang.format("Read by {} volunteers", readers.size)
+        book == null && narrators.isNotEmpty() -> Lang.format("Narrated by {}", narrators.take(2).joinToString(", "))
         else -> null
     }
 }
@@ -421,7 +422,7 @@ private fun length(ms: Long): String {
     val minutes = (ms / 60_000L).coerceAtLeast(if (ms > 0) 1 else 0)
     val h = minutes / 60
     val m = minutes % 60
-    return if (h > 0) langFormat("{} h {} min", h, m) else langFormat("{} min", m)
+    return if (h > 0) Lang.format("{} h {} min", h, m) else Lang.format("{} min", m)
 }
 
 @Composable
@@ -495,7 +496,7 @@ private fun RoundAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
             .clickable(role = Role.Button, onClickLabel = label) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(22.dp))
+        Icon(icon, contentDescription = label, tint = ZiroTextPrimary, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -516,7 +517,7 @@ private fun BookProgress(fraction: Float, leftMs: Long, next: String?) {
         Spacer(Modifier.height(7.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                langFormat("{}% · {} left", (fraction * 100).toInt(), length(leftMs)),
+                Lang.format("{}% · {} left", (fraction * 100).toInt(), length(leftMs)),
                 color = ZiroTextSecondary,
                 fontSize = 12.5.sp,
                 maxLines = 1,
@@ -524,7 +525,7 @@ private fun BookProgress(fraction: Float, leftMs: Long, next: String?) {
             if (!next.isNullOrBlank()) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    langFormat("Next: {}", next),
+                    Lang.format("Next: {}", next),
                     color = ZiroTextSecondary,
                     fontSize = 12.5.sp,
                     maxLines = 1,
@@ -548,10 +549,10 @@ private fun NoticeCard(title: String, body: String, locked: Boolean, action: Str
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (locked) {
-                Icon(Icons.Filled.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.Lock, contentDescription = null, tint = ZiroTextPrimary, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
             }
-            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(6.dp))
         Text(body, color = ZiroTextSecondary, fontSize = 14.sp, lineHeight = 20.sp)
@@ -589,7 +590,7 @@ private fun ChapterRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClickLabel = langFormat("Play {}", chapter.title)) { onClick() }
+            .clickable(role = Role.Button, onClickLabel = Lang.format("Play {}", chapter.title)) { onClick() }
             .padding(horizontal = 20.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -597,12 +598,12 @@ private fun ChapterRow(
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             BeatReactiveTrackTitle(
-                text = chapter.title.ifBlank { langFormat("Chapter {}", position) },
+                text = chapter.title.ifBlank { Lang.format("Chapter {}", position) },
                 songId = songId,
                 subtitle = null,
                 isCurrent = isCurrent,
                 isPlaying = isPlaying,
-                color = Color.White.copy(alpha = dim),
+                color = ZiroTextPrimary.copy(alpha = dim),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
@@ -611,7 +612,7 @@ private fun ChapterRow(
             val parts = buildList {
                 if (chapter.durationMs > 0) {
                     val left = chapter.durationMs - (entry?.positionMs ?: 0L)
-                    if (!played && fraction > 0f && left > 0) add(langFormat("{} left", length(left))) else add(length(chapter.durationMs))
+                    if (!played && fraction > 0f && left > 0) add(Lang.format("{} left", length(left))) else add(length(chapter.durationMs))
                 }
                 if (showReader && chapter.readers.isNotEmpty()) add(chapter.readers.joinToString(", "))
             }
@@ -714,9 +715,9 @@ internal fun BookCard(book: BookRef, onClick: () -> Unit) {
             FreeTag(Modifier.align(Alignment.BottomStart).padding(6.dp))
         }
         Spacer(Modifier.height(6.dp))
-        Text(book.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(Lang.name(book.title), color = ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (book.author.isNotBlank()) {
-            Text(book.author, color = ZiroTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(book.author), color = ZiroTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -754,31 +755,24 @@ private fun RecordingChooser(
             value = (listOf(current) + all).distinctBy { it.id }
         }
     }
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
         containerColor = Color(0xFF1C1C1E),
         scrimColor = Color.Black.copy(alpha = 0.5f),
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
             Text(
                 Lang.t("Recordings"),
-                color = Color.White,
+                color = ZiroTextPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
-            Text(
-                Lang.t("Volunteers often record the same book more than once. Pick the reading you like."),
-                color = ZiroTextSecondary,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp),
-            )
             val rows = list
             if (rows == null) {
                 Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    CircularProgressIndicator(color = ZiroTextPrimary, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                 }
             } else {
                 rows.take(12).forEach { r ->
@@ -791,7 +785,7 @@ private fun RecordingChooser(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(r.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(Lang.name(r.title), color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val meta = buildList {
                                 if (r.totalSeconds > 0) add(length(r.totalSeconds * 1000L))
                                 add(r.language)

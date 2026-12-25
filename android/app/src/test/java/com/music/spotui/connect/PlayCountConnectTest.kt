@@ -17,6 +17,8 @@ import com.music.spotui.connect.net.ConnectHttpClient
 import com.music.spotui.connect.net.DealerTransport
 import com.music.spotui.connect.net.HttpResponse
 import com.music.spotui.connect.protocol.JsonCodec
+import com.music.spotui.playcount.MirrorList
+import com.music.spotui.playcount.PageOptions
 import java.util.concurrent.Executors
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -55,6 +57,7 @@ class PlayCountConnectTest {
     private val plays = mutableListOf<String?>()
     private val puts = mutableListOf<String>()
     private val posts = mutableListOf<String>()
+    private val bodies = mutableListOf<String>()
     private var socketListener: DealerTransport.Listener? = null
     private val socket = object : DealerTransport {
         override fun start() {}
@@ -81,6 +84,9 @@ class PlayCountConnectTest {
     private var clock = 1_000L
     @Volatile private var holds = false
     @Volatile private var pageIds: Set<String> = emptySet()
+
+    /** What a command to another device is answered with; null for a connection that is lost meanwhile. */
+    @Volatile private var reply: Int? = 200
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private val clientTokenClient = ClientTokenClient(store = storage, transport = { _, _ -> 200 to "{}" })
     private val coordinator = ConnectSessionCoordinator(
@@ -99,10 +105,12 @@ class PlayCountConnectTest {
             ConnectHttpClient(
                 clientTokenClient = clientTokenClient,
                 onAuthRejected = onRejected,
-                transport = { method, url, _, _ ->
+                transport = { method, url, _, body ->
+                    if (method == "POST" && body != null) bodies.add(String(body))
                     if (method == "PUT" && url.contains("connect-state/v1/devices/0123")) puts.add(url)
                     if (method == "POST") posts.add(url)
-                    HttpResponse(code = 200, body = ByteArray(0))
+                    val code = if (method == "POST") reply ?: throw java.io.IOException("connection lost") else 200
+                    HttpResponse(code = code, body = ByteArray(0))
                 },
             )
         },
@@ -132,7 +140,7 @@ class PlayCountConnectTest {
     )
 
     private fun connectAndPlay() {
-        coordinator.initialize(control, initialScreenInteractive = true)
+        coordinator.initialize(control)
         drain()
         socketListener!!.onMessage(
             socket,
@@ -292,5 +300,44 @@ class PlayCountConnectTest {
         coordinator.onPlaybackSnapshot(playing().copy(positionMs = 30_000L))
         drain()
         assertEquals(1, posts.count { it.endsWith("/to/$pageId") })
+    }
+
+    /** A start without a reply can still reach Spotify, whose answer is then not another app's request. */
+    @Test
+    fun startThatLosesTheConnection_isToldApartFromARefusedOne() {
+        connectAndPlay()
+        pageIds = setOf(pageId)
+        reply = 404
+        val refused = coordinator.playOnMirrorDevice(pageId, trackId, 0L)
+        assertFalse(refused.isSuccess)
+        assertFalse(refused.unanswered)
+        reply = null
+        val lost = coordinator.playOnMirrorDevice(pageId, trackId, 0L)
+        assertFalse(lost.isSuccess)
+        assertTrue(lost.unanswered)
+    }
+
+    /** The page gets Spotishit's queue and settings, so a desktop's Next and Previous have songs to go to. */
+    @Test
+    fun startWithAList_namesTheQueueInItsOwnOrder() {
+        connectAndPlay()
+        pageIds = setOf(pageId)
+        val other = "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
+        val list = MirrorList("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", listOf(other, "spotify:track:$trackId", other), 1)
+        assertTrue(coordinator.playOnMirrorDevice(pageId, trackId, 0L, list, PageOptions(shuffle = true, repeat = 2)).isSuccess)
+        val command = JsonCodec.parseObjectOrNull(bodies.last { "\"play\"" in it })!!.optObject("command")!!
+        val context = command.optObject("context")!!
+        assertEquals(list.contextUri, context.optString("uri"))
+        assertFalse("an address would be loaded instead of these songs", context.has("url"))
+        val songs = context.optArray("pages")!!.optObject(0)!!.optArray("tracks")!!
+        assertEquals(list.tracks, songs.items.indices.map { songs.optObject(it)!!.optString("uri") })
+        val options = command.optObject("options")!!
+        assertEquals(1, options.optObject("skip_to")!!.optInt("track_index", -1))
+        assertEquals("spotify:track:$trackId", options.optObject("skip_to")!!.optString("track_uri"))
+        val override = options.optObject("player_options_override")!!
+        assertEquals(
+            listOf(true, false, true),
+            listOf("shuffling_context", "repeating_context", "repeating_track").map { override.optBoolean(it, false) },
+        )
     }
 }

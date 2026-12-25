@@ -14,8 +14,12 @@ package com.music.spotui.play;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
+import com.music.spotui.AppContext;
+import com.music.spotui.data.entity.SongsModel;
 import com.music.spotui.di.CurrentSongState;
+import com.music.spotui.stream.PlaybackQueue;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,9 +38,10 @@ final class SmartPicker {
     private static final double LAMBDA = 0.35;
     private static final Random RANDOM = new Random();
     private static final Set<String> PICKS = new HashSet<String>();
-    private static final Map<String, Object[]> POOLS = new HashMap<String, Object[]>();
+    private static final Map<String, Pool> POOLS = new HashMap<String, Pool>();
     private static volatile boolean busy;
-    private static long lastRun;
+    /** When songs were looked for last, in milliseconds since the phone was started. */
+    private static long lastRun = -COOLDOWN_MS;
 
     private SmartPicker() {
     }
@@ -47,21 +52,36 @@ final class SmartPicker {
         }
     }
 
-    static void kick(final Object state) {
-        if (busy || !LocalShuffle.smart()) {
+    /** Takes the songs of a restored [queue] that the order [before] shuffling does not hold as picks. */
+    static void restored(List<SongsModel> queue, List<SongsModel> before) {
+        Set<Integer> own = new HashSet<Integer>();
+        for (SongsModel item : before) {
+            own.add(item.getId());
+        }
+        synchronized (PICKS) {
+            for (SongsModel item : queue) {
+                if (!own.contains(item.getId())) {
+                    PICKS.add(item.getSpotifyTrackId());
+                }
+            }
+        }
+    }
+
+    static void kick(final CurrentSongState state) {
+        if (busy || !LocalShuffle.smart() || PlaybackQueue.active(state)) {
             return;
         }
-        List<Object> queue = LocalShuffle.queue(state);
-        if (queue == null || queue.isEmpty()) {
+        List<SongsModel> queue = LocalShuffle.queue(state);
+        if (queue.isEmpty()) {
             return;
         }
         // The selected copy of the playing song, when the queue holds it more than once. The
         // queue, the song, its row and the listener's list choice are read here, on the main
         // thread, together; the picks are inserted only while all of them are unchanged.
-        final List<Object> origin = queue;
+        final List<SongsModel> origin = queue;
         final int currentId = LocalShuffle.songId(state);
         final int at = LocalShuffle.indexFor(state, queue, currentId);
-        final long choice = state instanceof CurrentSongState ? ((CurrentSongState) state).latestUserChoice() : -1L;
+        final long choice = state.latestUserChoice();
         if (at < 0) {
             return;
         }
@@ -71,7 +91,7 @@ final class SmartPicker {
                 return;
             }
         }
-        long now = System.currentTimeMillis();
+        long now = SystemClock.elapsedRealtime();
         if (now - lastRun < COOLDOWN_MS) {
             return;
         }
@@ -92,6 +112,12 @@ final class SmartPicker {
         thread.start();
     }
 
+    /** True when [item] is in the queue because Smart Shuffle put it there. */
+    static boolean picked(SongsModel item) {
+        Song song = Song.of(item);
+        return song != null && picked(song.sid);
+    }
+
     private static boolean picked(String sid) {
         synchronized (PICKS) {
             return PICKS.contains(sid);
@@ -100,7 +126,7 @@ final class SmartPicker {
 
     private static Set<Integer> liked() {
         Set<Integer> out = new HashSet<Integer>();
-        Context context = Refl.app();
+        Context context = AppContext.get();
         if (context == null) {
             return out;
         }
@@ -141,28 +167,34 @@ final class SmartPicker {
         return out;
     }
 
-    @SuppressWarnings("unchecked")
-    private static List<Object> radio(String seed) {
-        long now = System.currentTimeMillis();
+    static List<SongsModel> radio(String seed) {
+        long now = SystemClock.elapsedRealtime();
         synchronized (POOLS) {
-            Object[] cached = POOLS.get(seed);
-            if (cached != null && now - (Long) cached[0] < POOL_TTL_MS) {
-                return (List<Object>) cached[1];
+            POOLS.values().removeIf(pool -> now - pool.at >= POOL_TTL_MS);
+            Pool cached = POOLS.get(seed);
+            if (cached != null) {
+                return cached.songs;
             }
         }
-        Object service = LikeBus.service();
-        Object repository = service == null ? null : Refl.call(service, "getRepository");
-        if (repository == null) {
-            return new ArrayList<Object>();
+        List<SongsModel> songs = ListEnd.recommendationsBlocking(seed);
+        // An empty answer is also what a lost connection gives, so the next song asks again.
+        if (!songs.isEmpty()) {
+            synchronized (POOLS) {
+                POOLS.put(seed, new Pool(now, songs));
+            }
         }
-        List<String> one = new ArrayList<String>();
-        one.add(seed);
-        Object result = Refl.suspend(repository, "provideRecommendations", one, 20000);
-        List<Object> list = result instanceof List ? new ArrayList<Object>((List<Object>) result) : new ArrayList<Object>();
-        synchronized (POOLS) {
-            POOLS.put(seed, new Object[] {Long.valueOf(now), list});
+        return songs;
+    }
+
+    /** The recommendations for one seed song and when they were read. */
+    private static final class Pool {
+        final long at;
+        final List<SongsModel> songs;
+
+        Pool(long at, List<SongsModel> songs) {
+            this.at = at;
+            this.songs = songs;
         }
-        return list;
     }
 
     static final class Candidate {
@@ -170,12 +202,12 @@ final class SmartPicker {
         double score;
     }
 
-    private static void fill(final Object state, final List<Object> queue, final int currentId, final int at,
+    private static void fill(final CurrentSongState state, final List<SongsModel> queue, final int currentId, final int at,
             final long choice) {
         Song now = at >= 0 ? Song.of(queue.get(at)) : null;
         Map<String, Double> affinity = PlayHistory.artistAffinity(liked());
         Set<String> blocked = PlayHistory.recentSids(80);
-        for (Object item : queue) {
+        for (SongsModel item : queue) {
             Song song = Song.of(item);
             if (song != null) {
                 blocked.add(song.sid);
@@ -187,7 +219,7 @@ final class SmartPicker {
         }
         Map<String, Candidate> pool = new LinkedHashMap<String, Candidate>();
         for (String seed : seeds(now)) {
-            List<Object> radio = radio(seed);
+            List<SongsModel> radio = radio(seed);
             int total = Math.max(1, radio.size());
             for (int i = 0; i < radio.size(); i++) {
                 Song song = Song.of(radio.get(i));
@@ -245,24 +277,24 @@ final class SmartPicker {
         });
     }
 
-    static void insert(Object state, List<Object> origin, int songId, int row, long choice, List<Candidate> picked) {
+    static void insert(CurrentSongState state, List<SongsModel> origin, int songId, int row, long choice, List<Candidate> picked) {
         if (!LocalShuffle.smart()) {
             return;
         }
         // A list the listener chose since the picks were requested (the same list started again,
         // or a list that is still loading) makes them stale even when the queue looks the same.
-        if (state instanceof CurrentSongState && !((CurrentSongState) state).isLatestUserChoice(choice)) {
+        if (!state.isLatestUserChoice(choice)) {
             return;
         }
-        List<Object> current = LocalShuffle.queue(state);
-        if (current == null || current != origin || !LocalShuffle.owns(state)) {
+        List<SongsModel> current = LocalShuffle.queue(state);
+        if (current != origin || !LocalShuffle.owns(state)) {
             return;
         }
         int index = LocalShuffle.indexFor(state, current, LocalShuffle.songId(state));
         if (index < 0 || LocalShuffle.songId(state) != songId || index != row) {
             return;
         }
-        List<Object> next = new ArrayList<Object>(current);
+        List<SongsModel> next = new ArrayList<SongsModel>(current);
         int slot = Math.min(next.size(), index + 3);
         for (Candidate c : picked) {
             Song before = slot - 1 >= 0 && slot - 1 < next.size() ? Song.of(next.get(slot - 1)) : null;
@@ -277,7 +309,6 @@ final class SmartPicker {
             Log.i(TAG, "inserted " + c.song.title + " - " + c.song.artist + " at " + slot + " score=" + c.score);
             slot = Math.min(next.size(), slot + 3);
         }
-        LocalShuffle.adopt(next);
         // Every pick goes after the selected song, so the selected copy keeps its index.
         LocalShuffle.publish(state, next, index, true);
     }

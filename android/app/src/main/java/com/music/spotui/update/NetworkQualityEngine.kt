@@ -67,6 +67,7 @@ class NetworkQualityEngine(
     private val minDisplayHoldMs: Long = DEFAULT_MIN_DISPLAY_HOLD_MS,
     private val toOnlineDelayMs: Long = DEFAULT_TO_ONLINE_DELAY_MS,
     private val healthyTransferThresholdMs: Long = DEFAULT_HEALTHY_TRANSFER_MS,
+    private val openingGraceMs: Long = DEFAULT_OPENING_GRACE_MS,
 ) {
     private var snapshot = ConnectivitySnapshot(
         hasActiveNetwork = true,
@@ -102,6 +103,21 @@ class NetworkQualityEngine(
 
     private var pendingTarget: NetworkState? = null
     private var pendingSinceMs: Long = 0L
+
+    /** Whether the app is on screen, and when it last came there. */
+    private var onScreen: Boolean = true
+    private var openedAtMs: Long? = null
+
+    /**
+     * Tells whether the app is on screen. A lost connection is only shown there, and after the app
+     * was opened only once the phone had [openingGraceMs] to connect: Android holds back the
+     * connection of a closed app and gives it back a moment after the app is opened.
+     */
+    @Synchronized
+    fun onScreen(visible: Boolean, nowMs: Long) {
+        if (visible && !onScreen) openedAtMs = nowMs
+        onScreen = visible
+    }
 
     @Synchronized
     fun updateConnectivity(next: ConnectivitySnapshot, nowMs: Long) {
@@ -283,6 +299,10 @@ class NetworkQualityEngine(
             pendingTarget = null
             pendingSinceMs = 0L
             shownReason = desiredReason
+        } else if (desiredState == NetworkState.OFFLINE && !onScreen) {
+            // Nobody sees a loss while the app is closed, and most of them end when it is opened.
+            pendingTarget = null
+            pendingSinceMs = 0L
         } else {
             if (pendingTarget != desiredState) {
                 pendingTarget = desiredState
@@ -296,6 +316,9 @@ class NetworkQualityEngine(
             var readyAt = pendingSinceMs + dwellMs
             if (desiredState == NetworkState.ONLINE && shownAtMs > 0L) {
                 readyAt = maxOf(readyAt, shownAtMs + minDisplayHoldMs)
+            }
+            if (desiredState == NetworkState.OFFLINE) {
+                openedAtMs?.let { readyAt = maxOf(readyAt, it + openingGraceMs) }
             }
             if (nowMs >= readyAt) {
                 shownState = desiredState
@@ -391,5 +414,6 @@ class NetworkQualityEngine(
         const val DEFAULT_MIN_DISPLAY_HOLD_MS = 2_500L
         const val DEFAULT_TO_ONLINE_DELAY_MS = 1_500L
         const val DEFAULT_HEALTHY_TRANSFER_MS = 4_000L
+        const val DEFAULT_OPENING_GRACE_MS = 2_000L
     }
 }

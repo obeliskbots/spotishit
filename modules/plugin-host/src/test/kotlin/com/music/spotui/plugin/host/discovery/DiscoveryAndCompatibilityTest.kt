@@ -18,7 +18,9 @@ import android.content.pm.PackageInfo
 import android.content.pm.ResolveInfo
 import android.content.pm.ServiceInfo
 import android.content.pm.Signature
+import android.os.Build
 import android.os.Bundle
+import androidx.core.content.IntentCompat
 import androidx.test.core.app.ApplicationProvider
 import com.music.spotui.plugin.api.PluginContract
 import org.junit.Assert.assertEquals
@@ -57,6 +59,7 @@ class DiscoveryAndCompatibilityTest {
     }
 
     @Test
+    @Config(sdk = [26, 28, 34])
     fun discoversExamplePluginMetadataAndSigningDigestViaPackageManager() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val shadowPm = shadowOf(context.packageManager)
@@ -76,7 +79,7 @@ class DiscoveryAndCompatibilityTest {
             versionName = "1.0.0"
             @Suppress("DEPRECATION")
             versionCode = 1
-            longVersionCode = 1L
+            if (Build.VERSION.SDK_INT >= 28) longVersionCode = 1L
             @Suppress("DEPRECATION")
             signatures = arrayOf(Signature(certBytes))
         }
@@ -139,7 +142,7 @@ class DiscoveryAndCompatibilityTest {
             val launch = checkNotNull(host.createPickerIntent(plugin.pluginId, track))
             assertEquals(pkgName, launch.getPackage())
             assertEquals("$pkgName.PICK", launch.action)
-            assertEquals(track, launch.getParcelableExtra(PluginContract.ExtraKeys.EXTRA_PICKER_TRACK, TrackDescriptor::class.java))
+            assertEquals(track, IntentCompat.getParcelableExtra(launch, PluginContract.ExtraKeys.EXTRA_PICKER_TRACK, TrackDescriptor::class.java))
 
             val result = Intent().putExtra(PluginContract.ExtraKeys.EXTRA_PICKER_OVERRIDE_CHANGED, true)
                 .putExtra(PluginContract.ExtraKeys.EXTRA_PICKER_PLUGIN_ID, plugin.pluginId)

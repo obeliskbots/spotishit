@@ -14,9 +14,14 @@ package com.music.spotui.stream
 import android.app.Application
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.ExoPlayer
+import com.music.spotui.audio.BeatVisualizerAudioProcessor
+import com.music.spotui.audio.CrossfadeFilterAudioProcessor
 import com.music.spotui.cache.PlaybackCache
+import com.music.spotui.di.SongPlayer
 import com.music.spotui.plugin.host.media.Media3StreamSource
 import com.music.spotui.plugin.host.media.ProducerLease
+import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -47,6 +52,7 @@ class CrossfadeAbortTest {
     fun tearDown() {
         static("adopted", null)
         static("fading", null)
+        static("pending", null)
         PlaybackCache.drop(standbyHold)
         PlaybackCache.drop(mainHold)
     }
@@ -55,7 +61,7 @@ class CrossfadeAbortTest {
     fun cancellingABlendReleasesTheIncomingStandby() {
         val closes = AtomicInteger()
         val lease = ProducerLease(AutoCloseable { closes.incrementAndGet() })
-        val incoming = Any()
+        val incoming = player()
         val pending = pending(incoming, source(lease))
         PlaybackCache.hold(standbyHold, key)
         static("adopted", pending)
@@ -79,7 +85,7 @@ class CrossfadeAbortTest {
     @Test
     fun promotedBlendKeepsTheSourceItHandedOver() {
         val lease = ProducerLease(AutoCloseable { })
-        val incoming = Any()
+        val incoming = player()
         val pending = pending(incoming, source(lease))
         set(pending, "transferred", true)
         // After the swap the main player holds the key and the standby's own hold has ended.
@@ -97,7 +103,7 @@ class CrossfadeAbortTest {
     /** M22: the outgoing player plays the same song; aborting the incoming blend keeps its entry. */
     @Test
     fun abortingAnIncomingBlendKeepsTheOutgoingHoldOnASharedKey() {
-        val incoming = Any()
+        val incoming = player()
         val pending = pending(incoming, source(ProducerLease(AutoCloseable { })))
         PlaybackCache.hold(mainHold, key)
         PlaybackCache.hold(standbyHold, key)
@@ -113,13 +119,28 @@ class CrossfadeAbortTest {
 
     @Test
     fun fadeWhoseBlendEndedElsewhereClearsItself() {
-        val pending = pending(Any(), null)
+        val pending = pending(player(), null)
         val fade = fade(pending)
         static("fading", fade)
         // SongPlayer reports no blend in progress.
         (fade as Runnable).run()
         assertNull(static("fading"))
         assertFalse(CrossfadeStart.busy())
+    }
+
+    /** The end of a song starts nothing while a blend counts as running, so the music stopped. */
+    @Test
+    fun aBlendThatFailsToStartDoesNotCountAsRunning() {
+        val incoming = player("stop", "release")
+        static("pending", pending(incoming, null))
+        SongPlayer.beginBlend(SongPlayer.NativePlayerBundle(incoming, CrossfadeFilterAudioProcessor(), BeatVisualizerAudioProcessor(1f)))
+        assertTrue(SongPlayer.isCrossfadeActive())
+
+        // What the watcher of a blend does when its start throws.
+        CrossfadeStart.cancel()
+
+        assertFalse(SongPlayer.isCrossfadeActive())
+        assertNull(SongPlayer.standbyExoPlayer())
     }
 
     private fun source(lease: ProducerLease) = Media3StreamSource(
@@ -132,11 +153,25 @@ class CrossfadeAbortTest {
         producerLease = lease,
     )
 
-    private fun pending(player: Any, source: Media3StreamSource?): Any {
+    /** A player that is only compared and asked for its position, never called otherwise except for the [allowed] calls. */
+    private fun player(vararg allowed: String) = Proxy.newProxyInstance(
+        ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java),
+    ) { self, method, arguments ->
+        when (method.name) {
+            "equals" -> self === arguments[0]
+            "hashCode" -> System.identityHashCode(self)
+            "toString" -> "player"
+            "getCurrentPosition" -> 0L
+            in allowed -> null
+            else -> throw UnsupportedOperationException(method.name)
+        }
+    } as ExoPlayer
+
+    private fun pending(player: ExoPlayer, source: Media3StreamSource?): Any {
         val type = Class.forName("com.music.spotui.stream.CrossfadeStart\$Pending")
         val value = type.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
         set(value, "player", player)
-        set(value, "outgoing", Any())
+        set(value, "outgoing", player())
         set(value, "streamSource", source)
         set(value, "cacheKey", key)
         set(value, "cacheHold", standbyHold)

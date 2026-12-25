@@ -18,16 +18,25 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.os.Build;
+import android.text.Editable;
+import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.CompoundButton;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+import com.music.spotui.ui.components.Haptics;
+import java.util.function.BooleanSupplier;
 
 /**
  * The building blocks of the Settings screens: a fixed true-black palette that does not follow the
@@ -172,10 +181,9 @@ public final class SettingsKit {
 
     /** The large title at the top of a page. */
     static TextView pageTitle(Context c, String name) {
-        TextView title = text(c, name, 30, 2, TEXT);
+        TextView title = new PageTitle(c);
         title.setPadding(dp(c, INSET + 4), dp(c, 6), dp(c, INSET + 4), dp(c, 14));
-        title.setMaxLines(2);
-        title.setEllipsize(TextUtils.TruncateAt.END);
+        Lang.setText(title, name);
         return title;
     }
 
@@ -189,7 +197,7 @@ public final class SettingsKit {
         view.setAllCaps(true);
         Lang.setText(view, label);
         view.setPadding(dp(c, INSET + 16), dp(c, 26), dp(c, INSET + 16), dp(c, 8));
-        view.setAccessibilityHeading(true);
+        androidx.core.view.ViewCompat.setAccessibilityHeading(view, true);
         parent.addView(view, new LinearLayout.LayoutParams(-1, -2));
         return view;
     }
@@ -250,7 +258,10 @@ public final class SettingsKit {
             row = row.getParent() instanceof View ? (View) row.getParent() : null;
         }
         if (row == null) return;
-        row.setTooltipText(full.isEmpty() || full.equals(shown) ? null : full);
+        boolean cut = !full.isEmpty() && !full.equals(shown);
+        row.setTooltipText(cut ? full : null);
+        // Android vibrates when a long press shows it.
+        if (cut) Haptics.follow(row);
     }
 
     /** [value] when it is at most [limit] characters, else its first part before " · ", else "". */
@@ -324,7 +335,7 @@ public final class SettingsKit {
         LinearLayout row = new LinearLayout(c);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(c, 50));
-        row.setPadding(dp(c, INSET), dp(c, 11), dp(c, 12), dp(c, 11));
+        row.setPaddingRelative(dp(c, INSET), dp(c, 11), dp(c, 12), dp(c, 11));
         if (icon != null) {
             ImageView image = new ImageView(c);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -367,18 +378,14 @@ public final class SettingsKit {
         Context c = parent.getContext();
         LinearLayout row = frame(c, icon);
         TextView name = text(c, title, 16, 0, TEXT);
-        name.setSingleLine(true);
+        name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
-        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        atStart(name);
         Value shown = new Value(c);
         style(shown, 15, 0, MUTED);
         shown.setSingleLine(true);
         shown.setEllipsize(TextUtils.TruncateAt.END);
-        shown.setMaxWidth(Math.round(c.getResources().getDisplayMetrics().widthPixels * 0.42f));
-        shown.setGravity(Gravity.END);
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
-        gap.setMarginStart(dp(c, 10));
-        row.addView(shown, gap);
+        row.addView(new TitleAndValue(c, name, name, shown, dp(c, 10), 0.3f), new LinearLayout.LayoutParams(0, -2, 1));
         if (chevron) {
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(c, 18), dp(c, 22));
             size.setMarginStart(dp(c, 4));
@@ -387,7 +394,7 @@ public final class SettingsKit {
         tappable(row, title, action);
         slot(parent).add(row, icon != null);
         Lang.setText(shown, value == null ? "" : value);
-        String spoken = value == null || value.isEmpty() ? title : Lang.view(title) + ", " + Lang.view(value);
+        String spoken = value == null || value.isEmpty() ? Lang.view(title) : Lang.view(title) + ", " + Lang.view(value);
         row.setContentDescription(spoken);
         return shown;
     }
@@ -399,10 +406,22 @@ public final class SettingsKit {
         TextView name = text(c, title, 16, 0, color);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
+        atStart(name);
         row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
         tappable(row, title, action);
         slot(parent).add(row, icon != null);
         return name;
+    }
+
+    /** A row that copies something: {@code copy} returns whether it did, and the title then says so. */
+    static void copyRow(LinearLayout parent, Drawable icon, String title, BooleanSupplier copy) {
+        TextView[] name = new TextView[1];
+        name[0] = action(parent, icon, title, TEXT, () -> { if (copy.getAsBoolean()) CopiedLabel.show(name[0], title); });
+    }
+
+    /** Keeps [view]'s text at the row's start when it is written in the other direction than the row, such as a language's own name. */
+    private static void atStart(TextView view) {
+        view.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
     }
 
     /** The title and a short description of a switch or choice row, stacked. Returns [title, note]. */
@@ -411,9 +430,11 @@ public final class SettingsKit {
         LinearLayout column = new LinearLayout(c);
         column.setOrientation(LinearLayout.VERTICAL);
         TextView name = text(c, title, 16, 0, TEXT);
+        atStart(name);
         column.addView(name);
         Note note = new Note(c);
         style(note, 13, 0, MUTED);
+        atStart(note);
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-1, -2);
         gap.topMargin = dp(c, 3);
         column.addView(note, gap);
@@ -444,6 +465,13 @@ public final class SettingsKit {
         slot(parent).add(row, icon != null);
         Lang.setText(label[1], detail == null ? "" : detail);
         return control;
+    }
+
+    /** The line under the title of the {@link #switchRow} that [control] belongs to. */
+    static TextView detail(Switch control) {
+        ViewGroup row = (ViewGroup) control.getParent();
+        ViewGroup labels = (ViewGroup) row.getChildAt(row.indexOfChild(control) - 1);
+        return (TextView) labels.getChildAt(1);
     }
 
     /**
@@ -526,6 +554,88 @@ public final class SettingsKit {
         view.setBackground(pressShape(c, primary ? 0xffffffff : PRESSED, 12));
         view.setOnClickListener(value -> click.run());
         return view;
+    }
+
+    /**
+     * A search field: a rounded field with a magnifier, the text and a clear button that shows while
+     * there is text. {@code changed} runs after every change of the text.
+     */
+    static final class SearchField extends LinearLayout {
+        /** Height of the field, in dp. */
+        static final int HEIGHT = 40;
+        final EditText field;
+
+        SearchField(Context c, String hint, Runnable changed) {
+            super(c);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setBackground(round(c, GROUP, 12));
+            ImageView glass = new ImageView(c);
+            glass.setScaleType(ImageView.ScaleType.CENTER);
+            glass.setImageDrawable(new SettingsGlyphs("search", MUTED, dp(c, 18)));
+            glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LayoutParams glassSize = new LayoutParams(dp(c, 20), dp(c, 20));
+            glassSize.setMarginStart(dp(c, 10));
+            addView(glass, glassSize);
+            field = new EditText(c);
+            Haptics.follow(field);
+            field.setBackground(null);
+            field.setSingleLine(true);
+            field.setIncludeFontPadding(false);
+            field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_FILTER);
+            field.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            field.setTextSize(16);
+            field.setTypeface(PlaybackSettingsUi.font(c, 0));
+            field.setTextColor(TEXT);
+            field.setHintTextColor(MUTED);
+            field.setHighlightColor(0x55ffffff);
+            GradientDrawable caret = new GradientDrawable();
+            caret.setColor(ACCENT);
+            caret.setSize(dp(c, 2), dp(c, 20));
+            if (Build.VERSION.SDK_INT >= 29) field.setTextCursorDrawable(caret);
+            field.setPaddingRelative(dp(c, 8), 0, dp(c, 4), 0);
+            field.setEllipsize(TextUtils.TruncateAt.END);
+            Lang.setHint(field, hint);
+            Lang.describe(field, hint);
+            field.setOnEditorActionListener((view, action, event) -> {
+                if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+                hideKeyboard();
+                return true;
+            });
+            addView(field, new LayoutParams(0, -1, 1));
+            ImageView clear = new ImageView(c);
+            clear.setScaleType(ImageView.ScaleType.CENTER);
+            clear.setImageDrawable(new SettingsGlyphs("close", MUTED, dp(c, 16)));
+            clear.setBackground(pressRound(c));
+            Lang.describe(clear, "Clear search");
+            clear.setFocusable(true);
+            clear.setVisibility(View.GONE);
+            clear.setOnClickListener(view -> field.setText(""));
+            LayoutParams clearSize = new LayoutParams(dp(c, 36), dp(c, 36));
+            clearSize.setMarginEnd(dp(c, 2));
+            addView(clear, clearSize);
+            field.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                public void afterTextChanged(Editable s) {
+                    clear.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE);
+                    changed.run();
+                }
+            });
+            setOnClickListener(view -> {
+                field.requestFocus();
+                keyboard().showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
+            });
+        }
+
+        /** The text without surrounding spaces. */
+        String query() { return field.getText().toString().trim(); }
+
+        void hideKeyboard() {
+            keyboard().hideSoftInputFromWindow(field.getWindowToken(), 0);
+            field.clearFocus();
+        }
+
+        private InputMethodManager keyboard() { return getContext().getSystemService(InputMethodManager.class); }
     }
 
     // ---- Motion ---------------------------------------------------------------------------------

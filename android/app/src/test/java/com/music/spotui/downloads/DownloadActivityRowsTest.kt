@@ -44,10 +44,10 @@ class DownloadActivityRowsTest {
     fun savedSongIsRemovedAfterItsDoneMark() {
         val url = "rows-saved"
         DownloadActivity.running(url)
-        assertEquals(DownloadActivity.Phase.RUNNING, DownloadActivity.row(url).value?.phase)
+        assertEquals(DownloadBoard.Phase.RUNNING, DownloadActivity.row(url).value?.phase)
         val held = DownloadActivity.row(url)
         DownloadActivity.finished(url, saved = true)
-        assertEquals(DownloadActivity.Phase.DONE, DownloadActivity.row(url).value?.phase)
+        assertEquals(DownloadBoard.Phase.DONE, DownloadActivity.row(url).value?.phase)
 
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
 
@@ -60,7 +60,7 @@ class DownloadActivityRowsTest {
     fun unqueuedAndForgottenSongsAreRemoved() {
         DownloadActivity.queued(listOf("rows-q1", "rows-q2"))
         assertTrue(DownloadActivity.isTracked("rows-q1"))
-        assertEquals(DownloadActivity.Phase.QUEUED, DownloadActivity.row("rows-q2").value?.phase)
+        assertEquals(DownloadBoard.Phase.QUEUED, DownloadActivity.row("rows-q2").value?.phase)
 
         DownloadActivity.unqueued(listOf("rows-q1"))
         DownloadActivity.forget("rows-q2")
@@ -75,7 +75,7 @@ class DownloadActivityRowsTest {
         DownloadActivity.queued(listOf(url))
         DownloadActivity.unqueued(listOf(url))
         DownloadActivity.queued(listOf(url))
-        assertEquals(DownloadActivity.Phase.QUEUED, DownloadActivity.row(url).value?.phase)
+        assertEquals(DownloadBoard.Phase.QUEUED, DownloadActivity.row(url).value?.phase)
         DownloadActivity.forget(url)
     }
 }

@@ -44,15 +44,9 @@ object TvSyncCrypto {
         return String.format(java.util.Locale.ROOT, "%06d", number)
     }
 
-    /** Formats a 6-digit code with a space in the middle for 10-foot readability. */
-    fun formatPairingCode(code: String): String {
-        val digits = normalizeCode(code)
-        return if (digits.length == 6) "${digits.substring(0, 3)} ${digits.substring(3)}" else digits
-    }
-
-    /** Strips whitespace and dashes from a user-entered pairing code. */
+    /** The digits of a user-entered pairing code as 0 to 9, whatever digits the keyboard writes. */
     fun normalizeCode(raw: String): String =
-        raw.filter { it.isDigit() }
+        raw.filter { it.isDigit() }.map { it.digitToInt() }.joinToString("")
 
     /** Returns [length] cryptographically random bytes. */
     fun randomBytes(length: Int): ByteArray = ByteArray(length).also { random.nextBytes(it) }
@@ -149,10 +143,14 @@ object TvSyncCrypto {
         providedHex: String,
         nowSec: Long = System.currentTimeMillis() / 1000L,
     ): Boolean {
-        if (kotlin.math.abs(nowSec - timestampSec) > MAX_CLOCK_SKEW_SECONDS) return false
+        if (!isTimely(timestampSec, nowSec)) return false
         val expected = signRequest(key, method, pathAndQuery, timestampSec)
         return constantTimeEquals(expected, providedHex.trim().lowercase(java.util.Locale.ROOT))
     }
+
+    /** Whether a request signed at [timestampSec] is recent enough to be answered at [nowSec]. */
+    fun isTimely(timestampSec: Long, nowSec: Long = System.currentTimeMillis() / 1000L): Boolean =
+        kotlin.math.abs(nowSec - timestampSec) <= MAX_CLOCK_SKEW_SECONDS
 
     /** Constant-time string comparison for MAC and token verification. */
     fun constantTimeEquals(a: String, b: String): Boolean {

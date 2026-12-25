@@ -16,6 +16,8 @@ import android.util.Log
 import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.models.SpotifyTrack
 import com.music.spotui.data.api.SpotifyTokenProvider
+import com.music.spotui.stream.Lang
+import com.music.spotui.update.ShownError
 import java.text.Normalizer
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +94,9 @@ object AiPlaylistBuilder {
     const val MAX_COUNT = 50
     private const val LIBRARY_LINES = 170
 
+    private val ACCENTS = Regex("\\p{M}")
+    private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
+    private val BRACKETS = Regex("\\s*[(\\[].*?[)\\]]\\s*")
     private val COUNT = Regex("\\b(\\d{1,3})\\s*(?:songs|tracks|bangers|tunes)\\b", RegexOption.IGNORE_CASE)
     private val HOURS = Regex("\\b(\\d{1,2}(?:\\.\\d)?)\\s*(?:hours?|hrs?|h)\\b", RegexOption.IGNORE_CASE)
     private val AN_HOUR = Regex("\\ban? hour\\b", RegexOption.IGNORE_CASE)
@@ -115,11 +120,11 @@ object AiPlaylistBuilder {
     @JvmStatic
     fun matchKey(value: String): String =
         Normalizer.normalize(value, Normalizer.Form.NFKD).lowercase(Locale.ROOT)
-            .replace(Regex("\\p{M}"), "").replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+            .replace(ACCENTS, "").replace(NON_WORD, " ").trim()
 
     /** The title without a trailing bracket or dash suffix such as "(feat. X)" or "- 2011 Remaster". */
-    private fun baseTitle(title: String): String =
-        matchKey(title.replace(Regex("\\s*[(\\[].*?[)\\]]\\s*"), " ").substringBefore(" - "))
+    internal fun baseTitle(title: String): String =
+        matchKey(title.replace(BRACKETS, " ").substringBefore(" - "))
 
     private fun versionWords(title: String): Set<String> {
         val key = " ${matchKey(title)} "
@@ -312,7 +317,7 @@ object AiPlaylistBuilder {
         progress: (String) -> Unit = {},
     ): AiPlaylistDraft {
         val app = context.applicationContext
-        if (!SpotifyTokenProvider.ensureToken(app)) error("Sign in to Spotify to build playlists.")
+        if (!SpotifyTokenProvider.ensureToken(app)) throw ShownError(Lang.t("Sign in to Spotify"))
         val target = length?.coerceIn(5, MAX_COUNT) ?: count(request + " " + feedback.orEmpty())
         val engine = DjEngine.get(app)
         val settings = DjSettings(app)
@@ -364,7 +369,9 @@ object AiPlaylistBuilder {
             user.append("\nSongs they have not played (N list):\n")
             pool.forEachIndexed { i, p ->
                 user.append('N').append(i).append(". ").append(p.title).append(" — ").append(p.artist)
-                engine.featuresOf(p.id)?.takeIf { it.conf > 0.2f && it.tags.isNotEmpty() }?.let { user.append(" [").append(it.tags.take(3).joinToString("/")).append(']') }
+                engine.featuresOf(p.id)?.takeIf { it.conf > 0.2f && it.tags.isNotEmpty() }?.let {
+                    user.append(" [").append(it.tags.take(3).joinToString("/")).append(']')
+                }
                 if (p.reason.isNotBlank()) user.append(" (").append(p.reason.lowercase(Locale.ROOT)).append(')')
                 user.append('\n')
             }
@@ -379,7 +386,7 @@ object AiPlaylistBuilder {
         }
         val plan = DjLlm.json(reply)
         val planned = parsePlan(plan.optJSONArray("tracks"), library.size, pool)
-        if (planned.isEmpty()) error("The AI reply had no tracks. Try rewording the request.")
+        if (planned.isEmpty()) throw ShownError(Lang.t("The AI reply had no songs. Try rewording the request."))
 
         progress("Finding the songs")
         val resolved = resolve(app, planned, library, taste, settings)
@@ -414,7 +421,7 @@ object AiPlaylistBuilder {
         val name = DjTrack.clean(plan.optString("name")).take(100).ifBlank { fallbackName(request) }
         val description = DjTrack.clean(plan.optString("description")).take(300)
         val note = when {
-            ordered.isEmpty() -> error("None of the suggested songs matched the catalog. Try naming a few artists.")
+            ordered.isEmpty() -> throw ShownError(Lang.t("None of the suggested songs were found. Try naming a few artists."))
             ordered.size < target -> "Found ${ordered.size} of $target songs."
             else -> ""
         }
@@ -496,7 +503,7 @@ object AiPlaylistBuilder {
      * title alone are searched, still requiring the proposed artist among the performers.
      */
     private suspend fun find(app: Context, title: String, artist: String): DjTrack? {
-        val base = title.replace(Regex("\\s*[(\\[].*?[)\\]]\\s*"), " ").substringBefore(" - ").trim()
+        val base = title.replace(BRACKETS, " ").substringBefore(" - ").trim()
         val leadArtist = artist.split(Regex(",|&| feat\\.? | ft\\.? | x ", RegexOption.IGNORE_CASE)).first().trim()
         val queries = linkedSetOf("$title $artist", "$base $leadArtist", base)
         for (query in queries) {
@@ -589,7 +596,7 @@ object AiPlaylistBuilder {
                     (taste?.fatigue(track.sid, lead) ?: 0.0) * 0.2
                 val known = taste?.familiar(track.sid) == true
                 if (newOnly && known) return@forEachIndexed
-                scored +=Scored(track.toPick(known, "Similar to ${seed.title}"), score)
+                scored +=Scored(track.toPick(known, Lang.format("Similar to {}", seed.title)), score)
             }
         }
         val out = mutableListOf<AiPick>()
@@ -634,10 +641,10 @@ object AiPlaylistBuilder {
             picks += similar(picks.take(4).map { it.toTrack() }, picks, taste, settings, target - picks.size)
         }
         val ordered = spaceArtists(picks.take(target))
-        if (ordered.isEmpty()) error("Nothing matched that request. Connect an AI model in DJ settings for smarter playlists.")
+        if (ordered.isEmpty()) throw ShownError(Lang.t("Nothing matched that request. Connect an AI model in DJ settings for smarter playlists."))
         return AiPlaylistDraft(
             request, fallbackName(request), "", ordered, usedAi = false,
-            note = "No AI model is connected, so this list comes from your library and catalog search.",
+            note = Lang.t("No AI model is connected, so this list comes from your library and catalog search."),
         )
     }
 
@@ -647,11 +654,15 @@ object AiPlaylistBuilder {
     suspend fun save(context: Context, name: String, description: String, trackIds: List<String>): Result<String> =
         runCatching {
             val app = context.applicationContext
-            if (!SpotifyTokenProvider.ensureToken(app)) error("Sign in to Spotify to save playlists.")
+            if (!SpotifyTokenProvider.ensureToken(app)) throw ShownError(Lang.t("Sign in to Spotify"))
             val playlist = Spotify.createPlaylist(name).getOrThrow()
             if (playlist.id.isBlank()) error("The playlist could not be created.")
-            trackIds.chunked(100).forEach { chunk ->
-                Spotify.addTracksToPlaylist(playlist.id, chunk.map { "spotify:track:$it" }).getOrThrow()
+            for (chunk in trackIds.chunked(100)) {
+                Spotify.addTracksToPlaylist(playlist.id, chunk.map { "spotify:track:$it" }).onFailure { failure ->
+                    // Each further try creates a playlist again; the incomplete one is not kept beside it.
+                    Spotify.removePlaylist(playlist.id)
+                    throw failure
+                }
             }
             if (description.isNotBlank()) {
                 Spotify.editPlaylistAttributes(playlist.id, newDescription = description)

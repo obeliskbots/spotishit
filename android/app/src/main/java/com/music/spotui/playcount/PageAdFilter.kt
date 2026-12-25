@@ -12,14 +12,16 @@
 package com.music.spotui.playcount
 
 /**
- * Which requests of the hidden "Count plays" page ([PlayCountPage]) are declined while "Leave out
- * advertisements" is on. The rule list is `assets/playcount/page-filter.txt`.
+ * Which requests of the hidden "Count plays" page ([PlayCountPage]) are declined. The rule list is
+ * `assets/playcount/page-filter.txt`.
  *
- * - Tracker rules are declined at all times: they take no part in playback.
- * - Ad-server rules are declined only while no advertisement item is queued or playing on the page
- *   (plus [AD_WINDOW_MS] after that). Requests that belong to an advertisement the player already
- *   scheduled are let through, because refusing them can leave the page waiting on the
- *   advertisement, which would keep the real track, and the play count, from starting.
+ * - Interface rules are always declined: the page is never seen, and its player works without them.
+ * - Tracker rules are declined while "Leave out advertisements" is on: they take no part in playback.
+ * - Ad-server rules are declined with the same setting, and only while no advertisement item is
+ *   queued or playing on the page (plus [AD_WINDOW_MS] after that). Requests that belong to an
+ *   advertisement the player already scheduled are let through, because refusing them can leave the
+ *   page waiting on the advertisement, which would keep the real track, and the play count, from
+ *   starting.
  * - The hosts that serve advertisement audio are never listed; such an item is played muted and
  *   ended quickly by the page script instead.
  * - If an advertisement item still holds the page for longer than [STALL_MS], the filter stops
@@ -36,11 +38,11 @@ class PageAdFilter(private val rules: Rules) {
             (urlHost == host || urlHost.endsWith(".$host")) && (path == null || urlPath.startsWith(path))
     }
 
-    /** The parsed list: tracker rules and ad-server rules. */
-    class Rules(val trackers: List<Rule>, val adServers: List<Rule>)
+    /** The parsed list, one property for each of its sections. */
+    class Rules(val interfaceParts: List<Rule>, val trackers: List<Rule>, val adServers: List<Rule>)
 
     /** What [classify] found for one address. */
-    enum class Kind { NONE, TRACKER, AD_SERVER }
+    enum class Kind { NONE, INTERFACE, TRACKER, AD_SERVER }
 
     @Volatile private var adsQueued = false
     @Volatile private var adPlayingSince = 0L
@@ -79,10 +81,11 @@ class PageAdFilter(private val rules: Rules) {
     /** Whether an advertisement is queued or playing, or was within the last [AD_WINDOW_MS]. */
     fun inAdWindow(now: Long): Boolean = adsQueued || adPlayingSince != 0L || now < adWindowUntil
 
-    /** Whether the page's request for [url] is declined at time [now]. */
-    fun declines(url: String, now: Long): Boolean = when (classify(url)) {
-        Kind.TRACKER -> true
-        Kind.AD_SERVER -> !passThrough && !inAdWindow(now)
+    /** Whether the page's request for [url] is declined at time [now], with "Leave out advertisements" on or off. */
+    fun declines(url: String, now: Long, leaveOutAds: Boolean): Boolean = when (classify(url)) {
+        Kind.INTERFACE -> true
+        Kind.TRACKER -> leaveOutAds
+        Kind.AD_SERVER -> leaveOutAds && !passThrough && !inAdWindow(now)
         Kind.NONE -> false
     }
 
@@ -94,6 +97,7 @@ class PageAdFilter(private val rules: Rules) {
         val host = authority.substringAfterLast('@').substringBefore(':').lowercase()
         val path = rest.drop(authority.length).substringBefore('?').substringBefore('#').ifEmpty { "/" }
         return when {
+            rules.interfaceParts.any { it.matches(host, path) } -> Kind.INTERFACE
             rules.trackers.any { it.matches(host, path) } -> Kind.TRACKER
             rules.adServers.any { it.matches(host, path) } -> Kind.AD_SERVER
             else -> Kind.NONE
@@ -107,11 +111,15 @@ class PageAdFilter(private val rules: Rules) {
         /** One advertisement item holding the page this long turns on [passThrough]. */
         const val STALL_MS = 75_000L
 
+        /** Whether [url] is a style sheet, which the page gets empty: nothing of it is drawn. */
+        fun isStyle(url: String): Boolean = url.substringBefore('?').substringBefore('#').endsWith(".css")
+
         /**
-         * Reads the list's text: `[trackers]` and `[ad-servers]` sections, one rule a line (`host`
-         * or `host/path`), `#` starting a comment. Lines outside a known section are ignored.
+         * Reads the list's text: `[interface]`, `[trackers]` and `[ad-servers]` sections, one rule a
+         * line (`host` or `host/path`), `#` starting a comment. Lines outside a known section are ignored.
          */
         fun parse(text: String): Rules {
+            val interfaceParts = ArrayList<Rule>()
             val trackers = ArrayList<Rule>()
             val adServers = ArrayList<Rule>()
             var into: MutableList<Rule>? = null
@@ -120,6 +128,7 @@ class PageAdFilter(private val rules: Rules) {
                 if (line.isEmpty()) continue
                 if (line.startsWith('[') && line.endsWith(']')) {
                     into = when (line) {
+                        "[interface]" -> interfaceParts
                         "[trackers]" -> trackers
                         "[ad-servers]" -> adServers
                         else -> null
@@ -130,7 +139,7 @@ class PageAdFilter(private val rules: Rules) {
                 val rule = if (slash < 0) Rule(line.lowercase(), null) else Rule(line.substring(0, slash).lowercase(), line.substring(slash))
                 into?.add(rule)
             }
-            return Rules(trackers, adServers)
+            return Rules(interfaceParts, trackers, adServers)
         }
     }
 }

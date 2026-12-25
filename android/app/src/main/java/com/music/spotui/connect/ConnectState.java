@@ -22,6 +22,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import com.music.spotui.threads.Workers;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -29,7 +30,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Tracks local audio output routes (Bluetooth, wired, USB, phone) and active remote Connect
@@ -44,11 +44,7 @@ public final class ConnectState {
 
     static final String TAG = "SpotishitConnect";
     static final Handler MAIN = new Handler(Looper.getMainLooper());
-    static final ExecutorService WORK = Executors.newFixedThreadPool(2, runnable -> {
-        Thread thread = new Thread(runnable, "Spotishit-connect");
-        thread.setDaemon(true);
-        return thread;
-    });
+    static final ExecutorService WORK = Workers.pool("Spotishit-connect", 2);
 
     private static final List<WeakReference<Runnable>> LISTENERS = new ArrayList<>();
     private static Context app;
@@ -201,9 +197,21 @@ public final class ConnectState {
 
     static Remote remote() { return remote; }
 
-    static void updateNowPlaying(String songTitle, String songSinger) {
-        title = songTitle == null ? "" : songTitle;
-        singer = songSinger == null ? "" : songSinger;
+    /** Whether the song plays, and its quality, as an open Connect sheet shows them. */
+    private static boolean playing;
+    private static String quality = "";
+
+    /** Called on the main thread when the song, its quality or the play state changes; an open sheet follows. */
+    static void updateNowPlaying(String songTitle, String songSinger, boolean nowPlaying, String nowQuality) {
+        String newTitle = songTitle == null ? "" : songTitle;
+        String newSinger = songSinger == null ? "" : songSinger;
+        String newQuality = nowQuality == null ? "" : nowQuality;
+        if (newTitle.equals(title) && newSinger.equals(singer) && nowPlaying == playing && newQuality.equals(quality)) return;
+        title = newTitle;
+        singer = newSinger;
+        playing = nowPlaying;
+        quality = newQuality;
+        notifyListeners();
     }
 
     static int kindOf(int type) {
@@ -359,6 +367,21 @@ public final class ConnectState {
     }
 
     /**
+     * Makes the Spotify device the listener picked the output. A speaker or a TV that was the
+     * output is left first; it would otherwise keep receiving the phone's controls, and the picked
+     * device would not be shown.
+     */
+    static void chooseRemote(String id, String name, String type) {
+        Remote before = remote();
+        if (before != null && (before.id.startsWith(com.music.spotui.tvsync.TvCast.OUTPUT_PREFIX)
+            || before.id.startsWith(com.music.spotui.cast.SpeakerCast.OUTPUT_PREFIX))) {
+            clearRemote(true);
+        }
+        setRemote(id, name, type);
+        RemoteFollow.refresh();
+    }
+
+    /**
      * Makes a device that is not a Spotify Connect device (a paired Spotishit TV) the output, so
      * the picker and the mini-player glyph show it.
      */
@@ -427,6 +450,7 @@ public final class ConnectState {
             com.music.spotui.cast.SpeakerCast.INSTANCE.onOutputCleared(pauseRemote);
             return;
         }
+        RemoteFollow.onOutputCleared();
         if (pauseRemote) {
             WORK.execute(() -> {
                 try { ConnectManager.pauseRemote(previous.id); }

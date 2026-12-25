@@ -36,9 +36,10 @@ class WrappedTest {
     }
 
     @Test
-    fun theYearIsThisYearOnlyInDecember() {
+    fun theYearIsThisYearFromTheTimeItsSummaryCanBeOut() {
         assertEquals(2026, WrappedSeason.year(LocalDate.of(2026, 12, 19)))
         assertEquals(2026, WrappedSeason.year(LocalDate.of(2027, 1, 5)))
+        assertEquals(2026, WrappedSeason.year(LocalDate.of(2026, 11, 29)))
     }
 
     private fun playlist(id: String, name: String, owner: String = "spotify") =

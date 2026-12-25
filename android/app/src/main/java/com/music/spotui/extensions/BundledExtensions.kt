@@ -20,10 +20,18 @@ import com.music.spotui.plugin.host.registry.ProviderDefaults
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import org.tukaani.xz.XZInputStream
 
 /**
  * Sandboxed `.sxt` extension bundles packaged inside Spotishit's own signed APK so they can be
  * discovered and installed without Developer mode even before the remote catalog lists them.
+ *
+ * The build packs the files of `assets/extensions/` into one archive, because the bundles have much
+ * of their code in common (`PackedAssets.kt` in build-logic). [BUNDLES] names the bundles in it and
+ * the SHA-256 of the file each was made from.
  *
  * Each entry pins its exact SHA-256 digest and version. When the remote obeliskbots.us catalog
  * publishes an entry for the same extension ID, [BundleExtensionStore] prefers the catalog entry
@@ -31,12 +39,18 @@ import java.util.UUID
  */
 object BundledExtensions {
 
-    /** Descriptor for one `.sxt` bundle shipped inside `assets/extensions/`. */
+    /** The packaged bundles: a line with the file name and its SHA-256 for each. */
+    private const val BUNDLES = "bundled/extensions.txt"
+
+    /** The files of all bundles, each in a folder with the file name of its bundle. */
+    private const val ARCHIVE = "bundled/extensions.zip.xz"
+
+    /** Descriptor for one `.sxt` bundle shipped with the app; [fileName] is its name in `assets/extensions/`. */
     data class Spec(
         val id: String,
         val name: String,
         val version: String,
-        val assetPath: String,
+        val fileName: String,
         val sha256: String,
         val sizeBytes: Long,
         val brandColor: Long,
@@ -47,21 +61,6 @@ object BundledExtensions {
         val minHostApi: Int = 4,
     )
 
-    val YOUTUBE: Spec = Spec(
-        id = ProviderDefaults.YOUTUBE_ID,
-        name = "YouTube & Alternative",
-        version = "1.0.3",
-        assetPath = "extensions/com.music.spotui.plugin.youtube.sxt",
-        sha256 = "332f9136e8a166df6c0215ac90b095f79c4726dd8019e1f2f5713172382694f5",
-        sizeBytes = 3_343_721L,
-        brandColor = 0xFFFF4040L,
-        tagline = "YouTube Music and YouTube audio",
-        description = "Matches and streams audio from YouTube Music and YouTube.",
-        features = setOf(ExtensionFeature.Play, ExtensionFeature.Download),
-        sites = listOf("youtube.com", "googlevideo.com", "ytimg.com", "googleapis.com", "googleusercontent.com", "ggpht.com", "youtu.be"),
-        minHostApi = 1,
-    )
-
     /**
      * JioSaavn catalogue source. Its `.sxt` is not part of the public repository; a build lists it
      * only when the file is placed in `assets/extensions/`. It is offered in Discover, never
@@ -70,18 +69,18 @@ object BundledExtensions {
     val JIOSAAVN: Spec = Spec(
         id = ProviderDefaults.JIOSAAVN_ID,
         name = "JioSaavn",
-        version = "1.0.0",
-        assetPath = "extensions/com.music.spotui.plugin.jiosaavn.sxt",
-        sha256 = "c2d4cb3a09a71d58918109d1ff9563961709b437d02673bc4ef06becc7b03e82",
-        sizeBytes = 46_441L,
+        version = "1.1.1",
+        fileName = "com.music.spotui.plugin.jiosaavn.sxt",
+        sha256 = "583cf12da3c1bcac54a698b627cc59089c798f7fe9a54283878e177572f25077",
+        sizeBytes = 59_433L,
         brandColor = 0xFF1CA08CL,
         tagline = "AAC audio up to 320 kbps from the JioSaavn catalogue",
-        description = "Matches each song in the JioSaavn catalogue by title, artist and length and plays the same " +
-            "recording. Songs without an exact match go to the next source in the play order. The catalogue " +
-            "offered depends on your region.",
+        description = "Matches each song in the JioSaavn catalogue through saavn.squid.wtf by title, artist and " +
+            "length and plays the same recording. Songs without an exact match go to the next source in the " +
+            "play order. The catalogue offered depends on your region.",
         features = setOf(ExtensionFeature.Play, ExtensionFeature.Download),
-        sites = listOf("jiosaavn.com", "saavncdn.com"),
-        minHostApi = 5,
+        sites = listOf("zeus.squid.wtf", "saavn.squid.wtf", "saavncdn.com"),
+        minHostApi = 7,
     )
 
     /**
@@ -92,10 +91,10 @@ object BundledExtensions {
     val WEBDAV: Spec = Spec(
         id = "com.music.spotui.plugin.webdav",
         name = "Home Server (WebDAV)",
-        version = "1.0.0",
-        assetPath = "extensions/com.music.spotui.plugin.webdav.sxt",
-        sha256 = "9286e80ca6c9ace6f9c53651c5c92d98183a4babac72eab9934025fc9cf142d2",
-        sizeBytes = 56_450L,
+        version = "1.0.2",
+        fileName = "com.music.spotui.plugin.webdav.sxt",
+        sha256 = "cee3faad72892fc84f1e509747e132c39791393f17d09bbeabf79552fe7de01f",
+        sizeBytes = 57_820L,
         brandColor = 0xFF5B4FD6L,
         tagline = "Play the music files on your own server",
         description = "Browse, search and play the music files on a WebDAV server you add, for example Nextcloud, " +
@@ -114,10 +113,10 @@ object BundledExtensions {
     val TIDAL: Spec = Spec(
         id = "com.music.spotui.plugin.tidal",
         name = "Tidal",
-        version = "1.0.0",
-        assetPath = "extensions/com.music.spotui.plugin.tidal.sxt",
-        sha256 = "c786be924e812080de6d0535cd6d575da288af538f24f5342a72947c8d3aeed5",
-        sizeBytes = 61_418L,
+        version = "1.1.0",
+        fileName = "com.music.spotui.plugin.tidal.sxt",
+        sha256 = "8c63febc850f5d3cf8cac9e3a4d7316e95f45013a5507215d2e3aa40468f3237",
+        sizeBytes = 76_795L,
         brandColor = 0xFF2B2F3AL,
         tagline = "Lossless FLAC from your Tidal subscription",
         description = "Matches each song in Tidal's catalogue by ISRC, or by title, artist and length, and plays " +
@@ -135,10 +134,10 @@ object BundledExtensions {
     val QOBUZ: Spec = Spec(
         id = "com.music.spotui.plugin.qobuz",
         name = "Qobuz",
-        version = "1.0.0",
-        assetPath = "extensions/com.music.spotui.plugin.qobuz.sxt",
-        sha256 = "dd6718330e4ec0651f48ff35bed1a6d17497ca5a2088256a10d10bd6797024d0",
-        sizeBytes = 67_384L,
+        version = "1.1.0",
+        fileName = "com.music.spotui.plugin.qobuz.sxt",
+        sha256 = "b36c0187ed9ef06337d9c4dc0d810d5dc8c21c0780daf60b4fc390c86d439473",
+        sizeBytes = 83_150L,
         brandColor = 0xFF1F3A73L,
         tagline = "Lossless and hi-res FLAC from your Qobuz subscription",
         description = "Matches each song in Qobuz's catalogue by ISRC, or by title, artist and length, and plays " +
@@ -157,10 +156,10 @@ object BundledExtensions {
     val ARCOD: Spec = Spec(
         id = ProviderDefaults.ARCOD_ID,
         name = "ARCOD",
-        version = "1.0.1",
-        assetPath = "extensions/com.music.spotui.plugin.arcod.sxt",
-        sha256 = "94be823d2a10ab0184192a4bba49953c10708ee49e586b37a3ffa1e238d01a7d",
-        sizeBytes = 52_145L,
+        version = "1.0.3",
+        fileName = "com.music.spotui.plugin.arcod.sxt",
+        sha256 = "6f353a86e61966e9840940c0c5714c370ff9aefa431b20beb9b6fc21e9be30fb",
+        sizeBytes = 61_582L,
         brandColor = 0xFF3A165CL,
         tagline = "Lossless and hi-res FLAC from ARCOD Player",
         description = "Finds each song in ARCOD Player's catalogue by ISRC, or by title, artist and length, and plays " +
@@ -179,10 +178,10 @@ object BundledExtensions {
     val CYAN: Spec = Spec(
         id = ProviderDefaults.CYAN_ID,
         name = "Cyan",
-        version = "1.0.3",
-        assetPath = "extensions/com.music.spotui.plugin.cyan.sxt",
-        sha256 = "2334c8d57a059f877b164c14f0cc366c4391eae2ea0d6aaf0132dff3d084ec54",
-        sizeBytes = 78_103L,
+        version = "1.0.7",
+        fileName = "com.music.spotui.plugin.cyan.sxt",
+        sha256 = "7a4e98a6a3716d6f827862982313e9e8f3211035606b9375dfb22cbdfd238f4f",
+        sizeBytes = 104_120L,
         brandColor = 0xFF0E9BB8L,
         tagline = "Lossless FLAC from Amazon Music through Cyan",
         description = "Finds each song in Amazon Music's catalogue through cyan-dl.pages.dev by title, artist and " +
@@ -201,10 +200,10 @@ object BundledExtensions {
     val AK1RA: Spec = Spec(
         id = ProviderDefaults.AK1RA_ID,
         name = "Ak1ra",
-        version = "2.0.0",
-        assetPath = "extensions/com.music.spotui.plugin.ak1ra.sxt",
-        sha256 = "eb5e3b2bd0f992e844823f649ed82e6ddb2d645c261aedb9e5b7b67adea10628",
-        sizeBytes = 117_845L,
+        version = "2.0.1",
+        fileName = "com.music.spotui.plugin.ak1ra.sxt",
+        sha256 = "75f07149f298984ee42811b046fc144e179bb8b7ba5ba09b1a5c8ad77f9bab42",
+        sizeBytes = 126_611L,
         brandColor = 0xFF19344AL,
         tagline = "Lightweight lossless ALAC playback and downloads from Apple Music",
         description = "Matches each song in the public iTunes catalogue by title, artist and length, gets the " +
@@ -224,10 +223,10 @@ object BundledExtensions {
     val SPOTIFLAC: Spec = Spec(
         id = ProviderDefaults.SPOTIFLAC_ID,
         name = "SpotiFLAC",
-        version = "1.1.3",
-        assetPath = "extensions/com.music.spotui.plugin.spotiflac.sxt",
-        sha256 = "af09e37e2c978a3cbefa91dc38c37045f4cf2cf496bf467db49b3adfa1ec4b52",
-        sizeBytes = 77_845L,
+        version = "1.1.5",
+        fileName = "com.music.spotui.plugin.spotiflac.sxt",
+        sha256 = "3b31f211222d57f92f17dfa472f40686551bbf0ecce137093a0ec24c3716ee74",
+        sizeBytes = 87_103L,
         brandColor = 0xFF1DB954L,
         tagline = "Lossless FLAC playback and downloads",
         description = "Matches each song in Qobuz's public catalogue by ISRC, or by title and artist, and requests " +
@@ -240,20 +239,20 @@ object BundledExtensions {
     )
 
     /**
-     * Monochrome 1.0.6 for Monochrome's current service: audio needs a session, which Monochrome
+     * Monochrome 1.0.7 for Monochrome's current service: audio needs a session, which Monochrome
      * issues for the result of its browser check on monochrome.st/challenge. The app runs that
-     * check out of sight ([AutomaticChecks]); no account is involved. 1.0.6 also accepts the
-     * signed Cloudflare R2 addresses (`r2.cloudflarestorage.com`) that many of Monochrome's
-     * playback grants now return; 1.0.5 refused them as outside its allowed sites. Preferred over
-     * the catalog's older 1.0.2, which still uses the retired address.
+     * check out of sight ([AutomaticChecks]); no account is involved. Since 1.0.6 it
+     * accepts the signed Cloudflare R2 addresses (`r2.cloudflarestorage.com`) that many of
+     * Monochrome's playback grants return. Preferred over the catalog's older 1.0.2, which still
+     * uses the retired address.
      */
     val MONOCHROME: Spec = Spec(
         id = ProviderDefaults.MONOCHROME_ID,
         name = "Monochrome",
-        version = "1.0.6",
-        assetPath = "extensions/com.music.spotui.plugin.monochrome.sxt",
-        sha256 = "b66e344e0f870ad6303b4ae737e93b697220faa7770ede942ad263bf0432c3f5",
-        sizeBytes = 92_125L,
+        version = "1.0.7",
+        fileName = "com.music.spotui.plugin.monochrome.sxt",
+        sha256 = "84797a0d68efb5873c2e751b5b816c6a297f04f5cd2e8411ceb7484045707e65",
+        sizeBytes = 102_316L,
         brandColor = 0xFF9AA0A6L,
         tagline = "Lossless and hi-res FLAC streaming, downloads and lyrics",
         description = "Matches tracks in Monochrome's catalog by ISRC, or by title, version, artist and length, then " +
@@ -266,20 +265,40 @@ object BundledExtensions {
     )
 
     /**
+     * NetEase Cloud Music: finds each song in NetEase Cloud Music's catalogue through ncm.squid.wtf
+     * and plays and saves it as lossless FLAC when NetEase offers one, otherwise as MP3 320 kbps.
+     * Like JioSaavn, a build lists it only when the file is placed in `assets/extensions/`.
+     */
+    val NCM: Spec = Spec(
+        id = ProviderDefaults.NCM_ID,
+        name = "NetEase Cloud Music",
+        version = "1.1.0",
+        fileName = "com.music.spotui.plugin.ncm.sxt",
+        sha256 = "6e0ec4efd28dd026172b271b178ebce096364944ffb4db6279db77643fcc9960",
+        sizeBytes = 56_622L,
+        brandColor = 0xFFC20C0CL,
+        tagline = "Lossless FLAC and MP3 320 kbps from NetEase Cloud Music",
+        description = "Matches each song in NetEase Cloud Music's catalogue through ncm.squid.wtf by title, " +
+            "artist and length, then plays and saves the matching recording: lossless FLAC when NetEase offers " +
+            "it, otherwise MP3 at 320 kbps (128 kbps at the Data saver tier). Songs without an exact match go " +
+            "to the next source in the play order. No account is needed.",
+        features = setOf(ExtensionFeature.Play, ExtensionFeature.Download),
+        sites = listOf("ncm.squid.wtf", "music.126.net"),
+        minHostApi = 7,
+    )
+
+    /**
      * Bundled extensions this build can offer. Each is listed only when its asset is present in the
      * APK, so the public framework build, which ships no content extension, lists none.
      */
-    val ALL: List<Spec> = listOf(SPOTIFLAC, MONOCHROME, JIOSAAVN, WEBDAV, TIDAL, QOBUZ, ARCOD, CYAN, AK1RA)
+    val ALL: List<Spec> = listOf(SPOTIFLAC, MONOCHROME, JIOSAAVN, NCM, WEBDAV, TIDAL, QOBUZ, ARCOD, CYAN, AK1RA)
 
-    /** Earlier YouTube releases used weaker recording checks. */
-    internal val previousYouTubeVersions = setOf("1.0.0", "1.0.1", "1.0.2")
+    /** Returns the specs of all bundles that are present in this APK. */
+    fun available(context: Context): List<Spec> = packaged(context).let { files -> ALL.filter { it.fileName in files } }
 
-    /** Returns all bundled extension specs whose asset file is present in this APK. */
-    fun available(context: Context): List<Spec> = ALL.filter { hasAsset(context, it.assetPath) }
-
-    /** Finds a bundled extension spec by [id] when its asset is present in this APK. */
+    /** Finds a bundled extension spec by [id] when its bundle is present in this APK. */
     fun findAvailable(context: Context, id: String): Spec? =
-        ALL.firstOrNull { it.id == id }?.takeIf { hasAsset(context, it.assetPath) }
+        ALL.firstOrNull { it.id == id }?.takeIf { it.fileName in packaged(context) }
 
     /** Converts [spec] into a Discover listing shown when the remote catalog does not list it yet. */
     fun toDiscoverListing(
@@ -312,9 +331,9 @@ object BundledExtensions {
     )
 
     /**
-     * Copies the bundled asset for [spec] into a temporary file, checks its exact pinned SHA-256
-     * and bundle structure via [BundleVerifier.inspect], and returns both the temp file and a
-     * [BundleVerificationResult.Valid] descriptor ready for `BundleRepository.installVerified`.
+     * Writes the bundle of [spec] into a temporary file, checks that it was made from the file with
+     * the pinned SHA-256 and its structure via [BundleVerifier.inspect], and returns both the temp
+     * file and a [BundleVerificationResult.Valid] descriptor ready for `BundleRepository.installVerified`.
      */
     @Throws(IOException::class)
     fun stageAndVerify(
@@ -322,30 +341,26 @@ object BundledExtensions {
         spec: Spec,
         compatibilityChecker: ApiCompatibilityChecker,
     ): Pair<File, BundleVerificationResult.Valid> {
+        if (packaged(context)[spec.fileName] != spec.sha256) throw IOException("The app carries another ${spec.fileName}.")
         val tempFile = File(context.cacheDir, "bundled-${spec.id}-${UUID.randomUUID()}.sxt")
         try {
-            context.assets.open(spec.assetPath).use { input ->
-                tempFile.outputStream().use { output ->
-                    input.copyTo(output)
-                    output.flush()
-                }
-            }
+            unpack(context, spec.fileName, tempFile)
             val verifier = BundleVerifier(
                 trustedSignerKeys = emptySet(),
                 compatibilityChecker = compatibilityChecker,
             )
             when (val inspected = verifier.inspect(
                 bundleFile = tempFile,
-                expectedSha256 = spec.sha256,
                 expectedId = spec.id,
                 expectedVersion = spec.version,
             )) {
                 is BundleInspectionResult.Invalid -> {
                     tempFile.delete()
-                    throw IOException(inspected.plainMessage)
+                    throw IOException(inspected.detail)
                 }
                 is BundleInspectionResult.Ready -> {
-                    val valid = inspected.toValid("bundled:${spec.sha256}")
+                    // The digest of the published file, which the catalog uses to revoke a bundle.
+                    val valid = inspected.toValid(signerKey(spec)).copy(bundleSha256 = spec.sha256)
                     return tempFile to valid
                 }
             }
@@ -356,7 +371,27 @@ object BundledExtensions {
         }
     }
 
-    private fun hasAsset(context: Context, assetPath: String): Boolean = runCatching {
-        context.assets.open(assetPath).use { true }
-    }.getOrDefault(false)
+    /** What stands for the signer of a copy that the app carries: its pinned digest, another one for each version. */
+    fun signerKey(spec: Spec): String = "bundled:${spec.sha256}"
+
+    /** The file names of the bundles in this APK with their SHA-256; none in a build without extensions. */
+    private fun packaged(context: Context): Map<String, String> = try {
+        context.assets.open(BUNDLES).bufferedReader().useLines { lines ->
+            lines.associate { it.substringBefore(' ') to it.substringAfter(' ') }
+        }
+    } catch (_: IOException) {
+        emptyMap()
+    }
+
+    /** Writes the bundle [fileName] from the archive to [target]. */
+    private fun unpack(context: Context, fileName: String, target: File) {
+        ZipInputStream(XZInputStream(context.assets.open(ARCHIVE))).use { archive ->
+            ZipOutputStream(target.outputStream()).use { bundle ->
+                generateSequence { archive.nextEntry }.filter { it.name.startsWith("$fileName/") }.forEach { entry ->
+                    bundle.putNextEntry(ZipEntry(entry.name.substringAfter('/')))
+                    archive.copyTo(bundle)
+                }
+            }
+        }
+    }
 }

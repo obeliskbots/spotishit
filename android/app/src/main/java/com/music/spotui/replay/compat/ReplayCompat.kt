@@ -33,11 +33,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.audiobook.FreeAudiobooks
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.podcast.EpisodeDownloads
+import com.music.spotui.radio.RadioDirectory
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.haptic
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 
 /**
  * The track shape that the Replay code adapted from BitChord works with.
@@ -46,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * track has one, otherwise the player's own id or address. [durationMs] carries the
  * catalog length so a play can be judged before the decoder reports one.
  */
+@Serializable
 data class Song(
     val videoId: String,
     val title: String,
@@ -57,6 +63,8 @@ data class Song(
     val albumName: String? = null,
     val localUri: String? = null,
     val durationMs: Long = 0L,
+    /** The first artist of [artist], when the catalog named the artists one by one. */
+    val leadArtist: String? = null,
 )
 
 /** Artwork sizes requested for chart rows, cards and page headers. */
@@ -105,16 +113,16 @@ fun durationText(ms: Long): String? {
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
+/** Whether this entry counts as a song: not a live radio station, an audiobook chapter or a podcast episode. */
+fun SongsModel.isSong(): Boolean =
+    !RadioDirectory.isRadio(url) && !FreeAudiobooks.isChapter(url) && !EpisodeDownloads.isEpisode(url)
+
 /**
  * Converts a player queue entry to the Replay track shape. Returns null for entries with
- * no title, which the player uses while a track is still loading, and for live radio stations.
+ * no title, which the player uses while a track is still loading, and for what is no song.
  */
 fun SongsModel.toReplaySong(): Song? {
-    if (title.isBlank()) return null
-    // Live radio stations are not counted as songs in Replay.
-    if (com.music.spotui.radio.RadioDirectory.isRadio(url)) return null
-    // Audiobook chapters are not songs.
-    if (com.music.spotui.audiobook.FreeAudiobooks.isChapter(url)) return null
+    if (title.isBlank() || !isSong()) return null
     val key = spotifyTrackId.takeIf { it.isNotBlank() }
         ?: SPOTIFY_TRACK_URL.find(url)?.groupValues?.get(1)
         ?: url.takeIf { it.isNotBlank() }
@@ -173,19 +181,26 @@ object ReplayIcons {
 
 /** Reads a string resource and passes it through the app language tables. */
 @Composable
-fun trs(@StringRes id: Int, vararg args: Any): String = Lang.t(stringResource(id, *args))
+fun trs(@StringRes id: Int, vararg args: Any): String = translated(stringResource(id), args)
 
 /** Reads a plural resource and passes it through the app language tables. */
 @Composable
 fun trp(@PluralsRes id: Int, count: Int, vararg args: Any): String =
-    Lang.t(pluralStringResource(id, count, *args))
+    translated(pluralStringResource(id, count), args)
 
 /** [Context.getString] passed through the app language tables. */
-fun Context.tString(@StringRes id: Int, vararg args: Any): String = Lang.t(getString(id, *args))
+fun Context.tString(@StringRes id: Int, vararg args: Any): String = translated(getString(id), args)
 
 /** [Resources.getQuantityString] passed through the app language tables. */
 fun Resources.tQuantity(@PluralsRes id: Int, count: Int, vararg args: Any): String =
-    Lang.t(getQuantityString(id, count, *args))
+    translated(getQuantityString(id, count), args)
+
+/** A place for a value in an Android string resource, such as `%1$s`. */
+private val RESOURCE_VALUE = Regex("""%(?:\d\$)?[sd]""")
+
+/** The translation of [resource], whose places are written `{}` in the language tables, with [args] filled in. */
+private fun translated(resource: String, args: Array<out Any>): String =
+    Lang.format(RESOURCE_VALUE.replace(resource, "{}"), *args)
 
 /** Shows an image from an address, file or content URI, cropped like the Coil original. */
 @OptIn(ExperimentalGlideComposeApi::class)
@@ -219,7 +234,7 @@ class Haptics internal constructor(private val view: android.view.View) {
             Haptic.Tap -> HapticFeedbackConstants.VIRTUAL_KEY
             Haptic.Slam -> HapticFeedbackConstants.LONG_PRESS
         }
-        view.performHapticFeedback(constant)
+        view.haptic(constant)
     }
 }
 

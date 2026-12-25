@@ -32,7 +32,7 @@ import org.robolectric.annotation.Config
  * measures the bass against the mids at the processor's output.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [26, 28, 34], application = Application::class)
 class BassBoostChainTest {
     private val rate = 48_000
     private val savedConfig = SoundFx.config
@@ -75,24 +75,24 @@ class BassBoostChainTest {
 
     @Test
     fun bassBoostedEffectRaisesTheBassAtTheProcessorOutput() {
-        SoundFx.config = SoundFx.Config(false, FloatArray(SoundFx.BANDS.size), 0f, 0f, false, 0f, 0, -14f)
-        SoundFx.fx = SoundFx.Fx(SoundFx.SCENE_VALUES[SoundFx.sceneIndex("Bass boosted")])
+        SoundFx.config = SoundConfig(false, FloatArray(EqualizerPresets.BANDS.size), 0f, 0f, false, 0f, 0, -14f)
+        SoundFx.fx = SoundEffect(SoundScenes.VALUES[SoundScenes.indexOf("Bass boosted")])
         val difference = gainDb(60.0, 0.05) - gainDb(1000.0, 0.05)
         assertTrue("Bass boosted: 60 Hz over 1 kHz by $difference dB", difference >= 9)
     }
 
     @Test
     fun equalizerBassSliderRaisesTheBassAtTheProcessorOutput() {
-        SoundFx.fx = SoundFx.Fx.OFF
-        SoundFx.config = SoundFx.Config(true, FloatArray(SoundFx.BANDS.size), 0f, SoundFx.PRESET_BASS_DB, false, 0f, 0, -14f)
+        SoundFx.fx = SoundEffect.OFF
+        SoundFx.config = SoundConfig(true, FloatArray(EqualizerPresets.BANDS.size), 0f, EqualizerPresets.PRESET_BASS_DB, false, 0f, 0, -14f)
         val difference = gainDb(60.0, 0.05) - gainDb(1000.0, 0.05)
         assertTrue("Equalizer bass: 60 Hz over 1 kHz by $difference dB", difference >= 6)
     }
 
     @Test
     fun withNothingOnTheBassIsUntouched() {
-        SoundFx.fx = SoundFx.Fx.OFF
-        SoundFx.config = SoundFx.Config(false, FloatArray(SoundFx.BANDS.size), 0f, 0f, false, 0f, 0, -14f)
+        SoundFx.fx = SoundEffect.OFF
+        SoundFx.config = SoundConfig(false, FloatArray(EqualizerPresets.BANDS.size), 0f, 0f, false, 0f, 0, -14f)
         val difference = gainDb(60.0, 0.05) - gainDb(1000.0, 0.05)
         assertTrue("no boost: $difference dB", kotlin.math.abs(difference) < 0.2)
     }

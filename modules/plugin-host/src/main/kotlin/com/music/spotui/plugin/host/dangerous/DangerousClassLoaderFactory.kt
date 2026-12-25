@@ -11,8 +11,6 @@
 package com.music.spotui.plugin.host.dangerous
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import com.music.spotui.plugin.host.discovery.DiscoveredPlugin
 import dalvik.system.PathClassLoader
 import java.io.File
@@ -39,17 +37,7 @@ class AndroidDangerousClassLoaderFactory(
     private val appContext = context.applicationContext
 
     override fun createClassLoader(plugin: DiscoveredPlugin): ClassLoader {
-        // The flags overload exists from API 33. Earlier releases use the int overload, which
-        // takes the same zero flags.
-        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            appContext.packageManager.getApplicationInfo(
-                plugin.packageName,
-                PackageManager.ApplicationInfoFlags.of(0L),
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            appContext.packageManager.getApplicationInfo(plugin.packageName, 0)
-        }
+        val appInfo = appContext.packageManager.getApplicationInfo(plugin.packageName, 0)
         val apkPaths = buildList {
             appInfo.sourceDir?.let(::add)
             appInfo.splitSourceDirs?.forEach(::add)

@@ -137,7 +137,7 @@ object FreeAudiobooks {
         val query = chapterQuery(book.id, chapter.number)
         SongsModel(
             id = query.hashCode() and 0x7fffffff,
-            title = chapter.title.ifBlank { Lang.t("Chapter") + " " + chapter.number },
+            title = chapter.title.ifBlank { Lang.format("Chapter {}", chapter.number) },
             album = ref.title,
             singer = ref.author.ifBlank { book.authorLine },
             coverUri = ref.cover.ifBlank { book.cover },
@@ -176,7 +176,7 @@ object FreeAudiobooks {
         val savedId = saved?.getOrNull(0).orEmpty()
         val savedAt = saved?.getOrNull(1)?.toLongOrNull() ?: 0L
         val fresh = saved != null && saved.getOrNull(2) == MATCH_FORMAT.toString() &&
-            now - savedAt < if (savedId.isBlank()) MISS_TTL_MS else MATCH_TTL_MS
+            now - savedAt in 0 until (if (savedId.isBlank()) MISS_TTL_MS else MATCH_TTL_MS)
         try {
             val known = picked ?: savedId.takeIf { fresh && it.isNotBlank() }
             if (known != null) {
@@ -272,7 +272,7 @@ object FreeAudiobooks {
         books[id]?.let { return@withContext it }
         val file = File(dir(context), "book-$id.json")
         val stored = runCatching { if (file.isFile) fromJson(JSONObject(file.readText())) else null }.getOrNull()
-        if (stored != null && System.currentTimeMillis() - file.lastModified() < BOOK_TTL_MS) {
+        if (stored != null && System.currentTimeMillis() - file.lastModified() in 0 until BOOK_TTL_MS) {
             books[id] = stored
             return@withContext stored
         }
@@ -527,7 +527,7 @@ object FreeAudiobooks {
      */
     suspend fun classicRows(context: Context): List<Pair<String, List<BookRef>>> = withContext(Dispatchers.IO) {
         val stored = storedClassics(context)
-        if (stored != null && System.currentTimeMillis() - stored.first < CLASSICS_TTL_MS) return@withContext stored.second
+        if (stored != null && System.currentTimeMillis() - stored.first in 0 until CLASSICS_TTL_MS) return@withContext stored.second
         val app = context.applicationContext
         val catalog = SpotifyTokenProvider.ensurePublicCatalogToken(app)
         val gate = Semaphore(4)

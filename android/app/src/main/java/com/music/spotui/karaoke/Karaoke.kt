@@ -64,6 +64,9 @@ object Karaoke {
 
     const val DEFAULT_LEVEL = 0.1f
     const val SIMPLE_AFTER_MS = 8_000L
+
+    /** What the panel says when the vocal of this song cannot be separated; the log has the reason. */
+    private const val SIMPLE_ONLY = "Simple vocal reduction"
     private const val TAG = KaraokeStems.TAG
 
     private val main = Handler(Looper.getMainLooper())
@@ -100,7 +103,7 @@ object Karaoke {
     @JvmStatic
     fun stageFor(processor: Any): KaraokeStage? = session?.takeIf { it.processor === processor }?.stage
 
-    /** Called by the sound processor when it is flushed. Audio thread. */
+    /** Called by the sound processor when other sound follows a flush, such as after a seek. Audio thread. */
     @JvmStatic
     fun flushed(processor: Any) {
         stageFor(processor)?.flush()
@@ -129,12 +132,12 @@ object Karaoke {
         val app = context.applicationContext
         val player = com.music.spotui.di.SongPlayer.activeExoPlayer()
         if (player == null) {
-            com.music.spotui.update.AppNotice.show(app, "Karaoke works with songs playing on this phone")
+            com.music.spotui.update.AppNotice.show(app, "Karaoke works on this phone only")
             return
         }
         val processor = com.music.spotui.stream.SoundFx.processorFor(player)
         if (processor == null) {
-            com.music.spotui.update.AppNotice.show(app, "Karaoke is not available for this player")
+            com.music.spotui.update.AppNotice.show(app, "Karaoke isn't available here")
             return
         }
         val item = player.currentMediaItem
@@ -160,9 +163,9 @@ object Karaoke {
                 post()
             }
 
-            override fun failed(reason: String) {
+            override fun failed() {
                 created.simple = true
-                created.detail = "AI separation is unavailable ($reason), so a simpler vocal reduction is used"
+                created.detail = SIMPLE_ONLY
                 created.progress = null
                 post()
             }
@@ -171,11 +174,7 @@ object Karaoke {
         created = Session(player, itemKey(player), processor, stage, stems, SystemClock.elapsedRealtime())
         if (stems == null) {
             created.simple = true
-            created.detail = if (input?.readable == false) {
-                "This source can't be read twice, so a simpler vocal reduction is used"
-            } else {
-                "AI separation isn't part of this build, so a simpler vocal reduction is used"
-            }
+            created.detail = SIMPLE_ONLY
         }
         level = DEFAULT_LEVEL
         updateHint(player)

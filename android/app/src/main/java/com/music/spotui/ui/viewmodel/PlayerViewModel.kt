@@ -14,20 +14,24 @@ package com.music.spotui.ui.viewmodel
 import android.content.Context
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.PhoneList
 import com.music.spotui.di.PlaybackTransitionGuard
 import com.music.spotui.di.SessionStartup
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.SpotifyPlaybackContext
 import com.music.spotui.di.SpotifyWebPlayer
 import com.music.spotui.play.ListEnd
+import com.music.spotui.play.PreviousSong
+import com.music.spotui.stream.CrossfadeStart
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.PlaybackArtists
 import com.music.spotui.stream.PlaybackQueue
+import com.music.spotui.stream.PlaybackQueueUi
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.repository.AppRepository
@@ -37,7 +41,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 /**
@@ -57,7 +60,10 @@ class PlayerViewModel @Inject constructor(
     val currentSongPlayingState: State<Boolean> get() = currentSongState.playingState
     val currentSongPreparingState: State<Boolean> get() = currentSongState.preparingState
     val currentSongIndex: State<Int> get() = currentSongState.songIndex
+    /** The list or album the song was started from; see [CurrentSongState.album]. */
     val currentSongAlbum: State<String> get() = currentSongState.album
+    /** The album the song belongs to. */
+    val songAlbum: State<String> get() = currentSongState.songAlbum
 
     val currentSongId: State<Int> get() = currentSongState.songId
 
@@ -71,8 +77,6 @@ class PlayerViewModel @Inject constructor(
     private val _songs: MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Success(emptyList()))
     val songs: StateFlow<Response<List<SongsModel>>> = _songs
 
-    val playingArtist by mutableStateOf(currentSongSinger.value)
-
     fun updateQueue(songs: List<SongsModel>) = currentSongState.replaceQueueByUser(songs)
 
     /** Starts [songs] in order with no playback context and returns the first song, or null when empty. */
@@ -81,11 +85,8 @@ class PlayerViewModel @Inject constructor(
     /** Starts [songs] shuffled with no playback context and returns the first song, or null when empty. */
     fun startShuffled(songs: List<SongsModel>): SongsModel? = currentSongState.startShuffled(songs)
 
-    /**
-     * Changes the current queue (an insertion such as a whole-list Play next) without starting a
-     * new list, so it is not counted as a list the listener started.
-     */
-    fun editQueue(songs: List<SongsModel>) = currentSongState.updateQueue(songs)
+    /** Names the list that was just started, one that is kept on the phone. */
+    fun nameStartedList(list: PhoneList) = currentSongState.nameStartedList(list)
 
     fun restoreQueue(
         songs: List<SongsModel>,
@@ -110,46 +111,32 @@ class PlayerViewModel @Inject constructor(
      * anchor (a queue can hold a song more than once), and the selection follows it when rows
      * before it are removed.
      */
-    fun playNext(song: SongsModel) {
-        val queue = currentSongState.queue.value
-        val stored = currentSongIndex.value
-        val selected = if (stored in queue.indices && queue[stored].id == currentSongId.value) {
-            stored
-        } else {
-            queue.indexOfFirst { it.id == currentSongId.value }
-        }
-        val q = queue.filterIndexed { i, item -> i == selected || item.id != song.id }.toMutableList()
-        val anchor = if (selected >= 0) selected - (0 until selected).count { queue[it].id == song.id } else -1
-        q.add((anchor + 1).coerceAtMost(q.size), song)
-        currentSongState.applyQueueState(q, null, anchor, null)
-    }
+    fun playNext(song: SongsModel) = PlaybackQueue.playNext(currentSongState, listOf(song), false)
+
+    /** Puts [songs] right after the current song; copies of them that played already stay in the queue. */
+    fun playNext(songs: List<SongsModel>) = PlaybackQueue.playNext(currentSongState, songs, true)
+
+    /** Adds [songs] to the end of the hand-added queue without a notice; returns how many were added. */
+    fun enqueueAll(songs: List<SongsModel>): Int = PlaybackQueue.enqueueAll(currentSongState, songs)
 
     /** Append a track to the end of the queue ("Add to queue"). */
     fun addToQueue(song: SongsModel) {
-        PlaybackQueue.enqueue(this, song)
+        PlaybackQueue.enqueue(currentSongState, song)
     }
 
-    /** Reorder the queue, moving the track at [from] to [to] (both absolute indices). */
-    fun moveQueueItem(from: Int, to: Int) {
-        if (PlaybackQueue.move(this, from, to)) return
-        val q = currentSongState.queue.value.toMutableList()
-        if (from !in q.indices || to !in q.indices || from == to) return
-        q.add(to, q.removeAt(from))
-        currentSongState.updateQueue(q)
-    }
-
-    /** Remove a track from the queue entirely. */
-    fun removeFromQueue(song: SongsModel) {
-        if (PlaybackQueue.remove(this, song)) return
-        val q = currentSongState.queue.value.toMutableList()
-        q.removeAll { it.id == song.id }
-        currentSongState.updateQueue(q)
+    /**
+     * Appends [songs] to the hand-added queue in their order and announces them once. The queue is
+     * rebuilt a single time; adding a long list song by song would rebuild it for every song and
+     * hold up the main thread for seconds.
+     */
+    fun addAllToQueue(songs: List<SongsModel>) {
+        PlaybackQueueUi.added(PlaybackQueue.enqueueAll(currentSongState, songs))
     }
 
     // Resolve where we currently are in the queue: the stored index when it still holds the
     // current song (a queue can hold the same song more than once, and the selected copy counts),
     // then the first copy of the current song, then the stored index.
-    private fun currentPositionIn(queueSongs: List<SongsModel>): Int {
+    internal fun currentPositionIn(queueSongs: List<SongsModel>): Int {
         val stored = currentSongIndex.value
         if (stored in queueSongs.indices && queueSongs[stored].id == currentSongId.value) return stored
         val byId = queueSongs.indexOfFirst { it.id == currentSongId.value }
@@ -169,15 +156,14 @@ class PlayerViewModel @Inject constructor(
         // web transport, the radio that continues an ended list), so it is counted here, once
         // for the request; a path that also marks its start may count it again, which is harmless.
         currentSongState.noteUserSelection()
-        if (PlaybackQueue.next(this, context)) return
+        if (CrossfadeStart.finishBlend()) return
+        if (PlaybackQueue.next(currentSongState, context)) return
         if (queueSongs.isEmpty()) return
-        // A crossfade is already advancing the queue itself — don't double-skip.
+        // A handoff without a blend is already moving the queue on.
         if (SongPlayer.isCrossfadeActive()) return
         if (SpotifyWebPlayer.nextShuffled()) return
         val skip = PlaybackTransitionGuard.refresh(context)
         val cur = currentPositionIn(queueSongs)
-        // Autoplay asks for recommendations as the end of the list comes near.
-        ListEnd.topUp(currentSongState, context, queueSongs, cur)
         // On the last playable row, Autoplay continues into recommendations when it can;
         // otherwise Next plays the first row (Repeat list wraps in playGuarded as well).
         val following = PlaybackTransitionGuard.adjacent(
@@ -187,21 +173,32 @@ class PlayerViewModel @Inject constructor(
         playGuarded(queueSongs, cur, forward = true, context = context)
     }
 
-    // Function to play the previous song in the album
+    /** The Previous button: the song before, or the current one from its beginning (see [PreviousSong]). */
     fun playPreviousSong(queueSongs: List<SongsModel>, context: Context) {
         if (queueSongs.isEmpty()) return
         if (SpotifyWebPlayer.previousShuffled()) return
         PlaybackTransitionGuard.refresh(context)
-        playGuarded(queueSongs, currentPositionIn(queueSongs), forward = false, context = context)
+        val moved = !PreviousSong.restarts() && playGuarded(
+            queueSongs, currentPositionIn(queueSongs), forward = false, context = context, wrap = currentSongState.repeatList,
+        )
+        if (!moved) PreviousSong.startAgain(context)
     }
 
     /**
      * Starts the playable row before or after [fromIndex] under the "Skip unavailable tracks" rule,
-     * the same rule that automatic advance uses. Returns false, and changes nothing, when no row in
-     * [queueSongs] can play, so the caller stops.
+     * the same rule that automatic advance uses. With [wrap], the search goes on at the other end of
+     * the list. Returns false, and changes nothing, when it finds no row that can play.
      */
-    private fun playGuarded(queueSongs: List<SongsModel>, fromIndex: Int, forward: Boolean, context: Context): Boolean {
-        val selection = PlaybackTransitionGuard.adjacent(queueSongs, currentSongId.value, fromIndex, forward) ?: return false
+    private fun playGuarded(
+        queueSongs: List<SongsModel>,
+        fromIndex: Int,
+        forward: Boolean,
+        context: Context,
+        wrap: Boolean = true,
+    ): Boolean {
+        val selection = PlaybackTransitionGuard.adjacent(
+            queueSongs, currentSongId.value, fromIndex, forward, PlaybackTransitionGuard.skipUnavailable(), emptySet(), wrap,
+        ) ?: return false
         val song = selection.song
         updateSongState(song.coverUri, song.title, song.singer, true, song.id, selection.index, song.album)
         SongPlayer.markNextPlayOrigin("user")
@@ -223,7 +220,6 @@ class PlayerViewModel @Inject constructor(
         val target = PlaybackTransitionGuard.tapIndex(queueSongs, index, skip) ?: return
         val song = queueSongs[target]
         if (song.id == currentSongId.value) return
-        ListEnd.topUp(currentSongState, context, queueSongs, target)
         updateSongState(song.coverUri, song.title, song.singer, true, song.id, target, song.album)
         SongPlayer.markNextPlayOrigin("user")
         SongPlayer.playSong(song.url, context)
@@ -234,17 +230,33 @@ class PlayerViewModel @Inject constructor(
 
     fun goToArtist(trackId: String, fallbackName: String, navigate: (route: String) -> Unit) {
         if (PlaybackArtists.show(trackId, fallbackName, navigate)) return
+        mainArtist(trackId, fallbackName) { name, id -> navigate(artistRoute(name, id)) }
+    }
+
+    /**
+     * Looks up the first artist of the song [trackId]; [found] receives the name and the catalog id.
+     * Without an answer the name is the first one of [fallbackName] and the id is empty.
+     */
+    fun mainArtist(trackId: String, fallbackName: String, found: (name: String, id: String) -> Unit) {
         viewModelScope.launch {
-            val route = withContext(Dispatchers.IO) {
-                val artist = if (trackId.isNotBlank())
-                    com.metrolist.spotify.Spotify.track(trackId).getOrNull()?.artists?.firstOrNull()
-                else null
-                artistRoute(
-                    artist?.name?.ifBlank { null } ?: fallbackName.substringBefore(",").trim(),
-                    artist?.id.orEmpty(),
-                )
+            val artist = withContext(Dispatchers.IO) {
+                if (trackId.isNotBlank()) com.metrolist.spotify.Spotify.track(trackId).getOrNull()?.artists?.firstOrNull() else null
             }
-            navigate(route)
+            found(artist?.name?.ifBlank { null } ?: fallbackName.substringBefore(",").trim(), artist?.id.orEmpty())
+        }
+    }
+
+    /** Opens the show of the podcast episode [episodeId]; [navigate] receives its route once the show is known. */
+    fun goToShow(episodeId: String, navigate: (route: String) -> Unit) =
+        showOf(episodeId) { id, name -> navigate(com.music.spotui.ui.navigation.showRoute(id, name)) }
+
+    /** Looks up the show of the podcast episode [episodeId]; [found] receives its id and name. */
+    fun showOf(episodeId: String, found: (id: String, name: String) -> Unit) {
+        viewModelScope.launch {
+            val episode = com.music.spotui.podcast.EpisodePages.known(episodeId)?.episode?.takeIf { it.showId.isNotBlank() }
+                ?: com.music.spotui.podcast.Podcasts.episode(com.music.spotui.MyApplication.instance, episodeId).getOrNull()
+                ?: return@launch
+            if (episode.showId.isNotBlank()) found(episode.showId, episode.showName)
         }
     }
 
@@ -262,14 +274,8 @@ class PlayerViewModel @Inject constructor(
                 com.metrolist.spotify.Spotify.trackRadioPlaylistId(trackId).getOrNull()
             }
             if (id.isNullOrBlank()) onFailed()
-            else navigate(playlistRoute(id, if (title.isBlank()) "Song radio" else "$title Radio"))
+            else navigate(playlistRoute(id, if (title.isBlank()) "Song radio" else Lang.format("{} Radio", title)))
         }
-    }
-
-    fun formatDuration(durationMillis: Long): String {
-        val minutes = TimeUnit.MILLISECONDS.toMinutes(durationMillis)
-        val seconds = TimeUnit.MILLISECONDS.toSeconds(durationMillis) - TimeUnit.MINUTES.toSeconds(minutes)
-        return String.format("%01d:%02d", minutes, seconds)
     }
 
     fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId: Int, songIndex: Int = 0, album: String = "") {

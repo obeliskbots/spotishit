@@ -15,6 +15,7 @@ package com.music.spotui.replay.ui
 
 import com.music.spotui.R
 import com.music.spotui.replay.compat.*
+import com.music.spotui.stream.Lang
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -168,7 +169,7 @@ fun ReplayCreditCard(
             Spacer(Modifier.weight(1f))
 
             Text(
-                text = value,
+                text = Lang.name(value),
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontSize = 27.sp,
                     lineHeight = 30.sp,
@@ -200,7 +201,7 @@ fun ReplayCreditCard(
                     )
                     if (detail != null) {
                         Text(
-                            text = detail,
+                            text = Lang.name(detail),
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.6f),
                             maxLines = 1,
@@ -317,8 +318,6 @@ private val EmbossShadow = Shadow(
 )
 
 private val CardShape = RoundedCornerShape(20.dp)
-
-/** Whose card it is when there is no signed-in account to name. */
 
 /** 85.6mm × 54mm, which is what makes the shape read as a card. */
 private const val CARD_RATIO = 1.586f

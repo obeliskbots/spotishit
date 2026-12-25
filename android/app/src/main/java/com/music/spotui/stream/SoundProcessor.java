@@ -11,149 +11,218 @@
 
 package com.music.spotui.stream;
 
+import androidx.media3.common.C;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.BaseAudioProcessor;
+import com.music.spotui.automix.Automix;
+import com.music.spotui.automix.AutomixMeter;
+import com.music.spotui.karaoke.Karaoke;
+import com.music.spotui.karaoke.KaraokeStage;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
+/**
+ * Applies the sound settings to the decoded samples of one player: balance, equalizer, effects,
+ * the loudness and volume of the song, the fade of the sleep timer, and a limiter that keeps the
+ * result below full scale. It also measures the loudness of each song.
+ *
+ * <p>The samples are changed on the playback thread. What the app says from other threads arrives
+ * through the volatile fields {@link #wanted}, {@link #ownFx} and {@link #ownConfig}, and through
+ * the shared settings in {@link SoundFx}.
+ */
 final class SoundProcessor extends BaseAudioProcessor {
-    static final int MAX_FILTERS = 11;
-    static final int HISTOGRAM = 160;
-    static final float GATE_FLOOR = -70f;
-    static final float BIN = 0.5f;
-    private SoundFx.Config applied;
-    private int rate, channels, encoding;
-    private final double[][] coefficients = new double[MAX_FILTERS][5];
-    private int filters;
-    private double[][] state1 = new double[MAX_FILTERS][2], state2 = new double[MAX_FILTERS][2];
-    private final double[][] weighting = new double[2][5];
-    private double[][] weight1 = new double[2][2], weight2 = new double[2][2];
-    private boolean mono, neutral = true;
-    private float left = 1f, right = 1f, preamp = 1f;
-    private double gain = 1, goal = 1, slew = 1;
-    private double envelope, release;
-    private double blockEnergy;
-    private int blockFrames, blockSize;
-    private final double[] binEnergy = new double[HISTOGRAM];
-    private final int[] binCount = new int[HISTOGRAM];
-    private long measuredFrames;
-    private volatile SoundFx.Tag wanted;
-    private SoundFx.Tag current;
-    private volatile long confirmed;
-    private long flushedAt;
-    private boolean awaiting = true;
-    private float known = Float.NaN, album = Float.NaN;
-    private SoundFx.Fx fx = SoundFx.Fx.OFF;
-    private boolean fxOn;
-    private int revision = -1;
-    private double trackGain = 1, master = 1, masterStep = 1;
-    private float[] frameBuf = new float[2];
-    private int measuredBlocksCached = -1;
-    private float integratedCached = Float.NaN;
-    private final double[][] fxCoefficients = new double[3][5];
-    private final double[][] fx1 = new double[3][2], fx2 = new double[3][2];
-    private int fxFilters;
-    /** The Sound effects reverb (mix, decay, pre-delay, damping, width). */
-    private final Reverb reverb = new Reverb();
-    private float widen, feed, vocal, drive, driveNorm, feedLow, vocalLow, lowCoefficient;
-    private double panPhase, panStep, compEnv, compGain = 1, compAttack, compRelease, compThreshold, compSlope, compMakeup;
-    private int compCount;
-    private boolean compress;
-    /** The equalizer's Bass boost slider and the Extra bass effect (see {@link BassBoost}). */
-    private final BassBoost eqBass = new BassBoost(), fxBass = new BassBoost();
-    /** Measures each song for Automix while it is on (see {@link com.music.spotui.automix.Automix}). */
-    final com.music.spotui.automix.AutomixMeter meter = new com.music.spotui.automix.AutomixMeter();
+    /** The ten bands and the bass cut. */
+    private static final int MAX_FILTERS = 11;
 
-    void tag(SoundFx.Tag tag) {
-        SoundFx.Tag old = wanted;
+    private static final int MAX_CHANNELS = 8;
+
+    /** The limiter keeps the samples below this level. */
+    private static final double CEILING = 0.944;
+
+    /** Gains closer to 1 than this change nothing. */
+    private static final double NO_GAIN = 1e-4;
+
+    /** The shortest part of a song whose measured loudness is saved. */
+    private static final long SHORTEST_MEASURE_SECONDS = 15;
+
+    // The format of the samples; all 0 while there is none.
+    private int rate;
+    private int channels;
+    private int encoding;
+    private float[] frame = new float[2];
+
+    // The equalizer, as it follows from the settings in [applied].
+    private SoundConfig applied;
+    private final FilterBank equalizer = new FilterBank(MAX_FILTERS);
+    private final BassBoost equalizerBass = new BassBoost();
+    private boolean mono;
+    private float leftGain = 1f;
+    private float rightGain = 1f;
+    private float preamp = 1f;
+
+    /** True when these settings leave every sample as it is. */
+    private boolean neutral = true;
+
+    private SoundEffect appliedFx = SoundEffect.OFF;
+    private final EffectStage effects = new EffectStage();
+
+    /**
+     * The effect for the song on this processor's player. During a crossfade the two players play
+     * different songs, so each processor keeps its own; null uses the shared value.
+     */
+    private volatile SoundEffect ownFx;
+
+    /**
+     * The processing settings for the song on this processor's player when that song has an
+     * equalizer of its own, or null to follow the shared settings. Each crossfade side keeps its
+     * own.
+     */
+    private volatile SoundConfig ownConfig;
+
+    /** The song that the app says is on this player, and when it said so last. */
+    private volatile SongTag wanted;
+
+    private volatile long confirmed;
+
+    /** The song whose samples arrive, as far as it is known. */
+    private SongTag current;
+
+    /** True from a flush until the app has confirmed which song follows it. */
+    private boolean awaiting = true;
+
+    private long flushedAt;
+
+    /** Whether all samples so far were played out, and whether the same sound goes on after the next flush. */
+    private boolean ended;
+
+    private boolean goesOn;
+
+    // Loudness: the gain moves by [slew] per frame until it is at [goal].
+    private final LoudnessMeter loudness = new LoudnessMeter();
+    private double gain = 1;
+    private double goal = 1;
+    private double slew = 1;
+
+    /** The loudness saved for the song and for its album, or NaN. */
+    private float songLoudness = Float.NaN;
+
+    private float albumLoudness = Float.NaN;
+
+    /** The volume chosen for the song; read again when {@link SoundFx#revision} has moved on. */
+    private double trackGain = 1;
+
+    private int revision = -1;
+
+    /** The volume of everything, which follows {@link SoundFx#master} in small steps. */
+    private double master = 1;
+
+    private double masterStep = 1;
+
+    /** The level that the limiter follows, and how much of it is left after one frame. */
+    private double envelope;
+
+    private double release;
+
+    /** Measures each song for Automix while it is on (see {@link Automix}). */
+    final AutomixMeter meter = new AutomixMeter();
+
+    /** Says that the song [tag] is on this processor's player. */
+    void tag(SongTag tag) {
+        SongTag old = wanted;
         if (old == null || !old.same(tag)) wanted = tag;
         confirmed = System.nanoTime();
     }
 
+    void fx(SoundEffect value) {
+        ownFx = value;
+    }
+
+    void config(SoundConfig value) {
+        ownConfig = value;
+    }
+
     /**
-     * The effect for the song on this processor's player. During a crossfade the two players
-     * play different songs, so each processor keeps its own; null uses the shared value.
+     * Says that the next flush only sets another speed or pitch. The player plays out what its steps
+     * hold before that, so the next samples follow the last ones, and the equalizer, the reverb, the
+     * limiter and karaoke go on from where they are. Starting them again would be heard as a click. Playback thread.
      */
-    private volatile SoundFx.Fx own;
+    void goOn() {
+        goesOn = ended;
+    }
 
-    void fx(SoundFx.Fx value) { own = value; }
-
-    /**
-     * The processing settings for the song on this processor's player when that song has an
-     * equalizer of its own, or null to follow the shared settings. Each crossfade side keeps its own.
-     */
-    private volatile SoundFx.Config ownConfig;
-
-    void config(SoundFx.Config value) { ownConfig = value; }
-
-    SoundFx.Tag currentTag() { return current; }
+    // ---- The format ----
 
     @Override
     protected AudioProcessor.AudioFormat onConfigure(AudioProcessor.AudioFormat input) {
-        if (input.encoding != 2 && input.encoding != 4 || input.channelCount < 1 || input.channelCount > 8) return AudioProcessor.AudioFormat.NOT_SET;
-        return input;
+        boolean readable =
+                input.encoding == C.ENCODING_PCM_16BIT || input.encoding == C.ENCODING_PCM_FLOAT;
+        boolean fits = input.channelCount >= 1 && input.channelCount <= MAX_CHANNELS;
+        return readable && fits ? input : AudioProcessor.AudioFormat.NOT_SET;
     }
 
     @Override
     protected void onFlush() {
-        AudioProcessor.AudioFormat format = inputAudioFormat;
-        if (format != null && format != AudioProcessor.AudioFormat.NOT_SET && (format.sampleRate != rate || format.channelCount != channels || format.encoding != encoding)) {
-            rate = format.sampleRate; channels = format.channelCount; encoding = format.encoding;
-            state1 = new double[MAX_FILTERS][channels]; state2 = new double[MAX_FILTERS][channels];
-            weight1 = new double[2][channels]; weight2 = new double[2][channels];
-            if (frameBuf.length != channels) frameBuf = new float[channels];
-            applied = null;
-            kWeighting(rate, weighting);
-            blockSize = Math.max(1, rate * 2 / 5);
-            release = Math.exp(-1.0 / (0.12 * rate));
-            slew = Math.pow(10, 6.0 / 20 / rate);
-            masterStep = 1.0 / (0.7 * rate);
-            fx = null;
-        } else {
-            clearStates();
+        boolean follows = goesOn && !isNew(inputAudioFormat);
+        if (isNew(inputAudioFormat)) {
+            setFormat(inputAudioFormat);
+        } else if (!follows) {
+            equalizer.clear();
+            equalizerBass.reset();
+            effects.clear();
+            loudness.clearFilters();
+            envelope = 0;
         }
+        ended = false;
+        goesOn = false;
         flushedAt = System.nanoTime();
         awaiting = true;
         meter.flush(rate);
-        com.music.spotui.karaoke.Karaoke.flushed(this);
+        // Karaoke would have to find its place in the song again, with the vocal heard until then.
+        if (!follows) Karaoke.flushed(this);
         SoundFx.poke();
+    }
+
+    private boolean isNew(AudioProcessor.AudioFormat format) {
+        if (format == null || format == AudioProcessor.AudioFormat.NOT_SET) return false;
+        return format.sampleRate != rate
+                || format.channelCount != channels
+                || format.encoding != encoding;
+    }
+
+    private void setFormat(AudioProcessor.AudioFormat format) {
+        rate = format.sampleRate;
+        channels = format.channelCount;
+        encoding = format.encoding;
+        frame = new float[channels];
+        equalizer.setChannels(channels);
+        loudness.setFormat(rate, channels);
+        release = Math.exp(-1.0 / (0.12 * rate));
+        slew = Math.pow(10, 6.0 / 20 / rate);
+        masterStep = 1.0 / (0.7 * rate);
+        applied = null;
+        appliedFx = null;
     }
 
     @Override
     protected void onQueueEndOfStream() {
+        ended = true;
         meter.end();
     }
 
     @Override
     protected void onReset() {
-        save();
+        saveLoudness();
         meter.reset();
-        rate = 0; channels = 0; encoding = 0; applied = null; current = null; awaiting = true;
-        clearMeasure();
+        rate = 0;
+        channels = 0;
+        encoding = 0;
+        applied = null;
+        current = null;
+        awaiting = true;
+        loudness.clear();
     }
 
-    private void clearStates() {
-        for (double[] row : state1) java.util.Arrays.fill(row, 0);
-        for (double[] row : state2) java.util.Arrays.fill(row, 0);
-        for (double[] row : weight1) java.util.Arrays.fill(row, 0);
-        for (double[] row : weight2) java.util.Arrays.fill(row, 0);
-        envelope = 0;
-        clearFx();
-    }
-
-    private void clearFx() {
-        for (double[] row : fx1) java.util.Arrays.fill(row, 0);
-        for (double[] row : fx2) java.util.Arrays.fill(row, 0);
-        reverb.clear();
-        feedLow = 0; vocalLow = 0; compEnv = 0; compGain = 1; compCount = 0;
-        eqBass.reset(); fxBass.reset();
-    }
-
-    private void clearMeasure() {
-        java.util.Arrays.fill(binEnergy, 0); java.util.Arrays.fill(binCount, 0);
-        blockEnergy = 0; blockFrames = 0; measuredFrames = 0;
-        measuredBlocksCached = -1; integratedCached = Float.NaN;
-    }
+    // ---- The samples ----
 
     @Override
     public void queueInput(ByteBuffer input) {
@@ -161,319 +230,306 @@ final class SoundProcessor extends BaseAudioProcessor {
         if (bytes == 0) return;
         ByteBuffer output = replaceOutputBuffer(bytes);
         input.order(ByteOrder.nativeOrder());
-        if (channels == 0) { output.put(input); output.flip(); return; }
-        SoundFx.Config songConfig = ownConfig;
-        SoundFx.Config config = songConfig != null ? songConfig : SoundFx.config;
-        if (config != applied) configure(config);
-        SoundFx.Fx assigned = own;
-        SoundFx.Fx effects = assigned != null ? assigned : SoundFx.fx;
-        if (effects != fx) effects(effects);
-        // The bass stages use their phone speaker tuning while the built-in speaker plays.
-        boolean onSpeaker = SoundFx.route().kind == SoundFx.SPEAKER;
-        eqBass.speaker(onSpeaker);
-        fxBass.speaker(onSpeaker);
-        follow(config);
-        if (revision != SoundFx.revision) { revision = SoundFx.revision; trackGain = current == null ? 1 : Math.pow(10, SoundFx.trackGainDb(current.track) / 20); }
-        double fade = SoundFx.master;
-        int width = encoding == 4 ? 4 : 2;
-        int frames = bytes / (width * channels);
-        if (frameBuf.length < channels) frameBuf = new float[channels];
-        float[] frame = frameBuf;
-        boolean measure = config.level != 0 && !awaiting;
-        boolean metering = com.music.spotui.automix.Automix.metering;
-        if (metering) {
-            SoundFx.Tag want = wanted;
-            meter.wanted(want == null ? null : want.track);
-        }
-        com.music.spotui.karaoke.KaraokeStage karaoke = com.music.spotui.karaoke.Karaoke.stageFor(this);
-        if (karaoke != null) karaoke.begin(rate);
-        boolean quiet = neutral && !fxOn && trackGain == 1 && fade == 1 && master == 1 && Math.abs(goal - 1) < 1e-4 && Math.abs(gain - 1) < 1e-4;
-        if (quiet && !measure && karaoke == null) {
-            // Nothing changes the samples: copy whole frames instead of converting each sample to
-            // float and back, which gives the same bytes at a fraction of the CPU time.
-            if (metering) meter.feed(input, input.position(), frames, channels, width == 4);
-            int whole = frames * width * channels;
-            int limit = input.limit();
-            input.limit(input.position() + whole);
+        if (channels == 0) {
             output.put(input);
-            input.limit(limit);
-            input.position(input.position() + (bytes - whole));
             output.flip();
             return;
         }
-        for (int f = 0; f < frames; f++) {
-            for (int c = 0; c < channels; c++) frame[c] = width == 4 ? input.getFloat() : input.getShort() / 32768f;
-            if (metering) meter.add(frame, channels);
-            if (measure) measure(frame);
-            if (karaoke != null) karaoke.process(frame, channels);
-            process(frame);
-            if (master != fade) master = master < fade ? Math.min(fade, master + masterStep) : Math.max(fade, master - masterStep);
-            if (master != 1) for (int c = 0; c < channels; c++) frame[c] *= (float) master;
-            for (int c = 0; c < channels; c++) {
-                float v = frame[c];
-                if (width == 4) output.putFloat(v);
-                else output.putShort((short) Math.max(-32768, Math.min(32767, Math.round(v * 32768f))));
+        SoundConfig config = takeSettings();
+        followSong(config);
+        boolean floats = encoding == C.ENCODING_PCM_FLOAT;
+        int frameBytes = (floats ? 4 : 2) * channels;
+        int frames = bytes / frameBytes;
+        boolean metering = Automix.metering;
+        if (metering) {
+            SongTag song = wanted;
+            meter.wanted(song == null ? null : song.track);
+        }
+        KaraokeStage karaoke = Karaoke.stageFor(this);
+        if (karaoke != null) karaoke.begin(rate);
+        boolean measuring = config.level != 0 && !awaiting;
+        double volume = SoundFx.master;
+        int end = input.limit();
+        if (karaoke == null && !measuring && changesNothing(volume)) {
+            // Nothing changes the samples: copy whole frames instead of converting each sample to
+            // float and back, which gives the same bytes at a fraction of the CPU time.
+            if (metering) meter.feed(input, input.position(), frames, channels, floats);
+            input.limit(input.position() + frames * frameBytes);
+            output.put(input);
+            input.limit(end);
+        } else {
+            for (int i = 0; i < frames; i++) {
+                read(input, floats);
+                if (metering) meter.add(frame, channels);
+                if (measuring) loudness.add(frame, channels);
+                if (karaoke != null) karaoke.process(frame, channels);
+                process();
+                if (master != volume) moveMaster(volume);
+                if (master != 1) scale((float) master);
+                write(output, floats);
             }
         }
-        input.position(input.position() + (bytes - frames * width * channels));
+        input.position(end);
         output.flip();
     }
 
-    private void process(float[] frame) {
-        if (channels >= 2) {
-            float l = frame[0], r = frame[1];
-            if (mono) { float m = (l + r) * 0.5f; l = m; r = m; }
-            frame[0] = l * left; frame[1] = r * right;
-        }
+    /** Whether a frame leaves this processor as it came, with [volume] as the volume to reach. */
+    private boolean changesNothing(double volume) {
+        return neutral
+                && !effects.on()
+                && trackGain == 1
+                && volume == 1
+                && master == 1
+                && Math.abs(goal - 1) < NO_GAIN
+                && Math.abs(gain - 1) < NO_GAIN;
+    }
+
+    private void read(ByteBuffer input, boolean floats) {
         for (int c = 0; c < channels; c++) {
-            double x = frame[c];
-            for (int i = 0; i < filters; i++) {
-                double[] k = coefficients[i];
-                double y = k[0] * x + state1[i][c];
-                state1[i][c] = k[1] * x - k[3] * y + state2[i][c];
-                state2[i][c] = k[2] * x - k[4] * y;
-                x = y;
-            }
-            frame[c] = (float) x;
+            frame[c] = floats ? finite(input.getFloat()) : input.getShort() / 32768f;
         }
-        if (eqBass.active() || fxBass.active()) {
+    }
+
+    /**
+     * {@code sample}, or silence for one that is not a number or infinite. The equalizer and the
+     * reverb use their own output again, so one such sample would silence everything after it.
+     */
+    private static float finite(float sample) {
+        return sample - sample == 0 ? sample : 0;
+    }
+
+    private void write(ByteBuffer output, boolean floats) {
+        for (int c = 0; c < channels; c++) {
+            if (floats) {
+                output.putFloat(frame[c]);
+            } else {
+                int value = Math.round(frame[c] * 32768f);
+                output.putShort((short) Math.max(-32768, Math.min(32767, value)));
+            }
+        }
+    }
+
+    private void scale(float factor) {
+        for (int c = 0; c < channels; c++) {
+            frame[c] *= factor;
+        }
+    }
+
+    private void moveMaster(double volume) {
+        if (master < volume) {
+            master = Math.min(volume, master + masterStep);
+        } else {
+            master = Math.max(volume, master - masterStep);
+        }
+    }
+
+    /** Applies the settings to {@link #frame}. */
+    private void process() {
+        if (channels >= 2) balance();
+        if (equalizer.count() > 0) equalize();
+        BassBoost effectBass = effects.bass;
+        if (equalizerBass.active() || effectBass.active()) {
             // The bass stages leave room for their added bass according to the level that
             // reaches the output after the gains below.
             double after = gain * preamp * trackGain;
-            eqBass.outputGain(after);
-            fxBass.outputGain(after);
+            equalizerBass.outputGain(after);
+            effectBass.outputGain(after);
         }
-        if (eqBass.active()) eqBass.process(frame, Math.min(channels, 2));
-        if (fxOn) effect(frame);
-        if (gain < goal) gain = Math.min(goal, gain * slew);
-        else if (gain > goal) gain = Math.max(goal, gain / slew);
-        double total = gain * preamp * trackGain, peak = 0;
-        for (int c = 0; c < channels; c++) { frame[c] *= total; peak = Math.max(peak, Math.abs(frame[c])); }
-        if (compress) {
-            compEnv = peak > compEnv ? compEnv + (peak - compEnv) * compAttack : compEnv + (peak - compEnv) * compRelease;
-            if (++compCount >= 16) {
-                compCount = 0;
-                double over = 20 * Math.log10(compEnv + 1e-9) - compThreshold;
-                compGain = Math.pow(10, ((over > 0 ? -over * compSlope : 0) + compMakeup) / 20);
-            }
-            peak *= compGain;
-            for (int c = 0; c < channels; c++) frame[c] *= (float) compGain;
+        if (equalizerBass.active()) equalizerBass.process(frame, Math.min(channels, 2));
+        if (effects.on()) effects.run(frame, channels);
+        double peak = applyGain();
+        if (effects.compressor.active()) peak = effects.compressor.run(frame, channels, peak);
+        limit(peak);
+    }
+
+    private void balance() {
+        float left = frame[0];
+        float right = frame[1];
+        if (mono) {
+            float middle = (left + right) * 0.5f;
+            left = middle;
+            right = middle;
         }
+        frame[0] = left * leftGain;
+        frame[1] = right * rightGain;
+    }
+
+    private void equalize() {
+        for (int c = 0; c < channels; c++) {
+            frame[c] = (float) equalizer.run(frame[c], c);
+        }
+    }
+
+    /** Applies the gains, with the loudness one step nearer to its goal; returns the peak. */
+    private double applyGain() {
+        if (gain < goal) {
+            gain = Math.min(goal, gain * slew);
+        } else if (gain > goal) {
+            gain = Math.max(goal, gain / slew);
+        }
+        double total = gain * preamp * trackGain;
+        double peak = 0;
+        for (int c = 0; c < channels; c++) {
+            frame[c] *= total;
+            peak = Math.max(peak, Math.abs(frame[c]));
+        }
+        return peak;
+    }
+
+    /** Turns the sound down for as long as its [peak] is, or just was, above the ceiling. */
+    private void limit(double peak) {
         envelope = peak > envelope ? peak : envelope * release + peak * (1 - release);
-        if (envelope > 0.944) {
-            float reduce = (float) (0.944 / envelope);
-            for (int c = 0; c < channels; c++) frame[c] *= reduce;
+        if (envelope > CEILING) scale((float) (CEILING / envelope));
+        for (int c = 0; c < channels; c++) {
+            frame[c] = Math.max(-1f, Math.min(1f, frame[c]));
         }
-        for (int c = 0; c < channels; c++) frame[c] = Math.max(-1f, Math.min(1f, frame[c]));
     }
 
-    private void effects(SoundFx.Fx next) {
-        fx = next;
-        float[] v = next.v;
-        fxFilters = 0;
-        if (rate > 0) {
-            if (v[SoundFx.HIGHPASS] >= 20 && v[SoundFx.HIGHPASS] < rate * 0.45f) pass(v[SoundFx.HIGHPASS], true, rate, fxCoefficients[fxFilters++]);
-            if (v[SoundFx.LOWPASS] >= 200 && v[SoundFx.LOWPASS] < rate * 0.45f) pass(v[SoundFx.LOWPASS], false, rate, fxCoefficients[fxFilters++]);
-            // A cut stays a plain shelf; a boost uses the bass band processing in BassBoost.
-            if (v[SoundFx.BASS] <= -0.05f) shelf(90, v[SoundFx.BASS], rate, fxCoefficients[fxFilters++]);
+    // ---- Taking over the settings ----
+
+    /** Takes over what changed since the last buffer and returns the settings to play with. */
+    private SoundConfig takeSettings() {
+        SoundConfig songConfig = ownConfig;
+        SoundConfig config = songConfig != null ? songConfig : SoundFx.config;
+        if (config != applied) configure(config);
+        SoundEffect songFx = ownFx;
+        SoundEffect fx = songFx != null ? songFx : SoundFx.fx;
+        if (fx != appliedFx) {
+            appliedFx = fx;
+            effects.configure(fx, rate);
         }
-        fxBass.configure(Math.max(0f, v[SoundFx.BASS]), rate);
-        float amount = Math.max(0f, Math.min(1f, v[SoundFx.REVERB]));
-        reverb.configure(rate, amount, v[SoundFx.ROOM], v[SoundFx.PREDELAY], v[SoundFx.DAMPING], v[SoundFx.REVERB_WIDTH]);
-        widen = Math.max(-1f, Math.min(1f, v[SoundFx.WIDTH]));
-        feed = Math.max(0f, Math.min(1f, v[SoundFx.CROSSFEED])) * 0.45f;
-        vocal = Math.max(0f, Math.min(1f, v[SoundFx.VOCAL]));
-        drive = Math.max(0f, Math.min(1f, v[SoundFx.DRIVE]));
-        driveNorm = drive > 0 ? (float) (1 / Math.tanh(1 + 4 * drive)) : 1f;
-        lowCoefficient = rate > 0 ? (float) (1 - Math.exp(-2 * Math.PI * 180.0 / rate)) : 0f;
-        panStep = rate > 0 ? 2 * Math.PI * Math.max(0f, Math.min(2f, v[SoundFx.PAN])) / rate : 0;
-        float squeeze = Math.max(0f, Math.min(1f, v[SoundFx.COMPRESS]));
-        compress = squeeze > 0 && rate > 0;
-        if (compress) {
-            compThreshold = -12 - 16 * squeeze; compSlope = 1 - 1 / (1.5 + 3.5 * squeeze); compMakeup = -compThreshold * compSlope * 0.55;
-            compAttack = 1 - Math.exp(-1.0 / (0.008 * rate)); compRelease = 1 - Math.exp(-1.0 / (0.3 * rate));
-        } else { compGain = 1; compEnv = 0; }
-        fxOn = fxFilters > 0 || fxBass.active() || amount > 0 || widen != 0 || feed > 0 || vocal > 0 || drive > 0 || panStep > 0 || compress;
-        for (double[] row : fx1) java.util.Arrays.fill(row, 0);
-        for (double[] row : fx2) java.util.Arrays.fill(row, 0);
+        // The bass stages use their phone speaker tuning while the built-in speaker plays.
+        boolean onSpeaker = SoundFx.route().kind == SoundRoute.SPEAKER;
+        equalizerBass.speaker(onSpeaker);
+        effects.bass.speaker(onSpeaker);
+        return config;
     }
 
-    private void effect(float[] frame) {
-        int count = Math.min(channels, 2);
-        if (fxBass.active()) fxBass.process(frame, count);
-        for (int c = 0; c < count; c++) {
-            double x = frame[c];
-            for (int i = 0; i < fxFilters; i++) {
-                double[] k = fxCoefficients[i];
-                double y = k[0] * x + fx1[i][c];
-                fx1[i][c] = k[1] * x - k[3] * y + fx2[i][c];
-                fx2[i][c] = k[2] * x - k[4] * y;
-                x = y;
-            }
-            if (drive > 0) x = Math.tanh(x * (1 + 4 * drive)) * driveNorm;
-            frame[c] = (float) x;
-        }
-        float l = frame[0], r = count > 1 ? frame[1] : frame[0];
-        if (count > 1) {
-            if (vocal > 0) {
-                float mid = (l + r) * 0.5f, side = (l - r) * 0.5f;
-                vocalLow += (mid - vocalLow) * lowCoefficient;
-                l = l * (1 - vocal) + (side + vocalLow) * vocal; r = r * (1 - vocal) + (vocalLow - side) * vocal;
-            }
-            if (widen != 0) {
-                float mid = (l + r) * 0.5f, side = (l - r) * 0.5f * (widen > 0 ? 1 + widen * 1.6f : 1 + widen);
-                if (widen > 0) mid *= 1 - widen * 0.12f;
-                l = mid + side; r = mid - side;
-            }
-            if (feed > 0) {
-                float cross = (l + r) * 0.5f;
-                feedLow += (cross - feedLow) * lowCoefficient * 4f;
-                float a = l * (1 - feed * 0.5f) + (r - l) * feed * 0.5f + feedLow * feed * 0.3f, b = r * (1 - feed * 0.5f) + (l - r) * feed * 0.5f + feedLow * feed * 0.3f;
-                l = a; r = b;
-            }
-        }
-        if (reverb.on()) {
-            reverb.run(l, r);
-            float keep = reverb.dry();
-            l = l * keep + reverb.outL; r = r * keep + reverb.outR;
-        }
-        if (panStep > 0 && count > 1) {
-            panPhase += panStep; if (panPhase > 2 * Math.PI) panPhase -= 2 * Math.PI;
-            double position = (0.5 + 0.46 * Math.sin(panPhase)) * Math.PI / 2;
-            float mix = (l + r) * 0.5f, a = l * 0.45f + mix * 0.55f, b = r * 0.45f + mix * 0.55f;
-            l = a * (float) (Math.cos(position) * 1.3); r = b * (float) (Math.sin(position) * 1.3);
-        }
-        frame[0] = l; if (count > 1) frame[1] = r;
+    private void configure(SoundConfig config) {
+        applied = config;
+        mono = config.mono;
+        leftGain = config.balance > 0 ? 1f - config.balance : 1f;
+        rightGain = config.balance < 0 ? 1f + config.balance : 1f;
+        configureEqualizer(config);
+        equalizerBass.configure(config.eq ? Math.max(0f, config.bass) : 0f, rate);
+        preamp = config.eq ? (float) Math.pow(10, config.preamp / 20) : 1f;
+        neutral =
+                equalizer.count() == 0
+                        && !equalizerBass.active()
+                        && !mono
+                        && leftGain == 1f
+                        && rightGain == 1f
+                        && preamp == 1f;
     }
 
-    static void pass(double frequency, boolean high, double fs, double[] out) {
-        double w = 2 * Math.PI * frequency / fs, cos = Math.cos(w), alpha = Math.sin(w) / (2 * 0.7071);
-        double a0 = 1 + alpha;
-        if (high) { out[0] = (1 + cos) / 2 / a0; out[1] = -(1 + cos) / a0; out[2] = (1 + cos) / 2 / a0; }
-        else { out[0] = (1 - cos) / 2 / a0; out[1] = (1 - cos) / a0; out[2] = (1 - cos) / 2 / a0; }
-        out[3] = -2 * cos / a0; out[4] = (1 - alpha) / a0;
-    }
-
-    private void measure(float[] frame) {
-        double sum = 0;
-        int count = Math.min(channels, 2);
-        for (int c = 0; c < count; c++) {
-            double x = frame[c];
-            for (int s = 0; s < 2; s++) {
-                double[] k = weighting[s];
-                double y = k[0] * x + weight1[s][c];
-                weight1[s][c] = k[1] * x - k[3] * y + weight2[s][c];
-                weight2[s][c] = k[2] * x - k[4] * y;
-                x = y;
-            }
-            sum += x * x;
+    private void configureEqualizer(SoundConfig config) {
+        equalizer.empty();
+        if (!config.eq || rate <= 0) return;
+        for (int i = 0; i < EqualizerPresets.BANDS.length && !equalizer.isFull(); i++) {
+            float level = config.bands[i];
+            if (Math.abs(level) < 0.05f || EqualizerPresets.BANDS[i] >= rate * 0.45f) continue;
+            peaking(EqualizerPresets.BANDS[i], level, 1.41, rate, equalizer.add());
         }
-        if (channels == 1) sum *= 2;
-        blockEnergy += sum;
-        if (++blockFrames >= blockSize) {
-            add(blockEnergy / blockFrames);
-            blockEnergy = 0; blockFrames = 0;
-        }
-        measuredFrames++;
+        if (config.bass <= -0.05f && !equalizer.isFull())
+            shelf(105, config.bass, rate, equalizer.add());
     }
 
-    private void add(double energy) {
-        if (energy <= 0) return;
-        double loudness = -0.691 + 10 * Math.log10(energy);
-        if (loudness < GATE_FLOOR) return;
-        int bin = (int) Math.min(HISTOGRAM - 1, Math.max(0, (loudness - GATE_FLOOR) / BIN));
-        binEnergy[bin] += energy; binCount[bin]++;
-    }
+    // ---- The song and its loudness ----
 
-    static float integrated(double[] energy, int[] count) {
-        double total = 0; int blocks = 0;
-        for (int i = 0; i < energy.length; i++) { total += energy[i]; blocks += count[i]; }
-        if (blocks == 0) return Float.NaN;
-        double relative = -0.691 + 10 * Math.log10(total / blocks) - 10;
-        double gated = 0; int kept = 0;
-        for (int i = 0; i < energy.length; i++) {
-            if (count[i] == 0) continue;
-            double level = -0.691 + 10 * Math.log10(energy[i] / count[i]);
-            if (level >= relative) { gated += energy[i]; kept += count[i]; }
-        }
-        return kept == 0 ? Float.NaN : (float) (-0.691 + 10 * Math.log10(gated / kept));
-    }
-
-    int blocks() { int n = 0; for (int c : binCount) n += c; return n; }
-
-    private void follow(SoundFx.Config config) {
-        SoundFx.Tag tag = wanted;
+    /** Notices the beginning of another song and works out the gain for its loudness. */
+    private void followSong(SoundConfig config) {
+        SongTag tag = wanted;
         if (awaiting && tag != null && confirmed > flushedAt) {
             awaiting = false;
             meter.track(tag.track);
-            if (current == null || !current.same(tag)) {
-                save();
-                clearMeasure();
-                current = tag;
-                known = SoundFx.loudness(tag.track);
-                album = SoundFx.albumLoudness(tag.album);
-                double target = goalFor(config, Float.NaN);
-                gain = target; goal = target;
-                trackGain = Math.pow(10, SoundFx.trackGainDb(tag.track) / 20);
-            }
+            if (current == null || !current.same(tag)) begin(tag, config);
         }
-        if (config.level == 0) {
-            goal = 1;
-            return;
+        goal = config.level == 0 ? 1 : gainFor(config, loudness.current());
+        if (revision != SoundFx.revision) {
+            revision = SoundFx.revision;
+            trackGain = current == null ? 1 : chosenGain(current);
         }
-        int blockCount = blocks();
-        if (blockCount != measuredBlocksCached) {
-            measuredBlocksCached = blockCount;
-            integratedCached = blockCount >= 3 ? integrated(binEnergy, binCount) : Float.NaN;
-        }
-        goal = goalFor(config, integratedCached);
     }
 
-    private double goalFor(SoundFx.Config config, float live) {
+    private void begin(SongTag tag, SoundConfig config) {
+        saveLoudness();
+        loudness.clear();
+        current = tag;
+        songLoudness = MeasuredLoudness.ofSong(tag.track);
+        albumLoudness = MeasuredLoudness.ofAlbum(tag.album);
+        gain = gainFor(config, Float.NaN);
+        trackGain = chosenGain(tag);
+    }
+
+    /** The volume that the listener chose for the song [tag], as a factor. */
+    private static double chosenGain(SongTag tag) {
+        return Math.pow(10, SoundFx.trackGainDb(tag.track) / 20);
+    }
+
+    /**
+     * The gain that brings the song to the chosen loudness. [measured] is its loudness so far; what
+     * was saved for the album or the song before goes first.
+     */
+    private double gainFor(SoundConfig config, float measured) {
         if (config.level == 0) return 1;
-        float source = config.level == 2 && !Float.isNaN(album) ? album : !Float.isNaN(known) ? known : live;
+        float source = Float.isNaN(songLoudness) ? measured : songLoudness;
+        if (config.level == 2 && !Float.isNaN(albumLoudness)) source = albumLoudness;
         if (Float.isNaN(source)) return current == null ? 1 : gain;
-        return Math.pow(10, SoundFx.levelGain(config.target, source) / 20);
+        return Math.pow(10, MeasuredLoudness.levelGain(config.target, source) / 20);
     }
 
-    private void save() {
-        SoundFx.Tag tag = current;
-        if (tag == null || rate <= 0 || measuredFrames < (long) rate * 15) return;
-        float value = integrated(binEnergy, binCount);
-        if (!Float.isNaN(value)) SoundFx.remember(tag, value, (int) (measuredFrames / rate));
+    /** Saves the loudness of the song that ends, when enough of it was heard. */
+    private void saveLoudness() {
+        if (current == null || rate <= 0) return;
+        long frames = loudness.measuredFrames();
+        if (frames < rate * SHORTEST_MEASURE_SECONDS) return;
+        float value = loudness.integrated();
+        if (!Float.isNaN(value)) MeasuredLoudness.remember(current, value, (int) (frames / rate));
     }
 
-    private void configure(SoundFx.Config config) {
-        applied = config;
-        mono = config.mono;
-        left = config.balance > 0 ? 1f - config.balance : 1f;
-        right = config.balance < 0 ? 1f + config.balance : 1f;
-        filters = 0;
-        if (config.eq && rate > 0) {
-            for (int i = 0; i < SoundFx.BANDS.length && filters < MAX_FILTERS; i++) {
-                float g = config.bands[i];
-                if (Math.abs(g) < 0.05f || SoundFx.BANDS[i] >= rate * 0.45f) continue;
-                peaking(SoundFx.BANDS[i], g, 1.41, rate, coefficients[filters++]);
-            }
-            if (config.bass <= -0.05f && filters < MAX_FILTERS) shelf(105, config.bass, rate, coefficients[filters++]);
+    // ---- Filter design; the values are written in the order that FilterBank uses ----
+
+    /** A filter that lets the sound above (or below) a frequency pass. */
+    static void pass(double frequency, boolean high, double fs, double[] out) {
+        double w = 2 * Math.PI * frequency / fs;
+        double cos = Math.cos(w);
+        double alpha = Math.sin(w) / (2 * 0.7071);
+        double a0 = 1 + alpha;
+        if (high) {
+            out[0] = (1 + cos) / 2 / a0;
+            out[1] = -(1 + cos) / a0;
+            out[2] = (1 + cos) / 2 / a0;
+        } else {
+            out[0] = (1 - cos) / 2 / a0;
+            out[1] = (1 - cos) / a0;
+            out[2] = (1 - cos) / 2 / a0;
         }
-        eqBass.configure(config.eq ? Math.max(0f, config.bass) : 0f, rate);
-        preamp = config.eq ? (float) Math.pow(10, config.preamp / 20) : 1f;
-        neutral = filters == 0 && !eqBass.active() && !mono && left == 1f && right == 1f && preamp == 1f;
-        for (double[] row : state1) java.util.Arrays.fill(row, 0);
-        for (double[] row : state2) java.util.Arrays.fill(row, 0);
+        out[3] = -2 * cos / a0;
+        out[4] = (1 - alpha) / a0;
     }
 
+    /** A filter that raises or lowers the sound around a frequency by [db]. */
     static void peaking(double frequency, double db, double q, double fs, double[] out) {
-        double a = Math.pow(10, db / 40), w = 2 * Math.PI * frequency / fs, cos = Math.cos(w), alpha = Math.sin(w) / (2 * q);
+        double a = Math.pow(10, db / 40);
+        double w = 2 * Math.PI * frequency / fs;
+        double cos = Math.cos(w);
+        double alpha = Math.sin(w) / (2 * q);
         double a0 = 1 + alpha / a;
-        out[0] = (1 + alpha * a) / a0; out[1] = -2 * cos / a0; out[2] = (1 - alpha * a) / a0;
-        out[3] = -2 * cos / a0; out[4] = (1 - alpha / a) / a0;
+        out[0] = (1 + alpha * a) / a0;
+        out[1] = -2 * cos / a0;
+        out[2] = (1 - alpha * a) / a0;
+        out[3] = -2 * cos / a0;
+        out[4] = (1 - alpha / a) / a0;
     }
 
+    /** A filter that raises or lowers everything below a frequency by [db]. */
     static void shelf(double frequency, double db, double fs, double[] out) {
-        double a = Math.pow(10, db / 40), w = 2 * Math.PI * frequency / fs, cos = Math.cos(w), sin = Math.sin(w);
-        double alpha = sin / 2 * Math.sqrt(2), root = 2 * Math.sqrt(a) * alpha;
+        double a = Math.pow(10, db / 40);
+        double w = 2 * Math.PI * frequency / fs;
+        double cos = Math.cos(w);
+        double sin = Math.sin(w);
+        double alpha = sin / 2 * Math.sqrt(2);
+        double root = 2 * Math.sqrt(a) * alpha;
         double a0 = (a + 1) + (a - 1) * cos + root;
         out[0] = a * ((a + 1) - (a - 1) * cos + root) / a0;
         out[1] = 2 * a * ((a - 1) - (a + 1) * cos) / a0;
@@ -482,27 +538,41 @@ final class SoundProcessor extends BaseAudioProcessor {
         out[4] = ((a + 1) + (a - 1) * cos - root) / a0;
     }
 
+    /** The two filters of ITU-R BS.1770 that follow the sensitivity of the ear. */
     static void kWeighting(double fs, double[][] out) {
-        double k = Math.tan(Math.PI * 1681.974450955533 / fs), q = 0.7071752369554196;
-        double vh = Math.pow(10, 3.999843853973347 / 20), vb = Math.pow(vh, 0.4996667741545416);
+        double k = Math.tan(Math.PI * 1681.974450955533 / fs);
+        double q = 0.7071752369554196;
+        double vh = Math.pow(10, 3.999843853973347 / 20);
+        double vb = Math.pow(vh, 0.4996667741545416);
         double a0 = 1 + k / q + k * k;
         out[0][0] = (vh + vb * k / q + k * k) / a0;
         out[0][1] = 2 * (k * k - vh) / a0;
         out[0][2] = (vh - vb * k / q + k * k) / a0;
         out[0][3] = 2 * (k * k - 1) / a0;
         out[0][4] = (1 - k / q + k * k) / a0;
-        k = Math.tan(Math.PI * 38.13547087602444 / fs); q = 0.5003270373238773;
+        k = Math.tan(Math.PI * 38.13547087602444 / fs);
+        q = 0.5003270373238773;
         a0 = 1 + k / q + k * k;
-        out[1][0] = 1; out[1][1] = -2; out[1][2] = 1;
+        out[1][0] = 1;
+        out[1][1] = -2;
+        out[1][2] = 1;
         out[1][3] = 2 * (k * k - 1) / a0;
         out[1][4] = (1 - k / q + k * k) / a0;
     }
 
+    /** The gain in dB of the filter [k] at a frequency. */
     static double response(double[] k, double frequency, double fs) {
         double w = 2 * Math.PI * frequency / fs;
-        double c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
-        double nr = k[0] + k[1] * c1 + k[2] * c2, ni = -(k[1] * s1 + k[2] * s2);
-        double dr = 1 + k[3] * c1 + k[4] * c2, di = -(k[3] * s1 + k[4] * s2);
-        return 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
+        double cos1 = Math.cos(w);
+        double sin1 = Math.sin(w);
+        double cos2 = Math.cos(2 * w);
+        double sin2 = Math.sin(2 * w);
+        double topReal = k[0] + k[1] * cos1 + k[2] * cos2;
+        double topImaginary = -(k[1] * sin1 + k[2] * sin2);
+        double bottomReal = 1 + k[3] * cos1 + k[4] * cos2;
+        double bottomImaginary = -(k[3] * sin1 + k[4] * sin2);
+        double top = topReal * topReal + topImaginary * topImaginary;
+        double bottom = bottomReal * bottomReal + bottomImaginary * bottomImaginary;
+        return 10 * Math.log10(top / bottom);
     }
 }

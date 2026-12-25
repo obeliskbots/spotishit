@@ -17,9 +17,9 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.threads.Workers
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 
 /**
  * TV side of [PhoneStreamRelay]: asks the paired phone to stream a track with the phone's own
@@ -47,7 +47,7 @@ object PhoneStreamClient {
     private class Known(val stream: ConfirmedPhoneStream, val atMs: Long)
 
     private val confirmed = ConcurrentHashMap<String, Known>()
-    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "Spotishit-phone-prepare").apply { isDaemon = true } }
+    private val worker = Workers.single("Spotishit-phone-prepare")
 
     @Volatile
     private var preparing: String? = null
@@ -87,15 +87,7 @@ object PhoneStreamClient {
         val started = SystemClock.elapsedRealtime()
         var failure: Throwable? = null
         val response = runCatching {
-            TvLanHttp.execute(
-                host = phone.phoneHost,
-                port = phone.phonePort,
-                method = "HEAD",
-                pathAndQuery = path,
-                headers = TvLanHttp.signedHeaders(phone.pairId, pairKey, "HEAD", path),
-                connectTimeoutMs = 900,
-                readTimeoutMs = PROBE_READ_TIMEOUT_MS,
-            )
+            TvLanHttp.askPhone(phone, pairKey, "HEAD", path, connectTimeoutMs = 900, readTimeoutMs = PROBE_READ_TIMEOUT_MS)
         }.onFailure { failure = it }.getOrNull()
         val ms = SystemClock.elapsedRealtime() - started
         if (response == null) {
@@ -181,7 +173,7 @@ object PhoneStreamClient {
     fun declinedFor(spotifyId: String): Declined? = declined[spotifyId.trim()]
 
     // Hints are sent one at a time; a newer hint of the same kind replaces one not yet sent.
-    private val hintWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "Spotishit-phone-hints").apply { isDaemon = true } }
+    private val hintWorker = Workers.single("Spotishit-phone-hints")
     private val pendingHints = ConcurrentHashMap<String, org.json.JSONObject>()
 
     /**
@@ -204,15 +196,9 @@ object PhoneStreamClient {
             val path = "/v1/cache/hint"
             val payload = TvSyncCrypto.encryptAesGcm(pairKey, next.toString().toByteArray(Charsets.UTF_8))
             runCatching {
-                TvLanHttp.execute(
-                    host = phone.phoneHost,
-                    port = phone.phonePort,
-                    method = "POST",
-                    pathAndQuery = path,
-                    headers = TvLanHttp.signedHeaders(phone.pairId, pairKey, "POST", path, mapOf("Content-Type" to "application/octet-stream")),
-                    body = payload,
-                    connectTimeoutMs = 900,
-                    readTimeoutMs = 3_000,
+                TvLanHttp.askPhone(
+                    phone, pairKey, "POST", path, connectTimeoutMs = 900, readTimeoutMs = 3_000,
+                    extra = mapOf("Content-Type" to "application/octet-stream"), body = payload,
                 )
             }.onFailure { Log.i(TAG, "cache hint not sent: ${it.message}") }
         }

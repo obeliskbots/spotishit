@@ -15,6 +15,7 @@ import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Looper
+import android.util.LruCache
 import com.music.spotui.MyApplication
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.CurrentSongState
@@ -85,8 +86,8 @@ class ConnectPickOrderTest {
         // C resolves from the bridge's own cache, without a network request.
         @Suppress("UNCHECKED_CAST")
         val cache = ConnectPlayerBridge::class.java.getDeclaredField("songCache")
-            .apply { isAccessible = true }.get(bridge) as HashMap<String, SongsModel>
-        cache[idC] = c
+            .apply { isAccessible = true }.get(bridge) as LruCache<String, SongsModel>
+        cache.put(idC, c)
 
         // The main thread is busy: both picks wait there.
         bridge.playWithContext(null, "spotify:track:$idB", 0, 0L, false)
@@ -228,8 +229,8 @@ class ConnectPickOrderTest {
         val bridge = ConnectPlayerBridge(context)
         @Suppress("UNCHECKED_CAST")
         val cache = ConnectPlayerBridge::class.java.getDeclaredField("songCache")
-            .apply { isAccessible = true }.get(bridge) as HashMap<String, SongsModel>
-        cache[idC] = c
+            .apply { isAccessible = true }.get(bridge) as LruCache<String, SongsModel>
+        cache.put(idC, c)
 
         bridge.playWithContext(null, "spotify:track:$idC", 0, 0L, false)
         synchronized(cache) {

@@ -58,7 +58,10 @@ final class RepairRules {
     static final String TAGGED = "tagged";
     /** Outcome recorded when nothing was added and the file was left as it was. */
     static final String UNCHANGED = "unchanged";
-    /** Outcome recorded when FFmpeg did not finish within its time limit. The attempt may be repeated on a later start. */
+    /**
+     * Outcome recorded when FFmpeg did not finish within its time limit or the catalog did not
+     * answer. The attempt may be repeated on a later start.
+     */
     static final String TIMED_OUT = "timed out";
     /** Outcome recorded when the tag step failed for a reason other than the time limit. */
     static final String FAILED = "failed";

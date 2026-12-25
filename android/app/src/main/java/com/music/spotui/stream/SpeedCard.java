@@ -13,362 +13,533 @@ package com.music.spotui.stream;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import androidx.core.view.ViewCompat;
+import com.music.spotui.ui.components.Haptics;
+import java.util.Objects;
+import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
 
-/** Framework component for speed card. */
+/**
+ * The card "Speed and pitch" on the Now Playing page: speed, karaoke, sound effects, and what the
+ * chosen speed is remembered for.
+ */
 public final class SpeedCard {
     static final String TAG = "spotishit_speed_card";
-    static final int WHITE = 0xffffffff, DIM = 0xb3ffffff, GLASS = 0x33000000, CHIP = 0x24ffffff;
-    static final String[] SCOPES = {"All music", "Playlist", "This song"};
 
-    private SpeedCard() { }
+    /** What a speed is remembered for; the numbers are saved by {@link SoundFx}. */
+    private static final int ALL_MUSIC = 0;
 
-    public static Object factory(Object original) {
-        if (!(original instanceof Function1)) return original;
-        @SuppressWarnings("unchecked") Function1<Object, Object> inner = (Function1<Object, Object>) original;
-        return (Function1<Object, Object>) context -> {
-            Object view = inner.invoke(context);
-            try { attach(view); } catch (Throwable ignored) { }
+    private static final int PLAYLIST = 1;
+    private static final int SONG = 2;
+    private static final String[] SCOPES = {"All music", "Playlist", "This song"};
+
+    /** The preference that holds the scope chosen last for music. */
+    private static final String PREFERRED_SCOPE = "np_scope";
+
+    private static final String PITCH_LINK = "pitch_link";
+
+    private static final float SLOWEST = 0.5f;
+    private static final float FASTEST = 2f;
+    private static final float STEP = 0.05f;
+    private static final int STEPS = 30;
+
+    /** Speeds and pitches closer together than this are the same. */
+    private static final float SAME = 0.001f;
+
+    private static final long POLL_MS = 1000;
+
+    private SpeedCard() {}
+
+    /** Adds the speed card to the view that [original] builds. */
+    public static Function1<Context, View> factory(Function1<Context, View> original) {
+        return context -> {
+            View view = original.invoke(context);
+            if (view instanceof PlaybackTrackInfo.Holder holder) attach(holder);
             return view;
         };
     }
 
-    public static Object update(Object original) {
-        if (!(original instanceof Function1)) return original;
-        @SuppressWarnings("unchecked") Function1<Object, Object> inner = (Function1<Object, Object>) original;
-        return (Function1<Object, Object>) view -> {
-            Object result = inner.invoke(view);
-            try {
-                if (view instanceof View) { View card = ((View) view).findViewWithTag(TAG); if (card instanceof Card) ((Card) card).check(); }
-                if (view instanceof View) NowLayout.refresh((View) view);
-            } catch (Throwable ignored) { }
-            return result;
+    /** Brings the speed card and the page's layout up to date after [original] updated the view. */
+    public static Function1<View, Unit> update(Function1<View, Unit> original) {
+        return view -> {
+            original.invoke(view);
+            if (view.findViewWithTag(TAG) instanceof Card card) card.check();
+            NowLayout.refresh(view);
+            return Unit.INSTANCE;
         };
     }
 
-    static void attach(Object view) {
-        if (!(view instanceof LinearLayout)) return;
-        LinearLayout holder = (LinearLayout) view;
-        if (!holder.getClass().getName().endsWith("PlaybackTrackInfo$Holder") || holder.getChildCount() < 2 || holder.findViewWithTag(TAG) != null) return;
+    private static void attach(PlaybackTrackInfo.Holder holder) {
+        if (holder.getChildCount() < 2 || holder.findViewWithTag(TAG) != null) return;
         Context c = holder.getContext();
-        Card card = new Card(c);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.setMargins(dp(c, 16), dp(c, 4), dp(c, 16), dp(c, 12));
-        holder.addView(card, 1, p);
-        try { NowLayout.arrange(holder); } catch (Throwable ignored) { }
+        LinearLayout.LayoutParams params = CardStyle.below(c, 0);
+        params.setMargins(
+                CardStyle.dp(c, 16), CardStyle.dp(c, 4), CardStyle.dp(c, 16), CardStyle.dp(c, 12));
+        holder.addView(new Card(c), 1, params);
+        NowLayout.arrange(holder);
     }
 
-    static int dp(Context c, float v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
-
-    static GradientDrawable round(int color, float radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(radius); return d; }
-
+    /**
+     * The scope to show: what is saved for the song or playlist, else [preferred], else the next
+     * wider one that is playing.
+     */
     static int scopeFor(int saved, int preferred, boolean hasContext, boolean hasTrack) {
-        int scope = saved > 0 ? saved : preferred;
-        if (scope == 2 && !hasTrack) scope = hasContext ? 1 : 0;
-        if (scope == 1 && !hasContext) scope = 0;
-        return scope;
+        return usable(saved > 0 ? saved : preferred, hasContext, hasTrack);
     }
 
-    static String status(int scope, int saved, String contextName, boolean podcast) {
-        return status(scope, saved, contextName, podcast, false);
+    /** [scope], or the next wider one while no song or playlist is playing. */
+    private static int usable(int scope, boolean hasContext, boolean hasTrack) {
+        if (scope == SONG && !hasTrack) scope = PLAYLIST;
+        if (scope == PLAYLIST && !hasContext) scope = ALL_MUSIC;
+        return scope;
     }
 
     /** The status line; [book] is true for a free audiobook, which keeps one speed per book. */
     static String status(int scope, int saved, String contextName, boolean podcast, boolean book) {
-        if (podcast) {
-            String what = book ? "this book" : "this episode";
-            if (scope == 2) return saved == 2 ? "Remembered for " + what : "Changes are remembered for " + what;
+        if (!podcast) return status(scope, saved, contextName);
+        if (scope != SONG) {
             return book ? "Applies to all podcasts and books" : "Applies to all podcasts";
         }
-        return status(scope, saved, contextName);
+        String what = book ? "this book" : "this episode";
+        return saved == SONG ? "Remembered for " + what : "Changes are remembered for " + what;
     }
 
     static String status(int scope, int saved, String contextName) {
-        String where = scope == 2 ? "this song" : scope == 1 ? contextName : "all music";
-        if (saved == scope && scope > 0) return "Remembered for " + where;
-        if (scope == 0) return "Applies to all music";
-        return "Changes are remembered for " + where;
+        if (scope == ALL_MUSIC) return "Applies to all music";
+        String where = scope == SONG ? "this song" : contextName;
+        return saved == scope ? "Remembered for " + where : "Changes are remembered for " + where;
     }
 
+    /** The card itself. It asks every second whether the song changed. */
     static final class Card extends LinearLayout {
         private final Context c;
-        private final TextView big, info, forget;
-        private final SeekBar bar;
-        private final TextView minus, plus;
-        private final LinearLayout scopes;
-        /** The chips under the speed bar; they wrap to a second line on narrow screens. */
-        private final FlowRow link;
         private final Runnable poll = this::poll;
-        private String track, context, contextName = "this playlist";
-        private int scope;
+
+        private final TextView info;
+        private final TextView speedLabel;
+        private final TextView slower;
+        private final TextView faster;
+        private final SeekBar bar;
+
+        /** The chips under the speed bar; they wrap to a second line on narrow screens. */
+        private final FlowRow options;
+
+        private final LinearLayout scopes;
+        private final TextView forget;
+
+        // What is playing, as it was when the card was filled.
+        private String track;
+        private String context;
+        private String contextName = "this playlist";
+
         /** True while a podcast episode is on screen: its speed is kept apart from music. */
         private boolean podcast;
+
         /** True while a free audiobook is on screen; it follows the podcast rules, per book. */
         private boolean book;
-        /** The mode picked by hand for the song on screen, or -1 to follow what is saved. */
+
+        /** The effect in use when the card was filled; another one fills it again. */
+        private Object shownFx;
+
+        /** What {@link #saved} was when the card was drawn. */
+        private String shownSaved;
+
+        private int scope;
+
+        /** The scope picked by hand for the song on screen, or -1 to follow what is saved. */
         private int picked = -1;
-        private float speed = 1f, pitch = 1f;
-        private boolean linked, syncing;
-        private Object scene;
+
+        private float speed = 1f;
+        private float pitch = 1f;
+
+        /** True while the pitch rises and falls with the speed. */
+        private boolean linked;
 
         Card(Context context) {
             super(context);
             c = context;
             setTag(TAG);
-            setOrientation(VERTICAL);
-            GradientDrawable bg = round(GLASS, dp(c, 25)); bg.setStroke(Math.max(1, dp(c, 1)), 0x1affffff);
-            setBackground(bg);
-            setPadding(dp(c, 20), dp(c, 18), dp(c, 20), dp(c, 16));
+            CardStyle.panel(this);
 
-            LinearLayout head = new LinearLayout(c); head.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView mark = new ImageView(c); mark.setImageDrawable(new SoundIcons(SoundIcons.SPEED, WHITE, dp(c, 24))); mark.setScaleType(ImageView.ScaleType.CENTER);
-            mark.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(c, 28), dp(c, 28)); mp.rightMargin = dp(c, 12);
-            head.addView(mark, mp);
-            LinearLayout titles = new LinearLayout(c); titles.setOrientation(VERTICAL);
-            TextView title = PlaybackSettingsUi.text(c, "Speed and pitch", 18, 2, WHITE);
-            titles.addView(title);
-            info = PlaybackSettingsUi.text(c, "", 13, 0, DIM);
-            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1, -2); ip.topMargin = dp(c, 4); titles.addView(info, ip);
-            head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
-            big = PlaybackSettingsUi.text(c, "1.00×", 26, 2, WHITE);
-            // A gap keeps the speed apart from the status line, which wraps beside it.
-            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2); bp.leftMargin = dp(c, 12);
-            head.addView(big, bp);
+            info = PlaybackSettingsUi.text(c, "", 13, 0, CardStyle.DIM);
+            speedLabel = PlaybackSettingsUi.text(c, "1.00×", 26, 2, CardStyle.WHITE);
+            LinearLayout head = CardStyle.head(c, SoundIcons.SPEED, "Speed and pitch", info, speedLabel);
             addView(head);
 
-            LinearLayout row = new LinearLayout(c); row.setGravity(Gravity.CENTER_VERTICAL);
-            minus = circle(SoundIcons.MINUS, "Slower");
-            plus = circle(SoundIcons.PLUS, "Faster");
-            bar = new SeekBar(c); bar.setMax(30); Lang.describe(bar, "Playback speed");
-            bar.setProgressTintList(ColorStateList.valueOf(WHITE)); bar.setThumbTintList(ColorStateList.valueOf(WHITE));
-            bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x4dffffff));
-            row.addView(minus, new LinearLayout.LayoutParams(dp(c, 44), dp(c, 44)));
-            row.addView(bar, new LinearLayout.LayoutParams(0, dp(c, 44), 1));
-            row.addView(plus, new LinearLayout.LayoutParams(dp(c, 44), dp(c, 44)));
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2); rp.topMargin = dp(c, 14); addView(row, rp);
+            slower = roundButton(SoundIcons.MINUS, "Slower");
+            faster = roundButton(SoundIcons.PLUS, "Faster");
+            bar = CardStyle.slider(c, STEPS, "Playback speed");
+            addSpeedRow();
 
-            link = new FlowRow(c, dp(c, 8));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(c, 10); addView(link, lp);
+            options = new FlowRow(c, dp(8));
+            addView(options, CardStyle.below(c, 10));
 
-            // AI karaoke sits with speed and pitch, as another way to listen to the song that is playing.
+            // AI karaoke sits with speed and pitch, as another way to listen to the song that is
+            // playing.
             addView(new KaraokeRow(c), new LinearLayout.LayoutParams(-1, -2));
+            addView(new EffectsCard(c, this::storeFx));
 
-            addView(new NowLayout.FxCard(c, this::storeFx));
-
-            TextView save = PlaybackSettingsUi.text(c, "Remember for", 13, 1, DIM);
-            LinearLayout.LayoutParams svp = new LinearLayout.LayoutParams(-1, -2); svp.topMargin = dp(c, 16); addView(save, svp);
+            TextView remember =
+                    PlaybackSettingsUi.text(c, "Remember for", 13, 1, CardStyle.DIM);
+            addView(remember, CardStyle.below(c, 16));
             scopes = new LinearLayout(c);
-            GradientDrawable track = round(CHIP, dp(c, 22)); scopes.setBackground(track); scopes.setPadding(dp(c, 3), dp(c, 3), dp(c, 3), dp(c, 3));
-            LinearLayout.LayoutParams scp = new LinearLayout.LayoutParams(-1, -2); scp.topMargin = dp(c, 8); addView(scopes, scp);
+            scopes.setBackground(CardStyle.round(CardStyle.CHIP, dp(22)));
+            scopes.setPadding(dp(3), dp(3), dp(3), dp(3));
+            addView(scopes, CardStyle.below(c, 8));
 
-            forget = PlaybackSettingsUi.text(c, "", 13, 1, WHITE);
-            forget.setPadding(0, dp(c, 12), 0, dp(c, 2)); forget.setMinHeight(dp(c, 40)); forget.setGravity(Gravity.CENTER_VERTICAL);
-            forget.setVisibility(GONE); addView(forget);
+            forget = PlaybackSettingsUi.text(c, "", 13, 1, CardStyle.WHITE);
+            forget.setPadding(0, dp(12), 0, dp(2));
+            forget.setMinHeight(dp(40));
+            forget.setGravity(Gravity.CENTER_VERTICAL);
+            forget.setVisibility(GONE);
+            addView(forget);
 
             NowLayout.fold(this, head);
-
-            minus.setOnClickListener(v -> { set(SoundFx.clampSpeed(speed - 0.05f)); });
-            plus.setOnClickListener(v -> { set(SoundFx.clampSpeed(speed + 0.05f)); });
-            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                public void onProgressChanged(SeekBar s, int v, boolean user) {
-                    if (syncing || !user) return;
-                    float next = SoundFx.clampSpeed(0.5f + v * 0.05f);
-                    if (Math.abs(next - 1f) < 0.001f) s.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    set(next);
-                }
-                public void onStartTrackingTouch(SeekBar s) { }
-                public void onStopTrackingTouch(SeekBar s) { }
-            });
             bind();
         }
 
-        private TextView circle(int kind, String description) {
-            TextView view = new TextView(c);
-            GradientDrawable bg = new GradientDrawable(); bg.setShape(GradientDrawable.OVAL); bg.setColor(CHIP);
-            view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff), bg, null));
-            SoundIcons glyph = new SoundIcons(kind, WHITE, dp(c, 22)); glyph.setBounds(0, 0, dp(c, 22), dp(c, 22));
-            view.setCompoundDrawables(glyph, null, null, null); view.setPadding(dp(c, 11), 0, 0, 0); view.setGravity(Gravity.CENTER_VERTICAL);
-            Lang.describe(view, description); view.setFocusable(true); view.setClickable(true);
-            return view;
+        private int dp(float value) {
+            return CardStyle.dp(c, value);
         }
 
-        private TextView chip(String label, boolean on, Runnable action) {
-            TextView chip = PlaybackSettingsUi.text(c, label, 14, on ? 1 : 0, on ? 0xff101418 : WHITE);
-            chip.setGravity(Gravity.CENTER); chip.setMinHeight(dp(c, 38)); chip.setPadding(dp(c, 14), 0, dp(c, 14), 0);
-            chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff), round(on ? WHITE : CHIP, dp(c, 19)), null));
-            chip.setFocusable(true); chip.setClickable(true); Lang.describe(chip, label + (on ? ", selected" : ""));
-            chip.setOnClickListener(v -> { v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); action.run(); });
-            return chip;
+        private void addSpeedRow() {
+            LinearLayout row = new LinearLayout(c);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(slower, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            row.addView(bar, new LinearLayout.LayoutParams(0, dp(44), 1));
+            row.addView(faster, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            addView(row, CardStyle.below(c, 14));
+            slower.setOnClickListener(view -> setSpeed(SoundValues.clampSpeed(speed - STEP)));
+            faster.setOnClickListener(view -> setSpeed(SoundValues.clampSpeed(speed + STEP)));
+            bar.setOnSeekBarChangeListener(new CardStyle.Moved(this::slide));
         }
 
-        private SharedPreferences prefs() { return SoundFx.prefs(c); }
-
-        void check() {
-            SoundFx.Now now = SoundFx.now();
-            if (!same(now.track, track) || !same(now.context, context) || scene != SoundFx.fx) bind();
+        private void slide(int position) {
+            float next = SoundValues.clampSpeed(SLOWEST + position * STEP);
+            if (same(next, 1f)) Haptics.play(bar, HapticFeedbackConstants.CLOCK_TICK);
+            setSpeed(next);
         }
 
-        private static boolean same(String a, String b) { return a == null ? b == null : a.equals(b); }
-
-        private int usable(int at) {
-            if (at == 2 && track == null) at = context != null ? 1 : 0;
-            if (at == 1 && context == null) at = 0;
-            return at;
+        private TextView roundButton(int icon, String description) {
+            TextView button = new TextView(c);
+            GradientDrawable disc = new GradientDrawable();
+            disc.setShape(GradientDrawable.OVAL);
+            disc.setColor(CardStyle.CHIP);
+            button.setBackground(CardStyle.pressable(disc));
+            SoundIcons glyph = new SoundIcons(icon, CardStyle.WHITE, dp(22));
+            glyph.setBounds(0, 0, dp(22), dp(22));
+            button.setCompoundDrawablesRelative(glyph, null, null, null);
+            button.setPaddingRelative(dp(11), 0, 0, 0);
+            button.setGravity(Gravity.CENTER_VERTICAL);
+            Lang.describe(button, description);
+            button.setFocusable(true);
+            button.setClickable(true);
+            return button;
         }
 
-        /** Saves an effect chosen in the effects row for the highlighted mode. */
-        private void storeFx(boolean on, float[] values) {
-            SoundFx.Now now = SoundFx.now();
-            if (!same(now.track, track) || !same(now.context, context)) bind();
-            SoundFx.setFxAt(c, usable(scope), track, context, on, values);
+        private SharedPreferences prefs() {
+            return SoundFx.prefs(c);
+        }
+
+        // ---- Following what is playing ----
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
             bind();
+            removeCallbacks(poll);
+            postDelayed(poll, POLL_MS);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            removeCallbacks(poll);
+            super.onDetachedFromWindow();
         }
 
         private void poll() {
             if (!isAttachedToWindow()) return;
             check();
-            postDelayed(poll, 1000);
+            postDelayed(poll, POLL_MS);
         }
 
-        protected void onAttachedToWindow() { super.onAttachedToWindow(); bind(); removeCallbacks(poll); postDelayed(poll, 1000); }
-        protected void onDetachedFromWindow() { removeCallbacks(poll); super.onDetachedFromWindow(); }
+        /**
+         * Fills the card again when the song, its playlist or its effect is another one, or when
+         * its speed was changed elsewhere, such as on the page "Speed and pitch".
+         */
+        void check() {
+            if (playingChanged() || shownFx != SoundFx.fx || !saved().equals(shownSaved)) bind();
+        }
 
+        /** Everything saved that the card shows, as one text. */
+        private String saved() {
+            float[] saved = SpeedsAndEffects.speedFor(c, track, context);
+            return String.join(
+                    "|",
+                    String.valueOf(SpeedsAndEffects.speedScope(c, track, context)),
+                    String.valueOf(saved[0]),
+                    String.valueOf(saved[1]),
+                    String.valueOf(prefs().getInt(PREFERRED_SCOPE, SONG)),
+                    String.valueOf(prefs().getBoolean(PITCH_LINK, false)));
+        }
+
+        private boolean playingChanged() {
+            PlayingSong now = PlayingSong.now();
+            return !Objects.equals(now.track, track) || !Objects.equals(contextOf(now), context);
+        }
+
+        /**
+         * The playlist or album whose speed can be set, or null. An episode has none: its speed is
+         * for all podcasts or for itself.
+         */
+        private static String contextOf(PlayingSong now) {
+            return SongTag.isSpoken(now.track) ? null : now.context;
+        }
+
+        /** Takes over what is playing and what is saved for it, then shows it. */
         private void bind() {
-            SoundFx.Now now = SoundFx.now();
-            if (!same(now.track, track)) picked = -1;
-            track = now.track; context = now.context;
-            podcast = SoundFx.episode(track);
-            book = track != null && track.startsWith(SoundFx.AUDIOBOOK);
-            // An episode has no playlist mode: its speed is for all podcasts or for itself.
-            if (podcast) context = null;
-            scene = SoundFx.fx;
-            contextName = now.contextKind == null ? "this playlist" : now.contextKind.startsWith("This ") ? "t" + now.contextKind.substring(1) : now.contextKind;
-            int saved = SoundFx.speedScope(c, track, context);
-            int mode = prefs().getInt("np_scope", 2);
-            if (podcast) scope = picked >= 0 ? (picked == 2 ? 2 : 0) : saved;
-            else scope = mode == 0 ? 0 : picked > 0 ? usable(picked) : scopeFor(saved, mode, context != null, track != null);
-            float[] v = SoundFx.speedFor(c, track, context);
-            speed = v[0]; pitch = v[1];
-            linked = prefs().getBoolean("pitch_link", false);
-            if (Math.abs(speed - 1) > 0.001f && Math.abs(speed - pitch) < 0.001f) linked = true;
-            if (Math.abs(pitch - 1) > 0.001f && Math.abs(pitch - speed) > 0.001f) linked = false;
+            PlayingSong now = PlayingSong.now();
+            if (!Objects.equals(now.track, track)) picked = -1;
+            track = now.track;
+            podcast = SongTag.isSpoken(track);
+            book = track != null && track.startsWith(SongTag.AUDIOBOOK);
+            context = contextOf(now);
+            contextName = nameOf(now.contextKind);
+            shownFx = SoundFx.fx;
+            scope = currentScope();
+            float[] saved = SpeedsAndEffects.speedFor(c, track, context);
+            speed = saved[0];
+            pitch = saved[1];
+            linked = isLinked();
             render();
         }
 
-        private void set(float next) {
+        /** "This album" as it stands inside a sentence: "this album". */
+        private static String nameOf(String contextKind) {
+            if (contextKind == null) return "this playlist";
+            return contextKind.startsWith("This ") ? "t" + contextKind.substring(1) : contextKind;
+        }
+
+        private int currentScope() {
+            int saved = SpeedsAndEffects.speedScope(c, track, context);
+            if (podcast) {
+                if (picked < 0) return saved;
+                return picked == SONG ? SONG : ALL_MUSIC;
+            }
+            int preferred = prefs().getInt(PREFERRED_SCOPE, SONG);
+            if (preferred == ALL_MUSIC) return ALL_MUSIC;
+            if (picked > 0) return playable(picked);
+            return scopeFor(saved, preferred, context != null, track != null);
+        }
+
+        /** Whether speed and pitch move together: what the values say, else the saved switch. */
+        private boolean isLinked() {
+            if (!same(pitch, 1f) && !same(pitch, speed)) return false;
+            if (!same(speed, 1f) && same(speed, pitch)) return true;
+            return prefs().getBoolean(PITCH_LINK, false);
+        }
+
+        private static boolean same(float a, float b) {
+            return Math.abs(a - b) < SAME;
+        }
+
+        private int playable(int wanted) {
+            return usable(wanted, context != null, track != null);
+        }
+
+        // ---- Changes made here ----
+
+        private void setSpeed(float next) {
             speed = next;
             if (linked) pitch = speed;
             store();
         }
 
+        private void switchPitchLink() {
+            linked = !linked;
+            pitch = linked ? speed : 1f;
+            prefs().edit().putBoolean(PITCH_LINK, linked).apply();
+            store();
+        }
+
         /**
-         * Saves the current speed under the highlighted scope. The song or playlist the
-         * card was bound to is re-checked first, and the scope is never allowed to point
-         * at a song or context that is not playing, so a change cannot fall through to
-         * the all-music value while "This song" or "Playlist" is highlighted.
+         * Saves the current speed under the highlighted scope. The song or playlist the card was
+         * bound to is re-checked first, and the scope is never allowed to point at a song or
+         * context that is not playing, so a change cannot fall through to the all-music value while
+         * "This song" or "Playlist" is highlighted.
          */
         private void store() {
-            SoundFx.Now now = SoundFx.now();
-            if (!same(now.track, track) || !same(now.context, context)) {
-                float chosenSpeed = speed, chosenPitch = pitch;
+            if (playingChanged()) {
+                float chosenSpeed = speed;
+                float chosenPitch = pitch;
                 bind();
                 speed = chosenSpeed;
                 pitch = chosenPitch;
             }
-            scope = usable(scope);
-            SoundFx.setSpeed(c, scope, track, context, speed, pitch);
+            scope = playable(scope);
+            SpeedsAndEffects.setSpeed(c, scope, track, context, speed, pitch);
             render();
         }
 
+        /** Saves an effect chosen in the effects row for the highlighted scope. */
+        private void storeFx(boolean on, float[] values) {
+            if (playingChanged()) bind();
+            SpeedsAndEffects.setFxAt(c, playable(scope), track, context, on, values);
+            bind();
+        }
+
+        /**
+         * Changes what the speed is remembered for. Every saved choice stays: "All music" plays
+         * everything with the setting for all songs, and picking a song or playlist again brings
+         * back what was saved for them.
+         */
+        private void pickScope(int wanted) {
+            picked = wanted;
+            // The scope for music is not changed while an episode is on screen.
+            if (!podcast) prefs().edit().putInt(PREFERRED_SCOPE, wanted).apply();
+            SoundFx.poke();
+            bind();
+        }
+
+        private void forgetSpeed(int saved) {
+            SpeedsAndEffects.clearSpeed(c, saved, track, context);
+            bind();
+        }
+
+        // ---- What is shown ----
+
         private void render() {
-            syncing = true;
-            Lang.setText(big, SoundSettings.speedText(speed));
-            bar.setProgress(Math.round((speed - 0.5f) / 0.05f));
-            androidx.core.view.ViewCompat.setStateDescription(bar, SoundSettings.speedText(speed));
-            minus.setAlpha(speed > 0.5f ? 1f : 0.35f); minus.setEnabled(speed > 0.5f);
-            plus.setAlpha(speed < 2f ? 1f : 0.35f); plus.setEnabled(speed < 2f);
-            int saved = SoundFx.speedScope(c, track, context);
-            Lang.setText(info, SoundSettings.pitchText(speed, pitch).substring(0, 1).toUpperCase() + SoundSettings.pitchText(speed, pitch).substring(1) + " · " + status(scope, saved, contextName, podcast, book));
+            shownSaved = saved();
+            int saved = SpeedsAndEffects.speedScope(c, track, context);
+            renderSpeed(saved);
+            renderOptions();
+            renderScopes();
+            renderForget(saved);
+        }
 
-            link.removeAllViews();
-            TextView follow = chip(linked ? "Pitch follows speed: on" : "Pitch follows speed: off", linked, () -> {
-                linked = !linked; pitch = linked ? speed : 1f; prefs().edit().putBoolean("pitch_link", linked).apply(); store();
-            });
-            SoundIcons glyph = new SoundIcons(SoundIcons.PITCH, linked ? 0xff101418 : WHITE, dp(c, 18)); glyph.setBounds(0, 0, dp(c, 18), dp(c, 18));
-            follow.setCompoundDrawables(glyph, null, null, null); follow.setCompoundDrawablePadding(dp(c, 8));
-            link.addView(follow, new ViewGroup.LayoutParams(-2, -2));
-            // The full Speed and pitch page (separate pitch, steps, presets) is no longer listed in Settings; it opens
-            // from here.
-            TextView more = chip("More options", false, () -> SettingsHome.openAt(SoundSettings.SPEED));
-            SoundIcons gear = new SoundIcons(SoundIcons.GEAR, WHITE, dp(c, 18)); gear.setBounds(0, 0, dp(c, 18), dp(c, 18));
-            more.setCompoundDrawables(gear, null, null, null); more.setCompoundDrawablePadding(dp(c, 8));
-            link.addView(more, new ViewGroup.LayoutParams(-2, -2));
+        private void renderSpeed(int saved) {
+            String speedText = SpeedPage.speedText(speed);
+            Lang.setText(speedLabel, speedText);
+            bar.setProgress(Math.round((speed - SLOWEST) / STEP));
+            ViewCompat.setStateDescription(bar, speedText);
+            enable(slower, speed > SLOWEST);
+            enable(faster, speed < FASTEST);
+            String sound = Lang.view(SpeedPage.pitchText(speed, pitch));
+            Lang.setText(
+                    info,
+                    sound.substring(0, 1).toUpperCase()
+                            + sound.substring(1)
+                            + " · "
+                            + status(scope, saved, contextName, podcast, book));
+        }
 
+        private static void enable(View button, boolean enabled) {
+            button.setAlpha(enabled ? 1f : 0.35f);
+            button.setEnabled(enabled);
+        }
+
+        private void renderOptions() {
+            options.removeAllViews();
+            addOption(
+                    SoundIcons.PITCH,
+                    linked ? "Pitch follows speed: on" : "Pitch follows speed: off",
+                    linked,
+                    this::switchPitchLink);
+            // The full Speed and pitch page (separate pitch, steps, presets) is not listed in
+            // Settings; it opens from here.
+            addOption(
+                    SoundIcons.GEAR,
+                    "More options",
+                    false,
+                    () -> SettingsHome.openAt(SoundSettings.SPEED));
+        }
+
+        private void addOption(int icon, String label, boolean on, Runnable action) {
+            TextView chip = CardStyle.chip(c, label, on, 38, action);
+            CardStyle.addIcon(chip, icon, on);
+            options.addView(chip, new ViewGroup.LayoutParams(-2, -2));
+        }
+
+        private void renderScopes() {
             scopes.removeAllViews();
-            boolean[] enabled = {true, context != null, track != null};
-            String[] labels = podcast ? new String[] {book ? "All spoken" : "All podcasts", SCOPES[1], book ? "This book" : "This episode"}
-                    : new String[] {SCOPES[0], context == null ? SCOPES[1] : shortName(), SCOPES[2]};
-            for (int i = 0; i < 3; i++) {
-                final int pick = i;
-                boolean on = scope == i;
-                TextView seg = PlaybackSettingsUi.text(c, labels[i], 13, on ? 1 : 0, on ? 0xff101418 : WHITE);
-                seg.setGravity(Gravity.CENTER); seg.setMinHeight(dp(c, 38)); seg.setMaxLines(1); seg.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                seg.setPadding(dp(c, 6), 0, dp(c, 6), 0);
-                seg.setBackground(on ? round(WHITE, dp(c, 19)) : null);
-                seg.setAlpha(enabled[i] ? 1f : 0.4f);
-                seg.setFocusable(true); seg.setClickable(true);
-                Lang.describe(seg, "Remember for " + labels[i] + (on ? ", selected" : "") + (enabled[i] ? "" : ", unavailable"));
-                seg.setOnClickListener(v -> {
-                    if (!enabled[pick]) {
-                        SoundSettings.toast(c, podcast ? "Podcasts use one speed or a speed for each episode"
-                                : pick == 2 ? "Play a song first" : "Play a playlist, album or Liked Songs first");
-                        return;
-                    }
-                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    // Changing the mode keeps every saved choice: "All music" plays everything
-                    // with the all-songs setting, and picking a song or playlist again brings
-                    // back what was saved for them.
-                    picked = pick;
-                    // The music mode is not changed while an episode is on screen.
-                    if (!podcast) prefs().edit().putInt("np_scope", pick).apply();
-                    SoundFx.poke();
-                    bind();
-                });
-                scopes.addView(seg, new LinearLayout.LayoutParams(0, -2, 1));
+            boolean[] playing = {true, context != null, track != null};
+            String[] labels = scopeLabels();
+            for (int i = 0; i < labels.length; i++) {
+                View segment = segment(i, labels[i], playing[i]);
+                scopes.addView(segment, new LinearLayout.LayoutParams(0, -2, 1));
             }
+        }
 
-            if (saved > 0) {
-                forget.setVisibility(VISIBLE);
-                Lang.setText(forget, podcast ? (book ? "Forget this book's speed" : "Forget this episode's speed") : saved == 2 ? "Forget this song's speed" : "Forget the speed for " + contextName);
-                Lang.describe(forget, forget.getText());
-                forget.setOnClickListener(v -> {
-                    SoundFx.clearSpeed(c, saved, track, context);
-                    SoundSettings.toast(c, podcast ? (book ? "This book uses your podcast speed again" : "This episode uses your podcast speed again")
-                            : saved == 2 ? "This song uses your usual speed again" : "Back to your usual speed");
-                    bind();
-                });
-            } else forget.setVisibility(GONE);
-            syncing = false;
+        private String[] scopeLabels() {
+            if (!podcast) return new String[] {SCOPES[ALL_MUSIC], shortName(), SCOPES[SONG]};
+            if (book) return new String[] {"All spoken", SCOPES[PLAYLIST], "This book"};
+            return new String[] {"All podcasts", SCOPES[PLAYLIST], "This episode"};
         }
 
         private String shortName() {
-            if (context == null) return SCOPES[1];
+            if (context == null) return SCOPES[PLAYLIST];
             if (context.startsWith("collection:")) return "Liked Songs";
             if (context.startsWith("album:")) return "Album";
             if (context.startsWith("artist:")) return "Artist";
             return "Playlist";
+        }
+
+        /** One part of the switch between the scopes; [playing] is false when it has no use now. */
+        private TextView segment(int which, String label, boolean playing) {
+            boolean on = scope == which;
+            TextView segment = PlaybackSettingsUi.text(
+                    c, label, 13, on ? 1 : 0, on ? CardStyle.INK : CardStyle.WHITE);
+            segment.setGravity(Gravity.CENTER);
+            segment.setMinHeight(dp(38));
+            segment.setMaxLines(1);
+            segment.setEllipsize(TextUtils.TruncateAt.END);
+            segment.setPadding(dp(6), 0, dp(6), 0);
+            segment.setBackground(on ? CardStyle.round(CardStyle.WHITE, dp(19)) : null);
+            segment.setAlpha(playing ? 1f : 0.4f);
+            segment.setFocusable(true);
+            segment.setClickable(true);
+            String state = (on ? ", selected" : "") + (playing ? "" : ", unavailable");
+            Lang.describe(segment, "Remember for " + label + state);
+            segment.setOnClickListener(view -> {
+                if (!playing) {
+                    SettingsRows.toast(c, whyUnavailable(which));
+                    return;
+                }
+                Haptics.play(view, HapticFeedbackConstants.CLOCK_TICK);
+                pickScope(which);
+            });
+            return segment;
+        }
+
+        private String whyUnavailable(int which) {
+            if (podcast) return "Not available for podcasts";
+            return which == SONG ? "Play a song first" : "Play a playlist first";
+        }
+
+        private void renderForget(int saved) {
+            if (saved <= 0) {
+                forget.setVisibility(GONE);
+                return;
+            }
+            forget.setVisibility(VISIBLE);
+            Lang.setText(forget, forgetLabel(saved));
+            Lang.describe(forget, forget.getText());
+            forget.setOnClickListener(view -> forgetSpeed(saved));
+        }
+
+        private String forgetLabel(int saved) {
+            if (podcast) return book ? "Forget this book's speed" : "Forget this episode's speed";
+            if (saved == SONG) return "Forget this song's speed";
+            return "Forget the speed for " + contextName;
         }
     }
 }

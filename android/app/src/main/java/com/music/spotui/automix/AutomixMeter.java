@@ -88,7 +88,11 @@ public final class AutomixMeter {
         hopFrames = Math.max(1, rate * HOP_MS / 1000);
         double cutoff = 120.0;
         lpCoefficient = rate > 0 ? 1 - Math.exp(-2 * Math.PI * cutoff / rate) : 0;
-        sum = 0; lowSum = 0; lp1 = 0; lp2 = 0; inHop = 0;
+        sum = 0;
+        lowSum = 0;
+        lp1 = 0;
+        lp2 = 0;
+        inHop = 0;
         Arrays.fill(histogram, 0);
         level = new byte[rate > 0 ? 6000 : 0];
         low = new byte[level.length];
@@ -164,7 +168,9 @@ public final class AutomixMeter {
             hops = count + 1;
             framesInRun = (long) (count + 1) * hopFrames;
         }
-        sum = 0; lowSum = 0; inHop = 0;
+        sum = 0;
+        lowSum = 0;
+        inHop = 0;
     }
 
     /**
@@ -237,8 +243,13 @@ public final class AutomixMeter {
         public final int hops;
 
         public Run(String track, long startMs, long durationMs, boolean ended, byte[] level, byte[] low, int hops) {
-            this.track = track; this.startMs = startMs; this.durationMs = durationMs; this.ended = ended;
-            this.level = level; this.low = low; this.hops = hops;
+            this.track = track;
+            this.startMs = startMs;
+            this.durationMs = durationMs;
+            this.ended = ended;
+            this.level = level;
+            this.low = low;
+            this.hops = hops;
         }
 
         /** Song time just after the last measured step. */

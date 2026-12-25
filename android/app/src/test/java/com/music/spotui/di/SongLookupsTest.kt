@@ -55,6 +55,61 @@ class SongLookupsTest {
     }
 
     @Test
+    fun aListTakesOverTheEqualSongsOfAShuffledQueue() {
+        val lookups = SongLookups()
+        val queue = (100 until 200).map { song(it) }.shuffled()
+        lookups.setQueue(queue)
+        val read = (100 until 200).map { if (it == 107) song(it, cover = "new") else song(it) } + song(500)
+        val shared = lookups.asQueued(read)
+        assertEquals(read, shared)
+        val queued = queue.associateBy { it.id }
+        shared.filter { it.id != 107 && it.id != 500 }.forEach { assertSame(queued[it.id], it) }
+    }
+
+    @Test
+    fun aListIsLetGoOnceNoPageHoldsIt() {
+        val lookups = SongLookups()
+        val open = (0 until 100).map { song(it) }
+        lookups.addList(open)
+        addListOfAClosedPage(lookups)
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (lookups.byUrl("query:1000") != null && System.currentTimeMillis() < deadline) {
+            System.gc()
+            lookups.releaseClosedLists()
+        }
+        assertNull(lookups.byUrl("query:1000"))
+        assertSame(open[5], lookups.byUrl("query:5"))
+    }
+
+    @Test
+    fun thePreviousQueueIsLetGoOnceItsSongNoLongerPlays() {
+        val lookups = SongLookups()
+        val first = (0 until 10).map { song(it) }
+        val second = (20 until 30).map { song(it) }
+        lookups.setQueue(first)
+        lookups.setQueue(second)
+        lookups.releaseClosedLists(playing = "query:3")
+        assertSame("its song still plays", first[3], lookups.byUrl("query:3"))
+        lookups.releaseClosedLists(playing = "query:21")
+        assertNull(lookups.byUrl("query:3"))
+        assertSame(second[1], lookups.byUrl("query:21"))
+    }
+
+    /** A function of its own, so that no variable of the test still refers to the list. */
+    private fun addListOfAClosedPage(lookups: SongLookups) = lookups.addList((1_000 until 1_100).map { song(it) })
+
+    @Test
+    fun theLastOfSeveralEqualSongsIsFoundAndBlankIdsAreNot() {
+        val songs = listOf(song(1), song(2), song(1, "later"), song(3).copy(url = "own file", spotifyTrackId = " "))
+        val lookups = SongLookups().apply { addList(songs) }
+        assertSame(songs[2], lookups.byUrl("query:1"))
+        assertSame(songs[2], lookups.bySpotifyId(songs[0].spotifyTrackId))
+        assertSame(songs[3], lookups.byUrl("own file"))
+        assertNull(lookups.bySpotifyId(" "))
+        assertNull(SongLookups().apply { addList(emptyList()) }.byUrl("query:1"))
+    }
+
+    @Test
     fun ownEntriesAreBoundedAndQueueReplacesStaleOnes() {
         val lookups = SongLookups()
         val covers = SongRegistry(lookups, limit = 100) { l, key -> l.byUrl(key)?.coverUri }

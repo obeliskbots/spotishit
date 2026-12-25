@@ -64,10 +64,6 @@ final class DjBandit {
         return (1 - w) * global + w * local;
     }
 
-    synchronized double mean(int arm) {
-        return alpha[arm] / (alpha[arm] + beta[arm]);
-    }
-
     synchronized double sample(int arm, Random random) {
         double x = gamma(alpha[arm], random);
         double y = gamma(beta[arm], random);
@@ -101,10 +97,6 @@ final class DjBandit {
             parts.add(Math.round(alpha[i] * 1000) / 1000.0 + ":" + Math.round(beta[i] * 1000) / 1000.0);
         }
         return String.join(",", parts);
-    }
-
-    synchronized void load(String line) {
-        load(line, 1);
     }
 
     synchronized void load(String line, int groups) {

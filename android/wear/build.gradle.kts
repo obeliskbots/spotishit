@@ -18,6 +18,12 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // Translates the watch app's texts with the phone app's language tables.
+    id("spotishit.language-resources")
+}
+
+languageResources {
+    english.from("src/main/res/values/strings.xml")
 }
 
 android {
@@ -87,10 +93,19 @@ val workspace = rootProject.projectDir.parentFile
 tasks.register("signWearApk", Exec::class) {
     dependsOn("assembleRelease")
     val apk = layout.buildDirectory.file("outputs/apk/release/wear-release.apk").get().asFile
+    // The baseline profile in the format of Android 12 and later, which the plugin writes next to the APK.
+    val profile = apk.resolveSibling("baselineProfiles/0/wear-release.dm")
     val signed = workspace.resolve("out-share/spotishit-wear.apk")
     workingDir = workspace
-    commandLine("python", "android/tools/direct/inject.py", apk.absolutePath, "--output", signed.absolutePath)
+    commandLine(
+        "python", "android/tools/direct/inject.py", apk.absolutePath,
+        "--output", signed.absolutePath,
+        "--build-tools", android.sdkDirectory.resolve("build-tools/${android.buildToolsVersion}").path,
+        "--java", File(System.getProperty("java.home"), "bin/java").path,
+        "--profile", profile.path,
+    )
     if (workspace.resolve("tools/signing/spotishit-update.keystore").isFile) args("--release")
-    inputs.file(apk)
+    inputs.files(apk, profile)
+    inputs.file(rootProject.file("tools/direct/inject.py"))
     outputs.file(signed)
 }

@@ -21,6 +21,7 @@ import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -32,6 +33,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -55,23 +57,25 @@ class SessionReplacementTest {
 
     @Before
     fun setUp() {
+        // An earlier test class of the same process leaves a catalog of its own application behind.
+        HomeCache.forgetCatalogForTest()
         SpotifySession.replaceSession(context, "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
     }
 
     @After
     fun tearDown() {
         SpotifyTokenProvider.tokenSource = defaultSource
         SpotifySession.replaceSession(context, "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
         Spotify.accessToken = null
     }
 
     @Test
     fun replacedSessionKeepsNoAnswerOfThePreviousSession() = runBlocking {
         SpotifySession.replaceSession(context, "cookie-a")
-        val keyA = Api.HomeCache.accountCacheKey(context)
-        val generationA = Api.HomeCache.generation()
+        val keyA = HomeCache.accountCacheKey(context)
+        val generationA = HomeCache.generation()
 
         // A token request of session A is running.
         val release = CompletableDeferred<Unit>()
@@ -85,13 +89,13 @@ class SessionReplacementTest {
         withTimeout(5_000L) { while (asked.isEmpty()) delay(5L) }
 
         // Playlist and Liked Songs fetches of session A are running, and memory holds its list.
-        val playlistTicket = Api.HomeCache.startListFetch("playlist:pl1")
-        val likedTicket = Api.HomeCache.startListFetch(Api.HomeCache.LIKED_LIST_KEY)
-        assertTrue(Api.HomeCache.publish(context, keyA, generationA) { Api.HomeCache.likedSongs = songs(0, 3) })
+        val playlistTicket = HomeCache.startListFetch("playlist:pl1")
+        val likedTicket = HomeCache.startListFetch(HomeCache.LIKED_LIST_KEY)
+        assertTrue(HomeCache.publish(context, keyA, generationA) { HomeCache.likedSongs = songs(0, 3) })
 
         // Another account signs in.
         assertTrue(SpotifySession.replaceSession(context, "cookie-b"))
-        assertNull("the previous session's list is dropped from memory", Api.HomeCache.likedSongs)
+        assertNull("the previous session's list is dropped from memory", HomeCache.likedSongs)
         assertFalse("the previous session's token is dropped", SpotifyTokenProvider.isTokenValid())
 
         // The token of session A arrives late: it is discarded and a token of session B is minted.
@@ -106,127 +110,127 @@ class SessionReplacementTest {
 
         // The profile of session A arrives: it is neither shown nor saved.
         var shown = false
-        assertFalse(Api.HomeCache.saveAccount(context, keyA, generationA, AccountModel("A", "", "", "")) { shown = true })
+        assertFalse(HomeCache.saveAccount(context, keyA, generationA, AccountModel("A", "", "", "")) { shown = true })
         assertFalse(shown)
-        assertNull(Api.HomeCache.account)
+        assertNull(HomeCache.account)
         assertNull(ProfileCache.name)
 
         // The playlist and the liked songs of session A arrive: nothing is saved or kept.
         var saved = false
         var published = false
         assertFalse(
-            Api.HomeCache.completeList(
+            HomeCache.completeList(
                 context, keyA, generationA, "playlist:pl1", playlistTicket,
                 save = { saved = true },
                 publishMemory = { published = true },
             ),
         )
-        assertFalse(Api.HomeCache.publish(context, keyA, generationA, Api.HomeCache.LIKED_LIST_KEY, likedTicket) { published = true })
+        assertFalse(HomeCache.publish(context, keyA, generationA, HomeCache.LIKED_LIST_KEY, likedTicket) { published = true })
         assertFalse(saved)
         assertFalse(published)
-        Api.HomeCache.finishListFetch("playlist:pl1", playlistTicket)
-        Api.HomeCache.finishListFetch(Api.HomeCache.LIKED_LIST_KEY, likedTicket)
+        HomeCache.finishListFetch("playlist:pl1", playlistTicket)
+        HomeCache.finishListFetch(HomeCache.LIKED_LIST_KEY, likedTicket)
 
         // Requests of session B are kept.
-        val keyB = Api.HomeCache.accountCacheKey(context)
-        assertTrue(Api.HomeCache.publish(context, keyB, Api.HomeCache.generation()) { Api.HomeCache.likedSongs = songs(10, 2) })
-        assertEquals(2, Api.HomeCache.likedSongs?.size)
+        val keyB = HomeCache.accountCacheKey(context)
+        assertTrue(HomeCache.publish(context, keyB, HomeCache.generation()) { HomeCache.likedSongs = songs(10, 2) })
+        assertEquals(2, HomeCache.likedSongs?.size)
     }
 
     @Test
     fun olderRefreshCompletesWhenTheNewerOneFailsOrIsCancelled() = runBlocking {
         SpotifySession.replaceSession(context, "cookie-a")
-        val key = Api.HomeCache.accountCacheKey(context)
-        val generation = Api.HomeCache.generation()
+        val key = HomeCache.accountCacheKey(context)
+        val generation = HomeCache.generation()
         val list = "playlist:pl7"
         var saves = 0
 
         // The newer refresh fails: the older one, still running, may complete.
-        val older = Api.HomeCache.startListFetch(list)
-        val newer = Api.HomeCache.startListFetch(list)
-        assertFalse("superseded while the newer refresh runs", Api.HomeCache.isLatestFetch(list, older))
-        Api.HomeCache.finishListFetch(list, newer)
+        val older = HomeCache.startListFetch(list)
+        val newer = HomeCache.startListFetch(list)
+        assertFalse("superseded while the newer refresh runs", HomeCache.isLatestFetch(list, older))
+        HomeCache.finishListFetch(list, newer)
         assertTrue(
-            Api.HomeCache.completeList(
+            HomeCache.completeList(
                 context, key, generation, list, older,
                 save = { saves++ },
-                publishMemory = { Api.HomeCache.playlistSongs["pl7"] = songs(0, 4) },
+                publishMemory = { HomeCache.playlistSongs["pl7"] = songs(0, 4) },
             ),
         )
         assertEquals(1, saves)
-        assertEquals(4, Api.HomeCache.playlistSongs["pl7"]?.size)
-        Api.HomeCache.finishListFetch(list, older)
+        assertEquals(4, HomeCache.playlistSongs["pl7"]?.size)
+        HomeCache.finishListFetch(list, older)
 
         // The newer refresh is cancelled; its ticket is returned when its coroutine ends.
-        val older2 = Api.HomeCache.startListFetch(list)
+        val older2 = HomeCache.startListFetch(list)
         val started = CompletableDeferred<Unit>()
         val job = launch {
-            val ticket = Api.HomeCache.startListFetch(list)
+            val ticket = HomeCache.startListFetch(list)
             try {
                 started.complete(Unit)
                 awaitCancellation()
             } finally {
-                Api.HomeCache.finishListFetch(list, ticket)
+                HomeCache.finishListFetch(list, ticket)
             }
         }
         started.await()
-        assertFalse(Api.HomeCache.isLatestFetch(list, older2))
+        assertFalse(HomeCache.isLatestFetch(list, older2))
         job.cancelAndJoin()
         assertTrue(
-            Api.HomeCache.completeList(
+            HomeCache.completeList(
                 context, key, generation, list, older2,
                 save = { saves++ },
-                publishMemory = { Api.HomeCache.playlistSongs["pl7"] = songs(0, 5) },
+                publishMemory = { HomeCache.playlistSongs["pl7"] = songs(0, 5) },
             ),
         )
         assertEquals(2, saves)
-        assertEquals(5, Api.HomeCache.playlistSongs["pl7"]?.size)
-        Api.HomeCache.finishListFetch(list, older2)
+        assertEquals(5, HomeCache.playlistSongs["pl7"]?.size)
+        HomeCache.finishListFetch(list, older2)
 
         // A newer refresh that completed first is never replaced by an older one.
-        val older3 = Api.HomeCache.startListFetch(list)
-        val newer3 = Api.HomeCache.startListFetch(list)
+        val older3 = HomeCache.startListFetch(list)
+        val newer3 = HomeCache.startListFetch(list)
         assertTrue(
-            Api.HomeCache.completeList(
+            HomeCache.completeList(
                 context, key, generation, list, newer3,
                 save = { saves++ },
-                publishMemory = { Api.HomeCache.playlistSongs["pl7"] = songs(0, 9) },
+                publishMemory = { HomeCache.playlistSongs["pl7"] = songs(0, 9) },
             ),
         )
-        Api.HomeCache.finishListFetch(list, newer3)
+        HomeCache.finishListFetch(list, newer3)
         assertFalse(
-            Api.HomeCache.completeList(
+            HomeCache.completeList(
                 context, key, generation, list, older3,
                 save = { saves++ },
-                publishMemory = { Api.HomeCache.playlistSongs["pl7"] = songs(0, 1) },
+                publishMemory = { HomeCache.playlistSongs["pl7"] = songs(0, 1) },
             ),
         )
         assertEquals(3, saves)
-        assertEquals(9, Api.HomeCache.playlistSongs["pl7"]?.size)
-        Api.HomeCache.finishListFetch(list, older3)
+        assertEquals(9, HomeCache.playlistSongs["pl7"]?.size)
+        HomeCache.finishListFetch(list, older3)
         yield()
 
         // A probe that read the ticket before a fetch started does not record its confirmation.
-        val seen = Api.HomeCache.listTicket()
-        val fetch = Api.HomeCache.startListFetch(list)
+        val seen = HomeCache.listTicket()
+        val fetch = HomeCache.startListFetch(list)
         var probes = 0
-        assertFalse(Api.HomeCache.saveProbeIfQuiet(context, key, generation, list, seen) { probes++ })
-        Api.HomeCache.finishListFetch(list, fetch)
-        assertFalse(Api.HomeCache.saveProbeIfQuiet(context, key, generation, list, seen) { probes++ })
-        assertTrue(Api.HomeCache.saveProbeIfQuiet(context, key, generation, list, Api.HomeCache.listTicket()) { probes++ })
+        assertFalse(HomeCache.saveProbeIfQuiet(context, key, generation, list, seen) { probes++ })
+        HomeCache.finishListFetch(list, fetch)
+        assertFalse(HomeCache.saveProbeIfQuiet(context, key, generation, list, seen) { probes++ })
+        assertTrue(HomeCache.saveProbeIfQuiet(context, key, generation, list, HomeCache.listTicket()) { probes++ })
         assertEquals(1, probes)
     }
 
     @Test
     fun languageChangeDropsMemoryLoadedForThePreviousKey() {
         SpotifySession.replaceSession(context, "cookie-a")
-        val key = Api.HomeCache.accountCacheKey(context)
-        val generation = Api.HomeCache.generation()
-        assertTrue(Api.HomeCache.publish(context, key, generation) { Api.HomeCache.likedSongs = songs(0, 3) })
+        val key = HomeCache.accountCacheKey(context)
+        val generation = HomeCache.generation()
+        assertTrue(HomeCache.publish(context, key, generation) { HomeCache.likedSongs = songs(0, 3) })
         // The key changes without a sign-in, as it does when the language changes.
-        Api.HomeCache.checkScope("$key-de", Api.HomeCache.generation())
-        assertNull(Api.HomeCache.likedSongs)
-        assertFalse("requests of the previous key stop changing memory", Api.HomeCache.isCurrent(context, key, generation))
+        HomeCache.checkScope("$key-de", HomeCache.generation())
+        assertNull(HomeCache.likedSongs)
+        assertFalse("requests of the previous key stop changing memory", HomeCache.isCurrent(context, key, generation))
     }
 
     @Test
@@ -234,16 +238,30 @@ class SessionReplacementTest {
         // Review M11: TV sync and other callers store the session again; only a change of the
         // session cookie retires the account data, exactly once.
         SpotifySession.changeSession(context, "cookie-a", "key-a")
-        val key = Api.HomeCache.accountCacheKey(context)
-        val generation = Api.HomeCache.generation()
-        assertTrue(Api.HomeCache.publish(context, key, generation) { Api.HomeCache.likedSongs = songs(0, 3) })
+        val key = HomeCache.accountCacheKey(context)
+        val generation = HomeCache.generation()
+        assertTrue(HomeCache.publish(context, key, generation) { HomeCache.likedSongs = songs(0, 3) })
         assertFalse(SpotifySession.changeSession(context, "cookie-a", "key-a"))
-        assertEquals(generation, Api.HomeCache.generation())
-        assertEquals(3, Api.HomeCache.likedSongs?.size)
+        assertEquals(generation, HomeCache.generation())
+        assertEquals(3, HomeCache.likedSongs?.size)
         assertTrue(SpotifySession.changeSession(context, "cookie-b", "key-b"))
         // One retirement raises the generation twice: before and after the new session is stored.
-        assertEquals("one retirement per session change", generation + 2, Api.HomeCache.generation())
-        assertNull(Api.HomeCache.likedSongs)
+        assertEquals("one retirement per session change", generation + 2, HomeCache.generation())
+        assertNull(HomeCache.likedSongs)
+    }
+
+    /** An opening page and its refresh ask at the same moment; a long list is then read and held once. */
+    @Test
+    fun aStoredPlaylistIsReadOnceForAllWhoAskForIt() = runBlocking {
+        SpotifySession.replaceSession(context, "cookie-a")
+        val key = HomeCache.accountCacheKey(context)
+        val generation = HomeCache.generation()
+        assertTrue(HomeCache.persistent(context).savePlaylistSongs(key, "pl1", songs(0, 2_000)))
+        val read = List(4) { async(Dispatchers.IO) { HomeCache.storedPlaylistSongs(context, key, generation, "pl1") } }.awaitAll()
+        assertEquals(songs(0, 2_000), read[0])
+        read.forEach { assertSame(read[0], it) }
+        assertSame(read[0], HomeCache.playlistSongs["pl1"])
+        assertNull(HomeCache.storedPlaylistSongs(context, key, generation, "pl2"))
     }
 
     @Test
@@ -251,19 +269,19 @@ class SessionReplacementTest {
         // Review H11: account data read from memory or the offline catalog while another account
         // signed in is neither returned to the caller nor kept in memory.
         SpotifySession.changeSession(context, "cookie-a", "key-a")
-        val key = Api.HomeCache.accountCacheKey(context)
-        val generation = Api.HomeCache.generation()
+        val key = HomeCache.accountCacheKey(context)
+        val generation = HomeCache.generation()
         var kept = false
-        val read = Api.HomeCache.readCurrent(context, key, generation, {
+        val read = HomeCache.readCurrent(context, key, generation, {
             SpotifySession.changeSession(context, "cookie-b", "key-b")
             songs(0, 3)
         }) { kept = true }
         assertNull(read)
         assertFalse(kept)
 
-        val keyB = Api.HomeCache.accountCacheKey(context)
-        val generationB = Api.HomeCache.generation()
-        assertEquals(3, Api.HomeCache.readCurrent(context, keyB, generationB, { songs(0, 3) }) { kept = true }?.size)
+        val keyB = HomeCache.accountCacheKey(context)
+        val generationB = HomeCache.generation()
+        assertEquals(3, HomeCache.readCurrent(context, keyB, generationB, { songs(0, 3) }) { kept = true }?.size)
         assertTrue(kept)
     }
 
@@ -272,20 +290,20 @@ class SessionReplacementTest {
         // Review M13: a scope check with account A's key, read before account B signed in, ends
         // after B loaded its data.
         SpotifySession.replaceSession(context, "cookie-a")
-        val observedA = Api.HomeCache.generation()
-        val keyA = Api.HomeCache.accountCacheKey(context)
+        val observedA = HomeCache.generation()
+        val keyA = HomeCache.accountCacheKey(context)
         SpotifySession.replaceSession(context, "cookie-b")
-        val keyB = Api.HomeCache.accountCacheKey(context)
-        val generationB = Api.HomeCache.generation()
-        assertTrue(Api.HomeCache.publish(context, keyB, generationB) { Api.HomeCache.likedSongs = songs(0, 3) })
+        val keyB = HomeCache.accountCacheKey(context)
+        val generationB = HomeCache.generation()
+        assertTrue(HomeCache.publish(context, keyB, generationB) { HomeCache.likedSongs = songs(0, 3) })
 
-        Api.HomeCache.checkScope(keyA, observedA)
-        assertEquals("account B's data is kept", 3, Api.HomeCache.likedSongs?.size)
-        assertEquals(generationB, Api.HomeCache.generation())
-        assertTrue(Api.HomeCache.isCurrent(context, keyB, generationB))
+        HomeCache.checkScope(keyA, observedA)
+        assertEquals("account B's data is kept", 3, HomeCache.likedSongs?.size)
+        assertEquals(generationB, HomeCache.generation())
+        assertTrue(HomeCache.isCurrent(context, keyB, generationB))
         // The key read through the production entry point after the switch is B's and changes nothing.
-        assertEquals(keyB, Api.HomeCache.scopedAccountKey(context))
-        assertEquals(generationB, Api.HomeCache.generation())
+        assertEquals(keyB, HomeCache.scopedAccountKey(context))
+        assertEquals(generationB, HomeCache.generation())
     }
 
     private fun songs(first: Int, count: Int) = (first until first + count).map { i ->

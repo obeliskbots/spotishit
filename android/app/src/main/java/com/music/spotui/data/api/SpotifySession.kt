@@ -55,7 +55,7 @@ object SpotifySession {
 
     /**
      * Logs the signed-in account out and returns the login that was retired (see
-     * [Api.HomeCache.accountOwner]), an empty string when nobody was signed in, or null when the
+     * [HomeCache.accountOwner]), an empty string when nobody was signed in, or null when the
      * Log out was not made. Everything that decides which login is retired runs under the
      * session change lock, in this order:
      *
@@ -69,15 +69,15 @@ object SpotifySession {
      * - The removal of the login's offline catalog is recorded, then the session is cleared.
      *
      * The catalog itself is removed afterwards on a background thread
-     * ([Api.HomeCache.removeSignedOutCatalog]); a sign-in of the same login before that cancels
+     * ([SignedOutCatalogs.remove]); a sign-in of the same login before that cancels
      * it (see [changeSession]). Other logins keep their catalog and changes. [spKey] is the
      * `sp_key` to store with the cleared session, or null to clear it with `sp_dc`.
      */
-    internal fun logOut(context: Context, spKey: String? = null, expected: Api.HomeCache.Scope? = null): String? {
+    internal fun logOut(context: Context, spKey: String? = null, expected: HomeCache.Scope? = null): String? {
         val owner: String
         synchronized(changeLock) {
-            owner = Api.HomeCache.accountOwner(context)
-            val generation = Api.HomeCache.generation()
+            owner = HomeCache.accountOwner(context)
+            val generation = HomeCache.generation()
             if (expected != null && (expected.owner != owner || expected.generation != generation)) {
                 Log.i(TAG, "Log out not made: the account changed after it was chosen")
                 return null
@@ -87,12 +87,12 @@ object SpotifySession {
                     Log.w(TAG, "Log out not made: the queued like changes of the account could not be removed")
                     return null
                 }
-                Api.HomeCache.markCatalogRemoval(context, owner)
+                SignedOutCatalogs.mark(context, owner)
             }
             changeSession(context, "", spKey)
         }
         authChanged(context)
-        if (owner.isNotBlank()) Api.HomeCache.removeSignedOutCatalog(context, owner)
+        if (owner.isNotBlank()) SignedOutCatalogs.remove(context, owner)
         return owner
     }
 
@@ -108,7 +108,7 @@ object SpotifySession {
      * previous session's `sp_key`. When `sp_dc` changes,
      * the whole change runs in this order: the previous session's token is dropped and token
      * requests wait ([SpotifyTokenProvider.beginSessionChange]); every account-scoped cache is
-     * retired and the new cookies are stored under the same lock ([Api.HomeCache.retireAccount]);
+     * retired and the new cookies are stored under the same lock ([HomeCache.retireAccount]);
      * and token requests resume for the new session ([SpotifyTokenProvider.endSessionChange]).
      * The offline catalog on disk keeps a folder per account, so nothing there is removed; a
      * removal recorded at an earlier Log out of the login signing in is cancelled.
@@ -125,15 +125,16 @@ object SpotifySession {
             }
             SpotifyTokenProvider.beginSessionChange()
             try {
-                Api.HomeCache.retireAccount(context) {
+                HomeCache.retireAccount(context) {
                     store(context, normalized, spKey ?: "")
                     // A login that signs in again keeps its offline catalog: a removal recorded at
                     // its Log out is cancelled here, under the lock that removal checks (H38).
-                    if (normalized.isNotEmpty()) Api.HomeCache.cancelCatalogRemoval(context, Api.HomeCache.accountOwner(context))
+                    if (normalized.isNotEmpty()) SignedOutCatalogs.cancel(context, HomeCache.accountOwner(context))
                 }
             } finally {
                 SpotifyTokenProvider.endSessionChange()
             }
+            com.music.spotui.plugins.SpotishitPlugins.accountsChanged()
             return true
         }
     }

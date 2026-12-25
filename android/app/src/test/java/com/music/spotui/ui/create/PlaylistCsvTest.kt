@@ -180,4 +180,11 @@ class PlaylistCsvTest {
         assertEquals(text, PlaylistImport.decode(latin))
         assertEquals(text, PlaylistImport.decode(text.toByteArray(Charsets.UTF_8)))
     }
+
+    /** A spreadsheet's own format is a ZIP file; its bytes were searched for as names of songs. */
+    @Test
+    fun aFileThatIsNoTextIsRefused() {
+        val workbook = byteArrayOf(0x50, 0x4B, 3, 4, 20, 0, 6, 0) + "Title,Artist".toByteArray()
+        assertTrue(runCatching { PlaylistImport.decode(workbook) }.isFailure)
+    }
 }

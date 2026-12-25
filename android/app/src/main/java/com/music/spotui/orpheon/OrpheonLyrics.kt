@@ -11,6 +11,7 @@
 package com.music.spotui.orpheon
 
 import android.util.Log
+import com.music.spotui.stream.LyricsSwitches
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -72,7 +73,7 @@ object OrpheonLyrics {
                 .onFailure { Log.w(TAG, "${engine.pkg.manifest.id}: lyrics answer not read: ${it.message}") }
                 .getOrNull() ?: continue
             Log.i(TAG, "${engine.pkg.manifest.id}: ${data.optString("mode")} lyrics, ${data.optJSONArray("lines")?.length()} lines")
-            return data
+            return data.put(LyricsSwitches.EXTENSION, OrpheonRuntime.PROVIDER_PREFIX + engine.pkg.manifest.id)
         }
         return null
     }

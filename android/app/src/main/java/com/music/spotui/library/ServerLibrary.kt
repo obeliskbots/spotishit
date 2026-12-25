@@ -14,6 +14,7 @@ import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.PlaybackRecoveryPolicy
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.LibraryItem
 import com.music.spotui.plugin.api.v1.StreamResult
@@ -21,7 +22,10 @@ import com.music.spotui.plugin.host.PluginHostError
 import com.music.spotui.plugin.host.PluginHostResult
 import com.music.spotui.plugin.host.bundle.ListenerSites
 import com.music.spotui.plugins.SpotishitPlugins
+import com.music.spotui.stream.SongSources
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
@@ -41,8 +45,14 @@ object ServerLibrary {
     private const val ART_DIR = "server-art"
     private const val ART_MAX_FILES = 400
 
-    /** An installed, enabled extension that offers a music library. */
-    data class Source(val pluginId: String, val name: String, val hosts: List<String>)
+    /**
+     * An installed, enabled extension that offers a music library. One that [takesServer] lists the
+     * music of the server the listener connects it to; any other has a library of its own.
+     */
+    data class Source(val pluginId: String, val name: String, val hosts: List<String>, val takesServer: Boolean = true) {
+        /** True when there is music to search: a connected server or a library of its own. */
+        val searchable: Boolean get() = hosts.isNotEmpty() || !takesServer
+    }
 
     /** Items seen in this process, so the queue and Now Playing can name them. */
     private val known = ConcurrentHashMap<String, LibraryItem>()
@@ -60,7 +70,10 @@ object ServerLibrary {
             // Servers page keys its rows by plugin id, so each id is listed once, in catalog order
             // (the bundle first).
             .distinctBy { it.pluginId }
-            .map { Source(it.pluginId, it.displayName.ifBlank { it.pluginId }, ListenerSites.hosts(context, it.pluginId)) }
+            .map {
+                val takesServer = host.bundleRepository.findInstalled(it.pluginId)?.manifest?.listenerSites ?: true
+                Source(it.pluginId, it.displayName.ifBlank { it.pluginId }, ListenerSites.hosts(context, it.pluginId), takesServer)
+            }
     }
 
     /** The queue address of [itemId] from [pluginId]. */
@@ -81,9 +94,14 @@ object ServerLibrary {
         return rest.substring(0, slash) to rest.substring(slash + 1)
     }
 
-    /** The playback cache key of a server queue address. It never contains a password. */
-    @JvmStatic
-    fun cacheKey(query: String): String = "server|${query.removePrefix(PREFIX)}"
+    /**
+     * The playback cache key of the file [stream] that plays the server queue address [query]. A
+     * library with several files per song names the file. The key never contains a password.
+     */
+    fun cacheKey(query: String, stream: StreamResult): String {
+        val file = stream.extras.getString(PluginContract.ExtraKeys.MEDIA_CACHE_KEY).orEmpty()
+        return "server|${query.removePrefix(PREFIX)}" + if (file.isEmpty()) "" else "|$file"
+    }
 
     /** The name of the extension that serves [query], for Now Playing's source line. */
     fun sourceName(context: Context, query: String): String {
@@ -95,7 +113,8 @@ object ServerLibrary {
      * Connects [pluginId] to the server at [address], signing in with [user] and [password] when
      * given. The server's host is allowed for that extension only, then the extension is asked for
      * the server's top folder; when that fails the host is removed again, unless it was allowed
-     * before, and the reason is returned.
+     * before, and the reason is returned. The extension takes the new server into use only after it
+     * has listed that folder, so a server connected earlier stays when the sign-in is wrong.
      */
     suspend fun connect(context: Context, pluginId: String, address: String, user: String, password: String): Result<Unit> {
         val host = SpotishitPlugins.host ?: return Result.failure(IllegalStateException("Extensions are not ready yet"))
@@ -153,17 +172,28 @@ object ServerLibrary {
     suspend fun search(pluginId: String, query: String): Result<List<LibraryItem>> =
         call { it.searchLibrary(pluginId, query, Bundle().apply { putInt(PluginContract.Library.EXTRA_LIMIT, 80) }) }
 
-    /** The address and request headers of the server song named by the queue address [query]. */
-    suspend fun resolve(query: String): Result<StreamResult> {
+    /**
+     * The address and request headers of the server song named by the queue address [query], in the
+     * quality [tier] when the library has a choice. A server that does not answer or fails is an
+     * [IOException], since the song may play from it later.
+     */
+    suspend fun resolve(query: String, tier: String): Result<StreamResult> {
         val (pluginId, itemId) = parse(query) ?: return Result.failure(IllegalArgumentException("Not a server song"))
         val host = SpotishitPlugins.host ?: return Result.failure(IllegalStateException("Extensions are not ready yet"))
-        return when (val result = host.dispatcher.resolveLibraryTrack(pluginId, itemId, Bundle())) {
+        val request = Bundle().apply { putString(PluginContract.Library.EXTRA_QUALITY, tier) }
+        return when (val result = host.dispatcher.resolveLibraryTrack(pluginId, itemId, request)) {
             is PluginHostResult.Success -> Result.success(result.value)
             is PluginHostResult.Failure -> {
                 Log.w(TAG, "song not playable: ${result.error.javaClass.simpleName}")
-                Result.failure(IllegalStateException(describe(result.error)))
+                Result.failure(failure(result.error))
             }
         }
+    }
+
+    /** [error] in the words of [describe], as an [IOException] when the song may play later. */
+    internal fun failure(error: PluginHostError): Exception {
+        val reason = describe(error)
+        return if (PlaybackRecoveryPolicy.isPassingPluginError(error)) IOException(reason) else IllegalStateException(reason)
     }
 
     /**
@@ -180,19 +210,25 @@ object ServerLibrary {
         val descriptor = (answer as? PluginHostResult.Success)?.value ?: return null
         return withContext(Dispatchers.IO) {
             runCatching {
-                dir.mkdirs()
-                val partial = File(dir, file.name + ".part")
-                android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                    partial.outputStream().use { output -> input.copyTo(output) }
-                }
-                if (partial.length() == 0L || !partial.renameTo(file)) {
-                    partial.delete()
-                    null
-                } else {
-                    trimArtwork(dir)
-                    file
-                }
-            }.getOrNull()
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { keepArtwork(it, file) }
+            }.getOrNull()?.also { trimArtwork(dir) }
+        }
+    }
+
+    /**
+     * Writes the picture [input] to [file] and returns it, or null for an empty one. The songs of an
+     * album ask for the same picture at the same time, so each request writes a file of its own first.
+     */
+    internal fun keepArtwork(input: InputStream, file: File): File? {
+        val dir = checkNotNull(file.parentFile).apply { mkdirs() }
+        val partial = File.createTempFile("art", ".part", dir)
+        try {
+            partial.outputStream().use { input.copyTo(it) }
+            if (partial.length() == 0L) return null
+            // Where a rename does not replace a file, the same picture lies there from another request.
+            return file.takeIf { partial.renameTo(it) || it.length() > 0L }
+        } finally {
+            partial.delete()
         }
     }
 
@@ -203,9 +239,17 @@ object ServerLibrary {
         return file.takeIf { it.isFile && it.length() > 0L }
     }
 
-    /** The queue entry of the server song [item]. Its id stays the same for the same file. */
-    fun songOf(context: Context, pluginId: String, item: LibraryItem, coverPath: String = ""): SongsModel {
-        val query = queryOf(pluginId, item.id)
+    /**
+     * The queue entry of the server song [item]. Its id stays the same for the same file. [query] is
+     * its queue address, which differs for a song that the extension plays as a source.
+     */
+    fun songOf(
+        context: Context,
+        pluginId: String,
+        item: LibraryItem,
+        coverPath: String = "",
+        query: String = queryOf(pluginId, item.id),
+    ): SongsModel {
         known[query] = item
         val cover = coverPath.ifBlank { cachedArtwork(context, pluginId, item.artworkId)?.absolutePath.orEmpty() }
         return SongsModel(
@@ -222,9 +266,10 @@ object ServerLibrary {
     /** A server item seen in this process for the queue address [query]. */
     fun knownItem(query: String): LibraryItem? = known[query]
 
-    /** The quality line of a resolved song, for example "FLAC · Lossless". */
+    /** The quality line of a resolved song: the extension's own, or for example "FLAC · Lossless". */
     fun qualityLabel(stream: StreamResult): String {
         val audio = stream.audio ?: return ""
+        audio.qualityLabel?.takeIf { it.isNotBlank() }?.let { return it }
         val format = audio.container?.takeIf { it.isNotBlank() }
             ?: audio.mimeType.substringAfter('/').uppercase(java.util.Locale.ROOT)
         return if (audio.lossless) "$format · Lossless" else format
@@ -240,18 +285,24 @@ object ServerLibrary {
         }
     }
 
-    /** A sentence for the listener that explains [error]. */
+    /** Whether the song named by [query] lies on a server the listener added, not in an extension's own catalog. */
+    fun onOwnServer(context: Context, query: String): Boolean {
+        val pluginId = parse(query)?.first ?: return false
+        return sources(context).firstOrNull { it.pluginId == pluginId }?.takesServer != false
+    }
+
+    /** A few words for the listener that explain [error]; the app's own ones are in every language table. */
     fun describe(error: PluginHostError): String = when (error) {
         // The library extension reports failures as exceptions whose message is written for the
         // listener; they arrive as a failed call carrying that message.
         is PluginHostError.BindingFailed ->
-            error.message.takeIf { error.cause is IllegalStateException && it.isNotBlank() } ?: "The extension could not be reached"
-        is PluginHostError.InvalidStreamResult -> error.message.replaceFirstChar { it.uppercaseChar() }
-        is PluginHostError.PluginReported -> error.userMessage ?: error.message
-        is PluginHostError.Timeout -> "The server took too long to answer"
-        is PluginHostError.RemoteDead -> "The extension stopped. Try again"
-        is PluginHostError.Disabled -> "The extension is turned off"
-        is PluginHostError.CapabilityDenied -> "The extension is not allowed to list music yet"
+            error.message.takeIf { error.cause is IllegalStateException && it.isNotBlank() } ?: "Extension is not running"
+        is PluginHostError.InvalidStreamResult -> SongSources.tidy(error.message).replaceFirstChar { it.uppercaseChar() }
+        is PluginHostError.PluginReported ->
+            error.userMessage ?: SongSources.tidy(error.message).replaceFirstChar { it.uppercaseChar() }
+        is PluginHostError.RemoteDead -> "Extension is not running"
+        is PluginHostError.Disabled -> "Turn it on in Extensions"
+        is PluginHostError.CapabilityDenied -> "Not available"
         else -> error.userMessage ?: "The server did not answer"
     }
 

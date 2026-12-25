@@ -34,21 +34,21 @@ public final class SettingsIndex {
     // Targets: the pages SettingsHome knows how to open for a result.
     public static final String APPEARANCE = "appearance", SOUND = "sound", PLAYBACK = "playback", CONTROLS = "controls",
             STORAGE = "storage", BATTERY = "battery", ACCOUNT = "account", ABOUT = "about", LANGUAGE = "language", EXTENSIONS = "extensions", TV = "tv",
-            VIBES = "vibes", STYLE = "style", COLOURS = "colours", GLOW = "glow", SEEK_BAR = "seek-bar", APP_ICON = "app-icon",
+            VIBES = "vibes", STYLE = "style", COLOURS = "colours", GLOW = "glow", SEEK_BAR = "seek-bar", DESIGNS = "designs", FONT = "font", LIBRARY = "library", MINI = "mini", APP_ICON = "app-icon",
             WIDGETS = "widgets", LOCK_SCREEN = "lock-screen", HOME_LAYOUT = "home-layout", NOW_LAYOUT = "now-layout",
-            EQUALIZER = "equalizer", EQ_DEVICES = "equalizer-devices",
+            EQUALIZER = "equalizer", EQ_DEVICES = "equalizer-devices", HEADPHONES = "headphones",
             LEVELLING = "levelling", SPEED = "speed", BALANCE = "balance", EFFECTS = "effects", TRANSITIONS = "transitions",
             QUALITY = "quality", SOURCES = "sources", ORDER = "order", RULES = "rules", NEVER = "never",
             GESTURES = "gestures", NAVIGATION = "navigation", BACKUP = "backup", ACCOUNTS = "accounts", SYNC = "sync",
             REPLAY = "replay", SCROBBLING = "scrobbling", NEW_RELEASES = "new-releases", KEPT_DOWNLOADS = "kept-downloads",
             PODCASTS = "podcasts", MUSIC_FOLDER = "music-folder", DOWNLOAD_QUALITY = "download-quality",
-            CATCHUP = "catchup", DATA_USE = "data-use";
+            CATCHUP = "catchup", DATA_USE = "data-use", DRIVE = "drive", BEDTIME = "bedtime", HISTORY = "history";
 
     /** Every target above, for the unit test that checks SettingsHome opens each one. */
     static final String[] TARGETS = {APPEARANCE, SOUND, PLAYBACK, CONTROLS, STORAGE, BATTERY, ACCOUNT, ABOUT, LANGUAGE, EXTENSIONS, TV,
-            VIBES, STYLE, COLOURS, GLOW, SEEK_BAR, APP_ICON, WIDGETS, LOCK_SCREEN, HOME_LAYOUT, NOW_LAYOUT, EQUALIZER, EQ_DEVICES, LEVELLING, SPEED, BALANCE,
+            VIBES, STYLE, COLOURS, GLOW, SEEK_BAR, DESIGNS, FONT, LIBRARY, MINI, APP_ICON, WIDGETS, LOCK_SCREEN, HOME_LAYOUT, NOW_LAYOUT, EQUALIZER, EQ_DEVICES, HEADPHONES, LEVELLING, SPEED, BALANCE,
             EFFECTS, TRANSITIONS, QUALITY, SOURCES, ORDER, RULES, NEVER, GESTURES, NAVIGATION, BACKUP, ACCOUNTS, SYNC, REPLAY, SCROBBLING, NEW_RELEASES, KEPT_DOWNLOADS,
-            PODCASTS, MUSIC_FOLDER, DOWNLOAD_QUALITY, CATCHUP, DATA_USE};
+            PODCASTS, MUSIC_FOLDER, DOWNLOAD_QUALITY, CATCHUP, DATA_USE, DRIVE, BEDTIME, HISTORY};
 
     /** Pages a few common words lead to, shown as suggestions when a query finds nothing. */
     static final String[] SUGGESTIONS = {"Equalizer", "Crossfade", "Widgets", "Themes", "Language", "Cache"};
@@ -100,19 +100,23 @@ public final class SettingsIndex {
                 + "indonesia filipino tiếng việt ไทย 日本語 한국어 中文");
         b.page(about, ABOUT, "version info information website github open source licence license");
         b.page("Extensions", EXTENSIONS, "plugins add-ons addons sources install store");
+        b.page("Listening history", HISTORY, "recently played recent songs plays stats statistics top");
         b.page("Spotishit TV", TV, "television cast casting android tv pair big screen");
 
         // Appearance.
-        // Colours, style, decorations, the Home glow and the seek bar are all edited in Customize.
+        // Designs, colours, fonts, bars, effects, Your Library and Now Playing are all edited in Customize.
         b.page("Customize", VIBES, "themes theme vibe vibes snow snowfall christmas xmas winter holiday holidays festive seasonal halloween spooky party disco neon "
                 + "valentine sakura fun particles decorations lights confetti animations falling effects snowy player bar "
                 + "hanging garland fairy lights lanterns baubles icicles bats pumpkins tinsel bunting look appearance customise personalize editor", appearance);
         String[] customize = {appearance, "Customize"};
-        b.row("Colours", COLOURS, "colour color palette accent tint colour scheme catppuccin dracula nord midnight iris theme file import export code share make your own", customize);
-        b.row("OG Spotify", COLOURS, "original spotify classic spotify green black og theme old look", customize);
-        b.row("Tab bar", STYLE, "looks look liquid glass bubblegum halo classic bubble shapes fonts interface design tab bar mini player corners", customize);
-        b.row("Pure black background", COLOURS, "amoled dark mode dark theme black oled pure black night battery", customize);
-        b.row("Glow colour", GLOW, "home glow background gradient hue colour home header", customize);
+        b.row("Designs", DESIGNS, "premade design ready made look preset og spotify original classic liquid glass synthwave sakura arcade terminal", customize);
+        b.row("Colours", COLOURS, "colour color palette accent tint hex code picker colour scheme catppuccin dracula nord midnight iris theme file import export code share make your own", customize);
+        b.row("Font", FONT, "fonts typeface text size bigger smaller letters montserrat add your own ttf otf", customize);
+        b.row("Library", LIBRARY, "your library grid list columns rows cards covers shape shelf title chips background", customize);
+        b.row("Now Playing bar", MINI, "mini player song colour color glow cover colour pill snow", customize);
+        b.row("Tab bar", STYLE, "looks look liquid glass bubblegum halo classic bubble shapes interface design tab bar corners", customize);
+        b.row("Pure black", COLOURS, "background amoled dark mode dark theme black oled pure black night battery", customize);
+        b.row("Glow", GLOW, "home glow colour color background gradient hue colour home header", customize);
         b.row("Seek bar", SEEK_BAR, "progress bar slider scrubber timeline skin skins winamp waveform", customize);
         b.page("App icon", APP_ICON, "launcher icon logo home screen icon", appearance);
         b.page("Widgets", WIDGETS, "home screen widget player widget cover widget lyrics widget", appearance);
@@ -131,6 +135,7 @@ public final class SettingsIndex {
         b.page("Home layout", HOME_LAYOUT, "home sections shortcuts reorder hide home page arrange order rearrange", appearance);
         b.row("Home greeting", HOME_LAYOUT, "good morning hello greeting", appearance, "Home layout");
         b.row("Show shortcut tiles", HOME_LAYOUT, "grid tiles shortcuts quick access", appearance, "Home layout");
+        b.row("Liked Songs", HOME_LAYOUT, "home shortcut tile pin heart favourites favorites", appearance, "Home layout");
         b.row("Reset Home layout", HOME_LAYOUT, "restore default home", appearance, "Home layout");
         b.page("Now Playing layout", NOW_LAYOUT, "player cards reorder hide full screen player arrange", appearance);
         b.row("Moving cover video", NOW_LAYOUT, "canvas video animated cover looping video", appearance, "Now Playing layout");
@@ -146,6 +151,7 @@ public final class SettingsIndex {
         b.page("Equalizer", EQUALIZER, "eq equaliser bass treble presets frequencies graphic equalizer curve", sound);
         String[] equalizer = {sound, "Equalizer"};
         b.row("Presets", EQUALIZER, "eq presets rock pop", equalizer);
+        b.page("Headphones", HEADPHONES, "autoeq headphone earbuds correction profile target harman", equalizer);
         b.row("Save as my preset", EQUALIZER, "eq custom preset", equalizer);
         b.row("Bass boost", EQUALIZER, "bass more bass", equalizer);
         b.row("Overall level", EQUALIZER, "preamp gain volume", equalizer);
@@ -252,16 +258,19 @@ public final class SettingsIndex {
         b.row("Tabs in the bar", NAVIGATION, "bottom bar tabs reorder", controls, "Navigation");
         b.row("Open Spotishit on", NAVIGATION, "start tab start page launch", controls, "Navigation");
         b.row("Reset navigation", NAVIGATION, "restore default tabs", controls, "Navigation");
+        b.row("Vibration", CONTROLS, "haptic feedback touch vibrate buzz tap", controls);
         b.row("Quick Settings tile", CONTROLS, "quick settings tile notification shade pull down play pause shortcut", controls);
+        b.row("Notifications", CONTROLS, "notification permission allow messages alerts", controls);
 
         // Data and storage.
         b.page("Backup and restore", BACKUP, "export import save settings transfer copy code new phone", storage);
-        b.row("Back up automatically", BACKUP, "google drive cloud automatic daily backup file", storage, "Backup and restore");
+        b.row("Back up automatically", BACKUP, "cloud automatic daily backup file", storage, "Backup and restore");
         b.row("Auto-download after play", STORAGE, "download automatically offline save", storage);
         b.row("Wait for slow extensions", STORAGE, "download timeout slow extension lossless patience longer", storage);
         b.row("Cache songs on this phone", STORAGE, "persistent cache disk cache spotify cache offline", storage);
         b.row("Storage", STORAGE, "cache size clear cache storage space user data", storage);
         b.row("Battery saver", BATTERY, "battery power saving mode low power smooth slow phone", "Battery");
+        b.row("Background use", BATTERY, "background permission allow unrestricted optimization stops playing screen off", "Battery");
         b.row("Extreme", BATTERY, "amoled black extreme battery mode smoothest", "Battery");
         b.row("Follow Android's battery saver", BATTERY, "system power saving samsung low battery automatic", "Battery");
         b.row("Let the screen sleep", BATTERY, "keep screen on awake lyrics idle display timeout", "Battery");
@@ -269,8 +278,8 @@ public final class SettingsIndex {
         b.row("Smart caching", STORAGE, "prefetch predictive cache ahead", storage);
         b.row("Keep favourites whole on Wi-Fi", STORAGE, "favorites offline cache", storage);
         b.row("Whole songs on mobile data", STORAGE, "cache mobile data", storage);
-        b.page("Music folder", MUSIC_FOLDER, "download folder location path directory move downloads", storage);
-        b.row("Move existing downloads here", MUSIC_FOLDER, "move downloads folder", storage, "Music folder");
+        b.page("Storage location", MUSIC_FOLDER, "music download folder location path directory sd card move downloads", storage);
+        b.row("Move existing downloads here", MUSIC_FOLDER, "move downloads folder", storage, "Storage location");
         b.page("Downloaded playlists", KEPT_DOWNLOADS, "keep downloaded sync offline playlists auto download new songs liked songs", storage);
         String[] kept = {storage, "Downloaded playlists"};
         b.row("Download new songs automatically", KEPT_DOWNLOADS, "auto download sync playlists offline new songs", kept);
@@ -290,6 +299,11 @@ public final class SettingsIndex {
         b.row("Spotify Connect", SYNC, "connect devices cast", account, "Spotify Sync");
         b.row("Count plays on Spotify", SYNC, "history stats listening play count", account, "Spotify Sync");
         b.row("Leave out advertisements", SYNC, "ads adverts advertising block ad blocker trackers count plays web player", account, "Spotify Sync");
+        b.page("Google Drive", DRIVE, "cloud backup back up restore sync settings playlists keys songs new phone", account);
+        String[] drive = {account, "Google Drive"};
+        b.row("Keep slow-loading songs", DRIVE, "cloud songs cache google", drive);
+        b.row("Restore", DRIVE, "backup restore settings new phone google", drive);
+        b.row("Bedtime", BEDTIME, "night sleep schedule wake up google drive catchup upload", account);
         b.page("Scrobbling", SCROBBLING, "scrobble scrobbler last.fm lastfm listenbrainz listening history now playing", account);
         String[] scrobbling = {account, "Scrobbling"};
         b.row("Sign in to Last.fm", SCROBBLING, "lastfm last.fm account connect", scrobbling);

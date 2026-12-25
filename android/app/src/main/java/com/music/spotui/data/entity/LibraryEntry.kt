@@ -16,14 +16,18 @@ import kotlinx.serialization.Serializable
 /**
  * A single row in "Your Library": either a saved album or a saved or followed playlist.
  * [spotifyId] is the Spotify string id used to open the detail screen (playlistRoute for
- * playlists, name-based albumRoute for albums).
+ * playlists, name-based albumRoute for albums). [artists] are the names of an album's artists in one
+ * text; its first artist is kept by itself as well, because a name may hold a comma. Rows stored
+ * by an earlier version have no first artist.
  */
 @Serializable
-data class LibraryEntry(
+data class LibraryEntry @JvmOverloads constructor(
     val spotifyId: String,
     val name: String,
     val subtitle: String,
     val coverUri: String,
     val isPlaylist: Boolean,
     val artists: String = "",
+    val firstArtist: String = "",
+    val firstArtistId: String = "",
 )

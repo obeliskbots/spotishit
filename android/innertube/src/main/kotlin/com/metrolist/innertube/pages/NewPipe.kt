@@ -13,8 +13,7 @@ package com.metrolist.innertube
 
 import com.metrolist.innertube.models.YouTubeClient
 import com.metrolist.innertube.models.response.PlayerResponse
-import io.ktor.http.URLBuilder
-import io.ktor.http.parseQueryString
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
@@ -24,7 +23,7 @@ import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ParsingException
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
-import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.services.youtube.YoutubeService
 import java.io.IOException
 import java.net.Proxy
 
@@ -35,6 +34,8 @@ class NewPipeDownloaderImpl(
     private val client =
         OkHttpClient
             .Builder()
+            .connectionPool(InnerTube.connections)
+            .dns { host -> InnerTube.dns.lookup(host) }
             .proxy(proxy)
             .proxyAuthenticator { _, response ->
                 proxyAuth?.let { auth ->
@@ -102,22 +103,23 @@ class NewPipeUtils(
         try {
             val url =
                 format.url ?: format.signatureCipher?.let { signatureCipher ->
-                    val params = parseQueryString(signatureCipher)
+                    // The cipher has the form of an address's query, so it is read as one.
+                    val params = "https://cipher/?$signatureCipher".toHttpUrl()
                     val obfuscatedSignature =
-                        params["s"]
+                        params.queryParameter("s")
                             ?: throw ParsingException("Could not parse cipher signature")
                     val signatureParam =
-                        params["sp"]
+                        params.queryParameter("sp")
                             ?: throw ParsingException("Could not parse cipher signature parameter")
                     val url =
-                        params["url"]?.let { URLBuilder(it) }
+                        params.queryParameter("url")?.toHttpUrl()
                             ?: throw ParsingException("Could not parse cipher url")
-                    url.parameters[signatureParam] =
+                    val signature =
                         YoutubeJavaScriptPlayerManager.deobfuscateSignature(
                             videoId,
                             obfuscatedSignature,
                         )
-                    url.toString()
+                    url.newBuilder().setQueryParameter(signatureParam, signature).build().toString()
                 } ?: throw ParsingException("Could not find format url")
 
             YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(
@@ -163,11 +165,14 @@ object NewPipeExtractor {
     fun newPipePlayer(videoId: String): List<Pair<Int, String>> {
         init()
         return try {
-            val streamInfo = StreamInfo.getInfo(
-                NewPipe.getService(0),
-                "https://www.youtube.com/watch?v=$videoId"
-            )
-            val streamsList = streamInfo.audioStreams + streamInfo.videoStreams + streamInfo.videoOnlyStreams
+            // The extractor is asked for the streams only. NewPipe's StreamInfo also reads the
+            // description, the comments and more, and its service list brings four other sites.
+            val video = YoutubeService(0).getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+            video.fetchPage()
+            // One kind of stream that cannot be read leaves the others usable.
+            val streamsList = runCatching { video.audioStreams }.getOrDefault(emptyList()) +
+                runCatching { video.videoStreams }.getOrDefault(emptyList()) +
+                runCatching { video.videoOnlyStreams }.getOrDefault(emptyList())
             streamsList.mapNotNull {
                 (it.itagItem?.id ?: return@mapNotNull null) to it.content
             }

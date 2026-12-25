@@ -70,11 +70,13 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.theme.ZiroSurface
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
@@ -95,21 +97,23 @@ data class MenuOption(
     val tint: Color? = null,
     val close: Boolean = true,
     val enabled: Boolean = true,
+    /** What is chosen now, at the end of the row. */
+    val value: String = "",
     val onClick: () -> Unit,
 )
 
 /** The shape of the option sheets: 16 dp top corners, as measured on the official app's. */
 val MenuSheetShape: Shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
 
-/** The grabber at the top of the option sheets: a short grey bar 10 dp below the edge. */
+/** The grabber at the top of the option sheets: a short grey bar 10 dp below the edge and [below] above the content. */
 @Composable
-fun MenuSheetHandle() {
+fun MenuSheetHandle(below: Dp = 18.dp, color: Color = ZiroTextSecondary.copy(alpha = 0.55f)) {
     Box(
         Modifier
-            .padding(top = 10.dp, bottom = 18.dp)
+            .padding(top = 10.dp, bottom = below)
             .size(width = 36.dp, height = 4.dp)
             .clip(RoundedCornerShape(50))
-            .background(ZiroTextSecondary.copy(alpha = 0.55f)),
+            .background(color),
     )
 }
 
@@ -248,7 +252,8 @@ private fun ExpandingMenuBody(header: @Composable () -> Unit, content: @Composab
 
 /**
  * The header of an option sheet: the item's artwork (48 dp, round for artists), its name and a
- * line under it. [artwork] replaces the picture for items drawn without one, such as Liked Songs.
+ * line under it. [artwork] replaces the picture for items drawn without one, such as Liked Songs;
+ * [trailing] is drawn at the end of the header.
  */
 @Composable
 fun MenuSheetHeader(
@@ -258,10 +263,12 @@ fun MenuSheetHeader(
     round: Boolean = false,
     artwork: (@Composable () -> Unit)? = null,
     subtitleModifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        // A trailing control brings its own margin: its touch area is larger than its icon.
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = if (trailing == null) 16.dp else 4.dp, bottom = 16.dp),
     ) {
         val shape = if (round) CircleShape else RoundedCornerShape(3.dp)
         Box(Modifier.size(48.dp).clip(shape).background(ZiroSurfaceRaised), contentAlignment = Alignment.Center) {
@@ -277,11 +284,12 @@ fun MenuSheetHeader(
             }
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(title, color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(title), color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank()) {
                 Text(subtitle, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = subtitleModifier)
             }
         }
+        if (trailing != null) trailing()
     }
 }
 
@@ -315,7 +323,10 @@ fun MenuOptionRow(
 @Composable
 fun MenuOptionRows(options: List<MenuOption>, onDismiss: () -> Unit) {
     options.forEach { option ->
-        MenuOptionRow(option.icon, option.label, option.tint, option.enabled) {
+        val value: (@Composable () -> Unit)? = if (option.value.isEmpty()) null else {
+            { Text(option.value, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1) }
+        }
+        MenuOptionRow(option.icon, option.label, option.tint, option.enabled, value) {
             if (option.close) onDismiss()
             option.onClick()
         }

@@ -38,6 +38,19 @@ class CanvasMountTest {
     }
 
     @Test
+    fun aSongWhoseCanvasIsKnownHasItsLookBeforeTheFirstFrame() {
+        assertTrue(canvasLook(showing = false, expected = true, undecided = false, coverSeen = false))
+        assertTrue(canvasLook(showing = false, expected = false, undecided = true, coverSeen = false))
+    }
+
+    @Test
+    fun aLargeCoverOnScreenStaysUntilTheVideoCoversIt() {
+        assertFalse(canvasLook(showing = false, expected = true, undecided = false, coverSeen = true))
+        assertTrue(canvasLook(showing = true, expected = false, undecided = false, coverSeen = true))
+        assertFalse(canvasLook(showing = false, expected = false, undecided = false, coverSeen = false))
+    }
+
+    @Test
     fun nothingIsMountedWithoutACanvasToRender() {
         assertFalse(canvasMountedFor(renderCanvas = false, parked = false, lyricsCover = false, showCanvas = null))
     }

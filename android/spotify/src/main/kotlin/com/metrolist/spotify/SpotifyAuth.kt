@@ -124,7 +124,7 @@ object SpotifyAuth {
     suspend fun fetchAccessToken(
         spDc: String,
         spKey: String = "",
-    ): Result<SpotifyInternalToken> = runCatching {
+    ): Result<SpotifyInternalToken> = SpotifyRequests.answer {
         val tokenUrl = buildTokenUrl()
 
         val cookieHeader = buildString {
@@ -147,16 +147,21 @@ object SpotifyAuth {
             }
         }
 
-        val token = json.decodeFromString<SpotifyInternalToken>(body)
+        readSessionToken(body)
+    }
 
-        if (token.isAnonymous || token.accessToken.isBlank()) {
+    /** Reads the answer to a request with a session cookie. An anonymous token means that the cookie is no longer valid. */
+    internal fun readSessionToken(body: String): SpotifyInternalToken {
+        val token = json.decodeFromString<SpotifyInternalToken>(body)
+        // An answer without a token says nothing about the cookie; it is a server's failure.
+        if (token.accessToken.isBlank()) throw Spotify.SpotifyException(500, "Received no token")
+        if (token.isAnonymous) {
             throw Spotify.SpotifyException(
                 401,
                 "Received anonymous token — sp_dc cookie is invalid or expired",
             )
         }
-
-        token
+        return token
     }
 
     /**
@@ -164,14 +169,14 @@ object SpotifyAuth {
      * Used for public catalog lookups such as search and artist metadata when
      * no valid user session cookie is available.
      */
-    suspend fun fetchAnonymousToken(): Result<SpotifyInternalToken> = runCatching {
+    suspend fun fetchAnonymousToken(): Result<SpotifyInternalToken> = SpotifyRequests.answer {
         val tokenUrl = buildTokenUrl()
         val body = withContext(Dispatchers.IO) {
             httpGet(tokenUrl, emptyMap())
         }
         val token = json.decodeFromString<SpotifyInternalToken>(body)
         if (token.accessToken.isBlank()) {
-            throw Spotify.SpotifyException(401, "Received empty anonymous token")
+            throw Spotify.SpotifyException(500, "Received empty anonymous token")
         }
         token
     }
@@ -300,6 +305,7 @@ object SpotifyAuth {
     }
 
     private fun httpGet(urlString: String, extraHeaders: Map<String, String>): String {
+        if (!Spotify.hooks.networkAllowed()) throw java.io.IOException("Offline")
         val connection = URL(urlString).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "GET"

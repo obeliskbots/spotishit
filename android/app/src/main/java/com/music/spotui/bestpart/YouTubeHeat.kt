@@ -79,7 +79,7 @@ internal object YouTubeHeat {
         val now = System.currentTimeMillis()
         stored[videoId]?.let { kept ->
             val heat = kept.heatmap()
-            if (now - kept.at < if (heat != null) MONTH_MS else WEEK_MS) return heat
+            if (now - kept.at in 0 until (if (heat != null) MONTH_MS else WEEK_MS)) return heat
         }
         val answer = try {
             withContext(Dispatchers.IO) { fetch(videoId) }

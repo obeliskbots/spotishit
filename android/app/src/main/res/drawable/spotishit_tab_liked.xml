@@ -1,3 +1,24 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="23dp" android:height="23dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M12,20.5C3,14.5 2.5,8.3 6.5,5.8C9,4.3 11,5.6 12,7.6C13,5.6 15,4.3 17.5,5.8C21.5,8.3 21,14.5 12,20.5Z"/>
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<!-- Liked Songs. The icons of the tabs are 24 dp, reach from 1.5 to 22.5 and have lines 2 wide. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12.00,20.54C11.63,20.54 11.26,20.41 10.97,20.17C5.98,16.11 2.50,13.04 2.50,8.98C2.50,6.10 4.77,3.86 7.62,3.86C9.41,3.86 11.00,4.79 12.00,6.18C13.00,4.79 14.59,3.86 16.38,3.86C19.23,3.86 21.50,6.10 21.50,8.98C21.50,13.04 18.02,16.11 13.03,20.17C12.74,20.41 12.37,20.54 12.00,20.54Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2" />
 </vector>

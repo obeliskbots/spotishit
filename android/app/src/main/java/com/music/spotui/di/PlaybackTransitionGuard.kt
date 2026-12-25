@@ -52,8 +52,9 @@ object PlaybackTransitionGuard {
         directStarting: Boolean,
         advertisementHold: Boolean,
         routePreparedAfterMs: Long = 0L,
+        arriving: Boolean = false,
     ): Boolean =
-        elapsedMs - routePreparedAfterMs >= EARLY_FALLBACK_MS && !directStarting && !advertisementHold
+        elapsedMs - routePreparedAfterMs >= EARLY_FALLBACK_MS && !directStarting && !advertisementHold && !arriving
 
     /** Outcome of one start-watchdog check. */
     internal enum class StartVerdict { WAITING, STARTED, FAILED }
@@ -171,9 +172,10 @@ object PlaybackTransitionGuard {
      */
     @JvmStatic
     fun offlineMissing(song: SongsModel): Boolean =
-        offlineModeCheck() && !blank(song) && !isLocalFile(song.url) && !hasSavedCopy(song) && !completeCopyCheck(song)
+        offlineModeCheck() && !blank(song) && !isLocalFile(song.url) && !completeCopyCheck(song) && !hasSavedCopy(song)
 
-    private fun isLocalFile(url: String): Boolean =
+    /** Whether a row is a file of the listener's own library, which plays from its own address. */
+    internal fun isLocalFile(url: String): Boolean =
         url.startsWith("content://") || url.startsWith("file://") || url.startsWith(".file")
 
     /**
@@ -231,9 +233,12 @@ object PlaybackTransitionGuard {
      */
     @JvmStatic
     fun unavailable(song: SongsModel): Boolean =
-        !blank(song) && !hasSavedCopy(song) &&
+        !blank(song) &&
             (song.url.isBlank() || recentlyFailed(song.id) ||
-                (song.spotifyPlayable == false && !searchSourceCheck(song)))
+                (song.spotifyPlayable == false && !searchSourceCheck(song))) &&
+            // Last, because it searches the downloads and the cache, and navigation asks this for
+            // every row of a list on the main thread.
+            !hasSavedCopy(song)
 
     /**
      * Returns true for a row with metadata and no playback address or saved copy. A catalog
@@ -280,12 +285,12 @@ object PlaybackTransitionGuard {
     /**
      * Returns the row a list's Play button starts from: a random playable row while shuffle is on,
      * so a shuffled list does not open with its first song every time, otherwise the first
-     * playable row. Returns -1 when no row is playable.
+     * playable row. Returns -1 when no row is playable. The rows are tried in a random order until
+     * one is playable, which gives every playable row the same chance without checking them all.
      */
     fun startIndex(songs: List<SongsModel>, skip: Boolean, random: kotlin.random.Random = kotlin.random.Random.Default): Int {
         if (!com.music.spotui.play.LocalShuffle.enabled()) return firstPlayableIndex(songs, skip)
-        val rows = songs.indices.filter { playable(songs[it], skip) }
-        return if (rows.isEmpty()) -1 else rows[random.nextInt(rows.size)]
+        return songs.indices.shuffled(random).firstOrNull { playable(songs[it], skip) } ?: -1
     }
 
     /**
@@ -323,9 +328,10 @@ object PlaybackTransitionGuard {
 
     /**
      * Returns the playable track after the current one or before it, as [adjacent], with the switch
-     * given explicitly and the rows in [excluded] passed over. With [wrap] false, going forward
-     * stops at the end of the queue: null is returned when no playable row follows the current
-     * one, so an automatic advance can end the list instead of starting it again.
+     * given explicitly and the rows in [excluded] passed over. With [wrap] false, the search
+     * stops at the end or the start of the queue: null is returned when no playable row comes
+     * after (or before) the current one, so an automatic advance can end the list instead of
+     * starting it again, and Previous can start the first song again.
      */
     fun adjacent(
         queue: List<SongsModel>,
@@ -341,7 +347,7 @@ object PlaybackTransitionGuard {
         val base = (if (current >= 0) current else fallbackIndex).coerceIn(0, queue.lastIndex)
         val size = queue.size
         for (step in 1..size) {
-            if (forward && !wrap && base + step >= size) return null
+            if (!wrap && if (forward) base + step >= size else base - step < 0) return null
             val candidate = if (forward) (base + step) % size else ((base - step) % size + size) % size
             val song = queue[candidate]
             if (song.id !in excluded && playable(song, skip)) return Selection(candidate, song)

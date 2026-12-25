@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<!-- The light of wgt_dj_halo, before it is turned. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:innerRadiusRatio="2.45"
+    android:shape="ring"
+    android:thicknessRatio="11"
+    android:useLevel="false">
+    <gradient
+        android:centerColor="#66FF3B4A"
+        android:endColor="#FFFF7A85"
+        android:startColor="#00FF3B4A"
+        android:type="sweep"
+        android:useLevel="false" />
+</shape>

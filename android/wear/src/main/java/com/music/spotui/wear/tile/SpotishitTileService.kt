@@ -27,8 +27,14 @@ import androidx.wear.tiles.RequestBuilders
 import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.ListenableFuture
+import com.music.spotui.wear.NowState
 import com.music.spotui.wear.PhoneLink
+import com.music.spotui.wear.R
+import com.music.spotui.wear.SpotishitTile
 import com.music.spotui.wear.WearActivity
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * The Spotishit tile: the song playing on the phone and a button that starts song recognition.
@@ -36,17 +42,28 @@ import com.music.spotui.wear.WearActivity
  */
 class SpotishitTileService : TileService() {
 
-    override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> {
-        PhoneLink.start(this)
-        val device = requestParams.deviceConfiguration
-        val now = PhoneLink.now.value
-        val tile = TileBuilders.Tile.Builder()
-            .setResourcesVersion(RESOURCES_VERSION)
-            .setFreshnessIntervalMillis(0L)
-            .setTileTimeline(TimelineBuilders.Timeline.fromLayoutElement(layout(device, now.title, now.artist, now.playing)))
-            .build()
-        return ResolvableFuture.create<TileBuilders.Tile>().apply { set(tile) }
+    private val scope = MainScope()
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
+
+    override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> {
+        val answer = ResolvableFuture.create<TileBuilders.Tile>()
+        scope.launch {
+            val now = PhoneLink.firstState(this@SpotishitTileService)
+            SpotishitTile.shows(now)
+            answer.set(tile(requestParams.deviceConfiguration, now))
+        }
+        return answer
+    }
+
+    private fun tile(device: DeviceParameters, now: NowState): TileBuilders.Tile = TileBuilders.Tile.Builder()
+        .setResourcesVersion(RESOURCES_VERSION)
+        .setFreshnessIntervalMillis(0L)
+        .setTileTimeline(TimelineBuilders.Timeline.fromLayoutElement(layout(device, now.title, now.artist, now.playing)))
+        .build()
 
     override fun onTileResourcesRequest(requestParams: RequestBuilders.ResourcesRequest): ListenableFuture<ResourceBuilders.Resources> {
         val resources = ResourceBuilders.Resources.Builder().setVersion(RESOURCES_VERSION).build()
@@ -65,14 +82,14 @@ class SpotishitTileService : TileService() {
         val song = LayoutElementBuilders.Column.Builder()
             .setModifiers(ModifiersBuilders.Modifiers.Builder().setClickable(open).build())
             .addContent(
-                Text.Builder(this, title.ifEmpty { "Nothing playing" })
+                Text.Builder(this, title.ifEmpty { getString(R.string.nothing_playing) })
                     .setTypography(Typography.TYPOGRAPHY_TITLE3)
                     .setColor(argb(TEXT))
                     .setMaxLines(2)
                     .build(),
             )
             .addContent(
-                Text.Builder(this, if (artist.isEmpty()) "Open Spotishit" else artist)
+                Text.Builder(this, if (artist.isEmpty()) getString(R.string.open_app) else artist)
                     .setTypography(Typography.TYPOGRAPHY_CAPTION1)
                     .setColor(argb(TEXT_DIM))
                     .setMaxLines(1)
@@ -81,14 +98,14 @@ class SpotishitTileService : TileService() {
             .build()
         return PrimaryLayout.Builder(device)
             .setPrimaryLabelTextContent(
-                Text.Builder(this, if (playing) "Spotishit · playing" else "Spotishit")
+                Text.Builder(this, if (playing) "Spotishit · ${getString(R.string.playing).lowercase()}" else "Spotishit")
                     .setTypography(Typography.TYPOGRAPHY_CAPTION1)
                     .setColor(argb(ACCENT))
                     .build(),
             )
             .setContent(song)
             .setPrimaryChipContent(
-                CompactChip.Builder(this, "What's this song?", recognize, device)
+                CompactChip.Builder(this, getString(R.string.whats_this_song), recognize, device)
                     .setChipColors(ChipColors(ACCENT, ON_ACCENT))
                     .build(),
             )

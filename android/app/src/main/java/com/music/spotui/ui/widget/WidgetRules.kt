@@ -19,7 +19,8 @@ import kotlin.math.pow
  * Playback state that the widgets draw, as reported by PlaybackService.
  *
  * [art] is the cover URL of the current track, empty when there is none. [hasPrevious] is
- * false at the start of the queue, where the previous button is dimmed. [repeat] is the name of
+ * false at the start of the queue, where the previous button is dimmed. [savable] is false for a
+ * song that cannot be in Liked Songs, such as an episode or a song of an extension. [repeat] is the name of
  * the track repeat mode (OFF, ONCE or ON) and [next] lists the next songs in the queue.
  */
 internal data class WidgetSnapshot(
@@ -31,6 +32,7 @@ internal data class WidgetSnapshot(
     val trackId: String = "",
     val songId: Int = -1,
     val liked: Boolean = false,
+    val savable: Boolean = true,
     val shuffle: Boolean = false,
     val repeat: String = "OFF",
     val preparing: Boolean = false,
@@ -73,9 +75,6 @@ internal object WidgetRules {
     /** Number of tiles in one row of the shortcut grid. */
     const val TILES_PER_ROW = 4
 
-    /** Height in dp from which the grid shows a second row of tiles. */
-    const val TWO_ROW_MIN_HEIGHT_DP = 180
-
     /** Upper bound on the shortcuts kept in the widget store. */
     const val MAX_STORED = 24
 
@@ -86,16 +85,6 @@ internal object WidgetRules {
     /** Opaque black and white, the two text colours the widgets choose from. */
     val BLACK = 0xff000000.toInt()
     val WHITE = 0xffffffff.toInt()
-
-    /**
-     * Corner radius of the widget background in dp. It is a fixed value for both widgets, so a large
-     * widget keeps the compact widget's corners instead of turning into a pill or an oval.
-     */
-    const val BACKGROUND_CORNER_DP = 26f
-
-    /** Corner radius of a shortcut tile in dp, as a fraction of the 44 dp cover it is drawn for. */
-    const val TILE_CORNER_DP = 8f
-    const val TILE_COVER_DP = 44f
 
     private const val CORNER_FACTOR = 0.2f
     private const val MIN_CORNER_SCALE = 0.3f
@@ -145,27 +134,6 @@ internal object WidgetRules {
      */
     fun cornerRadius(size: Float, scale: Float): Float
         = (size * CORNER_FACTOR * scale.coerceIn(MIN_CORNER_SCALE, MAX_CORNER_SCALE)).coerceAtMost(size / 2f)
-
-    /**
-     * Corner radius in pixels of the background bitmap. The bitmap is stretched to the widget, so the
-     * radius is derived from the widget height in dp: [BACKGROUND_CORNER_DP] dp on screen at any size
-     * and density. It is capped at half of the shorter bitmap side.
-     */
-    fun backgroundCornerPx(widthPx: Int, heightPx: Int, heightDp: Int): Float {
-        val radius = heightPx * (BACKGROUND_CORNER_DP / heightDp.coerceAtLeast(1))
-        return radius.coerceAtMost(min(widthPx, heightPx) / 2f)
-    }
-
-    /**
-     * Corner radius of a tile cover as a fraction of the cover bitmap. The bitmap and the view are
-     * square and the same size on screen, so the fraction keeps [TILE_CORNER_DP] dp at every density.
-     */
-    fun tileCornerFraction(): Float = TILE_CORNER_DP / TILE_COVER_DP
-
-
-    /** Number of tiles to draw: one row of [TILES_PER_ROW], or two rows when the widget is tall enough. */
-    fun tileCount(heightDp: Int): Int =
-        if (heightDp >= TWO_ROW_MIN_HEIGHT_DP) TILES_PER_ROW * 2 else TILES_PER_ROW
 
     /** True for the rows the Library keeps pinned to its top. */
     fun isPinnedRow(id: String, name: String): Boolean =

@@ -96,7 +96,7 @@ Extension process exits are also written to the app log under the tag `Spotishit
   extension then reports "could not play this track", not a missing track.
 - An extension that reports three network failures in a row (for example its server answering
   HTTP 500 to every search) without serving a song is left alone by background work for 30 s,
-  doubling with each further run of failures up to 10 min (`PluginDispatcher.SERVER_FAILURE_STREAK`,
+  doubling with each further run of failures up to 10 min (`SourceMemory.SERVER_FAILURE_STREAK`,
   `backgroundHoldRemainingMs`). The predictive cache then caches from the next source. Taps still
   ask the extension, and a served song ends the hold.
 - An order may hold any number of sources.

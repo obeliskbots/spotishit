@@ -12,7 +12,6 @@
 package com.music.spotui.dj
 
 import android.app.Activity
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -56,6 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,7 @@ import com.music.spotui.ui.onboarding.BrandOutline
 import com.music.spotui.ui.onboarding.BrandRed
 import com.music.spotui.ui.onboarding.BrandRedHot
 import com.music.spotui.ui.theme.AppTitle
+import com.music.spotui.ui.window.insidePage
 
 /**
  * The DJ's settings on one scrolling page in the DJ's look: the guided set-up, what the DJ calls
@@ -104,11 +107,17 @@ private fun DjSettingsContent(activity: Activity, engine: DjEngine, close: () ->
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
+                .insidePage()
                 .padding(horizontal = 20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)) {
                 RoundIcon(onClick = close) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = Lang.t("Back"), tint = Color.White, modifier = Modifier.size(22.dp))
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = Lang.t("Back"),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(Lang.t("DJ settings"), color = Color.White, fontFamily = AppTitle, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
@@ -179,13 +188,28 @@ private fun DjSettingsContent(activity: Activity, engine: DjEngine, close: () ->
                 )
                 Spacer(Modifier.height(16.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(Lang.t("Voice speed"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text(String.format(java.util.Locale.US, "%.2f×", 0.7f + 0.8f * rate), color = BrandMuted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        Lang.t("Voice speed"),
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        String.format(java.util.Locale.US, "%.2f×", 0.7f + 0.8f * rate),
+                        color = BrandMuted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 Slider(
                     value = rate,
                     onValueChange = { rate = it },
                     onValueChangeFinished = { settings.put("rate", 0.7f + 0.8f * rate) },
+                    modifier = Modifier.semantics {
+                        contentDescription = "Voice speed"
+                        stateDescription = String.format(java.util.Locale.US, "%.2f×", 0.7f + 0.8f * rate)
+                    },
                     colors = SliderDefaults.colors(
                         thumbColor = Color.White,
                         activeTrackColor = BrandRedHot,
@@ -221,15 +245,17 @@ private fun DjSettingsContent(activity: Activity, engine: DjEngine, close: () ->
                     settings.put("explicit", it)
                 }
                 HorizontalDivider(color = BrandOutline, modifier = Modifier.padding(vertical = 8.dp))
+                var rebuilding by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text(Lang.t("Taste profile"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text(Lang.t("Rebuild what the DJ learned from your listening"), color = BrandFaint, fontSize = 12.5.sp, lineHeight = 17.sp)
+                        val line = if (rebuilding) "Rebuilding your taste profile" else "Rebuild what the DJ learned from your listening"
+                        Text(Lang.t(line), color = BrandFaint, fontSize = 12.5.sp, lineHeight = 17.sp)
                     }
                     Spacer(Modifier.width(10.dp))
                     MiniAction(Lang.t("Rebuild")) {
                         engine.refreshAll()
-                        Lang.toast(activity, "Rebuilding your taste profile in the background", Toast.LENGTH_LONG).show()
+                        rebuilding = true
                     }
                 }
             }

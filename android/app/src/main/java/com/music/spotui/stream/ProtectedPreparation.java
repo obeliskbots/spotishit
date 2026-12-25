@@ -81,8 +81,10 @@ final class ProtectedPreparation {
     static void warmRecent(Context context) {
         try {
             SharedPreferences sharedPreferencesPreferences = ProtectedSpotify.preferences(context);
+            long now = System.currentTimeMillis();
+            ProtectedSpotify.pruneExpiredTrackKeys(sharedPreferencesPreferences, now);
             if (sharedPreferencesPreferences.getBoolean("enabled", true) && !NbStream.bearer().isEmpty()) {
-                for (String str : recent(sharedPreferencesPreferences.getAll(), System.currentTimeMillis())) {
+                for (String str : recent(sharedPreferencesPreferences.getAll(), now)) {
                     warm(context, str, sharedPreferencesPreferences.getLong("fallback_duration_" + str, 0L));
                 }
             }

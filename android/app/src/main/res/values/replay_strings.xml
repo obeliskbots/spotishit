@@ -60,8 +60,6 @@
     <string name="rp_default_replay_holder">Spotishit listener</string>
     <string name="rp_different_albums">Different albums</string>
     <string name="rp_genres_pending">Genres will appear as your listening history grows</string>
-    <string name="rp_hour_am">%1$d AM</string>
-    <string name="rp_hour_pm">%1$d PM</string>
     <string name="rp_hours_minutes_short">%1$dh %2$dm</string>
     <string name="rp_listen_most_around">You listen most around %1$s.</string>
     <string name="rp_listening_shape">Your listening pattern</string>
@@ -77,7 +75,6 @@
     <string name="rp_not_enough_this_week">Play a few more songs this week to unlock your Replay.</string>
     <string name="rp_play_your_replay">Play your Replay</string>
     <string name="rp_replay">Replay</string>
-    <string name="rp_replay_across">Across </string>
     <string name="rp_replay_album_end"> held your attention.</string>
     <string name="rp_replay_album_focus">One album</string>
     <string name="rp_replay_album_start">This time, </string>
@@ -96,6 +93,7 @@
     <string name="rp_replay_intro_start">Your </string>
     <string name="rp_replay_minutes_end"> with music.</string>
     <string name="rp_replay_minutes_start">You spent </string>
+    <string name="rp_replay_mostly_around">mostly around %1$s</string>
     <string name="rp_replay_period_lifetime">Lifetime</string>
     <string name="rp_replay_period_monthly">Monthly</string>
     <string name="rp_replay_period_weekly">Weekly</string>

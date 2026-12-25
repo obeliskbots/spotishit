@@ -216,7 +216,7 @@ class PluginDispatcherMissCooldownTest {
             assertTrue(extCalls.get() > callsBefore)
             assertTrue(dispatcher.isWrongTrack(extPlugin.pluginId, track))
 
-            dispatcher.clearTrackMissCooldowns(extPlugin.pluginId)
+            dispatcher.forgetTrackMisses(extPlugin.pluginId)
             assertTrue(!dispatcher.isWrongTrack(extPlugin.pluginId, track))
         }
     }
@@ -229,19 +229,19 @@ class PluginDispatcherMissCooldownTest {
         )
         assertEquals(
             "Cyan is receiving too many requests right now",
-            PluginDispatcher.pinnedFailureMessage("Cyan", reported(PluginContract.ErrorCode.ERROR_RATE_LIMITED)),
+            SourceFailures.pinnedFailureMessage("Cyan", reported(PluginContract.ErrorCode.ERROR_RATE_LIMITED)),
         )
         assertEquals(
             "Cyan could not be reached",
-            PluginDispatcher.pinnedFailureMessage("Cyan", reported(PluginContract.ErrorCode.ERROR_NETWORK)),
+            SourceFailures.pinnedFailureMessage("Cyan", reported(PluginContract.ErrorCode.ERROR_NETWORK)),
         )
         assertEquals(
             "Cyan doesn't have this track",
-            PluginDispatcher.pinnedFailureMessage("Cyan", reported(PluginContract.ErrorCode.ERROR_NOT_FOUND)),
+            SourceFailures.pinnedFailureMessage("Cyan", reported(PluginContract.ErrorCode.ERROR_NOT_FOUND)),
         )
         assertEquals(
             "Sign in first",
-            PluginDispatcher.pinnedFailureMessage("Cyan", reported(PluginContract.ErrorCode.ERROR_AUTH_REQUIRED, "Sign in first")),
+            SourceFailures.pinnedFailureMessage("Cyan", reported(PluginContract.ErrorCode.ERROR_AUTH_REQUIRED, "Sign in first")),
         )
     }
 
@@ -255,38 +255,38 @@ class PluginDispatcherMissCooldownTest {
         // An explicit "not found" is remembered.
         assertEquals(
             PluginDispatcher.UNAVAILABLE_NOT_FOUND_MS,
-            PluginDispatcher.unavailabilityFor(reported(PluginContract.ErrorCode.ERROR_NOT_FOUND, "Track unavailable"), null, now),
+            SourceFailures.unavailabilityFor(reported(PluginContract.ErrorCode.ERROR_NOT_FOUND, "Track unavailable"), null, now),
         )
         // A rate limit reported as "not found" is not.
         assertEquals(
             0L,
-            PluginDispatcher.unavailabilityFor(reported(PluginContract.ErrorCode.ERROR_NOT_FOUND, "Spotify rate limited NoteBurner"), null, now),
+            SourceFailures.unavailabilityFor(reported(PluginContract.ErrorCode.ERROR_NOT_FOUND, "Spotify rate limited NoteBurner"), null, now),
         )
         // Network failures and rate limits are never remembered.
         assertEquals(
             PluginDispatcher.UNAVAILABLE_NOT_FOUND_MS,
-            PluginDispatcher.unavailabilityFor(
+            SourceFailures.unavailabilityFor(
                 reported(PluginContract.ErrorCode.ERROR_QUALITY_UNAVAILABLE, "No lossless version"), null, now,
             ),
         )
-        assertEquals(0L, PluginDispatcher.unavailabilityFor(reported(PluginContract.ErrorCode.ERROR_NETWORK, "CDN HTTP 502"), now, now))
-        assertEquals(0L, PluginDispatcher.unavailabilityFor(reported(PluginContract.ErrorCode.ERROR_RATE_LIMITED, "slow down"), now, now))
+        assertEquals(0L, SourceFailures.unavailabilityFor(reported(PluginContract.ErrorCode.ERROR_NETWORK, "CDN HTTP 502"), now, now))
+        assertEquals(0L, SourceFailures.unavailabilityFor(reported(PluginContract.ErrorCode.ERROR_RATE_LIMITED, "slow down"), now, now))
         assertEquals(
             0L,
-            PluginDispatcher.unavailabilityFor(com.music.spotui.plugin.host.PluginHostError.Timeout("ext", "resolveStream", 3_000L), now, now),
+            SourceFailures.unavailabilityFor(com.music.spotui.plugin.host.PluginHostError.Timeout("ext", "resolveStream", 3_000L), now, now),
         )
         // A sign-in refusal counts only when the provider recently served another track and the
         // request was an interactive user tap (background prefetch never persists auth refusals).
         val refusal = reported(PluginContract.ErrorCode.ERROR_AUTH_REQUIRED, "NoteBurner needs an active Spotify session")
-        assertEquals(0L, PluginDispatcher.unavailabilityFor(refusal, null, now))
-        assertEquals(0L, PluginDispatcher.unavailabilityFor(refusal, now - PluginDispatcher.SESSION_PROOF_WINDOW_MS - 1, now))
-        assertEquals(PluginDispatcher.UNAVAILABLE_REFUSED_MS, PluginDispatcher.unavailabilityFor(refusal, now - 45 * 60_000L, now))
-        assertEquals(0L, PluginDispatcher.unavailabilityFor(refusal, now - 45 * 60_000L, now, allowAuthRefusal = false))
+        assertEquals(0L, SourceFailures.unavailabilityFor(refusal, null, now))
+        assertEquals(0L, SourceFailures.unavailabilityFor(refusal, now - PluginDispatcher.SESSION_PROOF_WINDOW_MS - 1, now))
+        assertEquals(PluginDispatcher.UNAVAILABLE_REFUSED_MS, SourceFailures.unavailabilityFor(refusal, now - 45 * 60_000L, now))
+        assertEquals(0L, SourceFailures.unavailabilityFor(refusal, now - 45 * 60_000L, now, allowAuthRefusal = false))
         val noteBurner = com.music.spotui.plugin.host.registry.ProviderDefaults.NOTEBURNER_ID
         val ambiguousMiss = reported(PluginContract.ErrorCode.ERROR_NOT_FOUND, "NoteBurner doesn't have this track", noteBurner)
-        assertEquals(0L, PluginDispatcher.unavailabilityFor(ambiguousMiss, now, now))
+        assertEquals(0L, SourceFailures.unavailabilityFor(ambiguousMiss, now, now))
         val confirmedMiss = reported(PluginContract.ErrorCode.ERROR_NOT_FOUND, "Spotify has no audio asset for this track", noteBurner)
-        assertEquals(PluginDispatcher.UNAVAILABLE_NOT_FOUND_MS, PluginDispatcher.unavailabilityFor(confirmedMiss, now, now))
+        assertEquals(PluginDispatcher.UNAVAILABLE_NOT_FOUND_MS, SourceFailures.unavailabilityFor(confirmedMiss, now, now))
     }
 
     @Test

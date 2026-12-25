@@ -14,6 +14,7 @@ package com.music.spotui.ui.screens
 import android.content.Context
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,21 +34,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.CoverPaletteColors
+import com.music.spotui.di.PhoneList
 import com.music.spotui.di.PlaybackTransitionGuard
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.library.FindText
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.PlayerViewModel
+import com.music.spotui.ui.window.acrossPage
+import com.music.spotui.ui.window.insidePage
 import java.util.Locale
 
 /**
  * The colours of a list page that has no cover (Liked Songs, Downloaded, Cached): the header's
  * gradient starts at [top] under the status bar and fades into the page background; once the
- * header has scrolled under the top bar the bar fills from [barTop] to [barBottom]; [chip] fills
- * the tool chips that are switched on and the Select mode pills.
+ * header has scrolled under the top bar the bar fills from [barTop] to [barBottom].
  */
-internal class CollectionLook(val top: Color, val barTop: Color, val barBottom: Color, val chip: Color = Color(0xFF2A2A2A)) {
+internal class CollectionLook(val top: Color, val barTop: Color, val barBottom: Color) {
     /** The palette the shared top bar and find row read. */
     val palette = CoverPaletteColors(top, barBottom, top)
 
@@ -69,6 +73,7 @@ private val COLLECTION_GRADIENT = 206.dp
  * gradient from the top of the screen into the page background, the title and [countText] under
  * the back control's row, the [controls] row and the tool chips. The title fades out on its way to
  * the top bar through [collapse]. The header folds away while the find field above it is in use.
+ * [details] stand between the count and the controls.
  */
 @Composable
 internal fun CollectionHeader(
@@ -79,6 +84,7 @@ internal fun CollectionHeader(
     tools: List<PlaylistTool>,
     toolScroll: ScrollState,
     onCountClick: (() -> Unit)? = null,
+    details: (@Composable () -> Unit)? = null,
     controls: @Composable () -> Unit,
 ) {
     val background = pageBackground()
@@ -87,6 +93,7 @@ internal fun CollectionHeader(
     val folded = PlaylistFindState.isActive()
     Column(
         Modifier
+            .acrossPage()
             .fillMaxWidth()
             .then(if (folded) Modifier.height(0.dp).clipToBounds() else Modifier)
             .collapseHeader(collapse),
@@ -99,6 +106,7 @@ internal fun CollectionHeader(
                     val brush = Brush.verticalGradient(listOf(look.top, background), startY = 0f, endY = end)
                     onDrawBehind { drawRect(brush) }
                 }
+                .insidePage()
                 .statusBarsPadding(),
         ) {
             // The top bar draws the back control in the row above the title (PlaylistTopBar).
@@ -121,13 +129,13 @@ internal fun CollectionHeader(
                 color = ZiroTextSecondary,
                 fontSize = 14.sp,
             )
+            if (details != null) Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) { details() }
             Spacer(Modifier.height(8.dp))
             controls()
         }
         PlaylistToolChips(
             tools,
-            look.chip,
-            Modifier.padding(top = 16.dp, bottom = 10.dp).collapseTools(collapse),
+            Modifier.insidePage().padding(top = 16.dp, bottom = 10.dp).collapseTools(collapse),
             scroll = toolScroll,
         )
     }
@@ -222,14 +230,11 @@ internal fun sortLocalEntries(entries: List<LocalEntry>, sort: LocalSort): List<
     return entries.sortedWith((if (sort.descending) primary.reversed() else primary).then(title))
 }
 
-/** Keeps the entries whose title, artists or album contain every word of [query], ignoring case. */
+/** Keeps the entries whose title, artists or album contain every word of [query], as [FindText] compares. */
 internal fun filterLocalEntries(entries: List<LocalEntry>, query: String): List<LocalEntry> {
-    val words = query.lowercase(Locale.ROOT).split(' ').filter { it.isNotBlank() }
-    if (words.isEmpty()) return entries
-    return entries.filter { entry ->
-        val text = (entry.song.title + " " + entry.song.singer + " " + entry.song.album).lowercase(Locale.ROOT)
-        words.all { it in text }
-    }
+    if (query.isBlank()) return entries
+    val find = FindText(query)
+    return entries.filter { find.wordsIn(it.song.title + " " + it.song.singer + " " + it.song.album) }
 }
 
 /** The extensions of [entries] with their song counts, most songs first; unknown ones are left out. */
@@ -250,7 +255,7 @@ internal fun LocalSortSheet(
         rows = fields.map { field ->
             val selected = current.field == field
             val next = if (selected) current.copy(descending = !current.descending) else LocalSort(field)
-            SortSheetRow(field.label, selected, if (selected) current.directionText() else null) { onSelect(next) }
+            SortSheetRow(field.label, selected, if (selected) current.directionText() else null, if (selected) current.descending else null) { onSelect(next) }
         },
         onDismiss = onDismiss,
     )
@@ -293,12 +298,12 @@ internal fun byExtension(entries: List<LocalEntry>, filter: String?): List<Local
 /**
  * Plays a list kept on the phone. A current song that is playing pauses and a paused one resumes;
  * otherwise [songs] become the queue and playback starts at the first song, or at a random playable
- * one while shuffle is on, with [label] as the playing context.
+ * one while shuffle is on, with [list] as the playing context.
  */
 internal fun playOrToggleCollection(
     playerViewModel: PlayerViewModel,
     songs: List<SongsModel>,
-    label: String,
+    list: PhoneList,
     context: Context,
 ) {
     val current = songs.any { it.id == playerViewModel.currentSongId.value }
@@ -308,26 +313,27 @@ internal fun playOrToggleCollection(
         current -> SongPlayer.play()
         songs.isNotEmpty() -> {
             val start = PlaybackTransitionGuard.startIndex(songs, PlaybackTransitionGuard.skipUnavailable()).coerceAtLeast(0)
-            playCollectionFrom(playerViewModel, songs, start, label, context)
+            playCollectionFrom(playerViewModel, songs, start, list, context)
         }
     }
 }
 
-/** Makes [songs] the queue and plays the song at [index], with [label] as the playing context. */
+/** Makes [songs] the queue and plays the song at [index], with [list] as the playing context. */
 internal fun playCollectionFrom(
     playerViewModel: PlayerViewModel,
     songs: List<SongsModel>,
     index: Int,
-    label: String,
+    list: PhoneList,
     context: Context,
 ) {
     val song = songs.getOrNull(index) ?: return
     SongPlayer.registerSongs(songs)
     playerViewModel.updateQueue(songs)
-    SongPlayer.playSong(song.url, context)
-    playerViewModel.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, label)
+    playerViewModel.nameStartedList(list)
+    SongPlayer.playChosen(song.url, context)
+    playerViewModel.updateSongState(song.coverUri, song.title, song.singer, true, song.id, index, list.name)
 }
 
 /** "1 song" or "12 songs". */
 internal fun songCount(count: Int): String =
-    if (count == 1) Lang.t("1 song") else Lang.t("{} songs").replace("{}", count.toString())
+    if (count == 1) Lang.t("1 song") else Lang.format("{} songs", count)

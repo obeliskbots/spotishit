@@ -11,8 +11,10 @@
 
 package com.metrolist.spotify.models
 
+import com.metrolist.spotify.Spotify
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 data class SpotifyPlaylist(
@@ -26,6 +28,10 @@ data class SpotifyPlaylist(
     val public: Boolean? = null,
     val collaborative: Boolean = false,
     @SerialName("snapshot_id") val snapshotId: String? = null,
+    /** The first rows, when the answer that described the playlist held them too. */
+    @Transient val firstRows: List<SpotifyPlaylistTrack> = emptyList(),
+    /** What the signed-in user may do with it, or null when the answer was not read for a user. */
+    @Transient val access: Spotify.PlaylistAccess? = null,
 )
 
 /**

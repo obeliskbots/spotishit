@@ -30,10 +30,19 @@ internal object AccountVault {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val TAG_BITS = 128
 
+    /** The Keystore can refuse for a moment, for example while the phone starts or is short of memory. */
+    private val RETRY_AFTER_MS = longArrayOf(40L, 120L)
+
+    /** Returns the key, made first when [create] is true and there is none. Replaced in tests. */
+    @Volatile
+    internal var keySource: (create: Boolean) -> SecretKey = ::storedKey
+
     @Synchronized
-    private fun key(): SecretKey {
+    private fun storedKey(create: Boolean): SecretKey {
         val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        // A new key cannot open what the missing one sealed, so reading never makes one.
+        check(create) { "no key" }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -45,31 +54,43 @@ internal object AccountVault {
         return generator.generateKey()
     }
 
+    /** Runs [step], and again after a short wait when it fails. */
+    private fun <T> patiently(step: () -> T): T {
+        for (waitMs in RETRY_AFTER_MS) {
+            runCatching(step).onSuccess { return it }
+            Thread.sleep(waitMs)
+        }
+        return step()
+    }
+
     /** Returns `iv:ciphertext` in Base64, or an empty string for an empty [value]. */
-    fun encrypt(value: String, scope: String): String {
-        if (value.isEmpty()) return ""
+    fun encrypt(value: String, scope: String): String = if (value.isEmpty()) "" else patiently {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, keySource(true))
         cipher.updateAAD(scope.toByteArray(Charsets.UTF_8))
         val sealed = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
-            Base64.encodeToString(sealed, Base64.NO_WRAP)
+        Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(sealed, Base64.NO_WRAP)
     }
 
     /** Reverses [encrypt]; returns an empty string when the value cannot be opened. */
-    fun decrypt(value: String, scope: String): String {
+    fun decrypt(value: String, scope: String): String = open(value, scope).orEmpty()
+
+    /** Reverses [encrypt]; null when the value cannot be opened, which can be different later. */
+    fun open(value: String, scope: String): String? {
         if (value.isEmpty()) return ""
+        val parts = value.split(':')
+        if (parts.size != 2) return null
         return runCatching {
-            val parts = value.split(':')
-            require(parts.size == 2)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                key(),
-                GCMParameterSpec(TAG_BITS, Base64.decode(parts[0], Base64.NO_WRAP)),
-            )
-            cipher.updateAAD(scope.toByteArray(Charsets.UTF_8))
-            String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
-        }.getOrDefault("")
+            patiently {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    keySource(false),
+                    GCMParameterSpec(TAG_BITS, Base64.decode(parts[0], Base64.NO_WRAP)),
+                )
+                cipher.updateAAD(scope.toByteArray(Charsets.UTF_8))
+                String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
+            }
+        }.getOrNull()
     }
 }

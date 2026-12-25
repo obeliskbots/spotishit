@@ -37,11 +37,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
@@ -54,8 +60,10 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.music.spotui.play.SearchOverlay
 import com.music.spotui.stream.Lang
-import com.music.spotui.stream.LookUi
+import com.music.spotui.tvsync.TvMode
+import com.music.spotui.ui.components.InWindowSheets
 import com.music.spotui.ui.theme.Montserrat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,7 +76,7 @@ enum class AppNoticeKind {
     /** A neutral message, for example "Copied to clipboard". */
     INFO,
 
-    /** A completed action, for example "Playlist created". */
+    /** A completed action, for example "Added to queue". */
     SUCCESS,
 
     /** Something that needs attention but did not fail outright. */
@@ -97,13 +105,18 @@ enum class AppNoticeKind {
  * the connection notice, which returns when the message ends.
  *
  * Where the pill is drawn depends on what is in front. When the main screen has window focus, the
- * pill in its Compose tree shows the message. When another window is in front (a dialog such as
- * Settings, a bottom sheet or another activity of the app), the message is drawn in a small
- * non-focusable window placed above it, with the same look and animation. Messages that arrive
- * while no activity of the app is in the foreground wait up to [PENDING_LIMIT_MS] for one to
- * return and are dropped after that.
+ * pill in its Compose tree shows the message: the page's own, or that of the sheet covering the
+ * page, which keeps it above the sheet's rows. When another window is in front (a dialog such as
+ * Settings, or another activity of the app), the message is drawn in a small non-focusable window
+ * placed above it, with the same look and animation. On a TV a message with a button takes the keys
+ * of the remote until it is used or put away. Messages that arrive while no activity of the
+ * app is in the foreground wait up to [PENDING_LIMIT_MS] for one to return and are dropped after
+ * that.
  */
 object AppNotice {
+    /** About how many characters the pill holds in one line on a small phone. */
+    private const val ONE_LINE = 33
+
     /** Default display time, comparable to a short toast. */
     const val SHORT_MS = 2_600L
 
@@ -147,7 +160,7 @@ object AppNotice {
     internal val hosted: StateFlow<Item?> = _hosted.asStateFlow()
 
     /**
-     * Shows [text] in the notice pill. [kind] sets the colour and icon, [durationMs] how long it
+     * Shows [text] in the notice pill, in the chosen language. [kind] sets the colour and icon, [durationMs] how long it
      * stays. With [actionLabel] and [action] the pill carries a button; a tap on it runs [action]
      * on the main thread. Blank text is ignored.
      */
@@ -164,7 +177,7 @@ object AppNotice {
         if (value.isEmpty()) return
         val item = Item(
             id = ids.incrementAndGet(),
-            text = value,
+            text = Lang.view(value),
             kind = kind,
             durationMs = durationMs.coerceIn(1_000L, 10_000L),
             actionLabel = actionLabel?.takeIf { it.isNotBlank() },
@@ -193,6 +206,9 @@ object AppNotice {
     /** Shows a completed action. */
     @JvmStatic
     fun success(text: CharSequence?) = show(text, AppNoticeKind.SUCCESS)
+
+    /** Shows a completed action with [named], which names a playlist or folder, or [plain] when that name is too long for one line. */
+    fun successNamed(named: String, plain: String) = success(if (named.length <= ONE_LINE) named else plain)
 
     /** Shows a failed action, a little longer than other messages. */
     @JvmStatic
@@ -238,15 +254,34 @@ object AppNotice {
     /**
      * Distance in pixels from the bottom of the screen to the top of the main screen's bottom
      * chrome (the Now Playing bar and the navigation bar), or 0 when the main screen shows no
-     * chrome. Messages drawn in their own window, above a dialog or sheet, sit at this height so
-     * every message appears in the same place, just above the Now Playing bar.
+     * chrome. Messages above a dialog that names no title ([useHeader]), and on a sheet that
+     * reaches the top of the screen, sit at this height, so they appear where a page shows them:
+     * just above the Now Playing bar.
      */
     @Volatile
     internal var hostInsetPx: Int = 0
 
+    private var header: WeakReference<View>? = null
+
+    /**
+     * Names the [title] at the top of a full-screen window that has no bottom bars, such as
+     * Settings. While that window is in front, messages are drawn over its title, because at the
+     * main screen's height they would cover one of its rows. Main thread only.
+     */
+    @JvmStatic
+    fun useHeader(title: View) {
+        header = WeakReference(title)
+    }
+
+    /** The title messages are drawn over, or null when the window in front named none. */
+    internal fun headerInFront(): View? = header?.get()?.takeIf { it.isShown && it.hasWindowFocus() && it.width > 0 }
+
     /** Registers the view that draws the main screen's pill. */
     internal fun attachHost(view: View) {
-        main.post { host = WeakReference(view) }
+        main.post {
+            host = WeakReference(view)
+            InWindowSheets.addListener(sheetsChanged)
+        }
     }
 
     /** Removes [view] as the pill host when it leaves the screen. */
@@ -319,30 +354,51 @@ object AppNotice {
         val activity = resumed?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
             ?: return // Shown when an activity of the app comes to the foreground.
         waiting.removeFirst()
-        val hostView = host?.get()
-        // An in-window sheet covers the pill in the main screen without taking window focus, so
-        // while one is open the notice is shown in its own small window above it, as it is above
-        // a dialog.
-        val inHost = hostView != null && hostView.isAttachedToWindow && hostView.hasWindowFocus() &&
-            hostView.context.findActivity() === activity &&
-            !com.music.spotui.ui.components.InWindowSheets.isOpen
-        item.inHost = inHost
         item.shownAt = now
         current = item
-        if (inHost) {
-            _hosted.value = item
-        } else {
-            _hosted.value = null
-            val view = NoticeOverlay(activity, item)
-            if (view.show()) {
-                overlay = view
-            } else {
-                current = null
-                main.post(nextRunnable)
-                return
-            }
+        if (!draw(item, activity)) {
+            current = null
+            main.post(nextRunnable)
+            return
         }
         main.postDelayed(finish, item.durationMs)
+    }
+
+    /** Draws [item] in the main screen, or in its own window above whatever covers that screen. */
+    private fun draw(item: Item, activity: Activity): Boolean {
+        item.inHost = hostShows(activity)
+        if (item.inHost) {
+            _hosted.value = item
+            return true
+        }
+        _hosted.value = null
+        val view = NoticeOverlay(activity, item)
+        if (!view.show()) return false
+        overlay = view
+        return true
+    }
+
+    /**
+     * Whether a pill in the main screen's window is in sight: the one of the front sheet, or the
+     * page's own, which the Search overlay covers without taking window focus.
+     */
+    private fun hostShows(activity: Activity): Boolean {
+        val view = host?.get() ?: return false
+        return view.isAttachedToWindow && view.hasWindowFocus() && view.context.findActivity() === activity &&
+            (InWindowSheets.isOpen || !SearchOverlay.isOpen())
+    }
+
+    /**
+     * Moves the message on screen when a sheet above Search opens or closes under it, because the
+     * sheet draws messages itself and Search does not. Its remaining time stays the same.
+     */
+    private val sheetsChanged = Runnable {
+        val item = current ?: return@Runnable
+        val activity = resumed?.get() ?: return@Runnable
+        if (item.inHost == hostShows(activity)) return@Runnable
+        overlay?.hide()
+        overlay = null
+        draw(item, activity)
     }
 
     private fun advance() {
@@ -390,7 +446,8 @@ object AppNotice {
             }
         }
 
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        // Android makes the phone's language the default for dates and numbers again when a window opens.
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Lang.keepLocale()
         override fun onActivityStarted(activity: Activity) = Unit
         override fun onActivityStopped(activity: Activity) = Unit
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
@@ -476,13 +533,15 @@ private class NoticeToast(
 
 /**
  * A small window placed above whatever window of [activity] is in front, holding one message
- * pill. It cannot take focus, and touches outside the pill pass to the windows below.
+ * pill. Touches outside the pill pass to the windows below. It takes the focus only when the pill
+ * has a button that a remote has to reach.
  */
 private class NoticeOverlay(val activity: Activity, private val item: AppNotice.Item) {
     private val owner = OverlayOwner()
     private val visible = MutableTransitionState(false)
     private var view: ComposeView? = null
     private var removed = false
+    private val remote = item.actionLabel != null && TvMode.isTv(activity)
 
     fun show(): Boolean {
         val compose = ComposeView(activity)
@@ -490,14 +549,16 @@ private class NoticeOverlay(val activity: Activity, private val item: AppNotice.
         compose.setViewTreeLifecycleOwner(owner)
         compose.setViewTreeSavedStateRegistryOwner(owner)
         compose.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-        compose.setContent { OverlayPill(item, visible) { removeNow() } }
+        val header = AppNotice.headerInFront()
+        val centre = header?.let { it.rootView.width / 2 - headerSpan(it).first }
+        compose.setContent { OverlayPill(item, visible, centre, remote) { removeNow() } }
         val density = activity.resources.displayMetrics.density
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                if (remote) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
@@ -512,6 +573,7 @@ private class NoticeOverlay(val activity: Activity, private val item: AppNotice.
             } else {
                 y = if (chrome > 0) (chrome - navigation).coerceAtLeast(0) else (12 * density).toInt()
             }
+            header?.let { placeOver(it) }
             title = "Spotishit notice"
             windowAnimations = 0
         }
@@ -523,6 +585,30 @@ private class NoticeOverlay(val activity: Activity, private val item: AppNotice.
         }.getOrElse {
             owner.stop()
             false
+        }
+    }
+
+    /** The part of the window's width beside [title] that holds no Back button, from its left edge. */
+    private fun headerSpan(title: View): IntRange {
+        val left = IntArray(2).also(title::getLocationInWindow)[0]
+        val mirrored = title.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        return if (mirrored) 0..left + title.width else left..title.rootView.width
+    }
+
+    /** Lays the window over [title], measured from the edges of the screen on every version. */
+    private fun WindowManager.LayoutParams.placeOver(title: View) {
+        val at = IntArray(2)
+        title.rootView.getLocationOnScreen(at)
+        val span = headerSpan(title)
+        gravity = Gravity.TOP or Gravity.LEFT
+        x = at[0] + span.first
+        width = span.last - span.first
+        title.getLocationOnScreen(at)
+        y = at[1]
+        height = title.height
+        flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (Build.VERSION.SDK_INT >= 28) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
     }
 
@@ -551,29 +637,72 @@ private class NoticeOverlay(val activity: Activity, private val item: AppNotice.
     }
 }
 
+/**
+ * The pill of a message window. In a window laid over a page's title, [centre] is the middle of the
+ * screen in that window: the pill sits there, or as near to it as its width allows. With a [remote]
+ * its button has the focus, and every key that moves the focus puts the message away.
+ */
 @Composable
-private fun OverlayPill(item: AppNotice.Item, visible: MutableTransitionState<Boolean>, onGone: () -> Unit) {
+private fun OverlayPill(
+    item: AppNotice.Item,
+    visible: MutableTransitionState<Boolean>,
+    centre: Int?,
+    remote: Boolean,
+    onGone: () -> Unit,
+) {
     val spec = remember(item.id) { item.toSpec() }
+    val from = if (centre == null) 1 else -1
     LaunchedEffect(visible.isIdle, visible.currentState, visible.targetState) {
         if (visible.isIdle && !visible.currentState && !visible.targetState) onGone()
     }
-    MaterialTheme(typography = LookUi.typography(com.music.spotui.ui.theme.Typography) as Typography) {
+    MaterialTheme(typography = com.music.spotui.ui.theme.Typography) {
         ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = Montserrat, letterSpacing = (-0.2).sp)) {
             AnimatedVisibility(
                 visibleState = visible,
-                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
-                exit = fadeOut(tween(150)) + slideOutVertically(tween(170)) { it / 2 },
+                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { from * it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(170)) { from * it / 2 },
             ) {
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                val button = remember { if (remote) FocusRequester() else null }
+                if (button != null) LaunchedEffect(Unit) { button.requestFocus() }
+                Box(
+                    (if (centre == null) Modifier.padding(horizontal = 16.dp, vertical = 8.dp) else Modifier.aroundCentre(centre))
+                        .then(if (remote) Modifier.remoteKeys(item) else Modifier),
+                ) {
                     NoticePillBody(
                         state = spec,
                         pillColor = noticeColor(spec.tone),
                         onTap = { AppNotice.dismiss(item.id) },
                         onAction = { AppNotice.runAction(item.id) },
+                        button = button,
                     )
                 }
             }
         }
+    }
+}
+
+/** A press of the remote that was meant for the page does not reach the button of a message that just came. */
+private const val REMOTE_GUARD_MS = 600L
+
+/** Puts [item] away with the arrows and Back of a remote. */
+private fun Modifier.remoteKeys(item: AppNotice.Item): Modifier = onPreviewKeyEvent { event ->
+    when (event.key) {
+        Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Back -> {
+            if (event.type == KeyEventType.KeyDown) AppNotice.dismiss(item.id)
+            true
+        }
+        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> SystemClock.elapsedRealtime() - item.shownAt < REMOTE_GUARD_MS
+        else -> false
+    }
+}
+
+/** Fills the window and places the content's middle at [centre], moved aside where it would not fit. */
+private fun Modifier.aroundCentre(centre: Int): Modifier = layout { measurable, constraints ->
+    val edge = 12.dp.roundToPx()
+    val content = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxWidth = constraints.maxWidth - edge))
+    layout(constraints.maxWidth, constraints.maxHeight) {
+        val last = constraints.maxWidth - edge - content.width
+        content.place((centre - content.width / 2).coerceIn(0, last), (constraints.maxHeight - content.height) / 2)
     }
 }
 
@@ -601,4 +730,4 @@ private class OverlayOwner : LifecycleOwner, SavedStateRegistryOwner {
 
 /** Returns the visible translation of a notice text. */
 internal fun noticeText(spec: NetworkNoticeSpec): String =
-    spec.titleArgument?.let { com.music.spotui.ui.extensions.langFormat(spec.title, it) } ?: Lang.t(spec.title)
+    spec.titleArgument?.let { Lang.format(spec.title, it) } ?: Lang.t(spec.title)

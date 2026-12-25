@@ -26,6 +26,7 @@ import androidx.media3.common.util.UnstableApi
 import com.music.spotui.R
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.widget.WidgetLyrics
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -145,13 +146,13 @@ class CarLyricsScreen(carContext: CarContext, link: CarLink) : CarScreen(carCont
         val playing = song
         val header = Header.Builder()
             .setStartHeaderAction(Action.BACK)
-            .setTitle(playing?.title?.takeIf { it.isNotBlank() } ?: "Lyrics")
+            .setTitle(playing?.title?.takeIf { it.isNotBlank() } ?: Lang.t("Lyrics"))
             .build()
         val pane = Pane.Builder()
         playing?.let { pane.setImage(CarStyle.cover(carContext, CarArtwork.uri(carContext, it.coverUri), R.drawable.car_lyrics)) }
         val shown = view
         when {
-            playing == null -> pane.addRow(Row.Builder().setTitle("Nothing is playing").addText("Pick a song and its lyrics show here.").build())
+            playing == null -> pane.addRow(Row.Builder().setTitle(Lang.t("Nothing is playing")).addText(Lang.t("Pick a song and its lyrics show here.")).build())
             shown != null && lines.isNotEmpty() -> {
                 for (row in 0 until shown.count) {
                     val line = lines[shown.first + row]
@@ -173,8 +174,8 @@ class CarLyricsScreen(carContext: CarContext, link: CarLink) : CarScreen(carCont
             }
             missing -> pane.addRow(
                 Row.Builder()
-                    .setTitle("No synced lyrics")
-                    .addText("This song has no lyrics with timing yet.")
+                    .setTitle(Lang.t("No synced lyrics"))
+                    .addText(Lang.t("This song has no lyrics with timing yet."))
                     .build(),
             )
             else -> pane.setLoading(true)

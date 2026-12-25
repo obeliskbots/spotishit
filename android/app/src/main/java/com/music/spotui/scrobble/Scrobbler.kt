@@ -21,6 +21,8 @@ import com.music.spotui.BuildConfig
 import com.music.spotui.accounts.AccountVault
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.replay.PlaybackObserver
+import com.music.spotui.replay.compat.isSong
+import com.music.spotui.replay.stats.TrackFacts
 import com.music.spotui.stream.Lang
 import com.music.spotui.update.AppNotice
 import com.music.spotui.update.NetworkNoticeStore
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -120,11 +123,11 @@ object Scrobbler {
         })
         scope.launch {
             delay(10_000)
-            flush()
+            flush(everyService = true)
         }
         scope.launch {
             NetworkNoticeStore.state.map { it.offline }.distinctUntilChanged().collect { offline ->
-                if (!offline) flushSoon(3_000)
+                if (!offline) flushSoon(3_000, everyService = true)
             }
         }
     }
@@ -133,22 +136,23 @@ object Scrobbler {
 
     private fun sample(song: SongsModel, positionMs: Long, durationMs: Long) {
         if (!anyEnabled()) return
-        // A live radio station is not a track; its listens are not sent.
-        if (com.music.spotui.radio.RadioDirectory.isRadio(song.url)) return
-        // Audiobook chapters are not tracks either.
-        if (com.music.spotui.audiobook.FreeAudiobooks.isChapter(song.url)) return
+        if (!song.isSong()) return
         val key = song.spotifyTrackId.ifBlank { song.url.ifBlank { "track:${song.id}" } }
         val events = session.onSample(key, { describe(song) }, positionMs, durationMs, System.currentTimeMillis())
         events.forEach { event ->
+            // The catalog's own name of the first artist, for names with a comma ("Tyler, The Creator").
+            val track = TrackFacts.known(event.track.spotifyId)?.artistName
+                ?.let { event.track.copy(artist = it) } ?: event.track
             when (event) {
                 is ScrobbleSession.Event.NowPlaying -> if (nowPlayingEnabled()) {
                     val services = activeServices()
-                    scope.launch(serial) { services.forEach { runCatching { it.nowPlaying(event.track) } } }
+                    scope.launch(serial) { services.forEach { runCatching { it.nowPlaying(track) } } }
                 }
                 is ScrobbleSession.Event.Listen -> {
-                    val ids = activeServices().map { it.id }
+                    // A service that asks for a new sign-in gets its listens after that.
+                    val ids = signedInServices().map { it.id }.filter(::enabled)
                     scope.launch(serial) {
-                        queue.add(event.track, ids)
+                        queue.add(track, ids)
                         notifyWatchers()
                         flushSoon(2_000)
                     }
@@ -182,20 +186,25 @@ object Scrobbler {
 
     // ── Sending ───────────────────────────────────────────────────────────
 
-    /** Sends whatever is due now, then waits for the next retry. */
-    private fun flushSoon(delayMs: Long) {
+    /** Sends whatever is due now, then waits for the next retry. See [flush]. */
+    private fun flushSoon(delayMs: Long, everyService: Boolean = false) {
         timer?.cancel()
         timer = scope.launch {
             delay(delayMs)
-            flush()
+            flush(everyService)
         }
     }
 
-    private suspend fun flush() = sending.withLock {
+    /** Sends what is due. A service that asked for a new sign-in is left out unless [everyService] is true. */
+    private suspend fun flush(everyService: Boolean = false) = sending.withLock {
         if (!started) return@withLock
-        if (NetworkNoticeStore.state.value.offline) return@withLock
+        if (NetworkNoticeStore.state.value.offline) {
+            // The page takes "Sending now" back; the listens go out with the connection.
+            notifyWatchers()
+            return@withLock
+        }
         for (service in signedInServices()) {
-            if (!enabled(service.id)) continue
+            if (!enabled(service.id) || !everyService && status(service.id) == STATUS_SIGNED_OUT) continue
             sendAll(service)
         }
         scheduleRetry()
@@ -221,7 +230,7 @@ object Scrobbler {
                     }
                 }
                 is SendResult.Retry -> {
-                    queue.postpone(batch.map { it.id }, now, result.waitMs)
+                    queue.postponeDue(service.id, now, result.waitMs)
                     prefs.edit().putString(KEY_STATUS + service.id, result.reason).apply()
                     Log.i(TAG, "${service.name}: ${result.reason}; ${batch.size} listens wait")
                     return
@@ -236,9 +245,10 @@ object Scrobbler {
     }
 
     private fun scheduleRetry() {
+        val now = System.currentTimeMillis()
         val next = signedInServices().filter { enabled(it.id) && status(it.id) != STATUS_SIGNED_OUT }
-            .mapNotNull { queue.nextAttempt(it.id) }.minOrNull() ?: return
-        val wait = (next - System.currentTimeMillis()).coerceAtLeast(1_000)
+            .mapNotNull { queue.nextAttempt(it.id, now) }.minOrNull() ?: return
+        val wait = (next - now).coerceAtLeast(1_000)
         timer?.cancel()
         timer = scope.launch {
             delay(wait)
@@ -300,7 +310,7 @@ object Scrobbler {
         if (!started) return
         scope.launch(serial) {
             queue.releaseAll()
-            flushSoon(0)
+            flushSoon(0, everyService = true)
         }
     }
 
@@ -338,12 +348,51 @@ object Scrobbler {
     private var listenBrainzTokenCache: String? = null
 
     private fun lastFmSession(): String = lastFmSessionCache
-        ?: AccountVault.decrypt(prefs.getString(KEY_LASTFM_SESSION, "").orEmpty(), VAULT_LASTFM)
-            .also { lastFmSessionCache = it }
+        ?: AccountVault.open(prefs.getString(KEY_LASTFM_SESSION, "").orEmpty(), VAULT_LASTFM)
+            ?.also { lastFmSessionCache = it }.orEmpty()
 
     private fun listenBrainzToken(): String = listenBrainzTokenCache
-        ?: AccountVault.decrypt(prefs.getString(KEY_LB_TOKEN, "").orEmpty(), VAULT_LB)
-            .also { listenBrainzTokenCache = it }
+        ?: AccountVault.open(prefs.getString(KEY_LB_TOKEN, "").orEmpty(), VAULT_LB)
+            ?.also { listenBrainzTokenCache = it }.orEmpty()
+
+    /** The scrobbling accounts for the part of a backup that only the app can read. */
+    fun accounts(context: Context): JSONObject {
+        start(context)
+        return JSONObject()
+            .put(KEY_LASTFM_USER, lastFmUser())
+            .put(KEY_LASTFM_SESSION, lastFmSession())
+            .put(KEY_LB_USER, listenBrainzUser())
+            .put(KEY_LB_TOKEN, listenBrainzToken())
+    }
+
+    /** The services with an account on this phone. */
+    fun accountNames(context: Context): List<String> {
+        start(context)
+        return buildList {
+            if (lastFmSession().isNotBlank()) add("Last.fm")
+            if (listenBrainzToken().isNotBlank()) add("ListenBrainz")
+        }
+    }
+
+    /** Signs in with the accounts of [saved] for the services that have none on this phone. */
+    fun applyAccounts(context: Context, saved: JSONObject) {
+        start(context)
+        val edit = prefs.edit()
+        val lastFmKey = saved.optString(KEY_LASTFM_SESSION)
+        if (lastFmSession().isBlank() && lastFmKey.isNotBlank()) {
+            edit.putString(KEY_LASTFM_USER, saved.optString(KEY_LASTFM_USER))
+                .putString(KEY_LASTFM_SESSION, AccountVault.encrypt(lastFmKey, VAULT_LASTFM))
+            lastFmSessionCache = lastFmKey
+        }
+        val token = saved.optString(KEY_LB_TOKEN)
+        if (listenBrainzToken().isBlank() && token.isNotBlank()) {
+            edit.putString(KEY_LB_USER, saved.optString(KEY_LB_USER))
+                .putString(KEY_LB_TOKEN, AccountVault.encrypt(token, VAULT_LB))
+            listenBrainzTokenCache = token
+        }
+        edit.apply()
+        notifyWatchers()
+    }
 
     // ── Signing in ────────────────────────────────────────────────────────
 
@@ -360,7 +409,7 @@ object Scrobbler {
         signIn = scope.launch {
             val token = lastFm.requestToken()
             if (token == null) {
-                finishSignIn(Lang.t("Last.fm could not be reached. Try again in a moment."), error = true)
+                finishSignIn(Lang.t("Couldn't reach Last.fm"))
                 return@launch
             }
             main.post {
@@ -369,7 +418,7 @@ object Scrobbler {
                         Intent(Intent.ACTION_VIEW, Uri.parse(lastFm.authorizeUrl(token)))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
-                }.onFailure { AppNotice.error(Lang.t("No browser is available to open last.fm.")) }
+                }.onFailure { AppNotice.error(Lang.t("No browser found")) }
             }
             val until = System.currentTimeMillis() + SIGN_IN_WAIT_MS
             while (System.currentTimeMillis() < until) {
@@ -383,18 +432,18 @@ object Scrobbler {
                             .putString(KEY_STATUS + LastFmService.LASTFM, "")
                             .apply()
                         lastFmSessionCache = answer.key
-                        finishSignIn(Lang.t("Signed in to Last.fm as ${answer.user}"), error = false)
+                        finishSignIn()
                         flushSoon(500)
                         return@launch
                     }
                     is LastFmService.SessionAnswer.Failed -> {
-                        finishSignIn(Lang.t("Last.fm sign-in did not finish: ${answer.reason}"), error = true)
+                        finishSignIn(Lang.t("Last.fm sign-in didn't finish"))
                         return@launch
                     }
                     LastFmService.SessionAnswer.NotYet -> Unit
                 }
             }
-            finishSignIn(Lang.t("Last.fm sign-in timed out. Try again when you are ready."), error = true)
+            finishSignIn(Lang.t("Last.fm sign-in timed out"))
         }
     }
 
@@ -405,9 +454,10 @@ object Scrobbler {
         notifyWatchers()
     }
 
-    private fun finishSignIn(message: String, error: Boolean) {
+    /** Ends the sign-in. [problem] says why it failed; the page shows the account after a success. */
+    private fun finishSignIn(problem: String? = null) {
         lastFmSignInPending = false
-        if (error) AppNotice.error(message) else AppNotice.success(message)
+        if (problem != null) AppNotice.error(problem)
         notifyWatchers()
     }
 
@@ -438,11 +488,10 @@ object Scrobbler {
                         .putString(KEY_STATUS + ListenBrainzService.LISTENBRAINZ, "")
                         .apply()
                     listenBrainzTokenCache = value
-                    AppNotice.success(Lang.t("Connected to ListenBrainz as ${answer.user}"))
                     flushSoon(500)
                 }
-                is ListenBrainzService.TokenAnswer.Invalid -> AppNotice.error(Lang.t("ListenBrainz did not accept this token."))
-                is ListenBrainzService.TokenAnswer.Unreachable -> AppNotice.error(Lang.t("ListenBrainz could not be reached. Try again in a moment."))
+                is ListenBrainzService.TokenAnswer.Invalid -> AppNotice.error(Lang.t("Token not accepted"))
+                is ListenBrainzService.TokenAnswer.Unreachable -> AppNotice.error(Lang.t("Couldn't reach ListenBrainz"))
             }
             notifyWatchers()
         }

@@ -28,6 +28,7 @@ import com.music.spotui.plugin.host.PluginHostResult
 import java.io.Closeable
 import java.io.IOException
 import java.util.UUID
+import okhttp3.Call
 
 /**
  * Media3-ready stream package produced by [PluginStreamBridge] from a plugin [StreamResult].
@@ -138,12 +139,17 @@ class PluginStreamBridge(
                         PluginHostError.InvalidStreamResult(pluginId, "URL stream missing streamUrl"),
                     )
                 }
+                if (!streamResult.licenseUrl.isNullOrBlank() &&
+                    !streamResult.drmScheme.equals("widevine", ignoreCase = true)
+                ) {
+                    runCatching { streamResult.introPrefixFd?.close() }
+                    return PluginHostResult.Failure(
+                        PluginHostError.InvalidStreamResult(pluginId, "Only Widevine DRM is supported for plugin streams"),
+                    )
+                }
                 val mediaUri = Uri.parse(url)
                 val item = buildMediaItem(mediaUri, streamResult.audio?.mimeType, metadata, streamResult)
-                val http = HeaderInjectingHttpDataSourceFactory(
-                    headers = streamResult.headers,
-                    defaultUserAgent = defaultUserAgent,
-                )
+                val http = httpFactory(streamResult, defaultUserAgent)
                 val segmented = isSegmentedStream(url, streamResult.audio?.mimeType)
                 val cacheKey = streamResult.extras.getString(PluginContract.ExtraKeys.MEDIA_CACHE_KEY)
                     ?.takeUnless { segmented }
@@ -268,9 +274,6 @@ class PluginStreamBridge(
         }
         val licenseUrl = streamResult?.licenseUrl?.trim().orEmpty()
         if (licenseUrl.isNotEmpty()) {
-            require(streamResult?.drmScheme.equals("widevine", ignoreCase = true)) {
-                "Only Widevine DRM is supported for plugin streams"
-            }
             val drm = MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
                 .setLicenseUri(licenseUrl)
                 .setLicenseRequestHeaders(streamResult?.licenseHeaders.orEmpty())
@@ -361,6 +364,36 @@ class PluginStreamBridge(
          * plugin API release.
          */
         const val EXTRA_PROGRESSIVE_FD: String = "spotishit.progressive_fd"
+
+        /**
+         * Long key in `StreamResult.extras`: the most bytes a pipe whose length is not known yet can
+         * have. With it the player can seek in the song while it loads (see [LoadingStreamDataSource]).
+         */
+        const val EXTRA_LENGTH_AT_MOST: String = "spotishit.length_at_most"
+
+        /**
+         * Long key in `StreamResult.extras`: the largest range to ask for in one request. A source
+         * sets it for a server that sends an open-ended request at about playback speed, so that
+         * the player can still build a buffer (see [RangedReadDataSource]).
+         */
+        const val EXTRA_RANGE_BYTES: String = "spotishit.range_bytes"
+
+        /**
+         * The app's HTTP client for streams with [EXTRA_RANGE_BYTES], or null for the player's own.
+         * With it the ranges of one file share a connection.
+         */
+        @Volatile
+        var rangedCalls: (() -> Call.Factory)? = null
+
+        /** The HTTP reader for a URL [stream]: its request headers, and its range size when it names one. */
+        @JvmStatic
+        fun httpFactory(stream: StreamResult, defaultUserAgent: String?): DataSource.Factory {
+            val rangeBytes = stream.extras.getLong(EXTRA_RANGE_BYTES, 0L)
+            val calls = if (rangeBytes > 0L) rangedCalls?.invoke() else null
+            if (calls != null) return RangedReadDataSource.youTubeFactory(stream.headers.associate { it.name to it.value }, rangeBytes, calls)
+            val http = HeaderInjectingHttpDataSourceFactory(stream.headers, defaultUserAgent)
+            return if (rangeBytes > 0L) RangedReadDataSource.Factory(http, rangeBytes) else http
+        }
 
         /**
          * True when [streamResult] is read while its extension still writes it: a pipe, or a

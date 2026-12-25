@@ -50,8 +50,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import com.music.spotui.wear.PhoneLink
+import com.music.spotui.wear.R
 import com.music.spotui.wear.recognize.Recognized
 import com.music.spotui.wear.recognize.Recognizer
 import com.music.spotui.wear.shared.WearProtocol
@@ -87,7 +93,7 @@ fun RecognizeScreen(autoStart: Boolean, onPlayed: () -> Unit) {
     var run by remember { mutableIntStateOf(if (autoStart && Recognizer.hasPermission(context)) 1 else 0) }
     var sending by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) run++ else phase = Phase.Empty("Spotishit needs the microphone to hear the song")
+        if (granted) run++ else phase = Phase.Empty(context.getString(R.string.needs_microphone))
     }
     LaunchedEffect(run) {
         if (run == 0) return@LaunchedEffect
@@ -100,7 +106,7 @@ fun RecognizeScreen(autoStart: Boolean, onPlayed: () -> Unit) {
         level = 0f
         phase = when (outcome) {
             is Recognizer.Outcome.Match -> Phase.Found(outcome.song)
-            Recognizer.Outcome.NoMatch -> Phase.Empty("No match. Try again closer to the music.")
+            Recognizer.Outcome.NoMatch -> Phase.Empty(context.getString(R.string.no_match))
             is Recognizer.Outcome.Failed -> Phase.Empty(outcome.reason)
         }
     }
@@ -134,15 +140,15 @@ fun RecognizeScreen(autoStart: Boolean, onPlayed: () -> Unit) {
             else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Listener(
                     busy = p is Phase.Busy,
-                    level = level,
+                    level = { level },
                     onClick = { if (p !is Phase.Busy) start() },
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = when (p) {
-                        is Phase.Busy -> if (p.searching) "Looking it up…" else "Listening…"
+                        is Phase.Busy -> if (p.searching) stringResource(R.string.looking_it_up) else stringResource(R.string.listening)
                         is Phase.Empty -> p.text
-                        else -> "Tap to find the song that's playing"
+                        else -> stringResource(R.string.tap_to_find)
                     },
                     color = WearColors.TextDim,
                     fontFamily = Montserrat,
@@ -157,36 +163,42 @@ fun RecognizeScreen(autoStart: Boolean, onPlayed: () -> Unit) {
 
 /** The microphone button with rings that grow with the sound while listening. */
 @Composable
-private fun Listener(busy: Boolean, level: Float, onClick: () -> Unit) {
-    val pulse = rememberInfiniteTransition(label = "pulse")
-    val wave by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(1400), RepeatMode.Restart), label = "wave")
-    val loud by animateFloatAsState(level.coerceIn(0f, 1f), tween(90), label = "loud")
+private fun Listener(busy: Boolean, level: () -> Float, onClick: () -> Unit) {
+    val label = stringResource(R.string.whats_this_song)
     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(120.dp)) {
-        if (busy) {
-            Canvas(Modifier.fillMaxSize()) {
-                val base = size.minDimension / 2 * 0.55f
-                for (i in 0..2) {
-                    val t = (wave + i / 3f) % 1f
-                    val radius = base + (size.minDimension / 2 - base) * t
-                    drawCircle(
-                        color = WearColors.Accent.copy(alpha = (1f - t) * 0.6f),
-                        radius = radius,
-                        style = Stroke(2.dp.toPx()),
-                    )
-                }
-                drawCircle(WearColors.Highlight.copy(alpha = 0.35f), radius = base * (1f + loud * 0.45f))
-            }
-        }
+        if (busy) Rings(level)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(66.dp)
                 .clip(CircleShape)
                 .background(WearColors.Accent)
-                .clickable(onClick = onClick),
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = label },
         ) {
             WearIcon(WearIcons.Mic, WearColors.OnAccent, 32.dp)
         }
+    }
+}
+
+/** Three rings that run outwards, around a disc that grows with the sound. */
+@Composable
+private fun Rings(level: () -> Float) {
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val wave by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(1400), RepeatMode.Restart), label = "wave")
+    val loud by animateFloatAsState(level().coerceIn(0f, 1f), tween(90), label = "loud")
+    Canvas(Modifier.fillMaxSize().graphicsLayer()) {
+        val base = size.minDimension / 2 * 0.55f
+        for (i in 0..2) {
+            val t = (wave + i / 3f) % 1f
+            val radius = base + (size.minDimension / 2 - base) * t
+            drawCircle(
+                color = WearColors.Accent.copy(alpha = (1f - t) * 0.6f),
+                radius = radius,
+                style = Stroke(2.dp.toPx()),
+            )
+        }
+        drawCircle(WearColors.Highlight.copy(alpha = 0.35f), radius = base * (1f + loud * 0.45f))
     }
 }
 
@@ -229,8 +241,8 @@ private fun Found(song: Recognized, sending: Boolean, onPlay: () -> Unit, onAgai
         )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill(if (sending) "Starting…" else "Play on phone", filled = true, onClick = onPlay)
-            Pill("Again", filled = false, onClick = onAgain)
+            Pill(if (sending) stringResource(R.string.starting) else stringResource(R.string.play_on_phone), filled = true, onClick = onPlay)
+            Pill(stringResource(R.string.again), filled = false, onClick = onAgain)
         }
     }
 }

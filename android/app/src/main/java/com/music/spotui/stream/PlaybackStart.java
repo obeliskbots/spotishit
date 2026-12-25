@@ -173,6 +173,11 @@ public final class PlaybackStart {
     };
 
     private static final Map<String, ParkedDirectSession> PARKED_SESSIONS = new LinkedHashMap<>();
+    private static final Runnable TRIM_PARKED_SESSIONS = () -> {
+        synchronized (PARKED_SESSIONS) {
+            trimParkedSessionsLocked();
+        }
+    };
     /**
      * Tracks whose parked session was released after its background capture saved a complete
      * copy, with the time the session was parked. Playback treats them like a parked session until
@@ -641,7 +646,7 @@ public final class PlaybackStart {
             // The normal entry point consumes the matching handoff without opening a license request.
             // Do this before routing so a cooldown cannot leave the handoff pending for the next tap.
             ProtectedSpotify.begin(context, query, song, token);
-            String status = ProtectedSpotify.preferences(context).getString("status", "");
+            String status = ProtectedDiagnostics.lastStatus(context);
             if (isRateLimitOrLicenseText(status)) {
                 noteRateLimitOrLicenseFailure(context, query, status);
             }
@@ -1554,6 +1559,21 @@ public final class PlaybackStart {
             oldestIt.remove();
             releaseParkedPlayer(oldest);
         }
+        planParkedSessionTrim(now);
+    }
+
+    /**
+     * Plans the release of the session that expires next. An expired session is never resumed, and
+     * its player would otherwise hold a decoder and its buffers until another track is parked.
+     */
+    private static void planParkedSessionTrim(long now) {
+        MAIN.removeCallbacks(TRIM_PARKED_SESSIONS);
+        long oldestParkedAt = Long.MAX_VALUE;
+        for (ParkedDirectSession session : PARKED_SESSIONS.values()) {
+            oldestParkedAt = Math.min(oldestParkedAt, session.parkedAtElapsedMs);
+        }
+        if (oldestParkedAt == Long.MAX_VALUE) return;
+        MAIN.postDelayed(TRIM_PARKED_SESSIONS, oldestParkedAt + PARKED_SESSION_TTL_MS + 1L - now);
     }
 
     private static void releaseParkedPlayer(ParkedDirectSession session) {
@@ -2246,7 +2266,9 @@ public final class PlaybackStart {
         }
 
         /**
-         * Publishes a completed WAV capture atomically in the cache directory.
+         * Publishes a completed WAV capture atomically in the cache directory. Its bytes reach the
+         * storage on the worker of {@link DirectCacheTranscoder#compressAsync}: a song ends on the
+         * main thread, and waiting there for tens of megabytes would stall the next song's start.
          */
         static boolean commitCapturedWav(File source, File target) {
             if (source == null || target == null || !source.isFile()) return false;
@@ -2327,7 +2349,6 @@ public final class PlaybackStart {
             try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
                 raf.seek(0L);
                 raf.write(header);
-                raf.getFD().sync();
             }
         }
 

@@ -30,10 +30,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.lang.reflect.Method;
 import java.util.Random;
-import kotlin.jvm.functions.Function1;
-import kotlin.jvm.functions.Function3;
 
 /**
  * The Home cards that invite the listener to support the project. The first, after 15 to 20
@@ -97,7 +94,7 @@ public final class GithubNudge {
             SharedPreferences prefs = prefs(activity);
             boolean githubDone = prefs.getBoolean("done", false);
             if (githubDone && prefs.getBoolean("discord_done", false)) return;
-            quiet = WhatsNew.due(activity);
+            quiet = WhatsNew.pageDue(activity);
             // Launches count toward the GitHub card until it is done, then toward the Discord card.
             String opensKey = githubDone ? "discord_opens" : "opens";
             String thresholdKey = githubDone ? "discord_threshold" : "threshold";
@@ -117,52 +114,8 @@ public final class GithubNudge {
                 prefs.getInt("discord_opens", 0), prefs.getInt("discord_threshold", 0), prefs.getBoolean("discord_done", false));
     }
 
-    private static Object unit() {
-        return kotlin.Unit.INSTANCE;
-    }
-
-    private static Object stat(String type, String name, Object... args) throws Exception {
-        for (Method method : Class.forName(type).getMethods()) {
-            if (method.getName().equals(name) && method.getParameterTypes().length == args.length) {
-                try { return method.invoke(null, args); } catch (IllegalArgumentException ignored) { }
-            }
-        }
-        throw new NoSuchMethodException(type + "." + name);
-    }
-
-    public static void item(Object scope) {
-        Context c = app;
-        if (scope == null || c == null || quiet) return;
-        try {
-            final int stage = stage(c);
-            if (stage == NONE) return;
-            final Function1<Object, Object> factory = new Function1<Object, Object>() {
-                @Override public Object invoke(Object context) { return build((Context) context, stage); }
-            };
-            final Function1<Object, Object> update = new Function1<Object, Object>() {
-                @Override public Object invoke(Object view) { return unit(); }
-            };
-            Object companion = Class.forName("androidx.compose.ui.Modifier").getField("Companion").get(null);
-            final Object fill = stat("androidx.compose.foundation.layout.SizeKt", "fillMaxWidth$default", companion, 0f, 1, null);
-            Method found = null;
-            for (Method m : Class.forName("androidx.compose.ui.viewinterop.AndroidView_androidKt").getMethods()) {
-                if (m.getName().equals("AndroidView") && m.getParameterTypes().length == 6) found = m;
-            }
-            if (found == null) return;
-            final Method view = found;
-            Function3<Object, Object, Object, Object> content = new Function3<Object, Object, Object, Object>() {
-                @Override public Object invoke(Object itemScope, Object composer, Object changed) {
-                    try { view.invoke(null, factory, fill, update, composer, 0, 0); } catch (Throwable error) { throw new RuntimeException(error); }
-                    return unit();
-                }
-            };
-            Method item = Class.forName("androidx.compose.foundation.lazy.LazyListScope")
-                    .getMethod("item", Object.class, Object.class, Class.forName("kotlin.jvm.functions.Function3"));
-            item.invoke(scope, stage == DISCORD ? "spotishit-discord-nudge" : "spotishit-github-nudge", null, content);
-        } catch (Throwable error) {
-            Log.w("GithubNudge", "item failed " + error);
-        }
-    }
+    /** The card this launch shows on Home, or {@link #NONE}. */
+    static int dueStage() { return app == null || quiet ? NONE : stage(app); }
 
     static View build(Context context, int stage) {
         if (stage == NONE || stage(context) != stage) {
@@ -208,7 +161,7 @@ public final class GithubNudge {
             root.setClipChildren(true);
             card = new LinearLayout(c);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(18), dp(16), dp(10), dp(18));
+            card.setPaddingRelative(dp(18), dp(16), dp(10), dp(18));
             int surface = ThemeStore.map(SURFACE), raised = ThemeStore.map(RAISED);
             int high = discord ? DISCORD_BLURPLE : ThemeStore.map(HIGH);
             GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -242,7 +195,8 @@ public final class GithubNudge {
             head.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
             TextView title = text(discord ? "Join the community" : "Enjoying Spotishit?", 18, heavy, ThemeStore.map(TEXT));
             LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(0, -2, 1);
-            titleSize.setMargins(dp(12), 0, dp(4), 0);
+            titleSize.setMarginStart(dp(12));
+            titleSize.setMarginEnd(dp(4));
             head.addView(title, titleSize);
             TextView close = text("✕", 16, bold, ThemeStore.map(TEXT2));
             close.setGravity(Gravity.CENTER);
@@ -258,7 +212,9 @@ public final class GithubNudge {
             TextView body = text(discord ? "Chat with other listeners and get updates first on Discord."
                     : "Follow us on GitHub to show your appreciation!", 14.5f, regular, ThemeStore.map(TEXT2));
             LinearLayout.LayoutParams bodySize = new LinearLayout.LayoutParams(-1, -2);
-            bodySize.setMargins(dp(52), dp(2), dp(8), 0);
+            bodySize.topMargin = dp(2);
+            bodySize.setMarginStart(dp(52));
+            bodySize.setMarginEnd(dp(8));
             card.addView(body, bodySize);
 
             TextView button = text(discord ? "Join Discord" : "Follow on GitHub", 15, bold, ink(high));
@@ -268,7 +224,8 @@ public final class GithubNudge {
             button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape(high, 22), null));
             button.setOnClickListener(v -> follow());
             LinearLayout.LayoutParams buttonSize = new LinearLayout.LayoutParams(-2, -2);
-            buttonSize.setMargins(dp(52), dp(14), 0, 0);
+            buttonSize.topMargin = dp(14);
+            buttonSize.setMarginStart(dp(52));
             card.addView(button, buttonSize);
 
             FrameLayout.LayoutParams cardSize = new FrameLayout.LayoutParams(-1, -2);

@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -160,7 +161,8 @@ class LyricsMoreSourcesTest {
     @Test
     fun aFailingSourceDoesNotStopTheOthers() {
         LyricsProviders.http = LyricsProviders.Http { throw java.io.IOException("offline") }
-        assertNull(LyricsMoreSources.lyricsPlus(meta, null))
+        // LyricsPlus says that it was not reached, which the lookup of all sources notes and goes on.
+        assertThrows(java.io.IOException::class.java) { LyricsMoreSources.lyricsPlus(meta, null) }
         assertNull(LyricsMoreSources.betterLyrics(meta))
     }
 

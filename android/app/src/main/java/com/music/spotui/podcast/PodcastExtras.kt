@@ -12,7 +12,9 @@ package com.music.spotui.podcast
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.music.spotui.connect.RemoteFollow
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.queue.QueueTools
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -191,9 +193,12 @@ object PodcastExtras {
         return if (durationMs > 0L) target.coerceAtMost((durationMs - 1_000L).coerceAtLeast(0L)) else target
     }
 
-    /** Whether the item playing now is a podcast episode. */
+    /** Whether the item playing now is a podcast episode, on this phone or on the device it follows. */
     @JvmStatic
-    fun episodePlaying(): Boolean = SongPlayer.currentRequest.startsWith("episode:")
+    fun episodePlaying(): Boolean {
+        val playing = if (RemoteFollow.active) QueueTools.selectedSong()?.url.orEmpty() else SongPlayer.currentRequest
+        return playing.startsWith("episode:")
+    }
 
     /** Whether next and previous should skip within the episode instead of changing items. */
     @JvmStatic

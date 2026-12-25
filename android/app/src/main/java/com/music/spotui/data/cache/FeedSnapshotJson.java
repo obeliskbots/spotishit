@@ -70,7 +70,8 @@ final class FeedSnapshotJson {
             JSONObject item = (JSONObject) value;
             return new AlbumsModel(item.getInt("id"), text(item, "artists"), text(item, "coverUri"),
                     text(item, "name"), text(item, "time"), item.optString("type"), item.optString("ownerImageUri"),
-                    item.optInt("trackCount"), item.optBoolean("collaborative"), item.optString("descriptionHtml"));
+                    item.optInt("trackCount"), item.optBoolean("collaborative"), item.optString("descriptionHtml"),
+                    item.optString("spotifyId"), item.optString("role"));
         }
 
         @Override public JSONObject encode(AlbumsModel item) throws JSONException {
@@ -82,7 +83,8 @@ final class FeedSnapshotJson {
                     .put("time", item.getTime())
                     .put("type", item.getType());
             return fields.put("descriptionHtml", item.getDescriptionHtml()).put("trackCount", item.getTrackCount())
-                    .put("collaborative", item.getCollaborative()).put("ownerImageUri", item.getOwnerImageUri());
+                    .put("collaborative", item.getCollaborative()).put("ownerImageUri", item.getOwnerImageUri())
+                    .put("spotifyId", item.getSpotifyId()).put("role", item.getRole());
         }
     };
 
@@ -104,7 +106,8 @@ final class FeedSnapshotJson {
         @Override public LibraryEntry decode(Object value) throws JSONException {
             JSONObject item = (JSONObject) value;
             return new LibraryEntry(text(item, "spotifyId"), text(item, "name"), text(item, "subtitle"),
-                    text(item, "coverUri"), item.getBoolean("isPlaylist"), item.optString("artists"));
+                    text(item, "coverUri"), item.getBoolean("isPlaylist"), item.optString("artists"),
+                    item.optString("firstArtist"), item.optString("firstArtistId"));
         }
 
         @Override public JSONObject encode(LibraryEntry item) throws JSONException {
@@ -114,7 +117,9 @@ final class FeedSnapshotJson {
                     .put("subtitle", item.getSubtitle())
                     .put("coverUri", item.getCoverUri())
                     .put("isPlaylist", item.isPlaylist())
-                    .put("artists", item.getArtists());
+                    .put("artists", item.getArtists())
+                    .put("firstArtist", item.getFirstArtist())
+                    .put("firstArtistId", item.getFirstArtistId());
         }
     };
 
@@ -161,9 +166,10 @@ final class FeedSnapshotJson {
             String name = text(item, "name");
             String image = text(item, "imageUrl");
             return switch (text(item, "kind")) {
-                case "album" -> new HomeItem.Album(name, image, text(item, "subtitle"), item.optString("artists"));
+                case "album" -> new HomeItem.Album(name, image, text(item, "subtitle"), item.optString("artists"), item.optString("id"));
                 case "artist" -> new HomeItem.Artist(name, image, item.optString("id"));
                 case "playlist" -> new HomeItem.Playlist(name, image, text(item, "subtitle"), item.optString("id"));
+                case "liked" -> HomeItem.LikedSongs.INSTANCE;
                 default -> throw new JSONException("Unrecognized home item kind");
             };
         }
@@ -171,13 +177,17 @@ final class FeedSnapshotJson {
         @Override public JSONObject encode(HomeItem value) throws JSONException {
             JSONObject item = new JSONObject().put("name", value.getName()).put("imageUrl", value.getImageUrl());
             if (value instanceof HomeItem.Album album) {
-                return item.put("kind", "album").put("subtitle", album.getSubtitle()).put("artists", album.getArtists());
+                return item.put("kind", "album").put("subtitle", album.getSubtitle()).put("artists", album.getArtists())
+                        .put("id", album.getId());
             }
             if (value instanceof HomeItem.Artist artist) {
                 return item.put("kind", "artist").put("id", artist.getId());
             }
             if (value instanceof HomeItem.Playlist playlist) {
                 return item.put("kind", "playlist").put("subtitle", playlist.getSubtitle()).put("id", playlist.getId());
+            }
+            if (value instanceof HomeItem.LikedSongs) {
+                return item.put("kind", "liked");
             }
             throw new JSONException("Unrecognized home item type");
         }

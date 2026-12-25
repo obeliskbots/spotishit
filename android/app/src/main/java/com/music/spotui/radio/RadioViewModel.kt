@@ -12,16 +12,22 @@ package com.music.spotui.radio
 
 import android.content.Context
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.PhoneList
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.plugin.api.v1.RadioSection
 import com.music.spotui.plugin.api.v1.RadioStation
+import com.music.spotui.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -55,37 +61,51 @@ class RadioViewModel @Inject constructor(
     private val _page = MutableStateFlow<Page>(Page.Loading)
     val page: StateFlow<Page> = _page
 
+    /** What stands in the search field. */
+    var query by mutableStateOf("")
+        private set
+
     private val _results = MutableStateFlow<Results?>(null)
     val results: StateFlow<Results?> = _results
 
     private val _recent = MutableStateFlow<List<RadioDirectory.Remembered>>(emptyList())
     val recent: StateFlow<List<RadioDirectory.Remembered>> = _recent
 
+    private var pageJob: Job? = null
     private var searchJob: Job? = null
-    private var started = false
+
+    /** Asks for the shown results again. */
+    private var askAgain: () -> Unit = {}
+
+    // Where the page gets its extensions and stations from; replaced in tests.
+    internal var findSources: () -> List<RadioDirectory.Source> = RadioDirectory::sources
+    internal var findStations: suspend (pluginId: String, query: String, tag: String) -> Result<List<RadioStation>> = RadioDirectory::search
 
     /**
-     * Loads the radio extensions and the start page of the first one, and reads the recently
-     * played stations again. Repeated calls only read the recently played stations.
+     * Reads the recently played stations and the radio extensions, each time the page is shown: one can have been
+     * installed or removed on the Extensions page. The start page is loaded when another extension is chosen by that.
      */
     fun start(context: Context) {
         _recent.value = RadioDirectory.recent(context)
-        if (started) return
-        started = true
-        val found = RadioDirectory.sources()
+        val found = findSources()
         _sources.value = found
-        val first = found.firstOrNull()
-        if (first == null) {
-            _page.value = Page.NoSource
-            return
+        val chosen = _source.value?.takeIf { it in found } ?: found.firstOrNull()
+        when {
+            chosen == null -> {
+                pageJob?.cancel()
+                closeResults()
+                _source.value = null
+                _page.value = Page.NoSource
+            }
+            chosen != _source.value -> choose(chosen)
         }
-        choose(first)
     }
 
-    /** Switches to [source] and loads its start page. */
+    /** Switches to [source] and loads its start page. A search goes on there. */
     fun choose(source: RadioDirectory.Source) {
         _source.value = source
         _results.value = null
+        search(query)
         reload()
     }
 
@@ -93,8 +113,12 @@ class RadioViewModel @Inject constructor(
     fun reload() {
         val source = _source.value ?: return
         _page.value = Page.Loading
-        viewModelScope.launch {
-            RadioDirectory.home(source.pluginId)
+        pageJob?.cancel()
+        pageJob = viewModelScope.launch {
+            val answer = RadioDirectory.home(source.pluginId)
+            // Another extension was chosen, or the page was asked for again, in the meantime.
+            ensureActive()
+            answer
                 .onSuccess { sections ->
                     _page.value = Page.Home(sections.filter { it.stations.isNotEmpty() || it.tags.isNotEmpty() })
                 }
@@ -103,18 +127,21 @@ class RadioViewModel @Inject constructor(
     }
 
     /** Searches station names after a short pause in typing; a blank query shows the start page. */
-    fun search(query: String) {
+    fun search(typed: String) {
         searchJob?.cancel()
-        val text = query.trim()
+        query = typed
+        val text = typed.trim()
         if (text.isEmpty()) {
             _results.value = null
             return
         }
         val source = _source.value ?: return
+        askAgain = { search(typed) }
         _results.value = Results(text, loading = true, stations = _results.value?.stations.orEmpty(), failed = false)
         searchJob = viewModelScope.launch {
             delay(SEARCH_PAUSE_MS)
-            val found = RadioDirectory.search(source.pluginId, text)
+            val found = findStations(source.pluginId, text, "")
+            ensureActive()
             _results.value = Results(text, loading = false, stations = found.getOrDefault(emptyList()), failed = found.isFailure)
         }
     }
@@ -123,19 +150,21 @@ class RadioViewModel @Inject constructor(
     fun openTag(tag: String) {
         searchJob?.cancel()
         val source = _source.value ?: return
+        askAgain = { openTag(tag) }
         val title = tag.replaceFirstChar { it.uppercaseChar() }
         _results.value = Results(title, loading = true, stations = emptyList(), failed = false)
         searchJob = viewModelScope.launch {
-            val found = RadioDirectory.search(source.pluginId, "", tag)
+            val found = findStations(source.pluginId, "", tag)
+            ensureActive()
             _results.value = Results(title, loading = false, stations = found.getOrDefault(emptyList()), failed = found.isFailure)
         }
     }
 
+    /** Repeats the search or the genre that failed. */
+    fun retryResults() = askAgain()
+
     /** Leaves search results or a genre and shows the start page again. */
-    fun closeResults() {
-        searchJob?.cancel()
-        _results.value = null
-    }
+    fun closeResults() = search("")
 
     /**
      * Plays [station] from [pluginId]. The other stations of the same row follow it in the queue,
@@ -150,6 +179,7 @@ class RadioViewModel @Inject constructor(
         val start = row.indexOfFirst { it.id == station.id }.coerceAtLeast(0)
         val queue = (row.drop(start).ifEmpty { listOf(station) }).map { RadioDirectory.songOf(pluginId, it) }
         currentSongState.replaceQueueByUser(queue)
+        currentSongState.nameStartedList(PhoneList(song.album, Routes.Radio.route))
         currentSongState.updateSongState(song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
         SongPlayer.playSong(song.url, context)
         // The recently played row is read when the page opens, so the rows below it do not move

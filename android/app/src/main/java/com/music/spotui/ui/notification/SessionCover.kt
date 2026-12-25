@@ -60,6 +60,9 @@ object SessionCover {
         PlaybackArtwork.existingArtwork(uri)?.let { file ->
             decode(manager, file, cacheOnly = false, px)?.let { return it }
         }
+        if (PhoneCovers.isOne(uri)) {
+            return PhoneCovers.read(context, uri)?.let { decode(manager, it, cacheOnly = false, px) }
+        }
         for (candidate in NowArtwork.cacheUrls(uri)) {
             val source = PlaybackArtwork.cachedSource(context, candidate)
             if (Thread.currentThread().isInterrupted) throw InterruptedException()

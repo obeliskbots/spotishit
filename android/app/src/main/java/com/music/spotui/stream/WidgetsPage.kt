@@ -27,6 +27,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.music.spotui.threads.Workers
 import com.music.spotui.ui.widget.CompactWidget
 import com.music.spotui.ui.widget.CoverWidget
 import com.music.spotui.ui.widget.LibraryWidget
@@ -35,8 +36,6 @@ import com.music.spotui.ui.widget.WidgetConfig
 import com.music.spotui.ui.widget.WidgetConfigureActivity
 import com.music.spotui.ui.widget.WidgetKind
 import com.music.spotui.ui.widget.WidgetStyle
-import com.music.spotui.ui.extensions.langFormat
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
@@ -55,7 +54,7 @@ object WidgetsPage {
     private var pendingWidget = AppWidgetManager.INVALID_APPWIDGET_ID
 
     /** Draws the previews off the main thread; the newest request wins. */
-    private val renderer = Executors.newSingleThreadExecutor { job -> Thread(job, "spotishit-widget-preview") }
+    private val renderer = Workers.single("spotishit-widget-preview")
     private val main = Handler(Looper.getMainLooper())
 
     /** A preview size choice: its label and size in dp. */
@@ -94,7 +93,7 @@ object WidgetsPage {
         return when (count) {
             0 -> Lang.t("Player, For you and Cover widgets")
             1 -> Lang.t("1 on your home screen")
-            else -> langFormat("{} on your home screen", count)
+            else -> Lang.format("{} on your home screen", count)
         }
     }
 
@@ -111,15 +110,15 @@ object WidgetsPage {
             val content = host.content()
             content.addView(View(context).apply { tag = MARKER }, LinearLayout.LayoutParams(0, 0))
             placedSection(context, content)
-            SoundSettings.group(context, content, "Add a widget")
+            SettingsRows.group(context, content, "Add a widget")
             for (offer in OFFERS) {
                 val row = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(SoundSettings.dp(context, 20f), SoundSettings.dp(context, 14f), SoundSettings.dp(context, 16f), SoundSettings.dp(context, 2f))
+                    setPadding(SettingsRows.dp(context, 20f), SettingsRows.dp(context, 14f), SettingsRows.dp(context, 16f), SettingsRows.dp(context, 2f))
                 }
-                row.addView(SoundSettings.label(context, offer.name, 18, 1, SoundSettings.text()), LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(pill(context, "Add") { pin(context, offer) }, LinearLayout.LayoutParams(-2, SoundSettings.dp(context, 40f)))
+                row.addView(SettingsRows.label(context, offer.name, 18, 1, SettingsRows.text()), LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(pill(context, "Add") { pin(context, offer) }, LinearLayout.LayoutParams(-2, SettingsRows.dp(context, 40f)))
                 content.addView(row, LinearLayout.LayoutParams(-1, -2))
                 val preview = Preview(context)
                 preview.panel.setOnClickListener { pin(context, offer) }
@@ -140,9 +139,9 @@ object WidgetsPage {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(SoundSettings.dp(context, 14f), 0, SoundSettings.dp(context, 18f), 0)
+            setPadding(SettingsRows.dp(context, 14f), 0, SettingsRows.dp(context, 18f), 0)
             background = GradientDrawable().apply {
-                cornerRadius = SoundSettings.dp(context, 20f).toFloat()
+                cornerRadius = SettingsRows.dp(context, 20f).toFloat()
                 setColor(0xfff5f5f7.toInt())
             }
             isClickable = true
@@ -151,8 +150,8 @@ object WidgetsPage {
             setOnClickListener { click() }
         }
         row.addView(
-            android.widget.ImageView(context).apply { setImageDrawable(SoundIcons(SoundIcons.PLUS, 0xff111114.toInt(), SoundSettings.dp(context, 18f))) },
-            LinearLayout.LayoutParams(SoundSettings.dp(context, 18f), SoundSettings.dp(context, 18f)),
+            android.widget.ImageView(context).apply { setImageDrawable(SoundIcons(SoundIcons.PLUS, 0xff111114.toInt(), SettingsRows.dp(context, 18f))) },
+            LinearLayout.LayoutParams(SettingsRows.dp(context, 18f), SettingsRows.dp(context, 18f)),
         )
         row.addView(
             TextView(context).apply {
@@ -160,7 +159,7 @@ object WidgetsPage {
                 setTextColor(0xff111114.toInt())
                 textSize = 14f
                 typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                setPadding(SoundSettings.dp(context, 6f), 0, 0, 0)
+                setPadding(SettingsRows.dp(context, 6f), 0, 0, 0)
             },
         )
         return row
@@ -174,7 +173,7 @@ object WidgetsPage {
 
     private fun panelParams(context: Context): LinearLayout.LayoutParams {
         val params = LinearLayout.LayoutParams(-1, -2)
-        params.setMargins(SoundSettings.dp(context, 16f), SoundSettings.dp(context, 6f), SoundSettings.dp(context, 16f), SoundSettings.dp(context, 6f))
+        params.setMargins(SettingsRows.dp(context, 16f), SettingsRows.dp(context, 6f), SettingsRows.dp(context, 16f), SettingsRows.dp(context, 6f))
         return params
     }
 
@@ -182,7 +181,7 @@ object WidgetsPage {
     private fun placedSection(context: Context, content: LinearLayout) {
         val placed = runCatching { SpotishitWidgets.placed(context, AppWidgetManager.getInstance(context)) }.getOrDefault(emptyList())
         if (placed.isEmpty()) return
-        SoundSettings.group(context, content, "Tap one to style it")
+        SettingsRows.group(context, content, "Tap one to style it")
         for ((id, kind) in placed) {
             val described = SpotishitWidgets.describe(context, id) ?: continue
             val preview = Preview(context)
@@ -224,7 +223,7 @@ object WidgetsPage {
         val manager = AppWidgetManager.getInstance(context)
         val supported = runCatching { manager.isRequestPinAppWidgetSupported }.getOrDefault(false)
         if (!supported) {
-            SoundSettings.toast(context, "Long-press your home screen, tap Widgets and find Spotishit")
+            SettingsRows.toast(context, "Add it from your home screen")
             return
         }
         // Once the launcher has placed it, the studio opens on the new widget.
@@ -242,7 +241,7 @@ object WidgetsPage {
             Log.w(TAG, "The launcher refused the widget", error)
             false
         }
-        if (!placed) SoundSettings.toast(context, "Long-press your home screen, tap Widgets and find Spotishit")
+        if (!placed) SettingsRows.toast(context, "Add it from your home screen")
     }
 
     /**
@@ -264,9 +263,9 @@ object WidgetsPage {
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(0xff4a5d8c.toInt(), 0xff2a2f4f.toInt(), 0xff5a3550.toInt()),
             )
-            backdrop.cornerRadius = SoundSettings.dp(context, 24f).toFloat()
+            backdrop.cornerRadius = SettingsRows.dp(context, 24f).toFloat()
             panel.background = backdrop
-            val pad = SoundSettings.dp(context, 14f)
+            val pad = SettingsRows.dp(context, 14f)
             panel.setPadding(pad, pad, pad, pad)
             panel.addView(slot, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             panel.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -281,8 +280,8 @@ object WidgetsPage {
             val room = (context.resources.displayMetrics.widthPixels / density).toInt() - 60
             width = min(widthDp, room).coerceAtLeast(110)
             height = heightDp
-            slot.layoutParams = FrameLayout.LayoutParams(SoundSettings.dp(context, width.toFloat()), SoundSettings.dp(context, height.toFloat()), Gravity.CENTER)
-            panel.minimumHeight = SoundSettings.dp(context, height + 28f)
+            slot.layoutParams = FrameLayout.LayoutParams(SettingsRows.dp(context, width.toFloat()), SettingsRows.dp(context, height.toFloat()), Gravity.CENTER)
+            panel.minimumHeight = SettingsRows.dp(context, height + 28f)
             refresh()
             // Covers that were not stored yet are fetched by the first draw; draw once more after that.
             main.postDelayed({ if (panel.isAttachedToWindow) refresh() }, 1500L)

@@ -25,6 +25,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import com.music.spotui.stream.Lang
 import kotlinx.coroutines.launch
 
 /**
@@ -88,10 +89,10 @@ class CarQueueScreen(carContext: CarContext, link: CarLink) : CarScreen(carConte
     override fun onGetTemplate(): Template {
         val header = Header.Builder()
             .setStartHeaderAction(Action.BACK)
-            .setTitle("Queue")
+            .setTitle(Lang.t("Queue"))
             .build()
         val shown = rows ?: return ListTemplate.Builder().setHeader(header).setLoading(true).build()
-        val list = ItemList.Builder().setNoItemsMessage("Nothing is queued")
+        val list = ItemList.Builder().setNoItemsMessage(Lang.t("Nothing is queued"))
         shown.forEach { item ->
             list.addItem(queueRow(item, item.mediaId == currentId))
         }
@@ -108,7 +109,7 @@ class CarQueueScreen(carContext: CarContext, link: CarLink) : CarScreen(carConte
             val window = Timeline.Window()
             val index = (0 until timeline.windowCount).firstOrNull { timeline.getWindow(it, window).mediaItem.mediaId == item.mediaId }
             if (index == null) {
-                CarToast.makeText(carContext, "That song left the queue", CarToast.LENGTH_SHORT).show()
+                CarToast.makeText(carContext, Lang.t("That song left the queue"), CarToast.LENGTH_SHORT).show()
                 return@launch
             }
             link.playQueueRow(index)

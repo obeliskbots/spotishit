@@ -10,6 +10,15 @@
  */
 package com.music.spotui.podcast.npv
 
+import com.metrolist.spotify.HtmlEntities
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.CompositeDecoder
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.encoding.decodeStructure
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -17,6 +26,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
@@ -185,36 +195,67 @@ object EpisodeParsers {
 
     private fun parse(text: String?): JsonObject? = text?.let { runCatching { json.parseToJsonElement(it).obj() }.getOrNull() }
 
+    /** The parts of the transcript's JSON that are used. */
+    @Serializable
+    private class TranscriptBody(
+        @Serializable(with = Sections::class) val section: List<TranscriptLine>? = null,
+        val timeSyncedStatus: JsonPrimitive? = null,
+        val language: JsonPrimitive? = null,
+    )
+
+    /**
+     * Turns each section into its line as soon as it is read. The transcript of a long episode names
+     * the time of every word, tens of thousands of them, and its whole JSON as a tree takes many
+     * times the memory of the lines.
+     */
+    private object Sections : KSerializer<List<TranscriptLine>> {
+        override val descriptor: SerialDescriptor = ListSerializer(JsonElement.serializer()).descriptor
+
+        override fun deserialize(decoder: Decoder): List<TranscriptLine> = decoder.decodeStructure(descriptor) {
+            val lines = ArrayList<TranscriptLine>()
+            while (true) {
+                val index = decodeElementIndex(descriptor)
+                if (index == CompositeDecoder.DECODE_DONE) break
+                decodeSerializableElement(descriptor, index, JsonElement.serializer()).obj()?.let(::line)?.let(lines::add)
+            }
+            lines
+        }
+
+        override fun serialize(encoder: Encoder, value: List<TranscriptLine>) = error("Transcripts are only read")
+    }
+
+    /** The line that [section] of a transcript describes, or null when it has no text. */
+    private fun line(section: JsonObject): TranscriptLine? {
+        val start = section.long("startMs") ?: section.long("text.sentence.startMs") ?: 0L
+        val sentence = section.at("text.sentence").obj()
+        val title = section.str("title.title")
+        val music = section.str("musicClosedCaption.text")
+        return when {
+            sentence != null -> {
+                val text = sentence.str("text").orEmpty().trim()
+                if (text.isEmpty()) return null
+                val marks = sentence.list("highlight").mapNotNull { mark ->
+                    val at = mark.long("startMs") ?: return@mapNotNull null
+                    WordMark(at, (mark.long("numChars") ?: 0L).toInt().coerceAtLeast(0))
+                }
+                TranscriptLine(sentence.long("startMs")?.takeIf { it > 0 } ?: start, text, TranscriptKind.TEXT, marks)
+            }
+            !title.isNullOrBlank() -> TranscriptLine(start, title.trim(), TranscriptKind.TITLE)
+            !music.isNullOrBlank() -> TranscriptLine(start, music.trim(), TranscriptKind.MUSIC)
+            else -> null
+        }
+    }
+
     /**
      * The read-along transcript from `transcript-read-along/v2` JSON: a `section` list in which
      * each entry has a `startMs` and one of `text.sentence` (with `text` and `highlight` word
      * marks), `title.title` or `musicClosedCaption.text`. `timeSyncedStatus` names the timing.
      */
     fun transcript(body: String?): Transcript? {
-        val root = parse(body) ?: return null
-        val lines = mutableListOf<TranscriptLine>()
-        for (section in root.list("section")) {
-            val start = section.long("startMs") ?: section.long("text.sentence.startMs") ?: 0L
-            val sentence = section.at("text.sentence").obj()
-            val title = section.str("title.title")
-            val music = section.str("musicClosedCaption.text")
-            when {
-                sentence != null -> {
-                    val text = sentence.str("text").orEmpty().trim()
-                    if (text.isEmpty()) continue
-                    val marks = sentence.list("highlight").mapNotNull { mark ->
-                        val at = mark.long("startMs") ?: return@mapNotNull null
-                        WordMark(at, (mark.long("numChars") ?: 0L).toInt().coerceAtLeast(0))
-                    }
-                    lines += TranscriptLine(sentence.long("startMs")?.takeIf { it > 0 } ?: start, text, TranscriptKind.TEXT, marks)
-                }
-                !title.isNullOrBlank() -> lines += TranscriptLine(start, title.trim(), TranscriptKind.TITLE)
-                !music.isNullOrBlank() -> lines += TranscriptLine(start, music.trim(), TranscriptKind.MUSIC)
-            }
-        }
+        val root = body?.let { runCatching { json.decodeFromString(TranscriptBody.serializer(), it) }.getOrNull() } ?: return null
+        val lines = root.section.orEmpty().sortedBy { it.startMs }
         if (lines.none { it.kind == TranscriptKind.TEXT }) return null
-        lines.sortBy { it.startMs }
-        val status = root.at("timeSyncedStatus")?.let { (it as? JsonPrimitive)?.content }.orEmpty()
+        val status = root.timeSyncedStatus?.content.orEmpty()
         val timing = when (status) {
             "SYLLABLE_SYNCED", "2" -> TranscriptTiming.WORDS
             "SENTENCE_SYNCED", "3" -> TranscriptTiming.LINES
@@ -225,7 +266,7 @@ object EpisodeParsers {
                 else -> TranscriptTiming.NONE
             }
         }
-        return Transcript(lines, timing, root.str("language").orEmpty())
+        return Transcript(lines, timing, root.language?.contentOrNull.orEmpty())
     }
 
     /**
@@ -258,7 +299,9 @@ object EpisodeParsers {
      * list of chapters.
      */
     fun chaptersFromDescription(description: String, durationMs: Long): List<Chapter> {
-        val text = description.replace(Regex("(?i)<br\\s*/?>|</p>"), "\n").replace(Regex("<[^>]+>"), "")
+        val text = HtmlEntities.decode(
+            description.replace(Regex("(?i)<br\\s*/?>|</p>"), "\n").replace(Regex("<[^>]+>"), ""),
+        )
         val found = mutableListOf<Triple<Long, Long?, String>>()
         for (raw in text.lines()) {
             val line = raw.trim()
@@ -373,6 +416,7 @@ object EpisodeParsers {
             description = plain(show.str("htmlDescription").orEmpty()),
             cover = cover,
             episodeDescription = plain(episode.str("htmlDescription").orEmpty()),
+            episodeHtml = episode.str("htmlDescription").orEmpty(),
         )
     }
 
@@ -380,10 +424,7 @@ object EpisodeParsers {
     fun plain(html: String): String {
         if (html.isEmpty()) return ""
         val text = html.replace(Regex("(?i)<br\\s*/?>"), "\n").replace(Regex("(?i)</p>\\s*"), "\n\n").replace(Regex("<[^>]+>"), "")
-        return text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
-            .replace("&#39;", "'").replace("&#34;", "\"").replace("&nbsp;", " ")
-            .replace(Regex("&#(\\d+);")) { m -> m.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: m.value }
-            .replace(Regex("\n{3,}"), "\n\n").trim()
+        return HtmlEntities.decode(text).replace(Regex("\n{3,}"), "\n\n").trim()
     }
 }
 
@@ -395,4 +436,6 @@ data class NpvShow(
     val description: String,
     val cover: String,
     val episodeDescription: String,
+    /** The episode's description as the service sends it, with its links. */
+    val episodeHtml: String = "",
 )

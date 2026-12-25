@@ -29,10 +29,4 @@ class LikeToggleTest {
     fun tappingAnUnlikedSongTargetsLiked() {
         assertEquals(true, LikeToggle.target(currentlyLiked = false))
     }
-
-    @Test
-    fun messageNamesTheStateThatWasApplied() {
-        assertEquals("Added to Liked Songs", LikeToggle.message(target = true))
-        assertEquals("Removed from Liked Songs", LikeToggle.message(target = false))
-    }
 }

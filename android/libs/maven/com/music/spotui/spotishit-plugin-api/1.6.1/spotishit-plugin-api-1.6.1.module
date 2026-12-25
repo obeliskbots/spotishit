@@ -1,0 +1,103 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.music.spotui",
+    "module": "spotishit-plugin-api",
+    "version": "1.6.1",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.11.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.3.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "spotishit-plugin-api-1.6.1.aar",
+          "url": "spotishit-plugin-api-1.6.1.aar",
+          "size": 317833,
+          "sha512": "857de420d2c9f59450912e3f43e301b9593560976e33c80a245c75bb1007d53c193962ac5dcaf730f33104ac4797b0636503570a292605851335abf118e268bc",
+          "sha256": "d56ae05b1e86d9216d8e19c2df9cd3a9b319d7429637e578fab2407a8ab68ccb",
+          "sha1": "34ff153df9ed889c3a83609fb9501e27947910c8",
+          "md5": "cb8ac5a2ce2f114b9233aec7b712a632"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.annotation",
+          "module": "annotation",
+          "version": {
+            "requires": "1.8.2"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.3.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "spotishit-plugin-api-1.6.1.aar",
+          "url": "spotishit-plugin-api-1.6.1.aar",
+          "size": 317833,
+          "sha512": "857de420d2c9f59450912e3f43e301b9593560976e33c80a245c75bb1007d53c193962ac5dcaf730f33104ac4797b0636503570a292605851335abf118e268bc",
+          "sha256": "d56ae05b1e86d9216d8e19c2df9cd3a9b319d7429637e578fab2407a8ab68ccb",
+          "sha1": "34ff153df9ed889c3a83609fb9501e27947910c8",
+          "md5": "cb8ac5a2ce2f114b9233aec7b712a632"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "spotishit-plugin-api-1.6.1-sources.jar",
+          "url": "spotishit-plugin-api-1.6.1-sources.jar",
+          "size": 93252,
+          "sha512": "25c096134420c137ceb679b59e0356570f7c64e9bbf1cc025bdf701114c5d55d95ffe183edb4f8aca31515b73c9d96611643bd978e0f28019c591c8e7b707ff4",
+          "sha256": "819c81899a3abcaff8f5f56c92653cfde278df4a9ea5959e6d601ce39ca507ca",
+          "sha1": "18da73b909d4c7f40c83b949d1deb0172f411543",
+          "md5": "72321611fc5ee41407a07485d62bbd34"
+        }
+      ]
+    }
+  ]
+}

@@ -10,9 +10,11 @@
  */
 package com.music.spotui.plugin.host.bundle
 
+import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.music.spotui.plugin.api.sandbox.AndroidExtensionLogger
@@ -23,8 +25,10 @@ import com.music.spotui.plugin.api.v1.IExtensionNet
 import com.music.spotui.plugin.api.v1.IExtensionSlot
 import com.music.spotui.plugin.api.v1.IExtensionStorage
 import com.music.spotui.plugin.api.v1.ISpotishitPlugin
+import dalvik.system.DexFile
 import dalvik.system.InMemoryDexClassLoader
 import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 
@@ -59,14 +63,26 @@ abstract class ExtensionSlotService : Service() {
             val fds = dexFds.orEmpty()
             require(fds.isNotEmpty()) { "At least one dex descriptor is required" }
 
-            val buffers = Array(fds.size) { idx ->
-                dexBuffer(fds[idx])
+            try {
+                return load(id, clsName, fds, net, storage)
+            } finally {
+                fds.forEach { runCatching { it.close() } }
             }
+        }
+
+        private fun load(
+            id: String,
+            clsName: String,
+            fds: List<ParcelFileDescriptor>,
+            net: IExtensionNet,
+            storage: IExtensionStorage,
+        ): ISpotishitPlugin {
+            val buffers = Array(fds.size) { idx -> dexBuffer(fds[idx]) }
             val hostLoader = SandboxedExtension::class.java.classLoader
                 ?: ExtensionSlotService::class.java.classLoader
                 ?: ClassLoader.getSystemClassLoader()
             val parentLoader = ApiParentClassLoader(hostLoader)
-            val classLoader = InMemoryDexClassLoader(buffers, parentLoader)
+            val classLoader = memoryLoader(buffers, parentLoader)
 
             val loadedClass = classLoader.loadClass(clsName)
             if (!SandboxedExtension::class.java.isAssignableFrom(loadedClass)) {
@@ -92,7 +108,20 @@ abstract class ExtensionSlotService : Service() {
                 loadedClassLoader = classLoader
             }
             Log.i(TAG, "Loaded sandboxed extension $id ($clsName) in isolated slot ${javaClass.simpleName}")
+            onExtensionLoaded(classLoader, fds)
             return rootBinder
+        }
+
+        /** Takes the host's [HOLDS_APP_CODE], [APP_CODE] and [REST] calls, which concern only the app and are not part of the plugin API. */
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code != HOLDS_APP_CODE && code != APP_CODE && code != REST) return super.onTransact(code, data, reply, flags)
+            data.enforceInterface(interfaceDescriptor.orEmpty())
+            when (code) {
+                HOLDS_APP_CODE -> reply?.writeInt(if (holdsAppCode()) 1 else 0)
+                APP_CODE -> data.readFileDescriptor()?.use(::onAppCode)
+                REST -> onRest()
+            }
+            return true
         }
 
         override fun unloadExtension() {
@@ -109,6 +138,33 @@ abstract class ExtensionSlotService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder = slotBinder
+
+    /**
+     * Called on a binder thread each time an extension has been loaded into this process by
+     * [loader]. [code] holds the extension's dex files and is closed when this returns.
+     */
+    protected open fun onExtensionLoaded(loader: ClassLoader, code: List<ParcelFileDescriptor>) = Unit
+
+    /**
+     * Whether Android unpacked the app's dex files into the memory of this process. It does so when
+     * the process may not read the compiled form of the app, which depends on the version of
+     * Android and on how the app was compiled last. Android answers with the same check that it
+     * makes when it opens the app.
+     */
+    @Suppress("DEPRECATION")
+    private fun holdsAppCode(): Boolean = runCatching { DexFile.isDexOptNeeded(applicationInfo.sourceDir) }.getOrDefault(true)
+
+    /**
+     * Called on a binder thread with the unpacked copy of each compressed dex file of the app
+     * ([AppCodeCopy]), if this process holds copies of its own. [code] is closed when this returns.
+     */
+    protected open fun onAppCode(code: ParcelFileDescriptor) = Unit
+
+    /**
+     * Called on a binder thread when the extension had no call for a while. It stays loaded and can
+     * be called again at any time.
+     */
+    protected open fun onRest() = Unit
 
     /**
      * Copies each line written to standard output and standard error into [logger] as well as to
@@ -222,31 +278,41 @@ abstract class ExtensionSlotService : Service() {
     }
 
     /**
+     * The constructor for several dex files is part of the public API since Android 8.1. Android 8.0
+     * has the same one and lets apps call it, but its documentation leaves it out.
+     */
+    @SuppressLint("NewApi")
+    private fun memoryLoader(dex: Array<ByteBuffer>, parent: ClassLoader) = InMemoryDexClassLoader(dex, parent)
+
+    /**
      * Returns the dex bytes behind [pfd] as a buffer for [InMemoryDexClassLoader].
      *
      * ART copies each buffer into its own read-only memory while the class loader is created, so
      * the buffer is needed only for that moment. A read-only mapping of the file is used when the
      * descriptor allows it: it takes no Java heap and only clean, file-backed pages, which the
      * system can drop. Otherwise the file is read once into a buffer of its exact length; a
-     * descriptor without a known length (for example a pipe) is read in chunks.
+     * descriptor without a known length (for example a pipe) is read in chunks. The descriptor
+     * stays open.
+     *
+     * Android 8 is given a copy of its own to read, whose format version it knows ([DexVersion]).
      */
-    private fun dexBuffer(pfd: ParcelFileDescriptor): ByteBuffer =
-        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-            val channel = input.channel
-            val size = runCatching { channel.size() }.getOrDefault(-1L)
-            if (size in 1..Int.MAX_VALUE.toLong()) {
-                runCatching { channel.map(FileChannel.MapMode.READ_ONLY, 0L, size) }.getOrNull()
-                    ?: ByteBuffer.allocateDirect(size.toInt()).also { buffer ->
-                        channel.position(0L)
-                        while (buffer.hasRemaining() && channel.read(buffer) >= 0) Unit
-                        buffer.flip()
-                    }
-            } else {
-                val out = ByteArrayOutputStream()
-                input.copyTo(out, 64 * 1024)
-                ByteBuffer.wrap(out.toByteArray())
-            }
+    private fun dexBuffer(pfd: ParcelFileDescriptor): ByteBuffer {
+        val input = FileInputStream(pfd.fileDescriptor)
+        val channel = input.channel
+        val size = runCatching { channel.size() }.getOrDefault(-1L)
+        if (size !in 1..Int.MAX_VALUE.toLong()) {
+            val out = ByteArrayOutputStream()
+            input.copyTo(out, 64 * 1024)
+            return ByteBuffer.wrap(out.toByteArray()).also(DexVersion::fitToSystem)
         }
+        val mapped = if (DexVersion.fitsSystem) runCatching { channel.map(FileChannel.MapMode.READ_ONLY, 0L, size) }.getOrNull() else null
+        return mapped ?: ByteBuffer.allocateDirect(size.toInt()).also { buffer ->
+            channel.position(0L)
+            while (buffer.hasRemaining() && channel.read(buffer) >= 0) Unit
+            buffer.flip()
+            DexVersion.fitToSystem(buffer)
+        }
+    }
 
     /**
      * Parent classloader for sandboxed `.sxt` dex buffers.
@@ -275,6 +341,15 @@ abstract class ExtensionSlotService : Service() {
 
     companion object {
         private const val TAG = "ExtensionSlot"
+
+        /** The call that hands a slot one file of the app's own code, outside the range [IExtensionSlot] numbers its calls in. */
+        internal const val APP_CODE = IBinder.LAST_CALL_TRANSACTION
+
+        /** The call that tells a slot that its extension had no call for a while. */
+        internal const val REST = IBinder.LAST_CALL_TRANSACTION - 1
+
+        /** The call that asks a slot whether [APP_CODE] is of use to it. It answers with 1 or 0. */
+        internal const val HOLDS_APP_CODE = IBinder.LAST_CALL_TRANSACTION - 2
 
         /** Storage file (relative to the extension's brokered files) holding the last crash trace. */
         const val CRASH_FILE = "spotishit-diag/last-crash.txt"

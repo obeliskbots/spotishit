@@ -23,12 +23,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.InputDevice
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -46,13 +43,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.annotation.RequiresApi
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ProfileStore
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.music.spotui.lyrics.ResourceWeb
 import com.music.spotui.stream.Lang
-import org.json.JSONObject
 import java.lang.ref.WeakReference
 import com.music.spotui.update.AppNotice
 import com.music.spotui.update.AppNoticeKind
@@ -67,9 +67,13 @@ import java.util.Locale
  * to the extension's callback address within a few seconds; the listener then sees nothing. When
  * the callback has not been reached after [HIDDEN_MS], the same page (not reloaded) is shown in a
  * panel over the app's current screen, so the listener can complete whatever it asks for. A
- * request that is not hidden is shown at once. A page that does not reach its callback within
- * [TIMEOUT_MS] is closed and reported as `timeout`. Requests the app starts on its own (not at
- * the listener's request) can stay hidden throughout and use a shorter time limit.
+ * request that is not hidden is shown at once. A page that is out of sight and does not reach its
+ * callback within [TIMEOUT_MS] is closed and reported as `timeout`; a page the listener sees stays
+ * until it is done or they close it. Requests the app starts on its own (not at the listener's
+ * request) can stay hidden throughout and use a shorter time limit.
+ *
+ * A verification widget that waits for a press says so ([WIDGET_WAITS_JS]), and the page is then
+ * shown without waiting for [HIDDEN_MS]. The press is always the listener's own.
  *
  * A hidden page an extension opens on its own ([Request.askFirst]) is not put in front of the
  * listener unannounced: when it needs them, a notice offers it ("Run check") and the page is
@@ -98,7 +102,7 @@ object OrpheonAuthHost {
     /** Time a hidden page has to reach its callback before it is shown. */
     const val HIDDEN_MS = 8_000L
 
-    /** Time any page has to reach its callback before it is closed. */
+    /** Time a page out of sight has to reach its callback before it is closed. */
     const val TIMEOUT_MS = 180_000L
 
     /** Script bridge offered to pages that hand over the callback address instead of navigating. */
@@ -118,6 +122,19 @@ object OrpheonAuthHost {
 
     /** Bridge message a page sends when it waits for the listener (for example a check box). */
     private const val INTERACTIVE_MESSAGE = "spotishit:interactive"
+
+    /**
+     * Tells the bridge when a Turnstile widget starts to wait for a press. The widget's frame
+     * reports each of its steps to the page it is on; the script only listens to those reports
+     * and changes nothing on the page.
+     */
+    internal const val WIDGET_WAITS_JS = """
+window.addEventListener('message', function (event) {
+  if (event.origin !== 'https://challenges.cloudflare.com') return;
+  if (!event.data || event.data.event !== 'interactiveBegin') return;
+  if (window.SpotiflacGrant) window.SpotiflacGrant.postMessage('$INTERACTIVE_MESSAGE');
+});
+"""
 
     /**
      * Time a sandboxed extension's result page stays open after its callback, so a request the
@@ -151,10 +168,12 @@ object OrpheonAuthHost {
         val onResult: ((Map<String, Any?>) -> Unit)? = null,
         /** Time a hidden page waits before it is shown; null keeps it hidden until it ends. */
         val revealAfterMs: Long? = HIDDEN_MS,
-        /** Time the page has to reach its callback before it is closed as `timeout`. */
+        /** Time a page out of sight has to reach its callback before it is closed as `timeout`. */
         val timeoutMs: Long = TIMEOUT_MS,
         /** When a hidden page needs the listener, a notice offers it before it is shown. */
         val askFirst: Boolean = false,
+        /** The page signs in to an account, see [applyAuthBrowserIdentity]. */
+        val account: Boolean = false,
     )
 
     /**
@@ -327,6 +346,7 @@ object OrpheonAuthHost {
         }
 
         init {
+            ResourceWeb.foreign(webView)
             configure(webView)
         }
 
@@ -394,15 +414,14 @@ object OrpheonAuthHost {
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mediaPlaybackRequiresUserGesture = true
             }
-            applyAuthBrowserIdentity(view, request.extensionId)
-            installAuthBrowserCompat(view)
+            if (request.account) applyAuthBrowserIdentity(view, request.extensionId)
             suppressRequestedWith(view)
             if (view === webView) {
-                view.setBackgroundColor(Color.BLACK)
+                view.setBackgroundColor(PANEL_COLOR)
                 addBridge(view)
                 view.webViewClient = PageClient()
                 view.webChromeClient = WindowClient()
-                addStartScript(view)
+                addStartScripts(view)
             }
         }
 
@@ -437,17 +456,24 @@ object OrpheonAuthHost {
             if (reached(value)) finishWithUrl(value)
         }
 
-        /** Adds the request's document-start script to the page's own origin, when it has one. */
-        private fun addStartScript(view: WebView) {
-            val script = request.documentStartScript?.takeIf { it.isNotBlank() } ?: return
+        /**
+         * Adds [WIDGET_WAITS_JS] to the pages that have the callback bridge, and the request's own
+         * document-start script, when it has one, to the page's origin.
+         */
+        private fun addStartScripts(view: WebView) {
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                Log.w(TAG, "${request.extensionId}: this WebView cannot run the page's result script")
+                Log.w(TAG, "${request.extensionId}: this WebView cannot run the page's scripts")
                 return
             }
             val page = android.net.Uri.parse(request.url)
-            val origin = "${page.scheme}://${page.host}"
-            runCatching { WebViewCompat.addDocumentStartJavaScript(view, script, setOf(origin)) }
-                .onFailure { Log.w(TAG, "${request.extensionId}: could not add the page's result script", it) }
+            addStartScript(view, WIDGET_WAITS_JS, orpheonBridgeOrigins(request.url))
+            addStartScript(view, request.documentStartScript, setOf("${page.scheme}://${page.host}"))
+        }
+
+        private fun addStartScript(view: WebView, script: String?, origins: Set<String>) {
+            if (script.isNullOrBlank() || origins.isEmpty()) return
+            runCatching { WebViewCompat.addDocumentStartJavaScript(view, script, origins) }
+                .onFailure { Log.w(TAG, "${request.extensionId}: could not add a script to the page", it) }
         }
 
         private fun cookieManager(view: WebView): CookieManager =
@@ -539,7 +565,7 @@ object OrpheonAuthHost {
             Log.i(TAG, "${request.extensionId}: page ${request.requestId} needs the listener; offering it")
             // Only an extension in use offers its page; for one that works in the background the
             // request waits unanswered and the note stays in its debug journal.
-            val text = Lang.t("{} needs a quick browser check").replaceFirst("{}", request.extensionName)
+            val text = Lang.format("{} needs a quick browser check", request.extensionName)
             com.music.spotui.extensions.ExtensionAttention.warn(request.extensionId, text) {
                 AppNotice.show(text, AppNoticeKind.WARNING, ASK_NOTICE_MS, Lang.t("Run check")) {
                     noteListenerAction(request.extensionId)
@@ -570,15 +596,22 @@ object OrpheonAuthHost {
 
             val root = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.parseColor("#121212"))
+                setBackgroundColor(PANEL_COLOR)
                 isClickable = true
                 isFocusable = true
-                fitsSystemWindows = false
+            }
+            // Keeps the page clear of the system bars, the camera cut-out and the keyboard.
+            ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+                val covered = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime(),
+                )
+                view.setPadding(covered.left, covered.top, covered.right, covered.bottom)
+                insets
             }
             val header = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), statusBarHeight(activity) + dp(6), dp(16), dp(6))
+                setPadding(dp(8), dp(6), dp(16), dp(6))
             }
             val close = TextView(activity).apply {
                 text = "✕"
@@ -609,11 +642,13 @@ object OrpheonAuthHost {
             header.addView(close, LinearLayout.LayoutParams(WRAP, WRAP))
             header.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
             root.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
-            root.addView(webView, LinearLayout.LayoutParams(MATCH, 0, 1f).apply {
-                bottomMargin = navigationBarHeight(activity)
-            })
+            // A check's page is often only the widget, placed in the page's corner.
+            val margin = if (request.account) 0 else dp(16)
+            root.addView(webView, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { setMargins(margin, margin, margin, 0) })
             decor.addView(root, FrameLayout.LayoutParams(MATCH, MATCH))
             root.bringToFront()
+            ViewCompat.requestApplyInsets(root)
+            main.removeCallbacks(timeout)
             panel = root
             panelActivity = WeakReference(activity)
             (activity as? ComponentActivity)?.let { component ->
@@ -622,7 +657,8 @@ object OrpheonAuthHost {
                         if (webView.canGoBack()) webView.goBack() else finishWithError("closed")
                     }
                 }
-                component.onBackPressedDispatcher.addCallback(callback)
+                // Tied to the screen, so it is still the first to get Back after the app was left.
+                component.onBackPressedDispatcher.addCallback(component, callback)
                 backCallback = callback
             }
             webView.requestFocus()
@@ -704,12 +740,15 @@ object OrpheonAuthHost {
             detachPanel()
             detachFromParent()
             cookieManager(webView).flush()
-            val renderer = if (profileApplied) runCatching { webView.webViewRenderProcess }.getOrNull() else null
+            val renderer = if (profileApplied && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { webView.webViewRenderProcess }.getOrNull() else null
             runCatching {
                 webView.stopLoading()
+                ResourceWeb.released(webView)
                 webView.destroy()
             }
             if (session === this) session = null
+            // Read above, from Android 10 on.
+            //noinspection NewApi
             renderer?.let { releaseRenderer(it, profileName) }
             report(request, payload)
         }
@@ -750,6 +789,7 @@ object OrpheonAuthHost {
                     main.removeCallbacks(timeout)
                     detachPanel()
                     detachFromParent()
+                    ResourceWeb.released(view)
                     if (session === this@Session) session = null
                     report(this@Session.request, mapOf("id" to this@Session.request.requestId, "error" to "closed"))
                 }
@@ -796,6 +836,12 @@ object OrpheonAuthHost {
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                         take(url)
                     }
+
+                    // The main page shares this renderer and reports its loss.
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        view.destroy()
+                        return true
+                    }
                 }
                 transport.webView = probe
                 resultMsg.sendToTarget()
@@ -821,6 +867,7 @@ object OrpheonAuthHost {
      * other page; a page of the same profile that opened in the meantime keeps it. Cookies and
      * site storage live in the app's own process and were flushed before, so nothing is lost.
      */
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun releaseRenderer(renderer: WebViewRenderProcess, profile: String) {
         main.post {
             if (session?.profileName == profile) return@post
@@ -832,6 +879,7 @@ object OrpheonAuthHost {
     private fun profileNameFor(extensionId: String): String =
         "orpheon-auth-" + extensionId.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9._-]"), "_")
 
+    @SuppressLint("RestrictedApi")
     private fun suppressRequestedWith(view: WebView) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             runCatching { WebSettingsCompat.setRequestedWithHeaderOriginAllowList(view.settings, emptySet()) }
@@ -848,18 +896,7 @@ object OrpheonAuthHost {
         }.joinToString(",")
     }
 
-    private fun statusBarHeight(activity: Activity): Int {
-        val insets = activity.window?.decorView?.rootWindowInsets ?: return 0
-        @Suppress("DEPRECATION")
-        return insets.systemWindowInsetTop
-    }
-
-    private fun navigationBarHeight(activity: Activity): Int {
-        val insets = activity.window?.decorView?.rootWindowInsets ?: return 0
-        @Suppress("DEPRECATION")
-        return insets.systemWindowInsetBottom
-    }
-
+    private const val PANEL_COLOR = 0xFF121212.toInt()
     private const val OFFSCREEN_PX = 100_000f
     private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -885,13 +922,9 @@ internal fun orpheonBridgeOrigins(url: String): Set<String> {
 }
 
 /**
- * Returns a normal mobile browser user agent for verification pages, based on the WebView's
- * default [raw] user agent.
- *
- * WebView's default user agent marks the client as an embedded WebView (`; wv` and
- * `Version/4.0`). Some verification services answer that marker by repeating their check instead
- * of letting it finish. The page receives the same text as Chrome for Android sends; the text is
- * stored with the page's cookies and sent with later extension requests.
+ * Returns the user agent Chrome for Android sends, based on the WebView's default [raw] one, which
+ * marks the client as an embedded WebView (`; wv` and `Version/4.0`). The text is stored with the
+ * page's cookies and sent with later extension requests.
  */
 internal fun authBrowserUserAgent(raw: String): String {
     val major = Regex("Chrome/(\\d+)").find(raw)?.groupValues?.get(1)
@@ -905,12 +938,12 @@ internal fun authBrowserUserAgent(raw: String): String {
 }
 
 /**
- * Gives verification pages the user agent and client hints of Chrome for Android. WebView's
- * own user agent and `Sec-CH-UA` brand mark the client as a WebView, which verification
- * services answer with a repeating check. The hints must describe the same browser as the
- * user agent string, so both are set together (and reach every frame, including the widget's
- * own origin). The brand list mirrors the installed Chrome: the browser brand, its GREASE
- * brand, and Chromium, each with its full version.
+ * Gives pages that sign in to an account the user agent and client hints of Chrome for Android,
+ * because account services such as Google's do not offer their sign-in form to a client that names
+ * itself a WebView. Verification checks do not need this and get the WebView's own identity. The
+ * hints describe the same browser as the user agent string, so both are set together. The brand
+ * list mirrors the installed Chrome: the browser brand, its GREASE brand, and Chromium, each with
+ * its full version.
  */
 internal fun applyAuthBrowserIdentity(view: WebView, extensionId: String) {
     val tag = "OrpheonAuth"
@@ -951,256 +984,5 @@ internal fun applyAuthBrowserIdentity(view: WebView, extensionId: String) {
         WebSettingsCompat.setUserAgentMetadata(view.settings, metadata)
     }.onFailure {
         Log.w(tag, "$extensionId: could not set user agent hints", it)
-    }
-}
-
-/**
- * Adds the browser compatibility scripts and touch helper to an authentication or verification
- * page.
- *
- * The document-start script fills the small browser differences between WebView and Chrome for
- * Android that verification widgets read (platform string, `window.chrome`, outer window size,
- * focus and visibility). The touch helper looks for a visible Cloudflare Turnstile widget and
- * taps its "Verify you are human" checkbox with a real touch event. Turnstile's widget sits in a
- * closed shadow root, so the page itself cannot reach the checkbox; a real touch on the widget's
- * left side reaches it through the normal browser input path. It only taps the checkbox control;
- * the page's own verification request and result handling stay unchanged.
- */
-internal fun installAuthBrowserCompat(view: WebView) {
-    installCloudflareCheckTap(view)
-    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-    runCatching {
-        WebViewCompat.addDocumentStartJavaScript(view, AUTH_BROWSER_COMPAT_JS, setOf("*"))
-    }.onFailure {
-        Log.w("OrpheonAuth", "could not add the browser compatibility script", it)
-    }
-}
-
-private val AUTH_BROWSER_COMPAT_JS = """
-(function () {
-  'use strict';
-  try {
-    if (navigator.platform === 'Linux aarch64') {
-      Object.defineProperty(Navigator.prototype, 'platform', {
-        configurable: true,
-        enumerable: true,
-        get: function () { return 'Linux armv81'; }
-      });
-    }
-  } catch (e) {}
-  try {
-    if (!window.chrome) {
-      window.chrome = {
-        csi: function () {
-          return {
-            onloadT: Date.now(),
-            startE: Date.now() - 200,
-            pageT: window.performance ? window.performance.now() : 0,
-            tran: 15
-          };
-        },
-        loadTimes: function () {
-          var t = window.performance ? window.performance.now() / 1000 : 0;
-          return {
-            requestTime: t, startLoadTime: t, commitLoadTime: t,
-            finishDocumentLoadTime: t, finishLoadTime: t, firstPaintTime: t,
-            firstPaintAfterLoadTime: 0, navigationType: 'Other',
-            wasFetchedViaSpdy: true, wasNpnNegotiated: true,
-            npnNegotiatedProtocol: 'h2', wasAlternateProtocolAvailable: false,
-            connectionInfo: 'h2'
-          };
-        }
-      };
-    }
-  } catch (e) {}
-  try {
-    Object.defineProperty(window, 'outerWidth', {
-      configurable: true,
-      get: function () {
-        return (window.screen && window.screen.width) || window.innerWidth;
-      }
-    });
-    Object.defineProperty(window, 'outerHeight', {
-      configurable: true,
-      get: function () {
-        return (window.screen && window.screen.height) || window.innerHeight;
-      }
-    });
-  } catch (e) {}
-  try {
-    document.hasFocus = function () { return true; };
-  } catch (e) {}
-  try {
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true, get: function () { return 'visible'; }
-    });
-        Object.defineProperty(document, 'hidden', {
-      configurable: true,
-      get: function () { return false; }
-    });
-  } catch (e) {}
-})();
-""".trimIndent()
-
-/**
- * Finds a visible Cloudflare Turnstile widget in the page's main frame. Turnstile places its
- * widget beside the hidden `cf-turnstile-response` field and draws the checkbox about 28 CSS
- * pixels from the widget's left edge, centred vertically.
- */
-private val CLOUDFLARE_TAP_LOOKUP_JS = """
-(function () {
-  try {
-    var fields = document.querySelectorAll('input[name="cf-turnstile-response"]');
-    for (var i = 0; i < fields.length; i++) {
-      var field = fields[i];
-      if (field.value) continue;
-      var host = field.previousElementSibling;
-      if (!host) continue;
-      var rect = host.getBoundingClientRect();
-      if (!rect || rect.width < 80 || rect.height < 30) continue;
-      if (rect.bottom <= 0 || rect.top >= window.innerHeight ||
-          rect.right <= 0 || rect.left >= window.innerWidth) continue;
-      var style = window.getComputedStyle(host);
-      if (style.display === 'none' || style.visibility === 'hidden' ||
-          parseFloat(style.opacity || '1') < 0.05) continue;
-      return {
-        id: field.id || '',
-        x: rect.left + 28,
-        y: rect.top + rect.height / 2,
-        innerWidth: window.innerWidth || 0,
-        innerHeight: window.innerHeight || 0
-      };
-    }
-  } catch (e) {}
-  return null;
-})()
-""".trimIndent()
-
-/**
- * Taps the Cloudflare Turnstile checkbox with a real touch event on the WebView. This reaches
- * the checkbox inside Turnstile's closed shadow root and produces the trusted pointer events a
- * verification widget expects. Polling runs while the page is attached and stops when it is
- * detached or destroyed.
- */
-private fun installCloudflareCheckTap(view: WebView) {
-    val poller = CloudflareCheckTap(view)
-    view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) {
-            poller.start()
-        }
-
-        override fun onViewDetachedFromWindow(v: View) {
-            poller.stop()
-        }
-    })
-    if (view.isAttachedToWindow) poller.start()
-}
-
-private class CloudflareCheckTap(private val view: WebView) {
-    private val handler = Handler(Looper.getMainLooper())
-    private var running = false
-    private var awaitingReply = false
-    private var widgetId: String? = null
-    private var tapsForWidget = 0
-    private var lastTapAt = 0L
-
-    private val poll = Runnable { pollOnce() }
-
-    fun start() {
-        if (running) return
-        running = true
-        handler.postDelayed(poll, FIRST_POLL_MS)
-    }
-
-    fun stop() {
-        running = false
-        awaitingReply = false
-        handler.removeCallbacks(poll)
-    }
-
-    private fun pollOnce() {
-        if (!running) return
-        if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) {
-            schedule()
-            return
-        }
-        if (awaitingReply) {
-            schedule()
-            return
-        }
-        awaitingReply = true
-        val width = view.width
-        val height = view.height
-        view.evaluateJavascript(CLOUDFLARE_TAP_LOOKUP_JS) { raw ->
-            awaitingReply = false
-            if (!running) return@evaluateJavascript
-            onLookup(raw, width, height)
-            schedule()
-        }
-    }
-
-    private fun schedule() {
-        if (!running) return
-        handler.postDelayed(poll, POLL_MS)
-    }
-
-    private fun onLookup(raw: String?, width: Int, height: Int) {
-        val text = raw?.trim().orEmpty()
-        val widget = if (text.startsWith("{")) {
-            runCatching { JSONObject(text) }.getOrNull()
-        } else {
-            null
-        }
-        if (widget == null) {
-            widgetId = null
-            tapsForWidget = 0
-            return
-        }
-        val id = widget.optString("id")
-        if (id != widgetId) {
-            widgetId = id
-            tapsForWidget = 0
-        }
-        if (tapsForWidget >= MAX_TAPS) return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastTapAt < TAP_GAP_MS) return
-        val innerWidth = widget.optDouble("innerWidth", 0.0)
-        val innerHeight = widget.optDouble("innerHeight", 0.0)
-        if (innerWidth <= 0.0 || innerHeight <= 0.0) return
-        val x = (widget.optDouble("x", 0.0) * width / innerWidth).toFloat()
-        val y = (widget.optDouble("y", 0.0) * height / innerHeight).toFloat()
-        if (x < 0f || y < 0f || x >= width || y >= height) return
-        tapsForWidget += 1
-        lastTapAt = now
-        tap(x, y)
-    }
-
-    private fun tap(x: Float, y: Float) {
-        val downTime = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
-            source = InputDevice.SOURCE_TOUCHSCREEN
-        }
-        val sent = runCatching { view.dispatchTouchEvent(down) }.getOrDefault(false)
-        if (!sent) {
-            down.recycle()
-            return
-        }
-        Log.d("OrpheonAuth", "tapped a Cloudflare checkbox")
-        handler.postDelayed({
-            val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0).apply {
-                source = InputDevice.SOURCE_TOUCHSCREEN
-            }
-            runCatching { view.dispatchTouchEvent(up) }
-            down.recycle()
-            up.recycle()
-        }, TAP_PRESS_MS)
-    }
-
-    private companion object {
-        const val FIRST_POLL_MS = 300L
-        const val POLL_MS = 400L
-        const val TAP_GAP_MS = 1_700L
-        const val TAP_PRESS_MS = 60L
-        const val MAX_TAPS = 6
     }
 }

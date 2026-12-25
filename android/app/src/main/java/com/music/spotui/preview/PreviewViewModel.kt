@@ -19,21 +19,30 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import com.metrolist.spotify.SpotifyWatchFeed
 import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.BrowseTileImages
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.isSongLiked
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.dj.DjReelTaste
 import com.music.spotui.dj.ReelSeed
+import com.music.spotui.library.FollowedArtists
+import com.music.spotui.net.DataMode
+import com.music.spotui.play.PlayingBars
+import com.music.spotui.vibes.Vibes
+import com.music.spotui.video.wokenByPictures
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Random
 import javax.inject.Inject
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -127,6 +136,28 @@ class PreviewViewModel @Inject constructor(
     /** Canvas video addresses by track id, for songs that have one. */
     val canvas: StateFlow<Map<String, String>> = _canvas
 
+    private val _details = MutableStateFlow<Map<String, SpotifyWatchFeed.Item>>(emptyMap())
+    /** What is known about the songs by track id: artists with pictures and followers, and tags. */
+    val details: StateFlow<Map<String, SpotifyWatchFeed.Item>> = _details
+
+    private val _muted = MutableStateFlow(mutedByListener)
+    /** True while the clips play without sound. */
+    val muted: StateFlow<Boolean> = _muted
+
+    /** Whether the listener follows an artist, by artist id. */
+    val followed: StateFlow<Map<String, Boolean>> = FollowedArtists.states
+
+    private val _title = MutableStateFlow("")
+    /** The name of the playlist, album or tag the feed shows, for its top bar. */
+    val title: StateFlow<String> = _title
+
+    private val _tags = MutableStateFlow<List<SpotifyWatchFeed.Tag>>(emptyList())
+    /** In a tag's feed, that tag and its neighbours, one of which is shown ([tagIndex]). */
+    val tags: StateFlow<List<SpotifyWatchFeed.Tag>> = _tags
+
+    private val _tagIndex = MutableStateFlow(0)
+    val tagIndex: StateFlow<Int> = _tagIndex
+
     private val _hint = MutableStateFlow(false)
     /** True while the screen should show how to move to the next song. */
     val hint: StateFlow<Boolean> = _hint
@@ -139,6 +170,7 @@ class PreviewViewModel @Inject constructor(
     private val audio = ReelAudio(context, viewModelScope).also {
         it.listener = this
         it.focusLost = { _playing.value = false }
+        it.muted = mutedByListener
     }
     private val store = ReelStore(context)
     private var dj: DjReelTaste? = null
@@ -157,7 +189,10 @@ class PreviewViewModel @Inject constructor(
 
     private var view: OpenView? = null
     private var current = -1
-    private var started = false
+
+    /** True once the feed was opened. */
+    var started = false
+        private set
     private var hidden = false
     private var resumeOnClose = false
     private var startedSong = false
@@ -168,6 +203,25 @@ class PreviewViewModel @Inject constructor(
     private val canvasMisses = HashSet<String>()
     private val inflight = HashSet<String>()
     private val lookups = HashSet<String>()
+    private val quickLookups = HashSet<String>()
+
+    /** Songs the preview service has no details of; their Canvas is asked for on its own. */
+    private val plain = HashSet<String>()
+
+    /** The preview service's feed of this list, with the token of its next answer. */
+    private var source: PlaylistPreviews.Source? = null
+    private var nextPage: ByteArray? = null
+    private var pagesLeft = false
+    private var pageJob: Job? = null
+
+    /** The place of the last song the loaded answers reach in a list shown in the feed's order. */
+    private var covered = -1
+
+    /** What was loaded of the tags shown before, so moving back to one shows its songs at once. */
+    private class TagFeed(val items: List<ReelItem>, val next: ByteArray?, val more: Boolean)
+
+    private val tagFeeds = HashMap<String, TagFeed>()
+    private var restJob: Job? = null
     private val usedSeeds = HashSet<String>()
     private val spareSeeds = ArrayDeque<Triple<ReelSeed, LaneKind, String>>()
     private val netPermits = Semaphore(3)
@@ -178,7 +232,9 @@ class PreviewViewModel @Inject constructor(
     private var viewsSinceSave = 0
     private var lastSupplyAt = 0L
     private var settleJob: Job? = null
-    private var videoPlayer: ExoPlayer? = null
+    private val _video = MutableStateFlow<ExoPlayer?>(null)
+    /** The one player of the Canvas videos, or null while no video is known or the feed rests. */
+    val video: StateFlow<ExoPlayer?> = _video
     private var exploreReason: ExploreReason? = null
 
     /**
@@ -189,15 +245,20 @@ class PreviewViewModel @Inject constructor(
     var playlistFeed = false
         private set
 
-    /** The name of the playlist a playlist feed shows, for its top bar. */
-    var playlistTitle = ""
+    /** The song whose like the feed shows ([startLike]), or null in every other feed. */
+    var like: ReelSeed? = null
         private set
+
+    /** True when the songs are those of a tag, which arrive with the service's answers. */
+    val tagFeed: Boolean get() = source?.kind == SpotifyWatchFeed.TAG
+
+    private val hintStore = context.getSharedPreferences("spotishit_previews", Context.MODE_PRIVATE)
 
     /** Opens the feed once: resumes the saved queue at once and starts fetching lanes. */
     fun start() {
         if (started) return
         started = true
-        resumeOnClose = SongPlayer.isPlaying()
+        resumeOnClose = SongPlayer.playsOrWaits()
         if (resumeOnClose) SongPlayer.pause()
         val playingSong = currentSongState.queue.value.firstOrNull { it.id == currentSongState.songId.value }
         viewModelScope.launch {
@@ -206,7 +267,7 @@ class PreviewViewModel @Inject constructor(
                 store.read()
             }
             val resume = ReelStore.restore(engine, saved, System.currentTimeMillis())
-            _hint.value = !engine.hintShown
+            _hint.value = !hintStore.getBoolean(HINT_SEEN, false)
             publishGoal()
             if (resume.size >= 2) {
                 engine.restoreFeed(resume)
@@ -216,7 +277,9 @@ class PreviewViewModel @Inject constructor(
                 publish()
                 _status.value = Status.READY
                 Log.i(TAG, "resumed ${resume.size} songs")
+                lookUpAhead()
             }
+            loadFollowed()
             playingSong?.let { song ->
                 if (ReelItem.validId(song.spotifyTrackId)) {
                     addSeedLane(ReelSeed(song.spotifyTrackId, song.title, song.singer), LaneKind.PLAYING, reason("Because you're listening to “{}”", song.title))
@@ -248,15 +311,19 @@ class PreviewViewModel @Inject constructor(
     /**
      * Opens the feed once for a playlist: its songs in their order, starting at
      * [PlaylistPreviews.Request.startAt], each with its preview clip. Songs the listener already
-     * likes show as liked. Nothing is fetched beyond the clips and Canvas videos of these songs.
+     * likes show as liked. Nothing is fetched beyond the clips, Canvas videos and details of these
+     * songs. The feed of a tag starts empty and is filled by the service's answers.
      */
     fun startPlaylist(request: PlaylistPreviews.Request) {
         if (started) return
+        request.like?.let { return startLike(request, it) }
         started = true
         playlistFeed = true
-        playlistTitle = request.title
+        _title.value = request.title
+        source = request.source
+        pagesLeft = request.source?.ordered == true && request.startAt == 0
         PlaylistPreviews.taken(request)
-        resumeOnClose = SongPlayer.isPlaying()
+        resumeOnClose = SongPlayer.playsOrWaits()
         if (resumeOnClose) SongPlayer.pause()
         viewModelScope.launch {
             val items = withContext(Dispatchers.Default) {
@@ -268,27 +335,198 @@ class PreviewViewModel @Inject constructor(
                 PreviewClips.load(context)
                 store.read()
             }
-            // The saved discovery state is read only for the swipe hint and the like goals; its
-            // queue is not shown and nothing is written back.
+            // The saved discovery state is read only for the like goals; its queue is not shown and
+            // nothing is written back.
             ReelStore.restore(engine, saved, System.currentTimeMillis())
-            _hint.value = !engine.hintShown
+            _hint.value = !hintStore.getBoolean(HINT_SEEN, false)
+            request.source?.takeIf { tagFeed }?.let { _tags.value = listOf(SpotifyWatchFeed.Tag(it.id, request.title)) }
             engine.restoreFeed(items)
             val found = HashMap(_clips.value)
             items.forEach { item -> PreviewClips.cached(context, item)?.let { found[item.id] = ClipState.Found(it) } }
             _clips.value = found
-            val likedIds = Api.HomeCache.likedSongs.orEmpty().mapTo(HashSet()) { it.spotifyTrackId }
+            val likedIds = HomeCache.likedSongs.orEmpty().mapTo(HashSet()) { it.spotifyTrackId }
             _liked.value = items.asSequence().map { it.id }.filter { it in likedIds }.toSet()
             publish()
-            _status.value = if (engine.items.isEmpty()) Status.FAILED else Status.READY
             Log.i(TAG, "playlist feed with ${engine.items.size} songs")
+            if (tagFeed) {
+                loadPage()
+            } else {
+                _status.value = if (engine.items.isEmpty()) Status.FAILED else Status.READY
+                lookUpAhead()
+            }
+            loadFollowed()
         }
+    }
+
+    /**
+     * Opens the feed once for songs like [song], ordered by the listener's taste and by what they do with
+     * the songs shown. It finds more as it is swiped, first like the songs that are liked in it. Songs from
+     * Liked Songs are left out, songs of earlier feeds are not, and the saved discovery feed stays as it was.
+     */
+    private fun startLike(request: PlaylistPreviews.Request, song: ReelSeed) {
+        started = true
+        like = song
+        _title.value = request.title
+        PlaylistPreviews.taken(request)
+        resumeOnClose = SongPlayer.playsOrWaits()
+        if (resumeOnClose) SongPlayer.pause()
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                PreviewClips.load(context)
+                store.read()
+            }
+            ReelStore.restore(engine, ReelStore.Saved(saved.state, saved.model, seen = emptyList(), queue = null), System.currentTimeMillis())
+            engine.liked += HomeCache.likedSongs.orEmpty().map { it.spotifyTrackId }
+            _hint.value = !hintStore.getBoolean(HINT_SEEN, false)
+            addSeedLane(song, LaneKind.ALIKE, "")
+            loadFollowed()
+            if (loadTaste() != null) onSupplyChanged(replan = true)
+        }
+    }
+
+    /** Reads which artists the listener follows, once the first song had time to start. */
+    private fun CoroutineScope.loadFollowed() {
+        launch(Dispatchers.IO) {
+            delay(1_200)
+            runCatching { api.getFollowedArtists().collect { artists -> FollowedArtists.listed(context, artists.map { it.id }) } }
+        }
+    }
+
+    /** Follows [artist], or stops following it. */
+    fun toggleFollow(artist: SpotifyWatchFeed.Artist) =
+        FollowedArtists.set(context, artist.id, artist.name, !FollowedArtists.follows(artist.id))
+
+    /** Turns the clips' sound off or on again; the choice holds until the app is closed. */
+    fun toggleMuted() {
+        mutedByListener = !_muted.value
+        _muted.value = mutedByListener
+        audio.muted = mutedByListener
+    }
+
+    /**
+     * Writes the levels heard in the frame of [frameNanos] to [out] and returns the beat, or
+     * returns -1 while the sound is not measured: those of the clip on screen, or of the app's
+     * player while it plays the whole song.
+     */
+    fun beat(frameNanos: Long, out: FloatArray): Float {
+        if (fullId == null || engine.items.getOrNull(current)?.id != fullId) return audio.beat(PlayingBars.heardAt(frameNanos), out)
+        val frame = PlayingBars.frame(frameNanos) ?: return -1f
+        out[0] = frame.bass
+        out[1] = frame.lowMid
+        out[2] = frame.mid
+        out[3] = frame.highMid
+        out[4] = frame.treble
+        return frame.beat
+    }
+
+    // ── The preview service's feeds ────────────────────────────────────
+
+    /** Loads the next answer of this list's feed: details of about 30 songs, or a tag's next songs. */
+    private fun loadPage() {
+        val from = source ?: return
+        if (!pagesLeft || pageJob?.isActive == true) return
+        pageJob = viewModelScope.launch {
+            val page = ReelDetails.page(context, from.kind, from.id, nextPage)
+            if (source !== from) return@launch
+            if (page == null) {
+                pagesLeft = false
+                if (tagFeed && engine.items.isEmpty()) _status.value = Status.FAILED
+                lookUpAhead()
+                return@launch
+            }
+            nextPage = page.next
+            pagesLeft = page.next != null && page.items.isNotEmpty()
+            if (tagFeed) {
+                engine.restoreFeed(page.items.map { ReelItem(it.trackId, it.title, it.artistLine, it.album, it.cover, 0, false) })
+                publish()
+                markLiked(page.items.map { it.trackId })
+                if (_tags.value.size <= 1) _tags.value = _tags.value + page.tags.filter { it.id != from.id }
+                tagFeeds[from.id] = TagFeed(engine.items.toList(), nextPage, pagesLeft)
+                _status.value = if (engine.items.isEmpty()) Status.FAILED else Status.READY
+                covered = engine.items.lastIndex
+            } else {
+                val ids = page.items.mapTo(HashSet()) { it.trackId }
+                val last = engine.items.indexOfLast { it.id in ids }
+                // An answer about none of the list's songs means the two are not in the same order.
+                if (last <= covered) pagesLeft = false else covered = last
+            }
+            useDetails(page.items)
+            lookUpAhead()
+        }
+    }
+
+    /** Shows the songs of the tag at [index] of [tags]. */
+    fun showTag(index: Int) {
+        val tag = _tags.value.getOrNull(index) ?: return
+        if (index == _tagIndex.value || !tagFeed) return
+        settleJob?.cancel()
+        pageJob?.cancel()
+        finishView()
+        if (fullId != null) {
+            if (SongPlayer.isPlaying()) SongPlayer.pause()
+            endFull()
+        }
+        current = -1
+        audio.arrange(null, emptyList(), emptyList(), emptyList(), false)
+        engine.clearFeed()
+        val kept = tagFeeds[tag.id]
+        source = PlaylistPreviews.Source(SpotifyWatchFeed.TAG, tag.id)
+        nextPage = kept?.next
+        pagesLeft = kept?.more ?: true
+        kept?.let { engine.restoreFeed(it.items) }
+        covered = engine.items.lastIndex
+        publish()
+        _title.value = tag.title
+        _tagIndex.value = index
+        _status.value = if (engine.items.isEmpty()) Status.LOADING else Status.READY
+        if (engine.items.isEmpty()) loadPage() else lookUpAhead()
+    }
+
+    /** Takes over what the service said about [found]: details, Canvas videos and clips. */
+    private fun useDetails(found: List<SpotifyWatchFeed.Item>) {
+        if (found.isEmpty()) return
+        _details.value = _details.value + found.associateBy { it.trackId }
+        val videos = if (DataMode.saverNow(context)) emptyList() else found.filter { it.canvas.isNotBlank() }
+        if (videos.isNotEmpty()) {
+            _canvas.value = _canvas.value + videos.associate { it.trackId to it.canvas }
+            if (!hidden) canvasPlayer()
+        }
+        val clips = found.filter { it.clip.isNotBlank() && _clips.value[it.trackId] !is ClipState.Found }
+        if (clips.isNotEmpty()) {
+            _clips.value = _clips.value + clips.associate { it.trackId to ClipState.Found(PreviewClips.Clip(it.clip, PreviewClips.SPOTIFY)) }
+            clips.forEach { PreviewClips.keep(context, it.trackId, it.clip) }
+        }
+        arrangeAudio()
+    }
+
+    /** Marks the songs among [ids] that are in Liked Songs. */
+    private fun markLiked(ids: List<String>) {
+        val saved = HomeCache.likedSongs.orEmpty().mapTo(HashSet()) { it.spotifyTrackId }
+        _liked.value = _liked.value + ids.filter { it in saved }
+    }
+
+    /** Reads again whether [item] is liked, after a sheet that can change it was open. */
+    fun refreshLiked(item: ReelItem) {
+        val saved = isSongLiked(context, item.songId.toString())
+        if (saved != item.id in _liked.value) _liked.value = if (saved) _liked.value + item.id else _liked.value - item.id
     }
 
     /** Starts again after the feed could not be filled. */
     fun retry() {
-        if (playlistFeed) return
         if (_status.value != Status.FAILED) return
+        if (tagFeed) {
+            _status.value = Status.LOADING
+            pagesLeft = true
+            loadPage()
+            return
+        }
+        if (playlistFeed) return
         _status.value = Status.LOADING
+        like?.let { song ->
+            usedSeeds.clear()
+            addSeedLane(song, LaneKind.ALIKE, "")
+            return
+        }
         addGenreLane(engine.chooseGenre())
         addGenreLane(ReelGenre("Top hits", "Top hits"))
         viewModelScope.launch {
@@ -315,12 +553,19 @@ class PreviewViewModel @Inject constructor(
         onSupplyChanged()
     }
 
-    private suspend fun loadDj() {
-        val taste = withContext(Dispatchers.IO) { runCatching { DjReelTaste.load(context, 9_000L) }.getOrNull() } ?: return
+    /** Gives the ranker what the listening model knows, or returns null without one. */
+    private suspend fun loadTaste(): DjReelTaste? {
+        val taste = withContext(Dispatchers.IO) { runCatching { DjReelTaste.load(context, 9_000L) }.getOrNull() } ?: return null
+        val likedIds = withContext(Dispatchers.Default) { taste.likedIds() }
         dj = taste
         engine.taste = taste
-        val (likedIds, discoveries) = withContext(Dispatchers.Default) { taste.likedIds() to taste.discoveries(60) }
         engine.liked += likedIds
+        return taste
+    }
+
+    private suspend fun loadDj() {
+        val taste = loadTaste() ?: return
+        val discoveries = withContext(Dispatchers.Default) { taste.discoveries(60) }
         if (discoveries.isNotEmpty()) {
             engine.addLane(ReelLane("d:dj", "New for you"))
             engine.offer("d:dj", discoveries)
@@ -348,12 +593,16 @@ class PreviewViewModel @Inject constructor(
             val stored = dj?.let { taste -> withContext(Dispatchers.IO) { runCatching { taste.storedRadio(seed.id) }.getOrDefault(emptyList()) } }.orEmpty()
             val songs = stored.ifEmpty {
                 netPermits.withPermit {
-                    withContext(Dispatchers.IO) { runCatching { api.getRecommendations(listOf(seed.id)) }.getOrDefault(emptyList()) }
+                    withContext(Dispatchers.IO) {
+                        runCatching { if (kind == LaneKind.ALIKE) api.getSongsLike(seed.id) else api.getRecommendations(listOf(seed.id)) }
+                            .getOrDefault(emptyList())
+                    }
                 }.mapNotNull { it.toItem() }
             }
-            val added = engine.offer(key, songs.filter { it.id != seed.id })
+            val added = engine.offer(key, songs.filter { it.id != seed.id && it.id != like?.id })
             inflight -= key
             if (added == 0) engine.lane(key)?.exhausted = true
+            if (added == 0 && like != null && inflight.isEmpty() && engine.items.isEmpty()) _status.value = Status.FAILED
             Log.d(TAG, "lane $key: $added songs (${if (stored.isNotEmpty()) "stored" else "fetched"})")
             // A new lane may suit the listener better than the songs chosen before it arrived.
             onSupplyChanged(replan = added > 0)
@@ -362,7 +611,7 @@ class PreviewViewModel @Inject constructor(
 
     /** Starts the lane of songs from one of [genre]'s playlists; [onReady] runs once it has songs. */
     private fun addGenreLane(genre: ReelGenre, onReady: (() -> Unit)? = null) {
-        if (playlistFeed) return
+        if (playlistFeed || like != null) return
         val key = "g:${genre.key}"
         val existing = engine.lane(key)
         if (existing != null && existing.pending.any(engine::eligible)) {
@@ -432,6 +681,7 @@ class PreviewViewModel @Inject constructor(
             changed = true
         }
         if (changed || before != engine.items.size || _items.value.size != engine.items.size) publish()
+        if (tagFeed && engine.items.size < want) loadPage()
         lookUpAhead()
         ensureSupply()
         arrangeAudio()
@@ -452,6 +702,11 @@ class PreviewViewModel @Inject constructor(
             addSeedLane(seed, kind, label)
             return
         }
+        if (like != null) {
+            engine.items.firstOrNull { it.id !in usedSeeds && it.id !in engine.rejected }
+                ?.let { addSeedLane(ReelSeed(it.id, it.title, it.artist), LaneKind.FURTHER, "") }
+            return
+        }
         addGenreLane(engine.chooseGenre(dj?.topTags(8).orEmpty()))
     }
 
@@ -468,13 +723,14 @@ class PreviewViewModel @Inject constructor(
         view = OpenView(item, SystemClock.elapsedRealtime())
         _playing.value = true
         announce.remove(item.id)?.let { _events.tryEmit(Event.Exploring(it)) }
-        if (_hint.value && index >= 1) {
+        if (index >= 1 && !hintStore.getBoolean(HINT_SEEN, false)) {
             _hint.value = false
-            engine.hintShown = true
+            hintStore.edit().putBoolean(HINT_SEEN, true).apply()
         }
         syncFull()
         // The new clip starts at once; choosing more songs waits until the page has settled, so
         // the swipe animation keeps its frames. Near the end of the chosen songs it runs at once.
+        lookUp(index)
         arrangeAudio()
         view?.heardBase = audio.heardMs(item.id)
         if (_clips.value[item.id] == ClipState.Missing) skipMissingSoon(item.id)
@@ -532,7 +788,8 @@ class PreviewViewModel @Inject constructor(
         if (outcome.reward >= 0.7 && id !in _liked.value && !v.fullPlay) {
             spareSeeds.addFirst(Triple(ReelSeed(id, v.item.title, v.item.artist), LaneKind.LISTENED, reason("Because you listened to “{}”", v.item.title)))
         }
-        outcome.explore?.let { exploreReason = it }
+        // A feed of songs like one of them does not move to another genre.
+        if (like == null) outcome.explore?.let { exploreReason = it }
         viewsSinceSave++
     }
 
@@ -566,20 +823,55 @@ class PreviewViewModel @Inject constructor(
         val list = engine.items
         if (list.isEmpty()) return
         val from = max(current, 0)
-        for (i in from..min(from + LOOKAHEAD, list.lastIndex)) lookUp(list[i])
+        for (i in from..min(from + LOOKAHEAD, list.lastIndex)) lookUp(i)
+        // The next answer is asked for before its first song is near.
+        if (!tagFeed && pagesLeft && covered < from + PAGE_AHEAD) loadPage()
     }
 
-    private fun lookUp(item: ReelItem) {
-        if (!lookups.add(item.id)) return
-        PreviewClips.cached(context, item)?.let {
-            setClip(item.id, ClipState.Found(it))
+    /**
+     * Finds the clip and the details of the song at [index]. The preview service's answer holds
+     * both; a list shown in its own order gets them many songs at a time, any other song with one
+     * request. A song the service does not know gets its clip from [PreviewClips].
+     */
+    private fun lookUp(index: Int) {
+        val item = engine.items.getOrNull(index) ?: return
+        val id = item.id
+        if (id in _details.value) return
+        ReelDetails.cached(id)?.let {
+            useDetails(listOf(it))
             return
         }
-        setClip(item.id, ClipState.Looking)
+        if (id !in _clips.value) setClip(id, PreviewClips.cached(context, item)?.let { ClipState.Found(it) } ?: ClipState.Looking)
+        // The first song starts with whichever answer comes first.
+        if (current <= 0 && index == 0) quickClip(item)
+        if (!tagFeed && pagesLeft && index > covered) {
+            loadPage()
+            return
+        }
+        if (!lookups.add(id)) return
         viewModelScope.launch {
+            val found = clipPermits.withPermit { ReelDetails.find(context, id) }
+            if (found != null) {
+                useDetails(listOf(found))
+                return@launch
+            }
+            plain += id
+            if (engine.items.getOrNull(current)?.id == id) lookCanvas(item)
+            if (_clips.value[id] is ClipState.Found) return@launch
             val clip = clipPermits.withPermit { runCatching { PreviewClips.find(context, item) }.getOrNull() }
-            setClip(item.id, clip?.let { ClipState.Found(it) } ?: ClipState.Missing)
-            if (clip == null) dropMissing(item.id) else arrangeAudio()
+            if (_clips.value[id] is ClipState.Found) return@launch
+            setClip(id, clip?.let { ClipState.Found(it) } ?: ClipState.Missing)
+            if (clip == null) dropMissing(id) else arrangeAudio()
+        }
+    }
+
+    private fun quickClip(item: ReelItem) {
+        if (_clips.value[item.id] != ClipState.Looking || !quickLookups.add(item.id)) return
+        viewModelScope.launch {
+            val clip = runCatching { PreviewClips.find(context, item) }.getOrNull() ?: return@launch
+            if (_clips.value[item.id] is ClipState.Found) return@launch
+            setClip(item.id, ClipState.Found(clip))
+            arrangeAudio()
         }
     }
 
@@ -614,24 +906,33 @@ class PreviewViewModel @Inject constructor(
     private fun target(index: Int): ReelAudio.Target? {
         val item = engine.items.getOrNull(index) ?: return null
         val clip = (_clips.value[item.id] as? ClipState.Found)?.clip ?: return null
-        return ReelAudio.Target(item.id, clip.url)
+        // Only the bars and the backdrop of a card without a video follow the sound.
+        return ReelAudio.Target(item.id, clip.url, measured = item.id !in _canvas.value && !Vibes.reducedMotion(context))
     }
 
-    /** Prepares the clips around the song on screen and plays the one on screen. */
+    private fun canvasOf(index: Int): String? = engine.items.getOrNull(index)?.let { _canvas.value[it.id] }
+
+    /**
+     * Prepares the clips around the song on screen and plays the one on screen. With Data saver
+     * on, nothing is downloaded beyond the clip after it.
+     */
     private fun arrangeAudio() {
         if (current < 0) return
+        val saver = DataMode.saverNow(context)
         val onFull = engine.items.getOrNull(current)?.id == fullId
         audio.arrange(
             active = if (onFull) null else target(current),
             neighbours = listOfNotNull(target(current + 1), target(current - 1)),
-            ahead = listOfNotNull(target(current + 2), target(current + 3)),
+            ahead = if (saver) emptyList() else listOfNotNull(target(current + 2), target(current + 3)),
+            videos = if (saver) emptyList() else listOfNotNull(canvasOf(current + 1)),
             play = _playing.value && !hidden && !onFull,
         )
     }
 
     private fun lookCanvas(item: ReelItem) {
         canvasJob?.cancel()
-        if (item.id in _canvas.value || item.id in canvasMisses) return
+        // The details name the video or say there is none; only songs without details are asked about.
+        if (item.id !in plain || item.id in _canvas.value || item.id in canvasMisses || DataMode.saverNow(context)) return
         canvasJob = viewModelScope.launch {
             // The clip starts first; the video follows once the listener stays on the song.
             delay(300)
@@ -648,6 +949,13 @@ class PreviewViewModel @Inject constructor(
 
     // ── Actions ────────────────────────────────────────────────────────
 
+    /** Puts the swipe hint away; returns false when it was not shown. */
+    fun dismissHint(): Boolean {
+        if (!_hint.value) return false
+        _hint.value = false
+        return true
+    }
+
     /** Pauses or resumes the song on screen. */
     fun togglePlaying() {
         val item = engine.items.getOrNull(current) ?: return
@@ -660,34 +968,57 @@ class PreviewViewModel @Inject constructor(
     }
 
     /**
-     * The one player of the Canvas videos, made when the first video is shown. Its buffers are
+     * Makes the one player of the Canvas videos when it is not there yet. Its buffers are
      * kept small: a looping video of a few seconds needs only a few seconds ahead, while the
      * default settings keep up to 50 seconds of video. Call it on the main thread.
      */
-    fun canvasPlayer(): ExoPlayer = videoPlayer ?: ExoPlayer.Builder(context)
-        .setLoadControl(
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(1_500, 6_000, 250, 500)
-                .setTargetBufferBytes(3 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .build(),
-        )
-        .build()
-        .apply {
-            volume = 0f
-            repeatMode = Player.REPEAT_MODE_ONE
-            videoPlayer = this
-        }
+    private fun canvasPlayer() {
+        if (_video.value != null) return
+        _video.value = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(audio.mediaSources)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(1_500, 6_000, 250, 500)
+                    .setTargetBufferBytes(3 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build(),
+            )
+            .wokenByPictures(context)
+            .build()
+            .apply {
+                volume = 0f
+                repeatMode = Player.REPEAT_MODE_ONE
+                setVideoFrameMetadataListener(com.music.spotui.ui.components.VideoPictures)
+            }
+    }
 
     /** Pauses the clip while the app is hidden and resumes it when the app is shown again. */
     fun setHidden(value: Boolean) {
         hidden = value
-        videoPlayer?.let { if (value) it.pause() else if (it.mediaItemCount > 0) it.play() }
-        if (engine.items.getOrNull(current)?.id != fullId) audio.setPlaying(_playing.value && !hidden)
+        _video.value?.let { if (value) it.pause() else if (it.mediaItemCount > 0) it.play() }
+        restJob?.cancel()
+        if (value) {
+            audio.setPlaying(false)
+            // Out of sight for a while, for example behind an artist's page: the players are let go.
+            restJob = viewModelScope.launch {
+                delay(REST_MS)
+                audio.rest()
+                releaseVideo()
+            }
+        } else {
+            if (_canvas.value.isNotEmpty()) canvasPlayer()
+            arrangeAudio()
+        }
         if (value) {
             save()
             PreviewClips.flush(context)
         }
+    }
+
+    private fun releaseVideo() {
+        val player = _video.value ?: return
+        _video.value = null
+        player.release()
     }
 
     /** Saves [item] to Liked Songs, or removes it again when it was liked in the feed. */
@@ -703,7 +1034,7 @@ class PreviewViewModel @Inject constructor(
         }
         _liked.value = _liked.value + item.id
         var handed = false
-        val accepted = SpotifySync.setLiked(context, item.songId, item.id, true) { ok ->
+        val accepted = SpotifySync.setLiked(context, item.songId, item.id, true, item.toSong()) { ok ->
             if (!ok && handed) {
                 _liked.value = _liked.value - item.id
                 engine.unlike(item)
@@ -721,7 +1052,7 @@ class PreviewViewModel @Inject constructor(
         publishGoal()
         // Goals and liked seeds are kept at once, so a like is not lost if the app is stopped.
         save()
-        if (completed) {
+        if (completed && like == null) {
             val g = engine.goals
             _events.tryEmit(Event.Celebrate(ReelGoals.targetOf(g.level - 1), g.target, g.total, g.streakDays))
         }
@@ -768,6 +1099,7 @@ class PreviewViewModel @Inject constructor(
         val queue = list.drop(start).take(25).map { it.toSong() }
         val song = queue.first()
         startedSong = true
+        if (_muted.value) toggleMuted()
         resumeOnClose = false
         fullId = item.id
         fullPausedByReel = false
@@ -776,7 +1108,7 @@ class PreviewViewModel @Inject constructor(
         SongPlayer.registerSongs(queue)
         currentSongState.replaceQueueByUser(queue)
         currentSongState.updateSongState(song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
-        SongPlayer.playSong(song.url, context)
+        SongPlayer.playChosen(song.url, context)
         _full.value = Full(item.id, true)
         watchFull()
     }
@@ -854,7 +1186,7 @@ class PreviewViewModel @Inject constructor(
     }
 
     private fun save() {
-        if (playlistFeed) return
+        if (playlistFeed || like != null) return
         store.write(ReelStore.snapshot(engine, current, System.currentTimeMillis()))
         viewsSinceSave = 0
     }
@@ -889,8 +1221,7 @@ class PreviewViewModel @Inject constructor(
         save()
         PreviewClips.flush(context)
         audio.release()
-        videoPlayer?.release()
-        videoPlayer = null
+        releaseVideo()
         fullWatch?.cancel()
         when {
             fullId != null -> if (fullPausedByReel) SongPlayer.play()
@@ -924,6 +1255,18 @@ class PreviewViewModel @Inject constructor(
 
         /** A reason shown on a card: [template] with "{}" standing for [arg]. */
         fun reason(template: String, arg: String): String = template + REASON_SEP + arg
+
+        /** Set once the listener has moved to a second song, after which the swipe hint stays away. */
+        private const val HINT_SEEN = "swipe_hint_seen"
+
+        /** The listener's choice of sound for the clips, kept while the app runs. */
+        private var mutedByListener = false
+
+        /** How long the feed may be out of sight before its players are let go. */
+        private const val REST_MS = 6_000L
+
+        /** A list's next answer is asked for when fewer songs than this ahead have details. */
+        private const val PAGE_AHEAD = 10
 
         /** Songs kept chosen after the one on screen. */
         const val AHEAD = 7

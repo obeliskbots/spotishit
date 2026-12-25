@@ -48,6 +48,9 @@ class CanvasUrlCacheTest {
         assertEquals("https://example.invalid/a.mp4", cache.lookup("a") { calls++; "other" })
         assertNull(cache.lookup("b") { calls++; "other" })
         assertEquals(2, calls)
+        assertEquals("https://example.invalid/a.mp4", cache.kept("a")?.url)
+        assertTrue("a track without a Canvas is known as such", cache.kept("b") != null && cache.kept("b")?.url == null)
+        assertNull("nobody asked", cache.kept("c"))
     }
 
     @Test

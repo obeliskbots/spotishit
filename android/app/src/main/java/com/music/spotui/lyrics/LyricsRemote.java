@@ -11,6 +11,7 @@
 
 package com.music.spotui.lyrics;
 
+import android.annotation.SuppressLint;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -18,6 +19,7 @@ import android.content.ServiceConnection;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -31,48 +33,92 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.webkit.WebResourceResponse;
+import com.music.spotui.threads.Workers;
+import com.music.spotui.ui.components.Haptics;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
+/**
+ * The app's side of the classic lyrics page that {@link LyricsHost} draws in a process of its own: a
+ * {@link Frame} shows its surface, and the page's requests go to a {@link Client}. Main thread, except
+ * where noted.
+ */
 // Uses SurfaceView host tokens and SurfaceControlViewHost, which exist from API 30. Callers use
 // this class only after available() returns true, and available() requires API 30 or later.
-@android.annotation.SuppressLint("NewApi")
+@SuppressLint("NewApi")
 final class LyricsRemote {
+    private static final String LOG_TAG = "SpicyRenderer";
+
+    /** How long the page is drawn by the app itself after the other process failed. */
+    private static final long UNAVAILABLE_MS = 600_000L;
+
+    /** How long the connection is kept after the last page was closed. */
+    private static final long UNBIND_DELAY_MS = 1500L;
+
+    /** The folder for files that a page asked for, which its process deletes when it opens them. */
+    private static final String FILE_FOLDER = "spicy-frames";
+    private static final long MAX_FILE_BYTES = 8L * 1024 * 1024;
+    private static final long LEFT_FILE_AGE_MS = 60_000L;
+
+    private static final float CARD_RADIUS_DP = 25f;
+
+    /** What the owner of a page is told and asked. */
     interface Client {
         void ready();
+
         void bridge(String method, String text, double number, boolean flag);
+
+        /** The process of the page has ended; the page is made again when it is needed. */
         void gone();
+
+        /** The page cannot be shown this way. */
         void failed();
+
+        /** Answers a request of the page. Called on a binder thread. */
         WebResourceResponse respond(String url);
     }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor(task -> { Thread thread = new Thread(task, "SpicyLyricsHost"); thread.setDaemon(true); return thread; });
-    private static final SparseArray<Frame> FRAMES = new SparseArray<Frame>();
-    private static final List<Frame> WAITING = new ArrayList<Frame>();
+    private static final ExecutorService WORK = Workers.single("SpicyLyricsHost");
+
+    /** The open pages by their id. Guarded by itself, because binder threads read it. */
+    private static final SparseArray<Frame> FRAMES = new SparseArray<>();
+
+    /** Pages that are made once the service is connected. */
+    private static final List<Frame> WAITING = new ArrayList<>();
+
+    private static final Runnable UNBIND = LyricsRemote::unbind;
+
     private static Context application;
     private static IBinder host;
     private static boolean binding;
     private static int users;
     private static long unavailableUntil;
+
+    /** Whether files left by an earlier run were removed in this process. */
+    private static boolean leftFilesRemoved;
+
     private static final ServiceConnection CONNECTION = new ServiceConnection() {
+        @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
             host = service;
             binding = false;
-            List<Frame> waiting = new ArrayList<Frame>(WAITING);
+            List<Frame> waiting = new ArrayList<>(WAITING);
             WAITING.clear();
             for (Frame frame : waiting) frame.create();
         }
+
+        @Override
         public void onServiceDisconnected(ComponentName name) {
             host = null;
             // The binder thread reads FRAMES under its lock, so the table is copied and cleared under
             // the same lock; the frames are told afterwards, on this thread.
-            List<Frame> lost = new ArrayList<Frame>();
+            List<Frame> lost = new ArrayList<>();
             synchronized (FRAMES) {
                 for (int i = FRAMES.size() - 1; i >= 0; i--) lost.add(FRAMES.valueAt(i));
                 FRAMES.clear();
@@ -80,27 +126,29 @@ final class LyricsRemote {
             for (Frame frame : lost) frame.lost();
         }
     };
+
+    /** Receives what the pages say and ask, on binder threads. */
     private static final Binder CALLBACK = new Binder() {
+        @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
             if (code < LyricsHost.READY || code > LyricsHost.GONE) return false;
             data.enforceInterface(LyricsHost.CLIENT);
-            final int id = data.readInt();
+            int id = data.readInt();
             if (code == LyricsHost.FETCH) {
                 String url = data.readString();
-                Frame frame;
-                synchronized (FRAMES) { frame = FRAMES.get(id); }
+                Frame frame = frame(id);
                 respond(frame == null ? null : frame.client, url, reply);
                 return true;
             }
-            final String method = data.readString();
+            String method = data.readString();
             int count = data.readInt();
-            final String text = count > 0 ? data.readString() : null;
-            for (int i = 1; i < count; i++) data.readString();
-            final double number = data.readDouble();
-            final boolean flag = data.readInt() != 0;
+            String text = count > 0 && data.dataAvail() > 0 ? data.readString() : null;
+            // The methods take one text; more would stand before the number.
+            for (int i = 1; i < count && data.dataAvail() > 0; i++) data.readString();
+            double number = data.readDouble();
+            boolean flag = data.readInt() != 0;
             MAIN.post(() -> {
-                Frame frame;
-                synchronized (FRAMES) { frame = FRAMES.get(id); }
+                Frame frame = frame(id);
                 if (frame == null || frame.closed) return;
                 if (code == LyricsHost.READY) frame.client.ready();
                 else if (code == LyricsHost.GONE) frame.client.gone();
@@ -113,102 +161,152 @@ final class LyricsRemote {
     private LyricsRemote() {}
 
     static boolean available() {
-        return android.os.Build.VERSION.SDK_INT >= 30 && SystemClock.elapsedRealtime() >= unavailableUntil;
+        return Build.VERSION.SDK_INT >= 30 && SystemClock.elapsedRealtime() >= unavailableUntil;
     }
 
+    private static void markUnavailable() {
+        unavailableUntil = SystemClock.elapsedRealtime() + UNAVAILABLE_MS;
+    }
+
+    private static Frame frame(int id) {
+        synchronized (FRAMES) {
+            return FRAMES.get(id);
+        }
+    }
+
+    /** Answers a request of a page with a file, which the other process can open, or with nothing. */
     private static void respond(Client client, String url, Parcel reply) {
         reply.writeNoException();
         WebResourceResponse response = null;
-        try { response = client == null ? null : client.respond(url); } catch (Throwable ignored) { }
-        if (response == null || response.getData() == null) {
-            reply.writeInt(response == null ? 1 : 1);
-            reply.writeString("text/plain");
-            reply.writeString("UTF-8");
-            reply.writeString(null);
-            return;
+        try {
+            if (client != null) response = client.respond(url);
+        } catch (Throwable ignored) {
         }
-        File file = null;
-        try (InputStream input = response.getData()) {
-            File folder = new File(application.getCacheDir(), "spicy-frames");
-            folder.mkdirs();
-            file = File.createTempFile("frame-", ".bin", folder);
-            try (FileOutputStream output = new FileOutputStream(file)) {
-                byte[] buffer = new byte[16384];
-                int read;
-                long total = 0;
-                while ((read = input.read(buffer)) > 0 && total < 8L * 1024 * 1024) { output.write(buffer, 0, read); total += read; }
-            }
-            reply.writeInt(2);
-            reply.writeString(response.getMimeType());
-            reply.writeString(response.getEncoding());
-            reply.writeString(file.getAbsolutePath());
-        } catch (Throwable error) {
-            if (file != null) file.delete();
+        File file = response == null || response.getData() == null ? null : fileOf(response);
+        if (file == null) {
             reply.writeInt(1);
             reply.writeString("text/plain");
             reply.writeString("UTF-8");
             reply.writeString(null);
+        } else {
+            reply.writeInt(2);
+            reply.writeString(response.getMimeType());
+            reply.writeString(response.getEncoding());
+            reply.writeString(file.getAbsolutePath());
         }
     }
 
-    // Whether files left in spicy-frames by an earlier run were removed in this process.
-    private static boolean framesSwept;
+    private static File fileOf(WebResourceResponse response) {
+        File file = null;
+        try (InputStream input = response.getData()) {
+            File folder = new File(application.getCacheDir(), FILE_FOLDER);
+            folder.mkdirs();
+            file = File.createTempFile("frame-", ".bin", folder);
+            write(input, file);
+            return file;
+        } catch (Throwable error) {
+            if (file != null) file.delete();
+            return null;
+        }
+    }
 
+    private static void write(InputStream input, File file) throws IOException {
+        try (FileOutputStream output = new FileOutputStream(file)) {
+            byte[] buffer = new byte[16384];
+            long total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1 && total < MAX_FILE_BYTES) {
+                int taken = (int) Math.min(read, MAX_FILE_BYTES - total);
+                output.write(buffer, 0, taken);
+                total += taken;
+            }
+        }
+    }
+
+    /** The lyrics process deletes each file as soon as it opens it. A file is left only when that process ended in between. */
+    private static void removeLeftFiles(File folder) {
+        File[] files = folder.listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - LEFT_FILE_AGE_MS;
+        for (File file : files) {
+            if (file.lastModified() < cutoff) file.delete();
+        }
+    }
+
+    /** A view for a new page, which is made once the view has a size and a window. */
     static Frame open(Context context, boolean inline, Client client) {
         application = context.getApplicationContext();
-        if (!framesSwept) {
-            framesSwept = true;
-            // The lyrics process deletes each frame file as soon as it opens it. A file is left only
-            // when that process ended between the reply and the open; those are removed here.
-            final File folder = new File(application.getCacheDir(), "spicy-frames");
-            WORK.execute(() -> {
-                File[] files = folder.listFiles();
-                if (files == null) return;
-                long cutoff = System.currentTimeMillis() - 60_000L;
-                for (File file : files) if (file.lastModified() < cutoff) file.delete();
-            });
+        if (!leftFilesRemoved) {
+            leftFilesRemoved = true;
+            File folder = new File(application.getCacheDir(), FILE_FOLDER);
+            WORK.execute(() -> removeLeftFiles(folder));
         }
         Frame frame = new Frame(context, inline, client);
         users++;
-        if (host == null && !binding) {
-            binding = true;
-            try {
-                if (!application.bindService(new Intent(application, LyricsHost.class), CONNECTION, Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT)) {
-                    binding = false;
-                    unavailableUntil = SystemClock.elapsedRealtime() + 600000L;
-                }
-            } catch (Throwable error) {
-                binding = false;
-                unavailableUntil = SystemClock.elapsedRealtime() + 600000L;
-            }
-        }
+        if (host == null && !binding) bind();
         return frame;
+    }
+
+    private static void bind() {
+        binding = true;
+        boolean bound = false;
+        try {
+            bound = application.bindService(
+                    new Intent(application, LyricsHost.class),
+                    CONNECTION,
+                    Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT);
+        } catch (Throwable ignored) {
+        }
+        if (bound) return;
+        binding = false;
+        markUnavailable();
     }
 
     private static void finished() {
         if (--users > 0) return;
         users = 0;
-        MAIN.postDelayed(UNBIND, 1500L);
+        MAIN.postDelayed(UNBIND, UNBIND_DELAY_MS);
     }
 
-    private static final Runnable UNBIND = () -> {
+    private static void unbind() {
         if (users > 0 || application == null || (host == null && !binding)) return;
-        try { application.unbindService(CONNECTION); } catch (Throwable ignored) { }
+        try {
+            application.unbindService(CONNECTION);
+        } catch (Throwable ignored) {
+        }
         host = null;
         binding = false;
-    };
+    }
 
-    static final ViewOutlineProvider ROUNDED = new ViewOutlineProvider() {
+    /** The round corners of the lyrics card in Now Playing. */
+    private static final ViewOutlineProvider ROUNDED = new ViewOutlineProvider() {
+        @Override
         public void getOutline(View view, Outline outline) {
-            outline.setRoundRect(view.getPaddingLeft(), view.getPaddingTop(), view.getWidth() - view.getPaddingRight(), view.getHeight() - view.getPaddingBottom(), 25f * view.getResources().getDisplayMetrics().density);
+            outline.setRoundRect(
+                    view.getPaddingLeft(),
+                    view.getPaddingTop(),
+                    view.getWidth() - view.getPaddingRight(),
+                    view.getHeight() - view.getPaddingBottom(),
+                    CARD_RADIUS_DP * view.getResources().getDisplayMetrics().density);
         }
     };
 
+    /** The view in which one page is seen. */
     static final class Frame extends SurfaceView implements SurfaceHolder.Callback {
         final boolean inline;
         final Client client;
+
+        /** The id of the page in the other process, or -1 while there is none. */
         int id = -1;
-        boolean closed, requested, failedReported;
+        boolean closed;
+        private boolean requested;
+        private boolean failureReported;
+
+        /** Whether the lyrics view that owns this surface is active. */
+        private boolean active = true;
+
+        /** Whether an in-window sheet of the app currently hides this surface. */
+        boolean sheetHidden;
 
         Frame(Context context, boolean inline, Client client) {
             super(context);
@@ -217,8 +315,17 @@ final class LyricsRemote {
             setZOrderOnTop(true);
             getHolder().setFormat(PixelFormat.TRANSLUCENT);
             getHolder().addCallback(this);
+            Haptics.follow(this);
         }
 
+        /** The page vibrates in the other process, which is told what the listener chose. */
+        @Override
+        public void setHapticFeedbackEnabled(boolean enabled) {
+            super.setHapticFeedbackEnabled(enabled);
+            if (id > 0 && !closed) applyShown();
+        }
+
+        @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             MAIN.removeCallbacks(UNBIND);
@@ -230,70 +337,105 @@ final class LyricsRemote {
             request();
         }
 
-        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-            super.onSizeChanged(w, h, oldw, oldh);
-            if (id > 0) send(LyricsHost.RESIZE, w, h, null);
+        @Override
+        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            super.onSizeChanged(width, height, oldWidth, oldHeight);
+            if (id > 0) send(LyricsHost.RESIZE, width, height, null);
             else request();
         }
 
-        public void surfaceCreated(SurfaceHolder holder) { request(); }
-        public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) { }
-        public void surfaceDestroyed(SurfaceHolder holder) { }
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+            request();
+        }
 
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {}
+
+        /** Asks for the page once everything it needs is known. */
         private void request() {
-            if (closed || requested || !isAttachedToWindow() || getWidth() <= 0 || getHeight() <= 0 || getHostToken() == null || getDisplay() == null) return;
+            if (closed || requested || !isAttachedToWindow()) return;
+            if (getWidth() <= 0 || getHeight() <= 0) return;
+            if (getHostToken() == null || getDisplay() == null) return;
             requested = true;
-            if (host == null) { if (!WAITING.contains(this)) WAITING.add(this); return; }
-            create();
+            if (host != null) create();
+            else if (!WAITING.contains(this)) WAITING.add(this);
         }
 
         void create() {
             if (closed) return;
-            final IBinder token = getHostToken();
-            final int display = getDisplay() == null ? 0 : getDisplay().getDisplayId();
-            final int w = Math.max(1, getWidth()), h = Math.max(1, getHeight());
-            final IBinder target = host;
-            if (target == null || token == null) { fail(); return; }
-            WORK.execute(() -> {
-                Parcel data = Parcel.obtain(), reply = Parcel.obtain();
-                int created = -1;
-                SurfaceControlViewHost.SurfacePackage surface = null;
-                try {
-                    data.writeInterfaceToken(LyricsHost.DESCRIPTOR);
-                    data.writeStrongBinder(token);
-                    data.writeInt(display);
-                    data.writeInt(w);
-                    data.writeInt(h);
-                    data.writeInt(inline ? 1 : 0);
-                    data.writeStrongBinder(CALLBACK);
-                    target.transact(LyricsHost.CREATE, data, reply, 0);
-                    reply.readException();
-                    created = reply.readInt();
-                    if (reply.readInt() != 0) surface = SurfaceControlViewHost.SurfacePackage.CREATOR.createFromParcel(reply);
-                } catch (Throwable error) {
-                    Log.w("SpicyRenderer", "Separate lyric process unavailable: " + error.getClass().getSimpleName());
-                } finally { data.recycle(); reply.recycle(); }
-                final int result = created;
-                final SurfaceControlViewHost.SurfacePackage package_ = surface;
-                MAIN.post(() -> attach(result, package_));
-            });
+            IBinder token = getHostToken();
+            int display = getDisplay() == null ? 0 : getDisplay().getDisplayId();
+            int width = Math.max(1, getWidth());
+            int height = Math.max(1, getHeight());
+            IBinder target = host;
+            if (target == null || token == null) {
+                fail();
+                return;
+            }
+            WORK.execute(() -> create(target, token, display, width, height));
+        }
+
+        /** Waits for the other process to make the page, away from the main thread. */
+        private void create(IBinder target, IBinder token, int display, int width, int height) {
+            int created = -1;
+            SurfaceControlViewHost.SurfacePackage surface = null;
+            Parcel data = Parcel.obtain();
+            Parcel reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(LyricsHost.DESCRIPTOR);
+                data.writeStrongBinder(token);
+                data.writeInt(display);
+                data.writeInt(width);
+                data.writeInt(height);
+                data.writeInt(inline ? 1 : 0);
+                data.writeStrongBinder(CALLBACK);
+                target.transact(LyricsHost.CREATE, data, reply, 0);
+                reply.readException();
+                created = reply.readInt();
+                if (reply.readInt() != 0) {
+                    surface = SurfaceControlViewHost.SurfacePackage.CREATOR.createFromParcel(reply);
+                }
+            } catch (Throwable error) {
+                Log.w(LOG_TAG, "Separate lyric process unavailable: " + error.getClass().getSimpleName());
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+            int newId = created;
+            SurfaceControlViewHost.SurfacePackage newSurface = surface;
+            MAIN.post(() -> attach(newId, newSurface));
         }
 
         private void attach(int created, SurfaceControlViewHost.SurfacePackage surface) {
-            if (created <= 0 || surface == null) { fail(); return; }
-            if (closed) { id = created; send(LyricsHost.DESTROY, 0, 0, null); surface.release(); return; }
+            if (created <= 0 || surface == null) {
+                fail();
+                return;
+            }
             id = created;
-            synchronized (FRAMES) { FRAMES.put(id, this); }
+            if (closed) {
+                send(LyricsHost.DESTROY, 0, 0, null);
+                surface.release();
+                return;
+            }
+            synchronized (FRAMES) {
+                FRAMES.put(id, this);
+            }
             setChildSurfacePackage(surface);
-            if (getWidth() > 0 && getHeight() > 0) send(LyricsHost.RESIZE, getWidth(), getHeight(), null);
+            if (getWidth() > 0 && getHeight() > 0) {
+                send(LyricsHost.RESIZE, getWidth(), getHeight(), null);
+            }
             // A pause requested before the remote page existed is sent now that it has an id.
-            if (!activeState || sheetHidden) applyShown();
+            if (!active || sheetHidden || !isHapticFeedbackEnabled()) applyShown();
         }
 
         private void fail() {
-            if (failedReported || closed) return;
-            failedReported = true;
-            unavailableUntil = SystemClock.elapsedRealtime() + 600000L;
+            if (failureReported || closed) return;
+            failureReported = true;
+            markUnavailable();
             client.failed();
         }
 
@@ -304,15 +446,12 @@ final class LyricsRemote {
             client.gone();
         }
 
-        void eval(String script) { if (id > 0) send(LyricsHost.EVAL, 0, 0, script); }
-
-        /** Whether the lyrics view that owns this surface is active. */
-        boolean activeState = true;
-        /** Whether an in-window sheet of the app currently hides this surface. */
-        boolean sheetHidden;
+        void eval(String script) {
+            if (id > 0) send(LyricsHost.EVAL, 0, 0, script);
+        }
 
         void active(boolean value) {
-            activeState = value;
+            active = value;
             applyShown();
         }
 
@@ -327,9 +466,9 @@ final class LyricsRemote {
         }
 
         private void applyShown() {
-            boolean shown = activeState && !sheetHidden;
+            boolean shown = active && !sheetHidden;
             setVisibility(shown ? VISIBLE : INVISIBLE);
-            if (id > 0) send(LyricsHost.ACTIVE, shown ? 1 : 0, 0, null);
+            if (id > 0) send(LyricsHost.ACTIVE, shown ? 1 : 0, isHapticFeedbackEnabled() ? 1 : 0, null);
         }
 
         void close() {
@@ -339,7 +478,9 @@ final class LyricsRemote {
             WAITING.remove(this);
             if (id > 0) {
                 send(LyricsHost.DESTROY, 0, 0, null);
-                synchronized (FRAMES) { FRAMES.remove(id); }
+                synchronized (FRAMES) {
+                    FRAMES.remove(id);
+                }
             }
             finished();
         }
@@ -351,12 +492,17 @@ final class LyricsRemote {
             try {
                 data.writeInterfaceToken(LyricsHost.DESCRIPTOR);
                 data.writeInt(id);
-                if (code == LyricsHost.EVAL) data.writeString(text);
-                else if (code == LyricsHost.RESIZE) { data.writeInt(first); data.writeInt(second); }
-                else if (code == LyricsHost.ACTIVE) data.writeInt(first);
+                if (code == LyricsHost.EVAL) {
+                    data.writeString(text);
+                } else if (code == LyricsHost.RESIZE || code == LyricsHost.ACTIVE) {
+                    data.writeInt(first);
+                    data.writeInt(second);
+                }
                 target.transact(code, data, null, IBinder.FLAG_ONEWAY);
             } catch (Throwable ignored) {
-            } finally { data.recycle(); }
+            } finally {
+                data.recycle();
+            }
         }
     }
 }

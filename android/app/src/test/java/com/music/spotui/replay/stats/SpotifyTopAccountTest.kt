@@ -14,7 +14,7 @@ package com.music.spotui.replay.stats
 import android.app.Application
 import android.content.Context
 import com.metrolist.spotify.Spotify
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.api.SpotifyTokenProvider
 import java.io.File
@@ -44,7 +44,7 @@ class SpotifyTopAccountTest {
     @Before
     fun setUp() {
         SpotifySession.replaceSession(context, "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
         Spotify.accessToken = null
         // No token can be minted, so nothing is asked of the network.
         SpotifyTokenProvider.tokenSource = { _, _ -> Result.failure(IllegalStateException("offline")) }
@@ -54,14 +54,14 @@ class SpotifyTopAccountTest {
     fun tearDown() {
         SpotifyTokenProvider.tokenSource = defaultSource
         SpotifySession.replaceSession(context, "")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
         File(context.filesDir, "replay-spotify-top.json").delete()
     }
 
     @Test
     fun rankingOfOneAccountIsNotShownToAnother() = runBlocking {
         SpotifySession.replaceSession(context, "cookie-top-a")
-        val keyA = Api.HomeCache.accountCacheKey(context)
+        val keyA = HomeCache.accountCacheKey(context)
         val now = System.currentTimeMillis()
         File(context.filesDir, "replay-spotify-top.json").writeText(
             """{"tops":[{"range":"SHORT","artists":[{"id":"a1","name":"Artist A"}],"tracks":[],"fetchedAt":$now,"account":"$keyA"}]}""",

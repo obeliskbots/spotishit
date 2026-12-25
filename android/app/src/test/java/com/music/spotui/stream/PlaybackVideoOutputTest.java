@@ -22,7 +22,7 @@ public class PlaybackVideoOutputTest {
     public void lostOutputHidesTheVideoUntilTheNextFirstFrame() {
         PlaybackVideoState state = new PlaybackVideoState();
         state.state(3);
-        state.firstFrame();
+        state.firstFrame(0L);
         assertTrue(state.visible(false));
         state.outputLost();
         assertFalse(state.visible(false));
@@ -31,7 +31,7 @@ public class PlaybackVideoOutputTest {
         assertFalse(state.visible(false));
         state.state(3);
         assertFalse(state.visible(false));
-        state.firstFrame();
+        state.firstFrame(0L);
         assertTrue(state.visible(false));
     }
 }

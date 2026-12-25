@@ -48,7 +48,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -68,7 +67,10 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.lyrics.LyricsTrackOffsets
 import com.music.spotui.lyrics.SpicyData
 import com.music.spotui.lyrics.SpicyPerformance
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.awaitFrameStep
 import com.music.spotui.ui.components.awaitVisible
+import com.music.spotui.ui.components.redrawnAlone
 import com.music.spotui.ui.widget.WidgetLyrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -254,7 +256,7 @@ internal fun NowLyricStrip(
     }
     // Read again when the strip becomes active, which includes the return from the lyrics screen,
     // where the song's offset can be changed.
-    val offsetMs = remember(requestKey, active) { WidgetLyrics.offset(app) + LyricsTrackOffsets.get(app, track).toLong() }
+    val offsetMs = remember(requestKey, active) { WidgetLyrics.offset(app) + LyricsTrackOffsets.get(app, LyricsTrackOffsets.song(track, title, artist)).toLong() }
 
     var slot by remember(requestKey) { mutableStateOf<NowLyricFrames.Slot?>(null) }
     val lit = remember(requestKey) { mutableFloatStateOf(0f) }
@@ -274,7 +276,7 @@ internal fun NowLyricStrip(
                 continue
             }
             // Waiting for a frame keeps the loop still while Now Playing is not on screen.
-            withFrameMillis { }
+            awaitFrameStep { }
             val reported = currentPosition()
             val shown = clock.read(reported, playing, SongPlayer.getPlaybackSpeed(), SystemClock.uptimeMillis()) - offsetMs
             val frame = NowLyricFrames.at(loaded, shown)
@@ -282,13 +284,7 @@ internal fun NowLyricStrip(
                 if (frame.slot != slot) slot = frame.slot
                 lit.floatValue = frame.lit
             }
-            delay(
-                when {
-                    !playing -> 250L
-                    wordTimed -> 33L
-                    else -> 100L
-                },
-            )
+            if (!playing) delay(250L) else if (!wordTimed) delay(67L)
         }
     }
 
@@ -347,7 +343,7 @@ private fun SweptLine(text: String, lit: State<Float>?) {
     val autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 19.sp, stepSize = 0.5.sp)
     if (lit == null) {
         BasicText(
-            text = text,
+            text = Lang.name(text),
             style = style.copy(color = Color.White),
             maxLines = 1,
             softWrap = false,
@@ -359,7 +355,7 @@ private fun SweptLine(text: String, lit: State<Float>?) {
     val layout = remember(text) { LayoutHolder() }
     Box {
         BasicText(
-            text = text,
+            text = Lang.name(text),
             style = style.copy(color = Color.White.copy(alpha = 0.42f)),
             maxLines = 1,
             softWrap = false,
@@ -368,7 +364,7 @@ private fun SweptLine(text: String, lit: State<Float>?) {
             onTextLayout = { layout.result = it },
         )
         BasicText(
-            text = text,
+            text = Lang.name(text),
             style = style.copy(color = Color.White),
             maxLines = 1,
             softWrap = false,
@@ -376,7 +372,7 @@ private fun SweptLine(text: String, lit: State<Float>?) {
             autoSize = autoSize,
             // The bright copy is cut at the sung position when drawn, so the sweep needs no new layout.
             // Isolating it in its own graphicsLayer keeps word-sweep redraws off surrounding layers.
-            modifier = Modifier.graphicsLayer().drawWithContent {
+            modifier = Modifier.redrawnAlone(room = 8.dp).drawWithContent {
                 val result = layout.result ?: return@drawWithContent
                 val x = sweepX(result, lit.value)
                 val rtl = text.isNotEmpty() && result.getParagraphDirection(0) == ResolvedTextDirection.Rtl
@@ -414,7 +410,7 @@ private fun sweepX(layout: TextLayoutResult, lit: Float): Float {
 /** Three dots for an intro or a long pause; with [share] they fill as the pause runs out. */
 @Composable
 private fun PauseDots(share: State<Float>?) {
-    Canvas(modifier = Modifier.size(width = 40.dp, height = 12.dp).graphicsLayer()) {
+    Canvas(modifier = Modifier.size(width = 40.dp, height = 12.dp).redrawnAlone()) {
         val radius = size.height / 2.6f
         val gap = (size.width - radius * 2) / 2f
         val passed = share?.value ?: 0f

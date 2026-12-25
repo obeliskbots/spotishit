@@ -15,7 +15,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.mutableStateOf
@@ -29,10 +28,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.music.spotui.cache.PlaybackCache
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.threads.Workers
 import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
@@ -106,6 +105,11 @@ object LosslessCheck {
         return "md5|" + md5.joinToString("") { "%02x".format(it.toInt() and 0xFF) } + "|" + info.totalSamples
     }
 
+    /** The key of a file on the phone. [address] is its path or its `content://` address. */
+    internal fun savedKey(address: String): String = "saved:$address"
+
+    private fun savedKey(uri: Uri): String = savedKey(if (uri.scheme == "content") uri.toString() else uri.path.orEmpty())
+
     /** A stored result with the source that served the file. */
     class Entry(val verdict: LosslessVerdict, val source: String)
 
@@ -117,12 +121,7 @@ object LosslessCheck {
 
     // Created on first use, so the key helpers above work without an Android main thread.
     private val main by lazy { Handler(Looper.getMainLooper()) }
-    private val worker = Executors.newSingleThreadExecutor { runnable ->
-        Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            runnable.run()
-        }, "lossless-check").apply { isDaemon = true }
-    }
+    private val worker = Workers.background("lossless-check")
     private val results = object : LinkedHashMap<String, Entry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean = size > MAX_STORED
     }
@@ -189,6 +188,23 @@ object LosslessCheck {
         return loaded && synchronized(results) { results.containsKey(key) }
     }
 
+    /**
+     * Forgets the result of the file at [address], which now holds another sound: a new copy of a
+     * song takes the place and the name of the earlier one.
+     */
+    fun fileReplaced(context: Context, address: String) {
+        val app = context.applicationContext
+        val key = savedKey(address)
+        val known = synchronized(results) { results.remove(key) } != null
+        worker.execute {
+            runCatching {
+                ensureLoaded(app)
+                val stored = synchronized(results) { results.remove(key) } != null
+                if (known || stored) save(app, synchronized(results) { results.toList() })
+            }
+        }
+    }
+
     /** Stored results for [source], as counts by kind. */
     fun tally(source: String): Map<LosslessVerdict.Kind, Int> {
         if (source.isBlank()) return emptyMap()
@@ -232,7 +248,7 @@ object LosslessCheck {
         val cacheKey = config.customCacheKey
         val local = cacheKey == null && (uri.scheme == null || uri.scheme == "file" || uri.scheme == "content")
         val tapKey = if (cacheKey == null && !local) LosslessTap.keyFor(uri) else null
-        val key = cacheKey ?: tapKey ?: if (local) "file:$uri" else return null
+        val key = cacheKey ?: tapKey ?: if (local) savedKey(uri) else return null
         val alias = format?.let { trackKey(cacheKey ?: tapKey.orEmpty(), it.sampleRate, it.channelCount) }
         return Identity(key, alias, cacheKey, if (tapKey != null) LosslessTap.find(uri) else null, uri, local)
     }
@@ -333,8 +349,7 @@ object LosslessCheck {
             tap != null -> LosslessTap.read(tap, minOf(tap.bytes, HEADER_BYTES.toLong()).toInt())
             id.local -> open(context, id.uri)?.use { pfd ->
                 FileInputStream(pfd.fileDescriptor).use { input ->
-                    val channel = input.channel
-                    ByteArray(minOf(channel.size(), HEADER_BYTES.toLong()).toInt()).also { readFully(channel, it) }
+                    ByteArray(minOf(input.channel.size(), HEADER_BYTES.toLong()).toInt()).also { readFully(input, it) }
                 }
             }
             else -> null
@@ -466,7 +481,14 @@ object LosslessCheck {
     /** Checks the opening of a pipe stream that [LosslessTap] kept. */
     internal fun checkTap(tap: LosslessTap.Tap, skipSeconds: Double = SKIP_SECONDS, known: (String) -> LosslessVerdict? = ::knownContent): Outcome {
         val available = tap.bytes
-        return checkPrefix(available, if (tap.ended) available else -1L, skipSeconds, known) { LosslessTap.read(tap, it) }
+        return checkPrefix(
+            available = available,
+            total = if (tap.ended) available else -1L,
+            skipSeconds = skipSeconds,
+            known = known,
+            readRange = { pos, buf, off, len -> LosslessTap.readRange(tap, pos, buf, off, len) },
+            read = { LosslessTap.read(tap, it) },
+        )
     }
 
     /**
@@ -484,19 +506,27 @@ object LosslessCheck {
         val total = runCatching {
             androidx.media3.datasource.cache.ContentMetadata.getContentLength(cache.getContentMetadata(key))
         }.getOrDefault(-1L)
-        return checkPrefix(cached, total, skipSeconds, known) { readSpans(cache, key, it) }
+        return checkPrefix(
+            available = cached,
+            total = total,
+            skipSeconds = skipSeconds,
+            known = known,
+            readRange = { pos, buf, off, len -> readSpansRange(cache, key, pos, buf, off, len) },
+            read = { readSpans(cache, key, it) },
+        )
     }
 
     /**
      * Checks the first [available] bytes of a file of [total] bytes (-1 when unknown), which
-     * [read] returns on request. When [known] has a verdict for a FLAC file's content key, that
-     * verdict is returned undecoded. Asks for another try when too little was available.
+     * [read] returns on request. When [readRange] is supplied, the audio is streamed in a bounded
+     * window instead of allocating up to [MAX_READ_BYTES] at once.
      */
     internal fun checkPrefix(
         available: Long,
         total: Long,
         skipSeconds: Double,
         known: (String) -> LosslessVerdict?,
+        readRange: ((Long, ByteArray, Int, Int) -> Int)? = null,
         read: (Int) -> ByteArray?,
     ): Outcome {
         if (available <= 0L) return Outcome(null, retry = true, bytes = 0, ms = 0)
@@ -519,18 +549,73 @@ object LosslessCheck {
         content?.let(known)?.let { return Outcome(null, retry = false, bytes = head.size, ms = 0, stored = it, contentKey = content) }
         val wanted = wantedBytes(info, skipSeconds + MEASURE_SECONDS, if (alacInfo != null) 1.0 else 0.8) + head.size.toLong()
         val length = minOf(available, wanted, MAX_READ_BYTES.toLong()).toInt()
-        val bytes = if (length <= head.size) head else read(length) ?: return Outcome(null, retry = true, bytes = 0, ms = 0)
         val started = System.nanoTime()
         val result = if (alacInfo != null) {
-            LosslessAnalysis.analyseAlac(bytes, 0, bytes.size, skipSeconds, MEASURE_SECONDS, alacInfo)
+            val file = when {
+                length <= head.size -> SlidingBytes.of(head)
+                readRange != null -> SlidingBytes(length.toLong(), read = readRange)
+                else -> SlidingBytes.of(read(length) ?: return Outcome(null, retry = true, bytes = 0, ms = 0))
+            }
+            val streamed = LosslessAnalysis.analyseAlac(file, AlacReader.config(head), alacInfo, skipSeconds, MEASURE_SECONDS)
+            // Part of the stream was removed while it was read: the check needs another try.
+            if (file.cut) return Outcome(null, retry = true, bytes = 0, ms = 0)
+            streamed
+        } else if (readRange != null && length > head.size) {
+            var pos = 0L
+            var cutShort = false
+            val streamed = LosslessAnalysis.analyseChunked(skipSeconds, MEASURE_SECONDS, flacInfo, readNext = { buf, off, maxLen ->
+                val remaining = length - pos
+                if (remaining <= 0L) -1
+                else {
+                    val take = minOf(maxLen.toLong(), remaining).toInt()
+                    val n = readRange(pos, buf, off, take)
+                    if (n > 0) pos += n else cutShort = true
+                    n
+                }
+            })
+            // Part of the stream was removed while it was read: the check needs another try.
+            if (cutShort) return Outcome(null, retry = true, bytes = 0, ms = 0)
+            streamed
         } else {
+            val bytes = if (length <= head.size) head else read(length) ?: return Outcome(null, retry = true, bytes = 0, ms = 0)
             LosslessAnalysis.analyse(bytes, bytes.size, skipSeconds, MEASURE_SECONDS, flacInfo)
         }
         val ms = (System.nanoTime() - started) / 1_000_000
         // More of the file may arrive while it plays: try again when the part read was too short.
         val stillLoading = total <= 0L || available < total
         val tooShort = available < wanted && stillLoading && LosslessVerdict.wantsMoreAudio(result)
-        return Outcome(result, retry = tooShort, bytes = bytes.size, ms = ms, contentKey = content)
+        return Outcome(result, retry = tooShort, bytes = length, ms = ms, contentKey = content)
+    }
+
+    /** Reads up to [length] contiguous cached bytes of [key] starting at [from] into [into]. */
+    @OptIn(UnstableApi::class)
+    internal fun readSpansRange(
+        cache: androidx.media3.datasource.cache.Cache,
+        key: String,
+        from: Long,
+        into: ByteArray,
+        dstOff: Int,
+        length: Int,
+    ): Int {
+        if (length <= 0) return -1
+        var cursor = from
+        var filled = 0
+        for (span in cache.getCachedSpans(key)) {
+            if (filled >= length) break
+            if (!span.isCached) break
+            if (span.position + span.length <= cursor) continue
+            if (span.position > cursor) break
+            val file = span.file ?: break
+            val skip = cursor - span.position
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(skip)
+                val take = minOf((span.length - skip).toInt(), length - filled)
+                raf.readFully(into, dstOff + filled, take)
+                filled += take
+                cursor += take
+            }
+        }
+        return if (filled > 0) filled else -1
     }
 
     /** Reads the first [length] bytes of [key] from the cache, or null when they are not all cached. */
@@ -588,18 +673,18 @@ object LosslessCheck {
                 val channel = input.channel
                 val size = channel.size()
                 val header = ByteArray(minOf(size, HEADER_BYTES.toLong()).toInt())
-                channel.position(0)
-                readFully(channel, header)
+                readFully(input, header)
                 val flacInfo = FlacReader.streamInfo(header, header.size)
                 var alacInfo = if (flacInfo == null) AlacReader.streamInfo(header, header.size) else null
+                var head = header
                 var moovEnd = 0L
                 if (flacInfo == null && alacInfo == null) {
                     // A moov box larger than the first 64 KB (cover art, long tables) is read whole.
                     val end = AlacReader.moovEnd(header, header.size)
                     if (end > header.size && end <= minOf(size, MAX_READ_BYTES.toLong())) {
-                        val head = ByteArray(end.toInt())
+                        head = ByteArray(end.toInt())
                         channel.position(0)
-                        readFully(channel, head)
+                        readFully(input, head)
                         alacInfo = AlacReader.streamInfo(head, head.size)
                         moovEnd = end
                     }
@@ -608,10 +693,11 @@ object LosslessCheck {
                     // ALAC lives in MP4 fragments, so the stretch is read from the start after a short intro.
                     val wanted = wantedBytes(alacInfo, MEASURE_SECONDS + SKIP_SECONDS, 1.0).toLong() + moovEnd
                     val length = minOf(size, wanted, MAX_READ_BYTES.toLong()).toInt()
-                    val bytes = ByteArray(length)
-                    channel.position(0)
-                    readFully(channel, bytes)
-                    val result = LosslessAnalysis.analyseAlac(bytes, 0, bytes.size, SKIP_SECONDS, MEASURE_SECONDS, alacInfo)
+                    val opening = SlidingBytes(length.toLong()) { position, into, offset, count ->
+                        channel.position(position)
+                        input.read(into, offset, count)
+                    }
+                    val result = LosslessAnalysis.analyseAlac(opening, AlacReader.config(head), alacInfo, SKIP_SECONDS, MEASURE_SECONDS)
                     return Outcome(result, retry = false, bytes = length, ms = (System.nanoTime() - started) / 1_000_000)
                 } else {
                     val content = contentKey(flacInfo)
@@ -621,19 +707,34 @@ object LosslessCheck {
                     val wanted = wantedBytes(flacInfo, MEASURE_SECONDS).toLong()
                     val from = if (size > wanted * 2) size / 4 else 0L
                     val length = minOf(size - from, wanted).toInt()
-                    val bytes = ByteArray(length)
                     channel.position(from)
-                    readFully(channel, bytes)
-                    val result = LosslessAnalysis.analyse(bytes, bytes.size, 0.0, MEASURE_SECONDS, flacInfo)
+                    var remaining = length
+                    val result = LosslessAnalysis.analyseChunked(0.0, MEASURE_SECONDS, flacInfo, readNext = { buf, off, maxLen ->
+                        if (remaining <= 0) -1
+                        else {
+                            val take = minOf(maxLen, remaining)
+                            val n = input.read(buf, off, take)
+                            if (n > 0) remaining -= n
+                            n
+                        }
+                    })
                     return Outcome(result, retry = false, bytes = length, ms = (System.nanoTime() - started) / 1_000_000, contentKey = content)
                 }
             }
         }
     }
 
-    private fun readFully(channel: java.nio.channels.FileChannel, into: ByteArray) {
-        val buffer = java.nio.ByteBuffer.wrap(into)
-        while (buffer.hasRemaining()) if (channel.read(buffer) < 0) break
+    /**
+     * Fills [into] from [input]. A stream is read rather than its channel, because a channel copies
+     * through a second buffer of the same size, which stays with the thread.
+     */
+    private fun readFully(input: FileInputStream, into: ByteArray) {
+        var filled = 0
+        while (filled < into.size) {
+            val count = input.read(into, filled, into.size - filled)
+            if (count < 0) break
+            filled += count
+        }
     }
 
     /**

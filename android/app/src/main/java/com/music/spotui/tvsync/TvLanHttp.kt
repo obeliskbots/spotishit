@@ -18,7 +18,6 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
@@ -52,6 +51,8 @@ object TvLanHttp {
             .distinctBy { it.lowercase(java.util.Locale.ROOT) }
             .joinToString(" · ")
 
+    /** Takes the place of the method in the signature of [timeHeaders]. */
+    private const val TIME_ANSWER = "TIME"
     private const val MAX_HEADER_BYTES = 32 * 1024
     private const val MAX_BODY_BYTES = 24 * 1024 * 1024
 
@@ -144,18 +145,26 @@ object TvLanHttp {
             return
         }
         writeRangedResponse(output, file.length(), contentType, rangeHeader, headOnly, extraHeaders) { start, length, sink ->
-            RandomAccessFile(file, "r").use { raf ->
-                raf.seek(start)
-                val buffer = ByteArray(64 * 1024)
-                var remaining = length
-                while (remaining > 0L) {
-                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-                    val n = raf.read(buffer, 0, toRead)
-                    if (n <= 0) break
-                    sink.write(buffer, 0, n)
-                    remaining -= n
-                }
-            }
+            file.inputStream().use { copyRange(it, start, length, sink) }
+        }
+    }
+
+    /** Copies [length] bytes of [input] from byte [start] on to [sink], or what is there when it ends earlier. */
+    fun copyRange(input: InputStream, start: Long, length: Long, sink: OutputStream) {
+        val buffer = ByteArray(64 * 1024)
+        var ahead = start
+        while (ahead > 0L) {
+            val skipped = input.skip(ahead)
+            // A stream may skip nothing although more follows; reading a byte tells.
+            if (skipped <= 0L && input.read() < 0) return
+            ahead -= skipped.coerceAtLeast(1L)
+        }
+        var remaining = length
+        while (remaining > 0L) {
+            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read <= 0) return
+            sink.write(buffer, 0, read)
+            remaining -= read
         }
     }
 
@@ -314,6 +323,51 @@ object TvLanHttp {
             put(HEADER_TIMESTAMP, ts.toString())
             put(HEADER_AUTH, sig)
         }
+    }
+
+    /**
+     * Sends a request of the TV to its paired [phone], at another [host] and [port] when the phone
+     * was found there. A phone that refuses the time of the request answers with its own; the
+     * request is then signed with that time and sent once more. This happens when the date of the
+     * TV or of the phone was put right since the last sync.
+     */
+    @Throws(IOException::class)
+    fun askPhone(
+        phone: PairedPhone,
+        pairKey: ByteArray,
+        method: String,
+        pathAndQuery: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        host: String = phone.phoneHost,
+        port: Int = phone.phonePort,
+        extra: Map<String, String> = emptyMap(),
+        body: ByteArray = ByteArray(0),
+    ): Response {
+        fun ask() = execute(
+            host, port, method, pathAndQuery, signedHeaders(phone.pairId, pairKey, method, pathAndQuery, extra),
+            body, connectTimeoutMs, readTimeoutMs,
+        )
+        val answer = ask()
+        val phoneSeconds = if (answer.statusCode == 403) signedTime(answer, pairKey, pathAndQuery) else null
+        if (phoneSeconds == null) return answer
+        peerClockOffsetMs = phoneSeconds * 1000L - System.currentTimeMillis()
+        return ask()
+    }
+
+    /** The headers with which the phone names its time in the refusal of a request to [pathAndQuery]. */
+    fun timeHeaders(pairKey: ByteArray, pathAndQuery: String): Map<String, String> {
+        val seconds = System.currentTimeMillis() / 1000L
+        return mapOf(
+            HEADER_TIMESTAMP to seconds.toString(),
+            HEADER_AUTH to TvSyncCrypto.signRequest(pairKey, TIME_ANSWER, pathAndQuery, seconds),
+        )
+    }
+
+    private fun signedTime(answer: Response, pairKey: ByteArray, pathAndQuery: String): Long? {
+        val seconds = answer.header(HEADER_TIMESTAMP)?.toLongOrNull() ?: return null
+        val signature = answer.header(HEADER_AUTH) ?: return null
+        return seconds.takeIf { TvSyncCrypto.verifyRequest(pairKey, TIME_ANSWER, pathAndQuery, it, signature, nowSec = it) }
     }
 
     /** Parses `bytes=start-end`, `bytes=start-`, or `bytes=-suffix` against [totalBytes]. */

@@ -14,13 +14,15 @@ package com.music.spotui.ui.widget
 import android.content.Context
 import android.util.Log
 import com.music.spotui.cache.ListeningSignals
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.dj.DjWidgetBridge
+import com.music.spotui.stream.Lang
+import com.music.spotui.threads.Workers
 import java.util.Calendar
 
 /** One titled group of suggestions on a widget. [key] is one of the KEY_ constants in [WidgetFeed]. */
@@ -53,6 +55,9 @@ internal object WidgetFeed {
     /** Picks are worked out again after this long, or when the part of the day changes. */
     private const val PICKS_MAX_AGE_MS = 30L * 60L * 1000L
 
+    /** The greeting's second line with the name of a DJ preset. */
+    private const val MIX_LINE = "Tap DJ for a {} mix"
+
     /** Titles of the Home feed rows that list recently played items. */
     private val JUMP_TITLE = Regex("(?i)jump back|recently played|recents|back in|listen again|continue|your heavy rotation")
 
@@ -70,9 +75,7 @@ internal object WidgetFeed {
      * Writes the account rows in the order they arrive, away from the caller's thread, because
      * the callers (the Home feed and Library screens) may run on the main thread.
      */
-    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
-        Thread(task, "spotishit-widget-rows").apply { isDaemon = true }
-    }
+    private val writer = Workers.single("spotishit-widget-rows")
 
     /** Waits until the account row writes queued so far are done; for tests. */
     internal fun awaitWritesForTest() {
@@ -93,7 +96,7 @@ internal object WidgetFeed {
                     section.title to section.items.mapNotNull { shortcut(it) }.take(ROW_ITEMS + 2)
                 }.filter { it.second.isNotEmpty() }
                 val changed = synchronized(accountLock) {
-                    if (!Api.HomeCache.isCurrent(app, accountKey, observed)) return@runCatching
+                    if (!HomeCache.isCurrent(app, accountKey, observed)) return@runCatching
                     if (sections == WidgetState.homeSections(app)) {
                         false
                     } else {
@@ -116,7 +119,7 @@ internal object WidgetFeed {
         writer.execute {
             runCatching {
                 synchronized(accountLock) {
-                    if (!Api.HomeCache.isCurrent(app, accountKey, observed)) return@runCatching
+                    if (!HomeCache.isCurrent(app, accountKey, observed)) return@runCatching
                     WidgetState.saveLibrary(app, entries, artists, accountKey)
                 }
             }.onFailure { Log.w(TAG, "The Library could not be saved for the widgets", it) }
@@ -134,7 +137,7 @@ internal object WidgetFeed {
     fun forgetAccount(context: Context) {
         runCatching {
             val removed = synchronized(accountLock) {
-                WidgetState.forgetAccountRows(context, Api.HomeCache.accountCacheKey(context))
+                WidgetState.forgetAccountRows(context, HomeCache.accountCacheKey(context))
             }
             // The covers of the previous account's rows and shortcuts go with them.
             WidgetArt.forgetCovers(context)
@@ -145,10 +148,12 @@ internal object WidgetFeed {
     /** A widget shortcut for a Home feed card, or null when the card cannot be opened. */
     private fun shortcut(item: HomeItem): WidgetShortcut? = when (item) {
         is HomeItem.Playlist -> item.id.takeIf { it.isNotBlank() }?.let {
-            WidgetShortcut(it, WidgetLinks.KIND_PLAYLIST, item.name, item.imageUrl, item.subtitle)
+            // The widget names the kind itself.
+            WidgetShortcut(it, WidgetLinks.KIND_PLAYLIST, item.name, item.imageUrl, item.subtitle.removePrefix("Playlist").removePrefix(" • "))
         }
         is HomeItem.Album -> WidgetShortcut("", WidgetLinks.KIND_ALBUM, item.name, item.imageUrl, item.artists)
         is HomeItem.Artist -> WidgetShortcut(item.id, WidgetLinks.KIND_ARTIST, item.name, item.imageUrl)
+        HomeItem.LikedSongs -> WidgetRules.likedSongs()
     }
 
     /** Items to jump back into, best first, without repeats. */
@@ -196,7 +201,12 @@ internal object WidgetFeed {
     /** True when the stored picks are older than half an hour or from another part of the day. */
     fun picksStale(context: Context, now: Long = System.currentTimeMillis()): Boolean {
         val at = WidgetState.prefs(context).getLong(WidgetState.KEY_PICKS_AT, 0L)
-        if (now - at !in 0..PICKS_MAX_AGE_MS) return true
+        return now - at !in 0..PICKS_MAX_AGE_MS || picksOfOtherPart(context, now)
+    }
+
+    /** True when the stored picks were worked out for another part of the day. */
+    fun picksOfOtherPart(context: Context, now: Long = System.currentTimeMillis()): Boolean {
+        val at = WidgetState.prefs(context).getLong(WidgetState.KEY_PICKS_AT, 0L)
         return DjWidgetBridge.partName(at) != DjWidgetBridge.partName(now)
     }
 
@@ -218,7 +228,7 @@ internal object WidgetFeed {
         if (picked.size < ROW_ITEMS) {
             ListeningSignals.predictions(ROW_ITEMS * 3).forEach { offer(ListeningSignals.song(it.trackId)) }
         }
-        val title = "Your ${DjWidgetBridge.partName(now)} picks"
+        val title = Lang.format("Your {} picks", Lang.t(DjWidgetBridge.partName(now)))
         val items = picked.values.toList()
         val old = WidgetState.picks(app)
         WidgetState.savePicks(app, title, items)
@@ -235,11 +245,18 @@ internal object WidgetFeed {
     fun track(song: SongsModel): WidgetShortcut =
         WidgetShortcut(song.spotifyTrackId, WidgetLinks.KIND_TRACK, song.title, song.coverUri, song.singer)
 
-    /** The greeting's second line: what the DJ would play now, or that it is playing. */
+    /**
+     * The greeting's second line: what the DJ would play now, or that it is playing. The sentence
+     * with the name of a preset is in the listener's language already.
+     */
     fun greetingLine(djActive: Boolean, now: Long = System.currentTimeMillis()): String {
         if (djActive) return "Your DJ is choosing the music"
         val preset = DjWidgetBridge.presetForNow(now)
-        return if (preset == "For you") "Tap DJ for a mix made for you" else "Tap DJ for a ${preset.lowercase()} mix"
+        if (preset == "For you") return "Tap DJ for a mix made for you"
+        // The language tables have the presets as the DJ names them, with a capital letter. Only
+        // English writes the name in lower case within the sentence.
+        val english = Lang.t(MIX_LINE) == MIX_LINE
+        return Lang.format(MIX_LINE, if (english) preset.lowercase() else Lang.t(preset))
     }
 
     /** The hour of [now] in the device's time zone. */

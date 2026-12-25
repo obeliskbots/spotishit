@@ -13,6 +13,7 @@
  */
 package com.music.spotui.replay.ui
 
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.motion.QuickMotion
 import com.music.spotui.replay.compat.*
 
@@ -52,17 +53,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import com.music.spotui.replay.compat.trs
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -70,17 +75,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.music.spotui.replay.compat.AsyncImage
 import com.music.spotui.R
 import com.music.spotui.replay.compat.CARD_ART_PX
@@ -121,8 +131,8 @@ import kotlinx.coroutines.withContext
  * is explained on screen: it is the same everywhere, and explaining it would be
  * the first thing on a page whose whole job is to be effortless.
  *
- * The auto-advance stops at the last card rather than closing — closing on a
- * timer takes the share button away from someone reaching for it.
+ * After the last card the story closes. While it is out of sight (home, another
+ * app, the screen locked) or something stands in front of it, its time waits.
  */
 @Composable
 fun ReplayStories(
@@ -142,24 +152,31 @@ fun ReplayStories(
     paused: Boolean = false,
 ) {
     // A category with nothing in it has no card: an empty page in the middle of
-    // a story reads as the app having lost something.
-    val pages = remember(summary) {
-        ReplayStoryPage.ordered.filter { page ->
-            when (page) {
-                ReplayStoryPage.ALBUMS -> summary.albums.isNotEmpty()
-                ReplayStoryPage.GENRES -> summary.genres.isNotEmpty()
-                else -> true
+    // a story reads as the app having lost something. Kept as a state, because
+    // cards are added while the story is open, such as the genres when they
+    // arrive, and a tap or the pager must not work with the list from before.
+    val pages by rememberUpdatedState(
+        remember(summary) {
+            ReplayStoryPage.ordered.filter { page ->
+                when (page) {
+                    ReplayStoryPage.ALBUMS -> summary.albums.isNotEmpty()
+                    ReplayStoryPage.GENRES -> summary.genres.isNotEmpty()
+                    else -> true
+                }
             }
-        }
-    }
+        },
+    )
     val pagerState = rememberPagerState(
         initialPage = pages.indexOf(start).coerceAtLeast(0),
         pageCount = { pages.size },
     )
     val scope = rememberCoroutineScope()
     var held by remember { mutableStateOf(false) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val waits = held || paused || !lifecycle.isAtLeast(Lifecycle.State.STARTED)
     val progress = remember { Animatable(0f) }
     val current by remember { derivedStateOf { pagerState.settledPage } }
+    val page = pages.getOrElse(current) { ReplayStoryPage.INTRO }
 
     /**
      * Where a tap sends the story.
@@ -199,20 +216,18 @@ fun ReplayStories(
         goTo(currentPage + if (forward) 1 else -1, animate = false)
     }
 
-    LaunchedEffect(current) { progress.snapTo(0f) }
-    LaunchedEffect(current, held, paused) {
-        if (held || paused) return@LaunchedEffect
-        // On the final slide: animate progress to 1f then close the replay.
-        // The card's time is real time, so the app's shorter animations do not shorten it.
-        if (current == pages.lastIndex) {
-            withContext(QuickMotion.realTime) { progress.animateTo(1f, tween(PAGE_MILLIS.toInt(), easing = LinearEasing)) }
-            scope.launch { onClose() }
-            return@LaunchedEffect
-        }
+    LaunchedEffect(page) { progress.snapTo(0f) }
+    LaunchedEffect(current, waits) {
+        if (waits) return@LaunchedEffect
         // Resumed from where the hold left it rather than restarted, so letting
         // go doesn't hand back a card that was nearly finished.
         val remaining = ((1f - progress.value) * PAGE_MILLIS).toInt().coerceAtLeast(0)
+        // The card's time is real time, so the app's shorter animations do not shorten it.
         withContext(QuickMotion.realTime) { progress.animateTo(1f, tween(remaining, easing = LinearEasing)) }
+        if (current == pages.lastIndex) {
+            scope.launch { onClose() }
+            return@LaunchedEffect
+        }
         // Handed to [goTo] rather than scrolled from here, and that is the whole
         // fix for a card that stopped three-quarters of the way across on its
         // own but slid cleanly when tapped. This effect is keyed on the current
@@ -223,8 +238,6 @@ fun ReplayStories(
         goTo(current + 1, animate = true)
     }
 
-
-    val page = pages.getOrElse(current) { ReplayStoryPage.INTRO }
     val artwork = summary.storyArtwork(page)
     // Rotated per card, so the backdrop is visibly a different colour on every
     // one — see [storyHue].
@@ -240,12 +253,13 @@ fun ReplayStories(
             .fillMaxSize()
             .background(Color.Black)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .then(if (paused) Modifier else Modifier.keepScreenOn()),
         contentAlignment = Alignment.Center,
     ) {
         StoryFrame {
             Stage(
-                pages = pages,
+                pages = { pages },
                 pagerState = pagerState,
                 summary = summary,
                 current = current,
@@ -284,7 +298,9 @@ internal fun StoryFrame(content: @Composable () -> Unit) {
         Box(
             Modifier
                 .then(if (fitsByWidth) Modifier.fillMaxWidth() else Modifier.fillMaxHeight())
-                .aspectRatio(STORY_ASPECT),
+                .aspectRatio(STORY_ASPECT)
+                // Pictures that reach past the frame end at its sides, as they do at a phone's edges.
+                .then(if (fitsByWidth) Modifier else Modifier.clipToBounds()),
         ) {
             content()
         }
@@ -294,7 +310,7 @@ internal fun StoryFrame(content: @Composable () -> Unit) {
 /** The story card itself, inside whatever box [StoryFrame] gave it. */
 @Composable
 private fun Stage(
-    pages: List<ReplayStoryPage>,
+    pages: () -> List<ReplayStoryPage>,
     pagerState: PagerState,
     summary: ReplaySummary,
     current: Int,
@@ -307,11 +323,12 @@ private fun Stage(
     artwork: String?,
     page: ReplayStoryPage,
 ) {
+    val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box(
         Modifier
             .fillMaxSize()
             .background(Color(0xFF17171A))
-            .pointerInput(Unit) {
+            .pointerInput(rightToLeft) {
                 detectTapGestures(
                     onPress = {
                         onHold(true)
@@ -328,7 +345,7 @@ private fun Stage(
                     onLongPress = {},
                     // Every tap is a step; where it lands is worked out in
                     // [ReplayStories.step], which owns the pager.
-                    onTap = { offset -> onStep(offset.x >= size.width * BACK_ZONE) },
+                    onTap = { offset -> onStep(tapGoesOn(offset.x, size.width, rightToLeft)) },
                 )
             },
     ) {
@@ -357,13 +374,13 @@ private fun Stage(
                 ),
         )
 
-        HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { index ->
-            StoryPage(page = pages[index], summary = summary, onShare = onShare)
+        HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize(), key = { pages()[it] }) { index ->
+            StoryPage(page = pages()[index], summary = summary, onShare = onShare)
         }
 
         StoryChrome(
             label = summary.localizedLabel(LocalContext.current),
-            count = pages.size,
+            count = pages().size,
             current = current,
             progress = progress.value,
             onClose = onClose,
@@ -577,31 +594,11 @@ private fun ColumnScope.Minutes(summary: ReplaySummary, headline: List<HeadlineR
         // first afternoon of listening, and it reads as the page failing to
         // count rather than as a small number. Under an hour, the plays are the
         // only figure worth restating.
-        text = buildString {
-            if (summary.hours >= 1) {
-                append(context.tString(R.string.rp_replay_hours_across, grouped(summary.hours)))
-            } else {
-                append(context.tString(R.string.rp_replay_across))
-                append(" ")
-            }
-            // Add a comma+space separator between the hours and the track count
-            if (summary.hours >= 1) {
-                append(", ")
-            }
-            append(context.resources.tQuantity(
-                R.plurals.rp_replay_play_count,
-                summary.totalPlays,
-                grouped(summary.totalPlays.toLong()),
-            ))
-            // Replace period+comma with just a comma
-            if (summary.peakHour != null) {
-                append(", mostly around ")
-                append(formatHour(context, summary.peakHour!!))
-                append(".")
-            } else {
-                append(".")
-            }
-        },
+        text = listOfNotNull(
+            context.tString(R.string.rp_replay_hours_across, grouped(summary.hours)).takeIf { summary.hours >= 1 },
+            context.replayCount(summary.totalPlays, R.plurals.rp_replay_play_count),
+            summary.peakHour?.let { context.tString(R.string.rp_replay_mostly_around, formatHour(context, it)) },
+        ).joinToString(" · "),
         style = MaterialTheme.typography.bodyLarge,
         color = Color.White.copy(alpha = 0.62f),
     )
@@ -631,7 +628,7 @@ private fun ColumnScope.Leaderboard(
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                text = lead.title,
+                text = Lang.name(lead.title),
                 style = MaterialTheme.typography.headlineMedium,
                 fontSize = 26.sp,
                 lineHeight = 30.sp,
@@ -642,7 +639,7 @@ private fun ColumnScope.Leaderboard(
             )
             lead.subtitle?.let {
                 Text(
-                    text = it,
+                    text = Lang.name(it),
                     style = MaterialTheme.typography.bodyLarge,
                     color = Color.White.copy(alpha = 0.7f),
                     maxLines = 1,
@@ -671,7 +668,7 @@ private fun ColumnScope.Leaderboard(
             Cover(row.artworkUrl, row.title, 36.dp, shape, ROW_ART_PX)
             Spacer(Modifier.width(12.dp))
             Text(
-                text = row.title,
+                text = Lang.name(row.title),
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.W600,
                 color = Color.White.copy(alpha = 0.92f),
@@ -695,16 +692,7 @@ private fun ColumnScope.Genres(summary: ReplaySummary, headline: List<HeadlineRu
     val lead = rows.firstOrNull() ?: return
     Headline(headline)
     Spacer(Modifier.weight(1f))
-    Text(
-        text = lead.title,
-        style = MaterialTheme.typography.displayLarge,
-        fontSize = 60.sp,
-        lineHeight = 62.sp,
-        fontWeight = FontWeight.W800,
-        color = Color.White,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-    )
+    LeadGenre(lead.title)
     Text(
         text = formatListening(context, lead.ms),
         style = MaterialTheme.typography.titleMedium,
@@ -718,7 +706,7 @@ private fun ColumnScope.Genres(summary: ReplaySummary, headline: List<HeadlineRu
         ) {
             RankBadge(row.rank, AccentRed)
             Text(
-                text = row.title,
+                text = Lang.name(row.title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.W600,
                 color = Color.White.copy(alpha = 0.85f),
@@ -734,6 +722,33 @@ private fun ColumnScope.Genres(summary: ReplaySummary, headline: List<HeadlineRu
     Spacer(Modifier.height(8.dp))
 }
 
+/** The first genre, as large as its longest word allows, so that no word is broken in two. */
+@Composable
+private fun LeadGenre(name: String) {
+    val style = MaterialTheme.typography.displayLarge.copy(
+        fontSize = 60.sp,
+        lineHeight = 62.sp,
+        fontWeight = FontWeight.W800,
+    )
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widest = remember(name, style) {
+            // A line may also end behind a hyphen.
+            name.split(Regex("(?<=[\\s-])")).maxOf { measurer.measure(it.trim(), style, softWrap = false).size.width }
+        }
+        val fit = (constraints.maxWidth / widest.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 1f)
+        Text(
+            text = Lang.name(name),
+            style = style,
+            fontSize = style.fontSize * fit,
+            lineHeight = style.lineHeight * fit,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 private fun ColumnScope.Habits(summary: ReplaySummary, headline: List<HeadlineRun>) {
     val context = LocalContext.current
@@ -744,7 +759,7 @@ private fun ColumnScope.Habits(summary: ReplaySummary, headline: List<HeadlineRu
     }
     summary.busiestDay?.let {
         BigStat(
-            formatDay(context, it),
+            formatDay(it),
             trs(R.string.rp_your_biggest_day, formatListening(context, summary.busiestDayMs)),
         )
     }
@@ -776,10 +791,10 @@ private fun ColumnScope.Recap(summary: ReplaySummary, headline: List<HeadlineRun
     Headline(headline)
     Spacer(Modifier.height(20.dp))
     RecapLine(trs(R.string.rp_minutes), formatMinutes(summary.totalMs))
-    summary.songs.firstOrNull()?.let { RecapLine(trs(R.string.rp_top_song), it.song.title) }
-    summary.artists.firstOrNull()?.let { RecapLine(trs(R.string.rp_top_artist), it.title) }
-    summary.albums.firstOrNull()?.let { RecapLine(trs(R.string.rp_top_album), it.title) }
-    summary.genres.firstOrNull()?.let { RecapLine(trs(R.string.rp_top_genre), it.title) }
+    summary.songs.firstOrNull()?.let { RecapLine(trs(R.string.rp_top_song), Lang.name(it.song.title)) }
+    summary.artists.firstOrNull()?.let { RecapLine(trs(R.string.rp_top_artist), Lang.name(it.title)) }
+    summary.albums.firstOrNull()?.let { RecapLine(trs(R.string.rp_top_album), Lang.name(it.title)) }
+    summary.genres.firstOrNull()?.let { RecapLine(trs(R.string.rp_top_genre), Lang.name(it.title)) }
     Spacer(Modifier.weight(1f))
     Text(
         text = trs(R.string.rp_tap_share_for_picture),
@@ -798,7 +813,7 @@ private fun RecapLine(label: String, value: String) {
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White.copy(alpha = 0.5f),
-            modifier = Modifier.width(96.dp),
+            modifier = Modifier.width(96.dp).padding(end = 8.dp),
         )
         Text(
             text = value,
@@ -943,5 +958,9 @@ private const val STORY_ASPECT = 9f / 16f
 /** How long a card holds before moving on, unless a finger is on the screen. */
 private const val PAGE_MILLIS = 14_000f
 
-/** The share of the width that means "back" — the left edge, as everywhere else. */
-internal const val BACK_ZONE = 0.32f
+/** The share of the width that means "back", at the side the cards before came from. */
+private const val BACK_ZONE = 0.32f
+
+/** Whether a tap at [x] of [width] turns to the next card: everywhere but at the edge where the line begins. */
+internal fun tapGoesOn(x: Float, width: Int, rightToLeft: Boolean): Boolean =
+    (if (rightToLeft) width - x else x) >= width * BACK_ZONE

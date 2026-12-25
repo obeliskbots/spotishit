@@ -154,4 +154,91 @@ class InWindowBottomSheetTest {
         cover.stack.remove(lower)
         assertFalse(cover.open)
     }
+
+    /** A sheet that opened to its low place, as the sheet of the save buttons does. */
+    private fun lowSheet(): SheetMotion = SheetMotion().apply {
+        thresholdPx = 56f
+        velocityThresholdPx = 125f
+        updateAnchors(hidden = 2000f, expanded = 200f, partial = 1300f)
+        shown = true
+        offset = openAt
+    }
+
+    @Test
+    fun aLowSheetRisesReturnsAndCloses() {
+        val motion = lowSheet()
+        assertEquals(1300f, motion.offset, 0f)
+        assertEquals(0f, motion.raisedFraction(), 0f)
+        assertEquals(SheetPlace.PARTIAL, motion.place(0f))
+        assertEquals(SheetPlace.EXPANDED, motion.place(-125f))
+        assertEquals(SheetPlace.HIDDEN, motion.place(125f))
+        motion.dispatch(-57f)
+        assertEquals(SheetPlace.EXPANDED, motion.place(0f))
+        motion.dispatch(114f)
+        assertEquals(SheetPlace.HIDDEN, motion.place(0f))
+    }
+
+    @Test
+    fun aRaisedSheetGoesBackToItsLowPlaceFirst() {
+        val motion = lowSheet()
+        motion.raised = true
+        motion.offset = motion.openAt
+        assertEquals(1f, motion.raisedFraction(), 0f)
+        motion.dispatch(300f)
+        assertEquals(SheetPlace.PARTIAL, motion.place(125f))
+        assertEquals(SheetPlace.PARTIAL, motion.place(0f))
+        motion.dispatch(1000f)
+        assertEquals(SheetPlace.HIDDEN, motion.place(125f))
+    }
+
+    @Test
+    fun aBarAtTheFootFollowsTheSheetBetweenItsPlaces() {
+        val motion = lowSheet()
+        assertEquals(1300f - 200f, motion.lowered(), 0f)
+        motion.dispatch(-300f)
+        assertEquals(800f, motion.lowered(), 0f)
+        // Below its low place the sheet slides away with everything in it.
+        motion.dispatch(900f)
+        assertEquals(1300f - 200f, motion.lowered(), 0f)
+        motion.offset = motion.expandedAt
+        assertEquals(0f, motion.lowered(), 0f)
+        assertEquals(0f, openSheet().lowered(), 0f)
+    }
+
+    @Test
+    fun thePageBeneathStaysDimmedWhileASheetIsOpen() {
+        val low = lowSheet()
+        assertTrue(low.dims)
+        low.raised = true
+        low.offset = low.openAt
+        assertTrue(low.dims)
+        assertTrue(openSheet().dims)
+        low.animationTarget = false
+        assertFalse(low.dims)
+    }
+
+    private fun noticeTop(sheetTop: Float): Int =
+        sheetNoticeTop(sheetTop, height = 60, gap = 16, ceiling = 80, floor = 1700)
+
+    @Test
+    fun aNoticeSitsAboveTheSheetAndMovesWithIt() {
+        assertEquals(800 - 16 - 60, noticeTop(800f))
+        assertEquals(500 - 16 - 60, noticeTop(500f))
+    }
+
+    @Test
+    fun aNoticeUsesTheRoomLeftUnderTheStatusBar() {
+        // 20 pixels remain beside the notice, half of them beneath it.
+        assertEquals(90, noticeTop(160f))
+        assertEquals(80, noticeTop(140f))
+    }
+
+    @Test
+    fun aNoticeWithoutRoomAboveTheSheetSitsWhereAPageShowsIt() {
+        val onPage = 1700 - 16 - 60
+        assertEquals(onPage, noticeTop(100f))
+        assertEquals(onPage, noticeTop(Float.NaN))
+        // A sheet that has slid away leaves the notice above the bars.
+        assertEquals(onPage, noticeTop(2000f))
+    }
 }

@@ -68,6 +68,7 @@ public final class PlaybackOfflineWait {
         }
         app = context.getApplicationContext();
         com.music.spotui.net.DataMode.addListener(PlaybackOfflineWait::changed);
+        com.music.spotui.net.ActiveNetwork.addListener(PlaybackOfflineWait::changed);
         manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (manager == null) {
             return;
@@ -108,6 +109,9 @@ public final class PlaybackOfflineWait {
                 return true;
             }
             NetworkCapabilities c = manager.getNetworkCapabilities(active);
+            if (c != null && com.music.spotui.net.ActiveNetwork.capabilities(manager) == null) {
+                return true;
+            }
             return c != null && (!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) || !c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
         } catch (Throwable e) {
             return false;

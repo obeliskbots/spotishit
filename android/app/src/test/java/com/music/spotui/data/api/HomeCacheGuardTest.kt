@@ -47,51 +47,51 @@ class HomeCacheGuardTest {
 
     @Before
     fun setUp() {
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
     }
 
     @After
     fun tearDown() {
         signIn("")
-        Api.HomeCache.clear(context)
+        HomeCache.clear(context)
     }
 
     @Test
     fun responseForAPreviousAccountIsNotCurrent() {
         signIn("cookie-a")
-        val keyA = Api.HomeCache.accountCacheKey(context)
-        val started = Api.HomeCache.generation()
-        assertTrue(Api.HomeCache.isCurrent(context, keyA, started))
+        val keyA = HomeCache.accountCacheKey(context)
+        val started = HomeCache.generation()
+        assertTrue(HomeCache.isCurrent(context, keyA, started))
 
         // Another account signs in while a playlist of the first account is still loading.
         signIn("cookie-b")
-        Api.HomeCache.clear(context)
-        val keyB = Api.HomeCache.accountCacheKey(context)
+        HomeCache.clear(context)
+        val keyB = HomeCache.accountCacheKey(context)
         assertNotEquals(keyA, keyB)
-        assertFalse(Api.HomeCache.isCurrent(context, keyA, started))
-        assertFalse("a request that started before the clear", Api.HomeCache.isCurrent(context, keyB, started))
-        assertTrue(Api.HomeCache.isCurrent(context, keyB, Api.HomeCache.generation()))
+        assertFalse(HomeCache.isCurrent(context, keyA, started))
+        assertFalse("a request that started before the clear", HomeCache.isCurrent(context, keyB, started))
+        assertTrue(HomeCache.isCurrent(context, keyB, HomeCache.generation()))
 
         signIn("")
-        assertFalse("nothing is current while signed out", Api.HomeCache.isCurrent(context, "", Api.HomeCache.generation()))
+        assertFalse("nothing is current while signed out", HomeCache.isCurrent(context, "", HomeCache.generation()))
     }
 
     @Test
     fun lateSaveForAPreviousAccountLeavesTheCurrentCatalog() {
         // The store is built as the app builds it: saves are checked against the live account key.
         val dir = File(context.cacheDir, "guard-test-${System.nanoTime()}")
-        val store = FeedSnapshotCache(dir) { Api.HomeCache.accountCacheKey(context) }
+        val store = FeedSnapshotCache(dir) { HomeCache.accountCacheKey(context) }
         signIn("cookie-a")
-        val keyA = Api.HomeCache.accountCacheKey(context)
+        val keyA = HomeCache.accountCacheKey(context)
         assertTrue(store.saveLikedSongs(keyA, songs(0, 3)))
 
         signIn("cookie-b")
-        val keyB = Api.HomeCache.accountCacheKey(context)
+        val keyB = HomeCache.accountCacheKey(context)
         assertTrue(store.saveLikedSongs(keyB, songs(100, 2)))
         // The first account's playlist finishes loading now; the store refuses its key.
         assertFalse(store.savePlaylistSongs(keyA, "pl1", songs(500, 9)))
         store.savePlaylistMeta(keyA, "pl1", 77L, "sig", true)
-        val reopened = FeedSnapshotCache(dir) { Api.HomeCache.accountCacheKey(context) }
+        val reopened = FeedSnapshotCache(dir) { HomeCache.accountCacheKey(context) }
         assertEquals(2, reopened.likedSongs(keyB)?.size)
         assertNull(reopened.playlistSongs(keyB, "pl1"))
         assertEquals(0L, reopened.playlistUpdatedAtMs(keyB, "pl1"))
@@ -101,27 +101,45 @@ class HomeCacheGuardTest {
     @Test
     fun onlyTheNewestFetchOfAListSavesIt() {
         val key = "playlist:abc"
-        val older = Api.HomeCache.startListFetch(key)
-        val newer = Api.HomeCache.startListFetch(key)
+        val older = HomeCache.startListFetch(key)
+        val newer = HomeCache.startListFetch(key)
         var saves = 0
-        assertFalse(Api.HomeCache.isLatestFetch(key, older))
-        assertTrue(Api.HomeCache.isLatestFetch(key, newer))
-        assertFalse(Api.HomeCache.saveListIfLatest(key, older) { saves++; true })
+        assertFalse(HomeCache.isLatestFetch(key, older))
+        assertTrue(HomeCache.isLatestFetch(key, newer))
+        assertFalse(HomeCache.saveListIfLatest(key, older) { saves++; true })
         assertEquals("the superseded fetch's save did not run", 0, saves)
-        assertTrue(Api.HomeCache.saveListIfLatest(key, newer) { saves++; true })
+        assertTrue(HomeCache.saveListIfLatest(key, newer) { saves++; true })
         assertEquals(1, saves)
         // A save that fails reports false.
-        assertFalse(Api.HomeCache.saveListIfLatest(key, newer) { false })
+        assertFalse(HomeCache.saveListIfLatest(key, newer) { false })
         // The older fetch finishing does not end the newer one.
-        Api.HomeCache.finishListFetch(key, older)
-        assertTrue(Api.HomeCache.saveListIfLatest(key, newer) { true })
-        Api.HomeCache.finishListFetch(key, newer)
-        assertFalse(Api.HomeCache.saveListIfLatest(key, newer) { true })
+        HomeCache.finishListFetch(key, older)
+        assertTrue(HomeCache.saveListIfLatest(key, newer) { true })
+        HomeCache.finishListFetch(key, newer)
+        assertFalse(HomeCache.saveListIfLatest(key, newer) { true })
         // Other lists are independent, and clearing the account data ends every fetch.
-        val liked = Api.HomeCache.startListFetch(Api.HomeCache.LIKED_LIST_KEY)
-        Api.HomeCache.startListFetch("playlist:other")
-        Api.HomeCache.clear()
-        assertFalse(Api.HomeCache.saveListIfLatest(Api.HomeCache.LIKED_LIST_KEY, liked) { true })
+        val liked = HomeCache.startListFetch(HomeCache.LIKED_LIST_KEY)
+        HomeCache.startListFetch("playlist:other")
+        HomeCache.clear()
+        assertFalse(HomeCache.saveListIfLatest(HomeCache.LIKED_LIST_KEY, liked) { true })
+    }
+
+    @Test
+    fun aLoadingListIsSavedInProportionToItsLength() {
+        // Rounds of 500 rows after a first page of 100, as a long playlist is read.
+        var saved = 0
+        var written = 0
+        for (loaded in listOf(100) + (600..10_000 step 500)) {
+            if (!ListFreshness.worthCheckpoint(loaded, saved)) continue
+            saved = loaded
+            written += loaded
+        }
+        assertTrue("the first page and most of the list are saved, last $saved", saved >= 6_000)
+        assertTrue("$written rows written", written <= 30_000)
+        assertTrue(ListFreshness.worthCheckpoint(loaded = 50, saved = 0))
+        assertFalse(ListFreshness.worthCheckpoint(loaded = 0, saved = 0))
+        assertFalse(ListFreshness.worthCheckpoint(loaded = 400, saved = 50))
+        assertTrue(ListFreshness.worthCheckpoint(loaded = 450, saved = 50))
     }
 
     private fun songs(first: Int, count: Int) = (first until first + count).map { i ->

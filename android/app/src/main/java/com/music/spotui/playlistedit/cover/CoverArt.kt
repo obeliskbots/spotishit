@@ -14,8 +14,6 @@ package com.music.spotui.playlistedit.cover
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.util.Log
 import androidx.palette.graphics.Palette
@@ -50,18 +48,11 @@ internal object CoverArt {
             }
             val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
                 ?: return@runCatching null
-            val rotation = resolver.openInputStream(uri)?.use {
-                when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } ?: 0f
-            if (rotation == 0f) {
+            val upright = PhotoOrientation.upright(resolver, uri)
+            if (upright.isIdentity) {
                 decoded
             } else {
-                val turned = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(rotation) }, true)
+                val turned = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, upright, true)
                 if (turned !== decoded) decoded.recycle()
                 turned
             }

@@ -16,7 +16,9 @@ import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackPlaybackCommandTest {
@@ -57,6 +59,32 @@ class TrackPlaybackCommandTest {
         val zipped = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(raw) } }.toByteArray()
         val parsed = TrackPlaybackCommand.parse(message(Base64.getEncoder().encodeToString(zipped)))!!
         assertEquals(Triple(a, false, null as Long?), Triple(parsed.uri, parsed.paused, parsed.seekToMs))
+    }
+
+    /**
+     * Spotify keeps some recordings under two ids and plays the one it offers in the listener's
+     * country. On 2026-12-23 its answers to such songs were taken for skips on another device.
+     */
+    @Test
+    fun aSongPlayedUnderAnotherIdIsTheSongAskedFor() {
+        val linked = message(
+            JsonCodec.obj(
+                "type" to "replace_state",
+                "state_machine" to JsonCodec.obj(
+                    "tracks" to JsonCodec.arr(
+                        JsonCodec.obj("metadata" to JsonCodec.obj("uri" to "spotify:track:7kw4A6aQsAaEh1aemSAcWw", "linked_from_uri" to a, "context_uri" to a)),
+                    ),
+                    "states" to JsonCodec.arr(JsonCodec.obj("state_id" to "s0", "track" to 0, "track_provider" to "context")),
+                ),
+                "state_ref" to JsonCodec.obj("state_index" to 0, "paused" to false),
+            ),
+        )
+        val state = TrackPlaybackCommand.parse(linked)!!
+        assertEquals(a, state.uri)
+        assertEquals(listOf(a), state.following)
+        assertEquals(Follow.None, follow(state))
+        val starts = OwnStarts().apply { sent(a, 0L, null, now = 1_000L) }
+        assertEquals(OwnStarts.Match.ANSWER, starts.match(state, 1_400L))
     }
 
     @Test
@@ -146,5 +174,82 @@ class TrackPlaybackCommandTest {
         assertEquals(Follow.None, follow(TrackPlaybackCommand(b, paused = false, seekToMs = null), nearEnd = true))
         assertEquals(Follow.None, follow(TrackPlaybackCommand(b, paused = true, seekToMs = null)))
         assertEquals(Follow.None, follow(TrackPlaybackCommand("spotify:episode:x", paused = false, seekToMs = null)))
+    }
+
+    /**
+     * A new queue from Spotify, in the form it sends: every track names the list it comes from, and
+     * every state says whether its track is of that list or was added after it ("autoplay").
+     */
+    private fun newQueue(uri: String, provider: String, listUri: String, prevState: String? = null) = message(
+        JsonCodec.obj(
+            "type" to "replace_state",
+            "prev_state_ref" to prevState?.let { JsonCodec.obj("state_machine_id" to "unseen", "state_id" to it) },
+            "state_machine" to JsonCodec.obj(
+                "state_machine_id" to "m9",
+                "tracks" to JsonCodec.arr(
+                    JsonCodec.obj("metadata" to JsonCodec.obj("uri" to uri, "context_uri" to listUri), "content_type" to "TRACK"),
+                ),
+                "states" to JsonCodec.arr(JsonCodec.obj("state_id" to "n0", "track" to 0, "track_provider" to provider)),
+            ),
+            "state_ref" to JsonCodec.obj("state_index" to 0, "paused" to false),
+        ),
+    )
+
+    /**
+     * Next pressed on a desktop while the page plays the one song it was started with: the page
+     * goes to a song Spotify chose for it. The page's queue also changes with answers that are not
+     * seen here, so the state before it can be unknown. Spotishit moves in its own queue.
+     */
+    @Test
+    fun aSkipToASongThePageAddedByItselfIsNotTakenForAPick() {
+        val suggested = "spotify:track:0VjIjW4GlUZAMYd2vXMi3b"
+        val skip = TrackPlaybackCommand.parse(newQueue(suggested, "autoplay", "spotify:station:track:x", prevState = "unseen"))!!
+        assertNull("the step is not recognised from its previous state", skip.move)
+        assertEquals(Follow.Next, follow(skip))
+    }
+
+    /** A song picked in a playlist on a desktop: the playlist and the songs after it come along. */
+    @Test
+    fun aPickInAPlaylistNamesThePlaylistAndTheSongsAfterIt() {
+        val list = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"
+        val picked = "spotify:track:0VjIjW4GlUZAMYd2vXMi3b"
+        fun track(uri: String) = JsonCodec.obj("metadata" to JsonCodec.obj("uri" to uri, "context_uri" to list))
+        fun state(track: Int, next: Int?, provider: String = "context") = JsonCodec.obj(
+            "state_id" to "n$track", "track" to track, "track_provider" to provider,
+            "options" to JsonCodec.obj("shuffling_context" to true),
+            "transitions" to JsonCodec.obj("advance" to next?.let { JsonCodec.obj("state_index" to it) }),
+        )
+        val pick = TrackPlaybackCommand.parse(
+            message(
+                JsonCodec.obj(
+                    "type" to "replace_state",
+                    "state_machine" to JsonCodec.obj(
+                        "tracks" to JsonCodec.arr(track(picked), track(b), track(c)),
+                        "states" to JsonCodec.arr(state(0, 2), state(1, null, "autoplay"), state(2, 1)),
+                    ),
+                    "state_ref" to JsonCodec.obj("state_index" to 0, "paused" to false),
+                ),
+            ),
+        )!!
+        assertEquals(Follow.Play(picked, 0L, false, contextUri = list, following = listOf(picked, c), shuffled = true), follow(pick))
+    }
+
+    /** A step past the one song the page was started with is a step in Spotishit's own queue. */
+    @Test
+    fun aSongOfTheSameSingleSongContextIsNotAPick() {
+        val other = "spotify:track:0VjIjW4GlUZAMYd2vXMi3b"
+        assertEquals(Follow.Next, follow(TrackPlaybackCommand.parse(newQueue(other, "context", a))!!))
+        assertEquals(
+            Follow.Play(other, 0L, false, contextUri = other, following = listOf(other)),
+            follow(TrackPlaybackCommand.parse(newQueue(other, "context", other))!!),
+        )
+    }
+
+    /** What is followed is written to the log, where the owner's name in a list address does not belong. */
+    @Test
+    fun theLogDoesNotNameTheOwnerOfAList() {
+        val line = Follow.Play(a, 0L, false, contextUri = "spotify:user:someone:collection", following = listOf(a)).toString()
+        assertFalse(line, "someone" in line)
+        assertTrue(line, a in line && "collection" in line)
     }
 }

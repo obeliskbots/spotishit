@@ -11,189 +11,311 @@
 
 package com.music.spotui.stream;
 
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
+import android.util.Log;
+import com.metrolist.spotify.models.SpotifyArtist;
+import com.metrolist.spotify.models.SpotifyImage;
+import com.metrolist.spotify.models.SpotifySimpleAlbum;
+import com.metrolist.spotify.models.SpotifySimpleArtist;
+import com.metrolist.spotify.models.SpotifyTrack;
+import com.music.spotui.cache.RecentMap;
+import com.music.spotui.data.entity.LibraryEntry;
+import com.music.spotui.play.SearchApi;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+/** Looks up the artists and the album of a track in the catalog, and keeps the latest answers. */
 final class PlaybackArtistsData {
+    private static final String TRACK_URI = "spotify:track:";
+    private static final int MAX_ARTISTS = 24;
+
+    /** The answers by track. Guarded by itself. */
+    private static final Map<String, List<Entry>> CACHE = new RecentMap<>(64);
+
+    /** The addresses of pictures by artist. Guarded by itself. */
+    private static final Map<String, String> PORTRAITS = new RecentMap<>(128);
+
+    private PlaybackArtistsData() {}
+
+    /** An artist or the album of a track, as the sheet "Artists &amp; release" lists it. */
     static final class Entry {
+        static final String ARTIST = "Artist";
+
         final String id;
         final String name;
+        /** What it is, as the sheet shows it: {@link #ARTIST}, "Album", "Single" or "EP". */
         final String kind;
+        /** The names of an album's artists in one line; empty for an artist. */
         final String artists;
+        /** The first of an album's artists, or null for an artist. */
+        final Entry firstArtist;
+        /** The address of the picture, or "" as long as none is known. */
         String image;
-        volatile Boolean saved;
-        volatile boolean pending;
-        volatile long revision;
+
         Entry(String id, String name, String kind, String image, String artists) {
-            this.id = id; this.name = name; this.kind = kind; this.image = image; this.artists = artists;
+            this(id, name, kind, image, artists, null);
         }
-        boolean artist() { return "Artist".equals(kind); }
-        String uri() { return "spotify:" + (artist() ? "artist:" : "album:") + id; }
+
+        Entry(
+                String id, String name, String kind, String image, String artists,
+                Entry firstArtist) {
+            this.id = id;
+            this.name = name;
+            this.kind = kind;
+            this.image = image;
+            this.artists = artists;
+            this.firstArtist = firstArtist;
+        }
+
+        boolean artist() {
+            return ARTIST.equals(kind);
+        }
+
+        /** The row of this album in Your Library. */
+        LibraryEntry libraryEntry() {
+            return new LibraryEntry(
+                    id, name, "Album • " + artists, image, false, artists,
+                    firstArtist == null ? "" : firstArtist.name,
+                    firstArtist == null ? "" : firstArtist.id);
+        }
     }
-    private static final Map<String, List<Entry>> CACHE = new LinkedHashMap<String, List<Entry>>(64, 0.75f, true) {
-        protected boolean removeEldestEntry(Map.Entry<String, List<PlaybackArtistsData.Entry>> item) { return size() > 64; }
-    };
-    private static final Map<String, String> PORTRAITS = new LinkedHashMap<String, String>(128, 0.75f, true) {
-        protected boolean removeEldestEntry(Map.Entry<String, String> item) { return size() > 128; }
-    };
-    private PlaybackArtistsData() { }
-    static String string(Object object, String method) {
-        try { Object value = PlaybackReflect.call(object, method); return value == null ? "" : String.valueOf(value); }
-        catch (Throwable ignored) { return ""; }
+
+    /** Whether [id] has the form of a catalog id. */
+    static boolean isId(String id) {
+        return id != null && id.matches("[A-Za-z0-9]{22}");
     }
-    static boolean id(String id) { return id != null && id.matches("[A-Za-z0-9]{22}"); }
+
+    /** The id of [item], from its field "id" or else from its address; "" without either. */
+    static String idOf(JSONObject item, String kind) {
+        String id = item.optString("id", "");
+        return isId(id) ? id : PlaybackGql.id(item.optString("uri", ""), kind);
+    }
+
+    /**
+     * The catalog id of a song: [spotifyTrackId] when it is one, or else the id in [url], which may
+     * go on with "|" and search words or with "?" and parameters. Returns "" when there is none.
+     */
     static String extractTrackId(String spotifyTrackId, String url) {
-        if (id(spotifyTrackId)) { return spotifyTrackId; }
-        if (url != null && url.startsWith("spotify:track:")) {
-            String raw = url.substring("spotify:track:".length());
-            int cut = raw.indexOf('|');
-            if (cut >= 0) { raw = raw.substring(0, cut); }
-            int query = raw.indexOf('?');
-            if (query >= 0) { raw = raw.substring(0, query); }
-            if (id(raw)) { return raw; }
+        if (isId(spotifyTrackId)) {
+            return spotifyTrackId;
         }
-        return "";
-    }
-    static Object suspend(Object target, String method, Object... arguments) throws Exception {
-        return PlaybackReflect.stat("com.music.spotui.play.Refl", "suspendN", target, method, arguments, 12000L);
-    }
-    static String token() throws Exception {
-        Object value = PlaybackReflect.stat("com.music.spotui.play.SearchApi", "token");
-        if (!(value instanceof String) || ((String) value).isEmpty()) { throw new IllegalStateException("Catalog token unavailable"); }
-        return (String) value;
-    }
-    static String userToken() throws Exception {
-        com.music.spotui.data.api.SpotifyTokenProvider provider = com.music.spotui.data.api.SpotifyTokenProvider.INSTANCE;
-        if (!provider.isTokenValid()) {
-            Object app = PlaybackReflect.stat("com.music.spotui.play.Refl", "app");
-            if (app != null) { suspend(provider, "ensureToken", app); }
+        if (url == null || !url.startsWith(TRACK_URI)) {
+            return "";
         }
-        String value = com.metrolist.spotify.Spotify.INSTANCE.getAccessToken();
-        if (value == null || value.isEmpty() || !provider.isTokenValid()) {
-            throw new IllegalStateException("Primary account unavailable");
+        String id = before('?', before('|', url.substring(TRACK_URI.length())));
+        return isId(id) ? id : "";
+    }
+
+    private static String before(char end, String text) {
+        int cut = text.indexOf(end);
+        return cut < 0 ? text : text.substring(0, cut);
+    }
+
+    /** The token for requests to the catalog. Throws when there is none. */
+    static String token() {
+        String token = SearchApi.token();
+        if (token == null || token.isEmpty()) {
+            throw new IllegalStateException("Catalog token unavailable");
         }
-        return value;
+        return token;
     }
-    static String image(Object object) {
-        try {
-            Object images = PlaybackReflect.call(object, "getImages");
-            if (images instanceof List && !((List<?>) images).isEmpty()) { return string(((List<?>) images).get(0), "getUrl"); }
-        } catch (Throwable ignored) { }
-        return "";
-    }
-    static List<Entry> parse(Object track) throws Exception {
-        List<Entry> result = new ArrayList<>(); java.util.HashSet<String> seen = new java.util.HashSet<>();
-        Object artists = PlaybackReflect.call(track, "getArtists");
-        if (artists instanceof List) {
-            for (Object artist : (List<?>) artists) {
-                String id = string(artist, "getId"); String name = string(artist, "getName");
-                if (id(id) && !name.isEmpty() && seen.add(id) && result.size() < 24) { result.add(new Entry(id, name, "Artist", image(artist), "")); }
+
+    /** The artists' names in one line, without empty ones. */
+    static String names(List<SpotifySimpleArtist> artists) {
+        List<String> names = new ArrayList<>();
+        for (SpotifySimpleArtist artist : artists) {
+            if (!artist.getName().isEmpty()) {
+                names.add(artist.getName());
             }
         }
-        Object album = PlaybackReflect.call(track, "getAlbum"); String albumId = string(album, "getId");
-        if (id(albumId)) {
-            String kind = "single".equalsIgnoreCase(string(album, "getAlbumType")) ? "Single" : "Album";
-            List<String> names = new ArrayList<>(); for (Entry artist : result) { names.add(artist.name); }
-            result.add(new Entry(albumId, string(album, "getName"), kind, image(album), String.join(", ", names)));
+        return String.join(", ", names);
+    }
+
+    /**
+     * The artists of a track and then its album. The list belongs to the caller, who may set the
+     * pictures in it.
+     */
+    static List<Entry> load(String trackId) throws Exception {
+        if (!isId(trackId)) {
+            throw new IllegalArgumentException("Track identity unavailable");
         }
-        if (result.isEmpty()) { throw new IllegalStateException("No artist metadata"); }
+        // Without a token there is no answer, not even a kept one.
+        token();
+        List<Entry> cached;
+        synchronized (CACHE) {
+            cached = CACHE.get(trackId);
+        }
+        if (cached != null) {
+            return copy(cached);
+        }
+        List<Entry> entries = request(trackId);
+        synchronized (CACHE) {
+            CACHE.put(trackId, copy(entries));
+        }
+        return entries;
+    }
+
+    private static List<Entry> copy(List<Entry> entries) {
+        List<Entry> result = new ArrayList<>();
+        for (Entry entry : entries) {
+            result.add(new Entry(entry.id, entry.name, entry.kind, entry.image, entry.artists,
+                    entry.firstArtist));
+        }
         return result;
     }
-    static List<Entry> copy(List<Entry> entries) {
-        List<Entry> result = new ArrayList<>(); for (Entry entry : entries) { result.add(new Entry(entry.id, entry.name, entry.kind, entry.image, entry.artists)); }
-        return result;
+
+    /** Asks for the track's page, and for its plain metadata when that gives no answer. */
+    private static List<Entry> request(String trackId) throws Exception {
+        Throwable first;
+        try {
+            List<Entry> entries = parsePage(PlaybackGql.track(trackId));
+            if (!entries.isEmpty()) {
+                return entries;
+            }
+            first = new IllegalStateException("No artist metadata");
+        } catch (Throwable error) {
+            first = error;
+        }
+        try {
+            SpotifyTrack track = CatalogReads.track(trackId);
+            if (track == null) {
+                throw new IllegalStateException("Track metadata unavailable");
+            }
+            return parseMetadata(track);
+        } catch (Throwable error) {
+            Log.w(
+                    "SpotishitArtists",
+                    "artist lookup failed track="
+                            + trackId
+                            + " gql="
+                            + describe(first)
+                            + " rest="
+                            + describe(error));
+            throw error instanceof Exception known ? known : new IllegalStateException(error);
+        }
     }
-    static List<Entry> parseGql(JSONObject track) {
-        List<Entry> result = new ArrayList<>(); java.util.HashSet<String> seen = new java.util.HashSet<>();
-        for (String group : new String[]{"firstArtist", "otherArtists"}) {
-            JSONObject holder = track.optJSONObject(group); JSONArray items = holder == null ? null : holder.optJSONArray("items");
-            for (int i = 0; items != null && i < items.length(); i++) {
-                JSONObject artist = items.optJSONObject(i); if (artist == null) { continue; }
-                String id = artist.optString("id", ""); if (!id(id)) { id = PlaybackGql.id(artist.optString("uri", ""), "artist"); }
-                JSONObject profile = artist.optJSONObject("profile"); String name = profile == null ? "" : profile.optString("name", "");
+
+    /** Reads the answer of {@link PlaybackGql#track}. Empty when it names no artist or album. */
+    static List<Entry> parsePage(JSONObject track) {
+        ArtistList artists = new ArtistList();
+        for (String group : new String[] {"firstArtist", "otherArtists"}) {
+            JSONArray items = PlaybackGql.items(track, group);
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject artist = items.optJSONObject(i);
+                if (artist == null) {
+                    continue;
+                }
                 JSONObject visuals = artist.optJSONObject("visuals");
-                String image = PlaybackGql.image(visuals == null ? null : visuals.optJSONObject("avatarImage"), 300);
-                if (id(id) && !name.isEmpty() && seen.add(id) && result.size() < 24) { result.add(new Entry(id, name, "Artist", image, "")); }
+                JSONObject avatar = visuals == null ? null : visuals.optJSONObject("avatarImage");
+                artists.add(
+                        idOf(artist, "artist"),
+                        PlaybackGql.text(artist.optJSONObject("profile"), "name"),
+                        PlaybackGql.image(avatar, 300));
             }
         }
         JSONObject album = track.optJSONObject("albumOfTrack");
-        String albumId = album == null ? "" : album.optString("id", "");
-        if (album != null && !id(albumId)) { albumId = PlaybackGql.id(album.optString("uri", ""), "album"); }
-        if (id(albumId)) {
-            String type = album.optString("type", "");
-            String kind = "SINGLE".equalsIgnoreCase(type) ? "Single" : "EP".equalsIgnoreCase(type) ? "EP" : "Album";
-            List<String> names = new ArrayList<>(); for (Entry artist : result) { if (artist.artist()) { names.add(artist.name); } }
-            result.add(new Entry(albumId, album.optString("name", ""), kind, PlaybackGql.image(album.optJSONObject("coverArt"), 300), String.join(", ", names)));
+        String albumId = album == null ? "" : idOf(album, "album");
+        if (albumId.isEmpty()) {
+            return artists.entries();
+        }
+        String kind = albumKind(album.optString("type", ""));
+        String cover = PlaybackGql.image(album.optJSONObject("coverArt"), 300);
+        return artists.withAlbum(albumId, PlaybackGql.text(album, "name"), kind, cover);
+    }
+
+    /** What the sheet calls an album of [type]. */
+    private static String albumKind(String type) {
+        if ("single".equalsIgnoreCase(type)) {
+            return "Single";
+        }
+        return "ep".equalsIgnoreCase(type) ? "EP" : "Album";
+    }
+
+    private static List<Entry> parseMetadata(SpotifyTrack track) {
+        ArtistList artists = new ArtistList();
+        for (SpotifySimpleArtist artist : track.getArtists()) {
+            artists.add(artist.getId(), artist.getName(), "");
+        }
+        SpotifySimpleAlbum album = track.getAlbum();
+        List<Entry> result;
+        if (album != null && isId(album.getId())) {
+            String kind = albumKind(album.getAlbumType());
+            String cover = firstImage(album.getImages());
+            result = artists.withAlbum(album.getId(), album.getName(), kind, cover);
+        } else {
+            result = artists.entries();
+        }
+        if (result.isEmpty()) {
+            throw new IllegalStateException("No artist metadata");
         }
         return result;
     }
-    static List<Entry> load(String trackId) throws Exception {
-        if (!id(trackId)) { throw new IllegalArgumentException("Track identity unavailable"); }
-        token(); List<Entry> cached; synchronized (CACHE) { cached = CACHE.get(trackId); }
-        if (cached != null) { return copy(cached); }
-        List<Entry> entries = null; Throwable first = null;
-        try { entries = parseGql(PlaybackGql.track(trackId)); if (entries.isEmpty()) { entries = null; throw new IllegalStateException("No artist metadata"); } }
-        catch (Throwable error) { first = error; }
-        if (entries == null) {
-            try {
-                Object spotify = PlaybackReflect.owner("com.metrolist.spotify.Spotify");
-                Object track = suspend(spotify, "track-gIAlu-s", trackId); if (track == null) { throw new IllegalStateException("Track metadata unavailable"); }
-                entries = parse(track);
-            } catch (Throwable error) {
-                android.util.Log.w("SpotishitArtists", "artist lookup failed track=" + trackId + " gql=" + describe(first) + " rest=" + describe(error));
-                throw error instanceof Exception ? (Exception) error : new IllegalStateException(error);
+
+    /** The artists of one track: each once, in their order. */
+    private static final class ArtistList {
+        private final Map<String, Entry> artists = new LinkedHashMap<>();
+
+        void add(String id, String name, String image) {
+            if (isId(id) && !name.isEmpty() && artists.size() < MAX_ARTISTS) {
+                artists.putIfAbsent(id, new Entry(id, name, Entry.ARTIST, image, ""));
             }
         }
-        synchronized (CACHE) { CACHE.put(trackId, copy(entries)); }
-        return entries;
+
+        List<Entry> entries() {
+            return new ArrayList<>(artists.values());
+        }
+
+        /** The artists and, as the last entry, their album. */
+        List<Entry> withAlbum(String id, String name, String kind, String cover) {
+            List<String> names = new ArrayList<>();
+            for (Entry artist : artists.values()) {
+                names.add(artist.name);
+            }
+            List<Entry> result = entries();
+            Entry first = result.isEmpty() ? null : result.get(0);
+            result.add(new Entry(id, name, kind, cover, String.join(", ", names), first));
+            return result;
+        }
     }
-    static String describe(Throwable error) {
-        if (error == null) { return "none"; }
-        Throwable root = error instanceof java.lang.reflect.InvocationTargetException && error.getCause() != null ? error.getCause() : error;
-        String message = root.getMessage() == null ? "" : root.getMessage().replaceAll("[A-Za-z0-9_-]{40,}", "…");
-        return root.getClass().getSimpleName() + (message.isEmpty() ? "" : ":" + (message.length() > 80 ? message.substring(0, 80) : message));
+
+    private static String firstImage(List<SpotifyImage> images) {
+        return images.isEmpty() ? "" : images.get(0).getUrl();
     }
+
+    /** Asks for the picture of an artist whose entry came without one, and sets it there. */
     static void portrait(Entry entry) {
-        if (!entry.artist() || !entry.image.isEmpty()) { return; }
-        synchronized (PORTRAITS) { String image = PORTRAITS.get(entry.id); if (image != null) { entry.image = image; return; } }
-        try { Object artist = suspend(PlaybackReflect.owner("com.metrolist.spotify.Spotify"), "artist-gIAlu-s", entry.id); entry.image = image(artist); if (!entry.image.isEmpty()) { synchronized (PORTRAITS) { PORTRAITS.put(entry.id, entry.image); } } }
-        catch (Throwable ignored) { }
+        if (!entry.artist() || !entry.image.isEmpty()) {
+            return;
+        }
+        synchronized (PORTRAITS) {
+            String known = PORTRAITS.get(entry.id);
+            if (known != null) {
+                entry.image = known;
+                return;
+            }
+        }
+        SpotifyArtist artist = CatalogReads.artist(entry.id);
+        entry.image = artist == null ? "" : firstImage(artist.getImages());
+        if (!entry.image.isEmpty()) {
+            synchronized (PORTRAITS) {
+                PORTRAITS.put(entry.id, entry.image);
+            }
+        }
     }
-    static String containsUrl(List<Entry> entries) throws Exception {
-        List<String> uris = new ArrayList<>(); for (Entry entry : entries) { if (id(entry.id)) { uris.add(entry.uri()); } }
-        return "https://api.spotify.com/v1/me/library/contains?uris=" + URLEncoder.encode(String.join(",", uris), StandardCharsets.UTF_8.name());
-    }
-    static void status(List<Entry> entries) throws Exception {
-        long[] versions = new long[entries.size()]; for (int i = 0; i < entries.size(); i++) { versions[i] = entries.get(i).revision; }
-        HttpURLConnection connection = (HttpURLConnection) new URL(containsUrl(entries)).openConnection();
-        try {
-            connection.setInstanceFollowRedirects(false); connection.setConnectTimeout(6000); connection.setReadTimeout(6000);
-            connection.setRequestProperty("Authorization", "Bearer " + userToken()); connection.setRequestProperty("Accept", "application/json");
-            if (connection.getResponseCode() != 200) { return; }
-            byte[] bytes; try (java.io.InputStream input = connection.getInputStream()) { java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream(); byte[] buffer = new byte[2048]; int count; while ((count = input.read(buffer)) > 0) { if (output.size() + count > 65536) { throw new IllegalStateException("Status too large"); } output.write(buffer, 0, count); } bytes = output.toByteArray(); }
-            applyStatus(entries, new JSONArray(new String(bytes, StandardCharsets.UTF_8)), versions);
-        } finally { connection.disconnect(); }
-    }
-    static void applyStatus(List<Entry> entries, JSONArray statuses) {
-        applyStatus(entries, statuses, null);
-    }
-    static void applyStatus(List<Entry> entries, JSONArray statuses, long[] versions) {
-        if (statuses.length() != entries.size()) { return; }
-        for (int i = 0; i < entries.size(); i++) { Object value = statuses.opt(i); if (value instanceof Boolean && !entries.get(i).pending && (versions == null || entries.get(i).revision == versions[i])) { entries.get(i).saved = (Boolean) value; } }
-    }
-    static boolean save(Entry entry, boolean saved) throws Exception {
-        if (!id(entry.id)) { return false; } userToken();
-        Object result = suspend(PlaybackReflect.owner("com.metrolist.spotify.Spotify"), saved ? "addToLibrary-gIAlu-s" : "removeFromLibrary-gIAlu-s", Collections.singletonList(entry.uri()));
-        if (result == null || !"kotlin.Unit".equals(result.getClass().getName())) { return false; }
-        entry.saved = saved; entry.revision++; return true;
+
+    /** An error for the log: its class and the start of its message, without long tokens. */
+    static String describe(Throwable error) {
+        if (error == null) {
+            return "none";
+        }
+        String kind = error.getClass().getSimpleName();
+        if (error.getMessage() == null || error.getMessage().isEmpty()) {
+            return kind;
+        }
+        String message = error.getMessage().replaceAll("[A-Za-z0-9_-]{40,}", "…");
+        return kind + ":" + (message.length() > 80 ? message.substring(0, 80) : message);
     }
 }

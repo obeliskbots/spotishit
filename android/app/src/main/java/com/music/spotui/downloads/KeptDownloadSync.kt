@@ -20,12 +20,15 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.music.spotui.BuildConfig
+import com.music.spotui.additions.Additions
+import com.music.spotui.additions.LikedAdditions
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.downloadedTrackIds
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.stream.DownloadRules
+import com.music.spotui.stream.DownloadFolder
+import com.music.spotui.ui.repository.AppRepository
 import com.music.spotui.update.NetworkNoticeStore
 import com.music.spotui.update.NetworkState
 import kotlinx.coroutines.CompletableDeferred
@@ -55,7 +58,7 @@ data class KeptSyncReport(
  *
  * It runs from a periodic job about every six hours, from "Sync now" in Settings, and when a kept
  * list is opened. Background passes need a usable connection and, unless the listener allowed
- * mobile data, an unmetered one.
+ * mobile data, an unmetered one. Songs on a card that is out are not downloaded a second time.
  */
 object KeptDownloadSync {
 
@@ -178,27 +181,29 @@ object KeptDownloadSync {
             }
             // The listener stopped this list's download; it waits until they resume it.
             if (KeptDownloads.paused(app, list.kind, list.id)) continue
-            val songs = fetch(api, list)
+            val songs = fetch(app, api, list)
             if (songs == null) {
                 KeptDownloads.record(app, list.kind, list.id, list.total, list.saved, 0, "Couldn't read the list")
                 continue
             }
             val saved = runCatching { downloadedTrackIds(app, songs) }.getOrDefault(emptySet())
-            val missing = KeptDownloads.missing(songs, saved, Int.MAX_VALUE)
-            var addedHere = 0
+            val missing = KeptDownloads.toDownload(app, songs, saved + DownloadFolder.outOfReach(app), Int.MAX_VALUE)
+            val arrived = HashSet<String>()
             for (song in missing) {
                 if (left <= 0 || !allowedNow(app) || KeptDownloads.paused(app, list.kind, list.id)) break
                 left--
                 when (download(app, song)) {
-                    true -> addedHere++
+                    true -> arrived += song.url
                     false -> failed++
                     // Already being saved by another request (for example a playlist download
                     // started by the listener); it counts as waiting, not as a failure.
                     null -> Unit
                 }
             }
+            val addedHere = arrived.size
             added += addedHere
-            val savedCount = songs.count { it.id in saved } + addedHere
+            // A song that the list holds twice was missing once and is saved in both places.
+            val savedCount = songs.count { it.id in saved || it.url in arrived }
             waiting += (missing.size - addedHere).coerceAtLeast(0)
             KeptDownloads.record(app, list.kind, list.id, songs.size, savedCount, addedHere, null)
             Log.i(TAG, "${list.kind} ${list.name}: ${songs.size} songs, $savedCount saved, $addedHere new")
@@ -222,7 +227,7 @@ object KeptDownloadSync {
         scope.launch {
             if (!KeptDownloads.isKept(app, kind, id) || KeptDownloads.paused(app, kind, id) || !allowedNow(app)) return@launch
             openedAt[key] = now
-            val missing = KeptDownloads.missing(songs, saved, SONGS_ON_OPEN)
+            val missing = KeptDownloads.toDownload(app, songs, saved + DownloadFolder.outOfReach(app), SONGS_ON_OPEN)
             KeptDownloads.record(app, kind, id, songs.size, songs.count { it.id in saved }, 0, null)
             if (missing.isEmpty()) return@launch
             Log.i(TAG, "$kind $id opened: queueing ${missing.size} new songs")
@@ -230,8 +235,20 @@ object KeptDownloadSync {
         }
     }
 
-    private suspend fun fetch(api: Api, list: KeptList): List<SongsModel>? = withTimeoutOrNull(TimeUnit.MINUTES.toMillis(2)) {
-        val flow = if (list.kind == KeptDownloads.LIKED) api.getLikedSongs() else api.getPlaylistSongs(list.id)
+    /** The addresses of the songs of [lists] as this phone last saw them, without a request. Blocking. */
+    internal fun knownSongs(app: Context, lists: List<KeptList>): Set<String> {
+        val repository = AppRepository(Api(app))
+        return lists.flatMapTo(HashSet()) { list ->
+            val rows = if (list.kind == KeptDownloads.LIKED) repository.getCachedLikedSongs().orEmpty()
+            else repository.joinAdditions(list.id, repository.getCachedPlaylistSongs(list.id))
+            rows.map { it.url }
+        }
+    }
+
+    /** The songs of [list] as Spotify has them now, or null when they could not be read. */
+    internal suspend fun fetch(app: Context, api: Api, list: KeptList): List<SongsModel>? = withTimeoutOrNull(TimeUnit.MINUTES.toMillis(2)) {
+        val flow = if (list.kind == KeptDownloads.LIKED) LikedAdditions.joined(app, api.getLikedSongs())
+        else Additions.joined(app, list.id, api.getPlaylistSongs(list.id))
         var last: List<SongsModel>? = null
         runCatching {
             flow.collect { response -> if (response is Response.Success) last = response.data }
@@ -245,12 +262,10 @@ object KeptDownloadSync {
      */
     private suspend fun download(app: Context, song: SongsModel): Boolean? {
         val done = CompletableDeferred<Boolean>()
-        val started = withContext(Dispatchers.Main) {
-            if (SongPlayer.isDownloadPending(song.url)) return@withContext false
+        return withContext(Dispatchers.Main) {
+            if (SongPlayer.isDownloadPending(song.url)) return@withContext null
             SongPlayer.downloadSong(song, app, false) { ok -> done.complete(ok) }
-            true
+            SongPlayer.awaitDownload(song.url, done)
         }
-        if (!started) return null
-        return withTimeoutOrNull(DownloadRules.rowLimitMs()) { done.await() } ?: false
     }
 }

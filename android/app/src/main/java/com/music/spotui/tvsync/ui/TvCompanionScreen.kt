@@ -13,12 +13,6 @@ package com.music.spotui.tvsync.ui
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,7 +45,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -66,6 +59,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -92,11 +86,15 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -106,6 +104,7 @@ import com.music.spotui.R
 import com.music.spotui.data.preferences.getDownloadedEntries
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.stream.HomeGlow
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.SettingsHome
 import com.music.spotui.tvsync.DiscoveredTv
 import com.music.spotui.tvsync.PairedTv
@@ -119,6 +118,11 @@ import com.music.spotui.tvsync.TvPairingUri
 import com.music.spotui.tvsync.TvSyncCrypto
 import com.music.spotui.tvsync.MobileSyncOptions
 import com.music.spotui.tvsync.TvSyncStore
+import com.music.spotui.ui.DateText
+import com.music.spotui.ui.components.redrawnAlone
+import com.music.spotui.ui.components.rememberStepClock
+import com.music.spotui.ui.components.sway
+import com.music.spotui.ui.components.turn
 import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroOutline
@@ -127,13 +131,17 @@ import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroSurfaceSoft
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.tv.TvIcons
+import com.music.spotui.ui.window.ThisDevice
+import com.music.spotui.ui.window.insidePage
+import com.music.spotui.update.shownText
+import kotlin.math.PI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.sin
+import java.time.Instant
+import java.time.ZoneId
 
 // Fixed brand colours. They are written as literals so the colour theme does not remap them:
 // the red matches the Spotishit TV badge in the profile sidebar and the mirror-ball logo, and the
@@ -190,7 +198,7 @@ fun TvCompanionScreen(
     }
     val brand = remember {
         runCatching {
-            context.assets.open("settings/spotishit.png").use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
+            context.assets.open("settings/spotishit.webp").use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
         }.getOrNull()
     }
     val castingTv = pairedTvs.firstOrNull { it.pairId == activePairId }
@@ -219,18 +227,18 @@ fun TvCompanionScreen(
         if (busy) return
         scope.launch {
             busy = true
-            statusMessage = "Connecting to ${uri.tvName} and syncing your Spotishit setup…"
+            statusMessage = Lang.format("Connecting to {} and syncing your Spotishit setup…", uri.tvName)
             statusIsError = false
             val res = PhoneCompanionServer.pairByQr(context, uri)
             res.fold(
                 onSuccess = { tv ->
-                    statusMessage = "Linked and synced with ${tv.tvName}."
+                    statusMessage = Lang.format("Linked and synced with {}.", tv.tvName)
                     statusIsError = false
                     codeInput = ""
                     showLinkAnother = false
                 },
                 onFailure = { err ->
-                    statusMessage = err.message ?: "Pairing failed."
+                    statusMessage = err.shownText("Pairing failed.")
                     statusIsError = true
                 },
             )
@@ -256,13 +264,13 @@ fun TvCompanionScreen(
             )
             res.fold(
                 onSuccess = { tv ->
-                    statusMessage = "Linked and synced with ${tv.tvName}."
+                    statusMessage = Lang.format("Linked and synced with {}.", tv.tvName)
                     statusIsError = false
                     codeInput = ""
                     showLinkAnother = false
                 },
                 onFailure = { err ->
-                    statusMessage = err.message ?: "Could not pair with TV."
+                    statusMessage = err.shownText("Could not pair with TV.")
                     statusIsError = true
                 },
             )
@@ -273,16 +281,16 @@ fun TvCompanionScreen(
     fun syncNow(tv: PairedTv) {
         scope.launch {
             busy = true
-            statusMessage = "Sending your latest theme, extensions and order to ${TvMode.friendlyName(tv.tvName)}…"
+            statusMessage = Lang.format("Sending your latest theme, extensions and order to {}…", TvMode.friendlyName(tv.tvName))
             statusIsError = false
             val res = PhoneCompanionServer.pushSyncToTv(context, tv)
             res.fold(
                 onSuccess = {
-                    statusMessage = "Synced ${TvMode.friendlyName(tv.tvName)} with your phone."
+                    statusMessage = Lang.format("Synced {} with your phone.", TvMode.friendlyName(tv.tvName))
                     statusIsError = false
                 },
                 onFailure = { err ->
-                    statusMessage = err.message ?: "Sync failed."
+                    statusMessage = err.shownText("Sync failed.")
                     statusIsError = true
                 },
             )
@@ -389,6 +397,7 @@ fun TvCompanionScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scroll)
+                    .insidePage()
                     .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -424,7 +433,7 @@ fun TvCompanionScreen(
                                 onRemove = {
                                     TvSyncStore.removePairedTv(context, tv.pairId)
                                     TvCompanionService.syncServiceState(context)
-                                    statusMessage = "Unpaired ${TvMode.friendlyName(tv.tvName)}."
+                                    statusMessage = Lang.format("Unpaired {}.", TvMode.friendlyName(tv.tvName))
                                     statusIsError = false
                                 },
                             )
@@ -535,23 +544,12 @@ private fun WifiChip(localIp: String?) {
  */
 @Composable
 private fun TvHero(brand: ImageBitmap?, linked: Boolean) {
-    val motion = rememberInfiniteTransition(label = "tv-hero")
-    val ripple by motion.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(if (linked) 2200 else 3200, easing = LinearEasing)),
-        label = "tv-hero-ripple",
-    )
-    val spin by motion.animateFloat(
-        initialValue = -8f,
-        targetValue = 8f,
-        animationSpec = infiniteRepeatable(tween(2600), RepeatMode.Reverse),
-        label = "tv-hero-spin",
-    )
+    val clock = rememberStepClock()
     Box(Modifier.size(width = 248.dp, height = 172.dp), contentAlignment = Alignment.TopCenter) {
         Box(
             modifier = Modifier
                 .size(width = 248.dp, height = 148.dp)
+                .redrawnAlone()
                 .clip(RoundedCornerShape(20.dp))
                 .background(Brush.verticalGradient(listOf(Color(0xFF1C1B22), Color(0xFF0B0B0E))))
                 .border(2.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(20.dp)),
@@ -559,6 +557,7 @@ private fun TvHero(brand: ImageBitmap?, linked: Boolean) {
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2, size.height / 2)
+                val ripple = clock?.turn(if (linked) 2200 else 3200) ?: 0f
                 drawCircle(
                     brush = Brush.radialGradient(
                         listOf(TvRed.copy(alpha = 0.55f), Color.Transparent),
@@ -585,7 +584,7 @@ private fun TvHero(brand: ImageBitmap?, linked: Boolean) {
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(76.dp)
-                        .rotate(spin)
+                        .graphicsLayer { rotationZ = -8f + 16f * (clock?.sway(2600) ?: 0.5f) }
                         .clip(CircleShape),
                 )
             }
@@ -620,19 +619,7 @@ private fun NowOnTv(tv: PairedTv, busy: Boolean, onSync: () -> Unit) {
     val singer = state?.singer?.value.orEmpty()
     val cover = state?.coverUri?.value.orEmpty()
     val playing = state?.playingState?.value ?: false
-    val motion = rememberInfiniteTransition(label = "tv-live")
-    val pulse by motion.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-        label = "tv-live-dot",
-    )
-    val phase by motion.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "tv-live-bars",
-    )
+    val clock = rememberStepClock(playing)
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -672,7 +659,8 @@ private fun NowOnTv(tv: PairedTv, busy: Boolean, onSync: () -> Unit) {
                     )
                     Spacer(Modifier.width(14.dp))
                 }
-                Canvas(Modifier.weight(1f).height(34.dp)) {
+                Canvas(Modifier.weight(1f).height(34.dp).redrawnAlone()) {
+                    val phase = 2f * PI.toFloat() * (clock?.turn(1400) ?: 0f)
                     val bars = 14
                     val gap = 4.dp.toPx()
                     val barW = (size.width - gap * (bars - 1)) / bars
@@ -699,7 +687,7 @@ private fun NowOnTv(tv: PairedTv, busy: Boolean, onSync: () -> Unit) {
                 Box(
                     Modifier
                         .size(7.dp)
-                        .graphicsLayer { alpha = pulse }
+                        .graphicsLayer { alpha = 0.35f + 0.65f * (clock?.sway(800) ?: 1f) }
                         .clip(CircleShape)
                         .background(Color.White),
                 )
@@ -728,7 +716,7 @@ private fun NowOnTv(tv: PairedTv, busy: Boolean, onSync: () -> Unit) {
         )
         if (singer.isNotBlank()) {
             Text(
-                singer,
+                Lang.name(singer),
                 color = ZiroTextSecondary,
                 fontSize = 15.sp,
                 textAlign = TextAlign.Center,
@@ -743,10 +731,10 @@ private fun NowOnTv(tv: PairedTv, busy: Boolean, onSync: () -> Unit) {
             verticalAlignment = Alignment.Top,
         ) {
             RoundAction(
-                label = "This phone",
+                label = ThisDevice.name(),
                 onClick = { TvCast.returnToPhone(resumeHere = true) },
                 enabled = true,
-            ) { Icon(Icons.Filled.Phone, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp)) }
+            ) { Icon(TvIcons.Phone, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp)) }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -875,7 +863,10 @@ private fun LinkPanel(
                 Box(Modifier.weight(1f).height(1.dp).background(ZiroOutline.copy(alpha = 0.6f)))
             }
 
-            CodeBoxes(value = codeInput, onValueChange = onCode)
+            // The code reads from left to right in every language, as on the TV.
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                CodeBoxes(value = codeInput, onValueChange = onCode)
+            }
 
             if (showManualHost) {
                 OutlinedTextField(
@@ -991,17 +982,12 @@ private fun NearbyTvs(
     onSelect: (DiscoveredTv) -> Unit,
 ) {
     if (scanning && tvs.isEmpty()) {
-        val pulse by rememberInfiniteTransition(label = "tv-scan").animateFloat(
-            initialValue = 0.3f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-            label = "tv-scan-dot",
-        )
+        val clock = rememberStepClock()
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
             Box(
                 Modifier
                     .size(8.dp)
-                    .graphicsLayer { alpha = pulse }
+                    .graphicsLayer { alpha = 0.3f + 0.7f * (clock?.sway(700) ?: 1f) }
                     .clip(CircleShape)
                     .background(TvRed),
             )
@@ -1098,8 +1084,8 @@ private fun PairedTvCard(
     onRemove: () -> Unit,
 ) {
     val lastSyncedLabel = remember(tv.lastSyncMs) {
-        if (tv.lastSyncMs <= 0L) "Ready to play · never synced"
-        else "Ready to play · synced " + SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(tv.lastSyncMs))
+        val synced = DateText.of(Instant.ofEpochMilli(tv.lastSyncMs).atZone(ZoneId.systemDefault()), "MMMdjm")
+        Lang.t("Ready to play") + " · " + if (tv.lastSyncMs <= 0L) Lang.t("never synced") else Lang.format("synced {}", synced)
     }
     val context = LocalContext.current
     var castMessage by remember(tv.pairId) { mutableStateOf<String?>(null) }
@@ -1149,7 +1135,7 @@ private fun PairedTvCard(
                 onClick = {
                     castMessage = "Connecting…"
                     TvCast.start(context, tv) { ok, message ->
-                        castMessage = if (ok) null else message
+                        castMessage = message.takeUnless { ok || it.isEmpty() }
                     }
                 },
                 enabled = !busy,
@@ -1233,7 +1219,7 @@ private fun SyncOptions(
                 Badge("cloud", Violet)
                 Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
                     Text("Synced to your TVs", color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("$on of 4 turned on", color = ZiroTextSecondary, fontSize = 13.sp)
+                    Text(Lang.format("{} of 4 turned on", on), color = ZiroTextSecondary, fontSize = 13.sp)
                 }
                 Icon(
                     Icons.Filled.KeyboardArrowDown,
@@ -1280,7 +1266,7 @@ private fun SyncOptions(
                     subtitle = when (downloadCount) {
                         0 -> "Songs saved on this phone play on the TV over Wi-Fi"
                         1 -> "1 downloaded song can play on the TV over Wi-Fi"
-                        else -> "$downloadCount downloaded songs can play on the TV over Wi-Fi"
+                        else -> Lang.format("{} downloaded songs can play on the TV over Wi-Fi", downloadCount)
                     },
                     checked = options.streamDownloadsToTv,
                     onChange = { onChange(options.copy(streamDownloadsToTv = it)) },
@@ -1311,6 +1297,7 @@ private fun SyncOptionRow(
         Switch(
             checked = checked,
             onCheckedChange = onChange,
+            modifier = Modifier.semantics { contentDescription = title },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = color,

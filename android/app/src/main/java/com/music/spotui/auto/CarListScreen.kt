@@ -23,6 +23,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import com.music.spotui.R
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.notification.BrowserLists
 import kotlinx.coroutines.launch
 
@@ -72,7 +73,7 @@ class CarListScreen(
                 val songId = BrowserLists.parse(item.mediaId)?.songId
                 rows.addItem(row(item, highlight = songId != null && songId == playing))
             }
-            rows.setNoItemsMessage("Nothing here yet")
+            rows.setNoItemsMessage(Lang.t("Nothing here yet"))
             template.addSection(rows.build())
         } else {
             sections(content).forEach { template.addSection(it) }
@@ -98,8 +99,8 @@ class CarListScreen(
         val total = songs(all)
         if (total == 0) return null
         val visible = songs(shown)
-        val totalText = if (total == 1) "1 song" else "%,d songs".format(total)
-        return if (visible < total) "First $visible of $totalText" else totalText
+        val totalText = if (total == 1) Lang.t("1 song") else Lang.format("{} songs", "%,d".format(total))
+        return if (visible < total) Lang.format("First {} of {}", visible, totalText) else totalText
     }
 
     private companion object {

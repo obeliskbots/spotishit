@@ -85,7 +85,10 @@ import com.music.spotui.replay.ui.artistRows
 import com.music.spotui.replay.ui.formatDay
 import com.music.spotui.replay.ui.formatHour
 import com.music.spotui.replay.ui.grouped
+import com.music.spotui.replay.ui.runs
 import com.music.spotui.replay.ui.songRows
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.theme.tightened
 import java.time.LocalDate
 import java.time.format.TextStyle as DateTextStyle
 import kotlin.math.PI
@@ -151,8 +154,8 @@ private fun huge(size: TextUnit) = Huge.copy(fontSize = size, lineHeight = size 
 
 /** A line that sets a card up, arriving word by word from the top of the card. */
 @Composable
-private fun SetupLine(text: String, start: Long = 120) {
-    KineticText(listOf(HeadlineRun(text, bold = true)), start = start, style = Setup)
+private fun SetupLine(vararg parts: String, start: Long = 120) {
+    KineticText(runs(*parts.map { it to true }.toTypedArray()), start = start, style = Setup)
 }
 
 // ── Cards ───────────────────────────────────────────────────────────────────
@@ -162,10 +165,7 @@ private fun ColumnScope.Opener(year: ReplayYear, accent: Color, confetti: List<C
     val clock = LocalSlideClock.current
     val reveal = YearSlide.OPENER.revealAtMs
     // The title first, set and timed like every other card's opening line.
-    SetupLine(
-        trs(R.string.rp_replay_year_opener_start) + " " + year.year + " " +
-            trs(R.string.rp_replay_year_opener_end),
-    )
+    SetupLine(trs(R.string.rp_replay_year_opener_start), year.year.toString(), trs(R.string.rp_replay_year_opener_end))
     Spacer(Modifier.height(12.dp))
     // The year, slammed down a digit at a time onto a wall of the year's
     // covers drifting past behind it, in whatever height the words above leave.
@@ -386,10 +386,10 @@ private fun ColumnScope.Minutes(year: ReplayYear, accent: Color, confetti: List<
         trs(R.string.rp_replay_year_minutes_hours_value, grouped(summary.hours))
     }
     KineticText(
-        listOf(
-            HeadlineRun(trs(R.string.rp_replay_year_minutes_days_start) + " ", bold = false),
-            HeadlineRun(amount, bold = true),
-            HeadlineRun(" " + trs(R.string.rp_replay_year_minutes_days_end), bold = false),
+        runs(
+            trs(R.string.rp_replay_year_minutes_days_start) to false,
+            amount to true,
+            trs(R.string.rp_replay_year_minutes_days_end) to false,
         ),
         start = landed + 450,
         style = Setup.copy(fontSize = 26.sp, lineHeight = 30.sp),
@@ -406,7 +406,7 @@ private fun ColumnScope.BusiestDay(year: ReplayYear, accent: Color) {
     SetupLine(trs(R.string.rp_replay_year_busiest_start))
     Spacer(Modifier.height(10.dp))
     Text(
-        formatDay(context, busiest),
+        formatDay(busiest),
         style = huge(58.sp),
         color = accent,
         modifier = Modifier.slam(clock, reveal, from = 2.2f),
@@ -655,8 +655,8 @@ private fun ColumnScope.ArtistReveal(year: ReplayYear, accent: Color, confetti: 
             val from = 1_500L + index * step
             clock.beat(from + step / 2, Haptic.Tap)
             Text(
-                "#$rank  ${artist.title}",
-                style = huge(34.sp).copy(letterSpacing = (-1).sp),
+                Lang.name("#$rank  ${artist.title}"),
+                style = huge(34.sp).copy(letterSpacing = tightened((-1).sp)),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = Color.White.copy(alpha = 0.9f),
@@ -753,13 +753,13 @@ private fun ColumnScope.SongReveal(year: ReplayYear, accent: Color, confetti: Li
         }
     }
     Text(
-        song.title.take(typed),
-        style = huge(42.sp).copy(letterSpacing = (-1.2).sp),
+        Lang.name(song.title.take(typed)),
+        style = huge(42.sp).copy(letterSpacing = tightened((-1.2).sp)),
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
     Text(
-        song.artist,
+        Lang.name(song.artist),
         style = Detail.copy(fontSize = 21.sp),
         color = accent,
         modifier = Modifier.enter(clock, reveal + 600),
@@ -807,7 +807,7 @@ private fun ColumnScope.RankList(title: String, rows: List<ReplayRow>, circular:
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    row.title,
+                    Lang.name(row.title),
                     style = TextStyle(fontSize = if (lead) 24.sp else 19.sp, fontWeight = FontWeight.W800),
                     color = Color.White,
                     maxLines = 1,
@@ -815,7 +815,7 @@ private fun ColumnScope.RankList(title: String, rows: List<ReplayRow>, circular:
                 )
                 row.subtitle?.takeIf { it.isNotBlank() }?.let {
                     Text(
-                        it,
+                        Lang.name(it),
                         style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.W500),
                         color = Color.White.copy(alpha = 0.7f),
                         maxLines = 1,
@@ -870,7 +870,7 @@ private fun ColumnScope.Months(year: ReplayYear, accent: Color) {
                     Cover(top.song.song.thumbnailUrl, top.song.song.title, card, RoundedCornerShape(8.dp), CARD_ART_PX, elevated = true)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        top.song.song.title,
+                        Lang.name(top.song.song.title),
                         style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.W700),
                         color = Color.White,
                         maxLines = 1,
@@ -990,7 +990,7 @@ private fun SummaryColumn(title: String, names: List<String>, start: Long, accen
                     modifier = Modifier.width(20.dp),
                 )
                 Text(
-                    name,
+                    Lang.name(name),
                     style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.W700),
                     color = Color.White,
                     maxLines = 1,
@@ -1006,7 +1006,7 @@ private fun SummaryStat(label: String, value: String, start: Long, modifier: Mod
     val clock = LocalSlideClock.current
     Column(modifier.enter(clock, start, fromScale = 0.7f)) {
         Text(label, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.W700), color = Color.White.copy(alpha = 0.7f))
-        Text(value, style = huge(30.sp).copy(letterSpacing = (-0.8).sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, style = huge(30.sp).copy(letterSpacing = tightened((-0.8).sp)), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

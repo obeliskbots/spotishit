@@ -26,6 +26,12 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.LineHeightSpan
+import android.text.style.MetricAffectingSpan
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
@@ -33,6 +39,7 @@ import com.music.spotui.R
 import com.music.spotui.replay.compat.CARD_ART_PX
 import com.music.spotui.replay.compat.artworkAt
 import com.music.spotui.replay.stats.ReplaySummary
+import com.music.spotui.ui.theme.AppFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -214,6 +221,8 @@ private fun drawLeaderboard(
 private fun drawBigList(canvas: Canvas, context: Context, type: Fonts, rows: List<ReplayRow>, top: Float) {
     val lead = rows.firstOrNull() ?: return
     val word = type.heading(150f, Color.WHITE)
+    // A long name is set smaller before it is cut.
+    word.textSize = (150f * CONTENT_W / word.measureText(lead.title)).coerceIn(80f, 150f)
     canvas.drawText(ellipsised(lead.title, word, CONTENT_W), MARGIN, top + 120f, word)
     canvas.drawText(formatListening(context, lead.ms), MARGIN, top + 186f, type.body(46f, 0x99FFFFFF.toInt()))
 
@@ -221,9 +230,11 @@ private fun drawBigList(canvas: Canvas, context: Context, type: Fonts, rows: Lis
     rows.drop(1).forEach { row ->
         canvas.drawText(row.rank.toString(), MARGIN, y, type.heading(48f, 0x73FFFFFF))
         val name = type.body(52f, Color.WHITE, bold = true)
-        canvas.drawText(row.title, MARGIN + 80f, y, name)
         val stat = type.body(38f, 0x80FFFFFF.toInt()).apply { textAlign = Paint.Align.RIGHT }
-        canvas.drawText(formatListening(context, row.ms), POSTER_W - MARGIN, y, stat)
+        val time = formatListening(context, row.ms)
+        val nameWidth = CONTENT_W - 80f - stat.measureText(time) - 32f
+        canvas.drawText(ellipsised(row.title, name, nameWidth), MARGIN + 80f, y, name)
+        canvas.drawText(time, POSTER_W - MARGIN, y, stat)
         y += 106f
     }
 }
@@ -240,7 +251,7 @@ private fun drawHabits(canvas: Canvas, context: Context, type: Fonts, summary: R
     }
     summary.busiestDay?.let {
         stat(
-            formatDay(context, it),
+            formatDay(it),
             context.tString(R.string.rp_your_biggest_day, formatListening(context, summary.busiestDayMs)),
         )
     }
@@ -645,11 +656,9 @@ internal fun drawArtwork(
 /**
  * A card's sentence, wrapped, with the emphasised runs in the heavier face.
  *
- * Laid out by hand because a canvas has no notion of a paragraph made of two
- * typefaces: the runs are broken into words, each word keeps the weight of the
- * run it came from, and they are placed greedily until the next one would not
- * fit. Measuring per word rather than per run is what lets a line break in the
- * middle of the bold part — which every one of these sentences does.
+ * The system's own text layout breaks the lines, because where a line may end and
+ * from which side it is read depends on the language: Japanese and Chinese have no
+ * spaces to break at, and an Arabic sentence starts at the right.
  */
 private fun drawRuns(
     canvas: Canvas,
@@ -661,44 +670,34 @@ private fun drawRuns(
 ): Float {
     val bold = type.heading(HEADLINE_SIZE, Color.WHITE)
     val plain = type.body(HEADLINE_SIZE, 0x9EFFFFFF.toInt(), bold = true)
+    val text = SpannableStringBuilder()
+    runs.forEach { run -> text.append(run.text, InkSpan(if (run.bold) bold else plain), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+    // The same distance between the lines in every script.
+    val lines = LineHeightSpan { _, _, _, _, _, metrics ->
+        metrics.ascent = -HEADLINE_SIZE.toInt()
+        metrics.descent = (HEADLINE_LEADING - HEADLINE_SIZE).toInt()
+    }
+    text.setSpan(lines, 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+    val layout = StaticLayout.Builder.obtain(text, 0, text.length, TextPaint(plain), maxWidth.toInt())
+        .setIncludePad(false)
+        .build()
+    canvas.save()
+    canvas.translate(x, top)
+    layout.draw(canvas)
+    canvas.restore()
+    return top + layout.getLineBaseline(layout.lineCount - 1) + 24f
+}
 
-    // Flattened first, with a weight remembered per character, and only then
-    // split on whitespace. Splitting the runs individually looked equivalent and
-    // was not: a run ending mid-word — "4 songs" bold followed by ", one was…"
-    // plain — became two tokens with a space invented between them, and the
-    // sentence read "4 songs , one was your anthem". A word that straddles a
-    // weight boundary takes the weight of its first letter, which is why the
-    // comma there comes out bold; that is the right way to be wrong, since the
-    // alternative is a comma floating a space away from what it punctuates.
-    val text = StringBuilder()
-    val weights = ArrayList<Boolean>()
-    runs.forEach { run ->
-        text.append(run.text)
-        repeat(run.text.length) { weights += run.bold }
+/** Sets a part of a sentence in the typeface and the colour of [ink]. */
+private class InkSpan(private val ink: Paint) : MetricAffectingSpan() {
+    override fun updateMeasureState(paint: TextPaint) {
+        paint.typeface = ink.typeface
     }
 
-    var lineX = x
-    var y = top + HEADLINE_SIZE
-    var index = 0
-    while (index < text.length) {
-        if (text[index].isWhitespace()) {
-            index++
-            continue
-        }
-        var end = index
-        while (end < text.length && !text[end].isWhitespace()) end++
-        val word = text.substring(index, end)
-        val paint = if (weights[index]) bold else plain
-        val width = paint.measureText("$word ")
-        if (lineX + width - x > maxWidth && lineX > x) {
-            lineX = x
-            y += HEADLINE_LEADING
-        }
-        canvas.drawText(word, lineX, y, paint)
-        lineX += width
-        index = end
+    override fun updateDrawState(paint: TextPaint) {
+        paint.typeface = ink.typeface
+        paint.color = ink.color
     }
-    return y + 24f
 }
 
 /**
@@ -724,7 +723,8 @@ internal fun drawLogo(canvas: Canvas, context: Context, right: Float, baseline: 
 internal fun ellipsised(text: String, paint: Paint, width: Float): String {
     if (paint.measureText(text) <= width) return text
     var end = text.length
-    while (end > 1 && paint.measureText(text.take(end) + "…") > width) end--
+    // By whole characters: half of an emoji is drawn as an empty box.
+    while (end > 1 && paint.measureText(text.take(end) + "…") > width) end = text.offsetByCodePoints(end, -1)
     return text.take(end).trimEnd() + "…"
 }
 
@@ -733,14 +733,11 @@ internal fun ellipsised(text: String, paint: Paint, width: Float): String {
  *
  * The poster is the one thing from this app that ends up somewhere else, so it
  * has more reason than any screen to be set in the type the app is set in.
- * Falls back to the platform sans if a weight can't be loaded, which keeps a
- * missing font resource a slightly plainer picture rather than a crash on the
- * share button.
  */
 internal class Fonts(context: Context) {
-    private val heavy = font(context, R.font.montserrat_black) ?: Typeface.DEFAULT_BOLD
-    private val semibold = font(context, R.font.montserrat_bold) ?: Typeface.DEFAULT_BOLD
-    private val regular = font(context, R.font.montserrat_regular) ?: Typeface.DEFAULT
+    private val heavy = AppFonts.montserrat(context, 900)
+    private val semibold = AppFonts.montserrat(context, 700)
+    private val regular = AppFonts.montserrat(context, 400)
 
     fun heading(size: Float, color: Int) = paint(heavy, size, color)
 
@@ -756,9 +753,6 @@ internal class Fonts(context: Context) {
             textSize = size
             this.color = color
         }
-
-    private fun font(context: Context, id: Int): Typeface? =
-        runCatching { ResourcesCompat.getFont(context, id) }.getOrNull()
 }
 
 internal suspend fun loadBitmap(context: Context, url: String): Bitmap? =

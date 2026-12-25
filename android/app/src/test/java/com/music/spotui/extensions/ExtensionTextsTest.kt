@@ -38,6 +38,23 @@ class ExtensionTextsTest {
     }
 
     @Test
+    fun namesAndAddressesStayAsTheyAre() {
+        val text = "Monochrome asks for a check on https://monochrome.st/check. Monochromes, 1.5 MB"
+        val result = ExtensionTexts.translateRows(listOf(text), "it", listOf("Monochrome")) { rows, _ ->
+            assertEquals(listOf("XQ0Z asks for a check on XQ1Z. Monochromes, 1.5 MB"), rows)
+            listOf("Su XQ1Z XQ0Z chiede una verifica")
+        }!!
+        assertEquals("Su https://monochrome.st/check Monochrome chiede una verifica", result[text])
+    }
+
+    @Test
+    fun aRowThatLostANameKeepsItsWording() {
+        val text = "Session from monochrome.st"
+        val result = ExtensionTexts.translateRows(listOf(text), "it") { _, _ -> listOf("Sessione da xq 0") }!!
+        assertEquals(text, result[text])
+    }
+
+    @Test
     fun onlySentencesAreSent() {
         assertTrue(ExtensionTexts.worthSending("Scegli la sorgente preferita"))
         assertFalse(ExtensionTexts.worthSending("netease,tidal,qobuz,deezer"))

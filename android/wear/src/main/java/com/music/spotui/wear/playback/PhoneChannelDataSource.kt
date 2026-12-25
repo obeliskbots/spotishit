@@ -31,6 +31,26 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /**
+ * The body of a response in [stream], of [remaining] bytes when the phone named its length. A body that
+ * breaks off before that is an error, after which the player asks for the rest; it is not the song's end.
+ */
+internal class ResponseBody(private val stream: InputStream, private var remaining: Long) {
+
+    /** Reads up to [length] bytes, or returns [C.RESULT_END_OF_INPUT] after the last one. */
+    fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (remaining == 0L) return C.RESULT_END_OF_INPUT
+        val known = remaining != C.LENGTH_UNSET.toLong()
+        val n = stream.read(buffer, offset, if (known) minOf(length.toLong(), remaining).toInt() else length)
+        if (n < 0) {
+            if (known) throw IOException("The stream broke off $remaining bytes before its end")
+            return C.RESULT_END_OF_INPUT
+        }
+        if (known) remaining -= n
+        return n
+    }
+}
+
+/**
  * Reads a song's audio from the phone over a Wear OS Data Layer channel.
  *
  * Each open sends one JSON request line naming the track and the byte range, and the phone
@@ -52,10 +72,11 @@ class PhoneChannelDataSource(
     private var uri: Uri? = null
     private var channel: ChannelClient.Channel? = null
     private var input: InputStream? = null
-    private var remaining: Long = C.LENGTH_UNSET.toLong()
+    private var body: ResponseBody? = null
     private var opened = false
 
     override fun open(dataSpec: DataSpec): Long {
+        val remaining: Long
         uri = dataSpec.uri
         transferInitializing(dataSpec)
         val node = phoneNode() ?: throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
@@ -74,7 +95,8 @@ class PhoneChannelDataSource(
             request.put("range", "bytes=${dataSpec.position}-$end")
             out.write((request.toString() + "\n").toByteArray(Charsets.UTF_8))
             out.flush()
-            val stream = Tasks.await(client.getInputStream(open), OPEN_TIMEOUT_S, TimeUnit.SECONDS)
+            // The player reads frame by frame, a few hundred bytes at a time.
+            val stream = Tasks.await(client.getInputStream(open), OPEN_TIMEOUT_S, TimeUnit.SECONDS).buffered(READ_BYTES)
             input = stream
             val head = readHead(stream)
             val status = head.firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -92,14 +114,13 @@ class PhoneChannelDataSource(
                 skipFully(stream, dataSpec.position)
             }
             val length = headers["content-length"]?.toLongOrNull() ?: C.LENGTH_UNSET.toLong()
-            remaining = when {
+            val rest = when {
                 length < 0 -> C.LENGTH_UNSET.toLong()
                 status == 200 -> length - dataSpec.position
                 else -> length
             }
-            if (dataSpec.length != C.LENGTH_UNSET.toLong() && remaining != C.LENGTH_UNSET.toLong()) {
-                remaining = minOf(remaining, dataSpec.length)
-            }
+            remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong() && rest != C.LENGTH_UNSET.toLong()) minOf(rest, dataSpec.length) else rest
+            body = ResponseBody(stream, remaining)
         } catch (e: DataSourceException) {
             closeChannel()
             throw e
@@ -114,17 +135,12 @@ class PhoneChannelDataSource(
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
-        if (remaining == 0L) return C.RESULT_END_OF_INPUT
-        val stream = input ?: return C.RESULT_END_OF_INPUT
-        val wanted = if (remaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), remaining).toInt()
         val n = try {
-            stream.read(buffer, offset, wanted)
+            body?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
         } catch (e: IOException) {
             throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
         }
-        if (n < 0) return C.RESULT_END_OF_INPUT
-        if (remaining != C.LENGTH_UNSET.toLong()) remaining -= n
-        bytesTransferred(n)
+        if (n > 0) bytesTransferred(n)
         return n
     }
 
@@ -141,6 +157,7 @@ class PhoneChannelDataSource(
     private fun closeChannel() {
         runCatching { input?.close() }
         input = null
+        body = null
         channel?.let { open -> runCatching { Wearable.getChannelClient(context).close(open) } }
         channel = null
     }
@@ -178,6 +195,7 @@ class PhoneChannelDataSource(
     companion object {
         private const val OPEN_TIMEOUT_S = 25L
         private const val MAX_HEAD_BYTES = 16 * 1024
+        private const val READ_BYTES = 32 * 1024
 
         /** The media address for [trackId] with the metadata the phone uses to find the song. */
         fun address(trackId: String, title: String, artist: String, album: String, durationMs: Long): Uri =

@@ -71,9 +71,8 @@ internal object QualityOrder {
     fun losslessTier(tier: String): Boolean = ProviderDefaults.isLosslessTier(tier)
 
     /**
-     * The tiers that have an order of their own. Playing has two, because the Data saver setting
-     * for streaming plays at the High tier (the sources limit the bitrate themselves); downloading
-     * has three.
+     * The tiers that have an order of their own. Playing has two, because Data saver asks the
+     * sources in the order of High (see [ProviderOrderingStore]); downloading has three.
      */
     @JvmStatic
     fun tiers(downloads: Boolean): List<String> =
@@ -172,6 +171,50 @@ internal object QualityOrder {
         return save(current, placed(current, current.rows, joining))
     }
 
+    /**
+     * True when Direct is asked before the other sources in every order for playing. At a Lossless
+     * order that means the sources without lossless audio, since the lossless ones always go first.
+     */
+    @JvmStatic
+    fun directFirst(context: Context): Boolean = tiers(downloads = false).all { tier ->
+        val rows = rows(context, false, tier)
+        val at = rows.indexOfFirst { it.providerId == ProviderDefaults.DIRECT_ID }
+        at >= 0 && at == front(rows, tier)
+    }
+
+    /**
+     * Moves Direct to the front of the orders for playing (see [directFirst]), or back to the place
+     * it had before. When it had none, it goes behind the other sources, before YouTube.
+     */
+    @JvmStatic
+    fun setDirectFirst(context: Context, first: Boolean) {
+        val places = Tune.prefs(context)
+        for (tier in tiers(downloads = false)) {
+            val rows = rows(context, false, tier)
+            val from = rows.indexOfFirst { it.providerId == ProviderDefaults.DIRECT_ID }
+            if (from < 0) continue
+            val front = front(rows, tier)
+            val key = DIRECT_PLACE + tier
+            if (first) {
+                if (from > front) places.edit().putInt(key, from - front).apply()
+                move(context, false, tier, from, front)
+            } else if (from == front) {
+                move(context, false, tier, from, placeBehind(rows, tier, places.getInt(key, rows.size)))
+                places.edit().remove(key).apply()
+            }
+        }
+    }
+
+    /** The position for Direct [places] behind the first one it can have, but not behind YouTube, the last resort. */
+    internal fun placeBehind(rows: List<Row>, tier: String, places: Int): Int =
+        (front(rows, tier) + places).coerceAtMost(rows.indexOfLast { it.providerId != ProviderDefaults.YOUTUBE_ID })
+
+    /** The first position in [rows] that Direct can have at [tier]. */
+    internal fun front(rows: List<Row>, tier: String): Int = if (losslessTier(tier)) rows.count { it.lossless } else 0
+
+    /** Start of the key that keeps Direct's place in the order of a tier while Direct is first. */
+    private const val DIRECT_PLACE = "direct_place_"
+
     /** Puts back the recommended order for [tier]: the default sources first, the rest by priority. */
     @JvmStatic
     fun reset(downloads: Boolean, tier: String) {
@@ -199,16 +242,6 @@ internal object QualityOrder {
     @JvmStatic
     fun currentTier(context: Context, downloads: Boolean): String =
         if (downloads) PluginRoutes.downloadTier(context) else PluginRoutes.playbackTier(context)
-
-    /** The tier names used on the order screen and the Settings pages. */
-    @JvmStatic
-    fun tierName(tier: String): String = when (tier) {
-        PluginContract.Quality.DATA_SAVER -> "Data saver"
-        PluginContract.Quality.LOSSLESS -> "Lossless"
-        PluginContract.Quality.HIRES -> "Hi-Res"
-        PluginContract.Quality.ATMOS -> "Dolby Atmos"
-        else -> "High"
-    }
 
     /**
      * Saves [ids] as the order of [current]. Every installed source that is not in it is kept out

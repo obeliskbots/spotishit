@@ -8,17 +8,18 @@
 # sponsored by any music streaming service.
 """Writes a dex metadata file (.dm) next to an APK and can install both together.
 
-The .dm holds the APK's compiled baseline profile (assets/dexopt/baseline.prof and .profm) as
-primary.prof and primary.profm. Installing the APK together with it places the profile as the
+The .dm holds the APK's compiled baseline profile as primary.prof: for Android 9 to 11 that is
+assets/dexopt/baseline.prof, with the names of the classes in primary.profm, and for Android 12 to 14
+assets/art-profile/baseline.prof. Android 15 and later read the latter from the APK by themselves. Installing the APK together with it places the profile as the
 system's reference profile, so the system compiles the startup and playback code ahead of time at
 its next background optimisation. This matters on ROMs that do not let apps write their own profile
 (the profile installer reports RESULT_NOT_WRITABLE there and the app otherwise always runs in the
 interpreter).
 
 Usage:
-    python scripts/dex_metadata.py <apk>                      writes <apk without .apk>.dm
-    python scripts/dex_metadata.py <apk> --install <serial>   also runs adb install-multiple and the
-                                                              background optimisation job
+    python scripts/dex_metadata.py <apk>                      writes <apk without .apk>.dm for Android 9 to 11
+    python scripts/dex_metadata.py <apk> --install <serial>   installs the APK with the .dm that its Android version
+                                                              takes, and runs the background optimisation job
 """
 
 import argparse
@@ -29,16 +30,19 @@ import zipfile
 from pathlib import Path
 
 PACKAGE = "com.music.spotishit"
+ANDROID_9, ANDROID_12, ANDROID_15 = 28, 31, 35
 
 
-def write_dm(apk: Path, methods_only: bool = False) -> Path:
+def write_dm(apk: Path, methods_only: bool = False, sdk: int = ANDROID_9) -> Path:
     target = apk.with_suffix(".dm")
+    older = methods_only or sdk < ANDROID_12
+    entry = "assets/dexopt/baseline.prof" if older else "assets/art-profile/baseline.prof"
     with zipfile.ZipFile(apk) as source:
         names = set(source.namelist())
-        if "assets/dexopt/baseline.prof" not in names:
-            raise SystemExit(f"{apk} has no assets/dexopt/baseline.prof")
-        profile = source.read("assets/dexopt/baseline.prof")
-        metadata = source.read("assets/dexopt/baseline.profm") if "assets/dexopt/baseline.profm" in names else None
+        if entry not in names:
+            raise SystemExit(f"{apk} has no {entry}")
+        profile = source.read(entry)
+        metadata = source.read("assets/dexopt/baseline.profm") if older and "assets/dexopt/baseline.profm" in names else None
     if methods_only:
         profile, metadata = without_preloaded_classes(apk, profile)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as out:
@@ -72,9 +76,17 @@ def without_preloaded_classes(apk: Path, profile: bytes) -> tuple[bytes, bytes]:
         return compact.read_bytes(), metadata.read_bytes()
 
 
-def install(apk: Path, dm: Path, serial: str) -> None:
+def sdk_of(serial: str) -> int:
+    answer = subprocess.run(["adb", "-s", serial, "shell", "getprop", "ro.build.version.sdk"], capture_output=True, text=True)
+    if not answer.stdout.strip().isdigit():
+        raise SystemExit(f"{serial} does not answer: {answer.stderr.strip()}")
+    return int(answer.stdout)
+
+
+def install(apk: Path, dm: Path | None, serial: str) -> None:
     adb = ["adb", "-s", serial]
-    subprocess.run(adb + ["install-multiple", "-r", str(apk), str(dm)], check=True)
+    files = [str(apk)] if dm is None else [str(apk), str(dm)]
+    subprocess.run(adb + ["install-multiple", "-r", *files], check=True)
     # Compiles with the installed profile now instead of waiting for the next idle maintenance.
     subprocess.run(adb + ["shell", "cmd", "package", "bg-dexopt-job", PACKAGE], check=True)
     state = subprocess.run(adb + ["shell", "dumpsys", "package", "dexopt"], capture_output=True, text=True).stdout
@@ -92,8 +104,10 @@ def main() -> int:
                         help="retain method compilation and omit class preloads on low-RAM test phones")
     parser.add_argument("--install", metavar="SERIAL", help="install the APK and .dm on this device")
     args = parser.parse_args()
-    dm = write_dm(args.apk, methods_only=args.methods_only)
-    print(f"wrote {dm} ({dm.stat().st_size} bytes)")
+    sdk = sdk_of(args.install) if args.install else ANDROID_9
+    dm = write_dm(args.apk, args.methods_only, sdk) if ANDROID_9 <= sdk < ANDROID_15 else None
+    if dm is not None:
+        print(f"wrote {dm} ({dm.stat().st_size} bytes)")
     if args.install:
         install(args.apk, dm, args.install)
     return 0

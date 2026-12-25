@@ -77,6 +77,15 @@ class NewReleasesTest {
     }
 
     @Test
+    fun aReleaseDatedTomorrowIsAnnouncedOnItsDay() {
+        val feed = listOf(release("tomorrow", "2026-12-11"), release("today", "2026-12-10"))
+        val seen = NewReleases.out(feed, today).map { it.id }.toSet()
+        assertEquals(setOf("today"), seen)
+        val found = NewReleases.feedReleases(feed, seen, today.plusDays(1), firstCheck = false)
+        assertEquals(listOf("tomorrow"), found.map { it.id })
+    }
+
+    @Test
     fun dateParsing() {
         assertEquals(LocalDate.of(2026, 3, 4), NewReleases.parseDate("2026-03-04"))
         assertNull(NewReleases.parseDate("2026"))

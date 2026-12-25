@@ -193,7 +193,9 @@ internal fun pipeErrorCode(error: IOException): Int =
  *
  * With [growing] set, the seekable file is still being written by the extension. Its final size is
  * [declaredLengthBytes]; a read past the bytes written so far waits until the file grows, and
- * fails after [stallTimeoutMs] without growth.
+ * fails after [stallTimeoutMs] without growth. The first [QUICK_BYTES] after an open, with which a
+ * song starts or goes on after a seek, are passed on as soon as they are written. Later ones are
+ * collected for a moment, so that the player does not wake up for every few kilobytes.
  *
  * [producerLease] keeps the extension bound while it still produces bytes. It is released when the
  * producer is done (the end of a pipe, or a growing file that reached its declared length), when a
@@ -210,6 +212,8 @@ class ParcelFileDescriptorDataSource(
     private val stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
     private val producerLease: ProducerLease? = null,
     private val pipe: PipeCursor? = if (seekable) null else PipeCursor(parcelFileDescriptor),
+    /** Waits the given milliseconds for a growing file; tests count these waits. */
+    private val pause: (Long) -> Unit = Thread::sleep,
 ) : BaseDataSource(/* isNetwork = */ false) {
 
     private var uri: Uri? = null
@@ -217,6 +221,9 @@ class ParcelFileDescriptorDataSource(
     private var inputStream: FileInputStream? = null
     private var bytesRemaining: Long = C.LENGTH_UNSET.toLong()
     private var readPosition: Long = 0L
+
+    /** Where the last [open] began to read. */
+    private var openedAt: Long = 0L
     private var opened: Boolean = false
     /** Monotonic time (ms) at which a growing file was last checked for completion. */
     private var completionCheckedMs: Long = 0L
@@ -294,6 +301,7 @@ class ParcelFileDescriptorDataSource(
                 totalLength
             }
             readPosition = dataSpec.position
+            openedAt = dataSpec.position
         } catch (ds: DataSourceException) {
             closeQuietly()
             throw ds
@@ -422,7 +430,7 @@ class ParcelFileDescriptorDataSource(
                 )
             }
             try {
-                Thread.sleep(GROWTH_POLL_MS)
+                pause(if (readPosition - openedAt < QUICK_BYTES) GROWTH_POLL_MS else SETTLED_POLL_MS)
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw java.io.InterruptedIOException("Progressive read interrupted")
@@ -522,6 +530,12 @@ class ParcelFileDescriptorDataSource(
     private companion object {
         const val DEFAULT_STALL_TIMEOUT_MS: Long = 15_000L
         const val GROWTH_POLL_MS: Long = 15L
+
+        /** The wait for more of a file once [QUICK_BYTES] were read; the player holds seconds of sound by then. */
+        const val SETTLED_POLL_MS: Long = 100L
+
+        /** More than the player needs to begin: over three seconds of 24-bit FLAC at 192 kHz. */
+        const val QUICK_BYTES: Long = 2L * 1024L * 1024L
         const val COMPLETION_CHECK_MS: Long = 1_000L
     }
 }

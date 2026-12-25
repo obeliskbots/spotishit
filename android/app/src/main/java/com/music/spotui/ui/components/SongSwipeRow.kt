@@ -12,88 +12,79 @@
 package com.music.spotui.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.currentComposer
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.music.spotui.stream.PlaybackSwipe
 
 /**
- * A song row that can be swiped to add the song to the queue.
- *
- * The gesture handling and the row layout are provided by [PlaybackSwipe.row].
- * [onAddToQueue] runs when the queue swipe is confirmed. [onReloadAndPlay] is
- * part of the shipped signature and is not used by this build.
+ * A song row that a swipe to the right adds to the queue. [QueueSwipe] holds the rules of the
+ * gesture. While the row is in place only the row itself is composed; the green strip behind it
+ * exists for the length of a swipe.
  */
 @Composable
 fun SongSwipeRow(
     onAddToQueue: () -> Unit,
-    onReloadAndPlay: () -> Unit,
     content: @Composable RowScope.() -> Unit,
 ) {
-    PlaybackSwipe.row(onAddToQueue, content, currentComposer, 0)
+    val swipe = remember { QueueSwipe() }
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    val action by rememberUpdatedState(onAddToQueue)
+    Box(
+        Modifier
+            .clipToBounds()
+            .pointerInput(swipe) {
+                detectQueueSwipe(swipe, scope, view) {
+                    action()
+                    PlaybackSwipe.accepted()
+                }
+            },
+    ) {
+        if (swipe.active) QueueStrip(swipe)
+        Row(Modifier.graphicsLayer { translationX = swipe.offset }, content = content)
+    }
 }
 
-/**
- * Background revealed behind a swiped row, with the cue icon and label at
- * the leading edge. The fill is the shared [PlaybackSwipe.cueBrush] in both
- * directions, as in the shipped build. Start-to-end swipes offer the queue
- * action, end-to-start swipes offer reloading the web player; the direction
- * only selects the icon and label.
- */
+/** The strip that a swiped row uncovers, with the queue mark moving towards its middle. */
 @Composable
-fun SwipeActionBackground(startToEnd: Boolean) {
-    val brush = PlaybackSwipe.cueBrush() as Brush
+private fun BoxScope.QueueStrip(swipe: QueueSwipe) {
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(brush)
-            .padding(horizontal = 22.dp, vertical = 0.dp),
-        contentAlignment = PlaybackSwipe.cueAlignment(Alignment) as Alignment,
+        Modifier
+            .matchParentSize()
+            .drawWithContent { clipRect(right = swipe.offset) { this@drawWithContent.drawContent() } }
+            .background(Color(0xff1ed760)),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (startToEnd) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.List,
-                    contentDescription = "Add to queue",
-                    modifier = Modifier.size(28.dp),
-                    tint = Color.White,
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Reload web player",
-                    modifier = Modifier.size(28.dp),
-                    tint = Color.White,
-                )
-            }
-            Text(
-                text = "",
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp,
-            )
-        }
+        Icon(
+            imageVector = MenuGlyphs.AddToQueue,
+            contentDescription = null,
+            tint = Color.Black,
+            modifier = Modifier
+                .size(24.dp)
+                .graphicsLayer {
+                    // From the edge of the row to the middle of the fully opened strip.
+                    val opened = if (swipe.limit > 0f) swipe.offset / swipe.limit else 0f
+                    translationX = opened * (swipe.limit - size.width) / 2f
+                },
+        )
     }
 }

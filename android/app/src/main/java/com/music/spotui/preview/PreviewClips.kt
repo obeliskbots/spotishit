@@ -84,6 +84,14 @@ object PreviewClips {
         return Clip(entry.url, entry.source, entry.color, entry.year)
     }
 
+    /** Keeps the clip [url] of the song [id], learned from the preview feed service. */
+    fun keep(context: Context, id: String, url: String) {
+        val now = System.currentTimeMillis()
+        memory[id]?.let { if (it.url.isNotEmpty() && fresh(it, now)) return }
+        memory[id] = Entry(url, SPOTIFY, 0, 0, now)
+        scheduleSave(context)
+    }
+
     /** The preview clip of [song], or null when no source has one. */
     suspend fun find(context: Context, song: ReelItem): Clip? = withContext(Dispatchers.IO) {
         load(context)
@@ -92,22 +100,30 @@ object PreviewClips {
         memory[key]?.let { entry ->
             if (fresh(entry, now)) return@withContext entry.takeIf { it.url.isNotEmpty() }?.let { Clip(it.url, it.source, it.color, it.year) }
         }
-        val found = runCatching { spotify(song.id) }.onFailure { Log.d(TAG, "catalogue clip lookup failed: ${it.message}") }.getOrNull()
-            ?: runCatching { iTunes(song) }.onFailure { Log.d(TAG, "iTunes search failed: ${it.message}") }.getOrNull()
-            ?: runCatching { deezer(song) }.onFailure { Log.d(TAG, "Deezer search failed: ${it.message}") }.getOrNull()
+        var failed = false
+        fun look(name: String, lookup: () -> Clip?): Clip? =
+            runCatching(lookup).onFailure { failed = true; Log.d(TAG, "$name failed: ${it.message}") }.getOrNull()
+        val found = look("catalogue clip lookup") { spotify(song.id) }
+            ?: look("iTunes search") { iTunes(song) }
+            ?: look("Deezer search") { deezer(song) }
+        // A lookup that failed, as without a connection, says nothing about the song: ask again next time.
+        if (found == null && failed) return@withContext null
         memory[key] = Entry(found?.url.orEmpty(), found?.source.orEmpty(), found?.color ?: 0, found?.year ?: 0, now)
         scheduleSave(context)
         found
     }
 
-    private fun fresh(entry: Entry, now: Long): Boolean {
-        val keep = when (entry.source) {
+    private fun fresh(entry: Entry, now: Long): Boolean = isFresh(entry.source, entry.savedAt, now)
+
+    /** Whether a clip of [source] kept at [savedAt] still counts at [now]. One from the future was kept under a wrong date. */
+    internal fun isFresh(source: String, savedAt: Long, now: Long): Boolean {
+        val keep = when (source) {
             "" -> MISS_KEEP_MS
             SPOTIFY -> SPOTIFY_KEEP_MS
             "Deezer" -> DEEZER_KEEP_MS
             else -> ITUNES_KEEP_MS
         }
-        return now - entry.savedAt < keep
+        return now - savedAt in 0 until keep
     }
 
     private fun spotify(id: String): Clip? {

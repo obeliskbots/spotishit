@@ -15,6 +15,10 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import com.music.spotui.ui.DateText
+
+/** An artist of an album: the [name], the catalog [id] and the address of the profile picture, each empty when unknown. */
+data class AlbumArtist(val name: String, val id: String = "", val image: String = "")
 
 /**
  * What the album page shows around the songs, as the catalog gives it: the release date and how
@@ -33,6 +37,10 @@ data class AlbumDetails(
     val copyrights: List<String> = emptyList(),
     /** The album's Spotify id, used to save it to the library; empty when unknown. */
     val id: String = "",
+    /** The artists of the album with their pictures. */
+    val artists: List<AlbumArtist> = emptyList(),
+    /** Other releases of the album's first artist. */
+    val moreBy: List<AlbumsModel> = emptyList(),
 ) {
     /** The four-digit release year, or empty when the date is unknown. */
     val year: String get() = yearOf(releaseDate)
@@ -71,7 +79,7 @@ data class AlbumDetails(
             val parsed = runCatching { LocalDate.parse(date.trim().take(10)) }.getOrNull()
             return when {
                 parsed == null || precision == "year" -> year
-                precision == "month" -> DateTimeFormatter.ofPattern("LLLL yyyy", locale).format(parsed)
+                precision == "month" -> DateText.of(parsed, "yMMMM", locale)
                 else -> DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(locale).format(parsed)
             }
         }
@@ -101,22 +109,6 @@ data class AlbumDetails(
                 else -> null
             }
             return if (signed || sign == null) clean else "$sign $clean"
-        }
-
-        /**
-         * The song count and total length under an album, as "12 songs, 43 min 10 sec" or
-         * "20 songs, 1 hr 12 min". The length is left out when no song has one.
-         */
-        @JvmStatic
-        fun summary(songCount: Int, totalMs: Long): String {
-            val songs = if (songCount == 1) "1 song" else "$songCount songs"
-            if (totalMs <= 0L) return songs
-            val totalSeconds = totalMs / 1000
-            val hours = totalSeconds / 3600
-            val minutes = (totalSeconds % 3600) / 60
-            val seconds = totalSeconds % 60
-            val length = if (hours > 0) "$hours hr $minutes min" else "$minutes min $seconds sec"
-            return "$songs, $length"
         }
     }
 }

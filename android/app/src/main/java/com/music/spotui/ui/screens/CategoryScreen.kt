@@ -11,7 +11,6 @@
 
 package com.music.spotui.ui.screens
 
-import com.music.spotui.ui.navigation.bottomChromeInset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -53,12 +52,17 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.ui.components.Loader
 import com.music.spotui.ui.components.Snackbar
+import com.music.spotui.ui.components.themedBackground
+import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.viewmodel.CategoryViewModel
+import com.music.spotui.ui.window.columnsOnPage
 
 @Composable
 fun CategoryScreen(navController: NavController, genre: String, title: String) {
@@ -67,13 +71,7 @@ fun CategoryScreen(navController: NavController, genre: String, title: String) {
     val playlists by viewModel.playlists.collectAsState()
 
     Column(
-        modifier = LookUi.bgd(
-            Modifier.fillMaxSize(),
-            AppBackground.value.toLong(),
-            null,
-            2,
-            null,
-        ).statusBarsPadding()
+        modifier = Modifier.fillMaxSize().themedBackground(AppBackground).statusBarsPadding()
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -84,7 +82,7 @@ fun CategoryScreen(navController: NavController, genre: String, title: String) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Back",
-                tint = Color.White,
+                tint = ZiroTextPrimary,
                 modifier = Modifier
                     .size(40.dp)
                     .clip(LookUi.round(20f))
@@ -94,7 +92,7 @@ fun CategoryScreen(navController: NavController, genre: String, title: String) {
             Text(
                 text = title,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = ZiroTextPrimary,
                 fontSize = 22.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -118,7 +116,7 @@ private fun CategoryGrid(entries: List<LibraryEntry>, navController: NavControll
         return
     }
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Fixed(columnsOnPage(2)),
         contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, bottomChromeInset()),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -145,8 +143,8 @@ private fun CategoryGrid(entries: List<LibraryEntry>, navController: NavControll
                     contentDescription = "",
                 )
                 Text(
-                    text = entry.name,
-                    color = Color.White,
+                    text = Lang.name(entry.name),
+                    color = ZiroTextPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 2,

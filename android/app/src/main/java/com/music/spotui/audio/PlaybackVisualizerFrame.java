@@ -44,19 +44,6 @@ public final class PlaybackVisualizerFrame {
     public final float getBeat() { return beat; }
     public final long getCapturedAtNanos() { return capturedAtNanos; }
 
-    public final float component1() { return bass; }
-    public final float component2() { return lowMid; }
-    public final float component3() { return mid; }
-    public final float component4() { return highMid; }
-    public final float component5() { return treble; }
-    public final float component6() { return beat; }
-    public final long component7() { return capturedAtNanos; }
-
-    public final PlaybackVisualizerFrame copy(float bass, float lowMid, float mid, float highMid,
-                                        float treble, float beat, long capturedAtNanos) {
-        return new PlaybackVisualizerFrame(bass, lowMid, mid, highMid, treble, beat, capturedAtNanos);
-    }
-
     public final float level(int band) {
         return switch (band) {
             case 0 -> bass;

@@ -75,10 +75,11 @@
             android:layout_gravity="start|center_vertical"
             android:indeterminate="true"
             android:indeterminateDrawable="@drawable/wgt_lyric_dots"
-            android:indeterminateOnly="true"
+            android:indeterminateOnly="false"
             android:maxWidth="200dp"
             android:maxHeight="200dp"
             android:minWidth="0dp"
-            android:minHeight="0dp" />
+            android:minHeight="0dp"
+            android:progressDrawable="@drawable/wgt_lyric_dots_still" />
     </FrameLayout>
 </ViewFlipper>

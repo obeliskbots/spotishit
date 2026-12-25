@@ -56,13 +56,9 @@ object AlacToFlac {
 
     private const val MAX_MOOV_BYTES = 64 * 1024 * 1024
     private const val MAX_MOOF_BYTES = 16 * 1024 * 1024
-    private const val READ_WINDOW = 1 shl 20
-    private const val VERIFY_WINDOW = 4 shl 20
 
-    /** True when [file] is an MP4 file whose first audio track is ALAC. Reads only the box headers and `moov`. */
-    fun isAlac(file: File): Boolean = runCatching {
-        RandomAccessFile(file, "r").use { raf -> readConfig(raf, topBoxes(raf))?.first != null }
-    }.getOrDefault(false)
+    /** Bytes of the FLAC copy that are checked at a time; the largest FLAC frame takes half of it. */
+    private const val VERIFY_WINDOW = 1 shl 20
 
     /**
      * Writes the ALAC audio of [source] as FLAC to [target] and returns what was written, or null
@@ -77,9 +73,11 @@ object AlacToFlac {
             val (config, moov) = readConfig(raf, boxes) ?: return null
             if (config == null || moov == null) return null
             val tags = Mp4Tags.read(moov)
-            val reader = WindowReader(raf)
+            val audio = SlidingBytes(raf.length()) { position, into, offset, count ->
+                raf.seek(position)
+                raf.read(into, offset, count)
+            }
             val decoder = AlacReader.PacketDecoder(config)
-            val channels = Array(config.channels) { decoder.channel(it) }
             val file = FileOutputStream(target)
             val streamInfo: ByteArray
             val encoder: FlacEncoder
@@ -96,9 +94,10 @@ object AlacToFlac {
                 )
                 val visit: (Long, Long) -> Boolean = { position, size ->
                     if (cancelled()) throw CancellationException("ALAC to FLAC conversion stopped")
-                    val (buffer, offset) = reader.read(position, size.toInt())
-                    val count = decoder.decode(buffer, offset, size.toInt())
-                    encoder.write(channels, count)
+                    val at = audio.at(position, size.toInt())
+                    if (at < 0) throw IOException("An ALAC packet lies past the end of the file")
+                    val count = decoder.decode(audio.bytes, at, size.toInt())
+                    encoder.write(decoder.channels, count)
                     true
                 }
                 // Samples in the sample tables come first; a fragmented file usually has none there.
@@ -233,32 +232,6 @@ object AlacToFlac {
         raf.seek(box.start)
         raf.readFully(moov)
         return AlacReader.config(moov) to moov
-    }
-
-    /**
-     * Serves byte ranges of a file from a window that is read ahead, so the mostly sequential
-     * packets of an `mdat` box cost one read per [READ_WINDOW] bytes rather than one per packet.
-     */
-    private class WindowReader(private val raf: RandomAccessFile) {
-        private var buffer = ByteArray(READ_WINDOW)
-        private var start = -1L
-        private var length = 0
-        private val fileLength = raf.length()
-
-        fun read(position: Long, size: Int): Pair<ByteArray, Int> {
-            if (position < 0L || size < 0 || position + size > fileLength) {
-                throw IOException("An ALAC packet lies past the end of the file")
-            }
-            if (start < 0L || position < start || position + size > start + length) {
-                if (size > buffer.size) buffer = ByteArray(size)
-                val take = minOf(buffer.size.toLong(), fileLength - position).toInt()
-                raf.seek(position)
-                raf.readFully(buffer, 0, take)
-                start = position
-                length = take
-            }
-            return buffer to (position - start).toInt()
-        }
     }
 
     private fun u32(b: ByteArray, p: Int): Long =

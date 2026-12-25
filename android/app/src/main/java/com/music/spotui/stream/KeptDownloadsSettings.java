@@ -39,9 +39,15 @@ final class KeptDownloadsSettings {
 
     static final String TITLE = "Downloaded playlists";
 
+    /** What the last sync the listener asked for came to; empty before the first one. */
+    private static String outcome = "";
+
+    /** Draws this page again; null while it is not shown. */
+    private static Runnable redraw;
+
     /** The line under the Downloaded playlists row on the Data and storage page. */
     static String summary(Context c) {
-        int count = KeptDownloads.all(c).size();
+        int count = KeptDownloads.INSTANCE.all(c).size();
         if (count == 0) return "None";
         return KeptDownloads.enabled(c) ? String.valueOf(count) : Lang.t("Off");
     }
@@ -50,13 +56,14 @@ final class KeptDownloadsSettings {
         host.open(TITLE, parent, () -> {
             LinearLayout content = host.content();
             Runnable redo = () -> TuneUi.again(host, () -> page(c, host, parent));
+            redrawWhileShown(content, redo);
             boolean on = KeptDownloads.enabled(c);
-            SoundSettings.switchRow(c, content, SoundIcons.DOWNLOAD, "Download new songs automatically",
+            SettingsRows.switchRow(c, content, SoundIcons.DOWNLOAD, "Download new songs automatically",
                     "", on, (b, value) -> {
                         KeptDownloads.setEnabled(c, value);
                         b.post(redo);
                     });
-            android.widget.Switch wifi = SoundSettings.switchRow(c, content, SoundIcons.WIFI, "Only on Wi-Fi",
+            android.widget.Switch wifi = SettingsRows.switchRow(c, content, SoundIcons.WIFI, "Only on Wi-Fi",
                     "",
                     KeptDownloads.wifiOnly(c), (b, value) -> {
                         KeptDownloads.setWifiOnly(c, value);
@@ -64,56 +71,78 @@ final class KeptDownloadsSettings {
                     });
             wifi.setEnabled(on);
 
-            List<KeptList> lists = KeptDownloads.all(c);
-            SoundSettings.group(c, content, "Kept downloaded");
+            List<KeptList> lists = KeptDownloads.INSTANCE.all(c);
+            SettingsRows.group(c, content, "Kept downloaded");
             if (lists.isEmpty()) {
-                SoundSettings.status(c, content, SoundIcons.DOWNLOAD, "Nothing kept yet", "Tap download on a playlist to keep it");
+                SettingsRows.status(c, content, SoundIcons.DOWNLOAD, "Nothing kept yet", "Tap download on a playlist to keep it");
             } else {
                 for (KeptList list : lists) listRow(c, content, list, redo);
                 boolean busy = KeptDownloadSync.getSyncing();
-                SoundSettings.navRow(c, SettingsKit.group(content), SoundIcons.RESET, "Sync now",
-                        busy ? "Syncing…" : "", () -> {
+                SettingsRows.navRow(c, SettingsKit.group(content), SoundIcons.RESET, "Sync now",
+                        busy ? "Syncing…" : outcome, () -> {
                             if (KeptDownloadSync.getSyncing()) return;
                             if (!KeptDownloadSync.allowedNow(c)) {
                                 AppNotice.show(c, Lang.t(KeptDownloads.wifiOnly(c) && KeptDownloads.enabled(c)
-                                        ? "Connect to Wi-Fi to sync, or allow mobile data above"
-                                        : KeptDownloads.enabled(c) ? "You're offline" : "Switch on automatic downloads first"), AppNoticeKind.WARNING);
+                                        ? "Connect to Wi-Fi to sync"
+                                        : KeptDownloads.enabled(c) ? "You're offline" : "Turn on automatic downloads"), AppNoticeKind.WARNING);
                                 return;
                             }
-                            AppNotice.show(c, Lang.t("Looking for new songs…"));
                             KeptDownloadSync.syncNow(c, report -> {
-                                report(c, report);
-                                redo.run();
+                                outcome = outcomeOf(report);
+                                redrawShown();
                             });
-                            content.postDelayed(redo, 300L);
+                            content.postDelayed(KeptDownloadsSettings::redrawShown, 300L);
                         });
             }
-            SoundSettings.hint(c, content, "Checked every six hours. Songs removed from a playlist stay on this phone.");
+            SettingsRows.hint(c, content, "Checked every six hours. Songs removed from a playlist stay on this phone.");
         });
+    }
+
+    /**
+     * Keeps {@code again} as {@link #redraw} for as long as this page is shown. A sync can take
+     * minutes, and its end must not open this page over the one the listener has gone to since.
+     */
+    private static void redrawWhileShown(LinearLayout content, Runnable again) {
+        View marker = new View(content.getContext());
+        marker.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View attached) {
+                redraw = again;
+            }
+
+            @Override public void onViewDetachedFromWindow(View detached) {
+                if (redraw == again) redraw = null;
+            }
+        });
+        content.addView(marker, new LinearLayout.LayoutParams(0, 0));
+    }
+
+    /** Draws this page again if it is the one that is shown. */
+    static void redrawShown() {
+        if (redraw != null) redraw.run();
     }
 
     /** One kept list: its cover, name and state, and a button that stops keeping it. */
     private static void listRow(Context c, LinearLayout parent, KeptList list, Runnable redo) {
-        LinearLayout row = SoundSettings.baseRow(c, -1);
-        int size = SoundSettings.dp(c, 48);
+        LinearLayout row = SettingsRows.baseRow(c, -1);
+        int size = SettingsRows.dp(c, 48);
         LinearLayout.LayoutParams art = new LinearLayout.LayoutParams(size, size);
-        art.rightMargin = SoundSettings.dp(c, 14);
+        art.setMarginEnd(SettingsRows.dp(c, 14));
         row.addView(cover(c, list, size), art);
         boolean liked = KeptDownloads.LIKED.equals(list.getKind());
-        String name = liked ? Lang.t("Liked Songs") : list.getName().isEmpty() ? Lang.t("Playlist") : list.getName();
-        row.addView(SoundSettings.labels(c, name, state(list), null), new LinearLayout.LayoutParams(0, -2, 1));
-        ImageView remove = SoundSettings.icon(c, SoundIcons.CLOSE, SoundSettings.muted(), 20);
+        String name = liked ? Lang.t("Liked Songs") : list.getName().isEmpty() ? Lang.t("Playlist") : Lang.name(list.getName());
+        row.addView(SettingsRows.labels(c, name, state(list), null), new LinearLayout.LayoutParams(0, -2, 1));
+        ImageView remove = SettingsRows.icon(c, SoundIcons.CLOSE, SettingsRows.muted(), 20);
         remove.setScaleType(ImageView.ScaleType.CENTER);
         remove.setBackground(SettingsKit.pressRound(c));
         remove.setClickable(true);
         remove.setFocusable(true);
-        Lang.describe(remove, Lang.t("Stop keeping {} downloaded").replace("{}", name));
-        remove.setOnClickListener(v -> SoundSettings.confirm(c, Lang.t("Stop keeping {} downloaded?").replace("{}", name),
+        Lang.describe(remove, Lang.format("Stop keeping {} downloaded", name));
+        remove.setOnClickListener(v -> AppAlert.confirm(c, Lang.format("Stop keeping {} downloaded?", name),
                 Lang.t("New songs won't download on their own. Songs already saved stay on this phone."), "Stop", () -> {
-                    KeptDownloads.decline(c, list.getKind(), list.getId());
+                    KeptDownloads.INSTANCE.decline(c, list.getKind(), list.getId());
                     redo.run();
                 }));
-        row.addView(remove, new LinearLayout.LayoutParams(SoundSettings.dp(c, 44), SoundSettings.dp(c, 44)));
+        row.addView(remove, new LinearLayout.LayoutParams(SettingsRows.dp(c, 44), SettingsRows.dp(c, 44)));
         Lang.describe(row, name + ", " + state(list));
         SettingsKit.slot(parent).add(row, false);
     }
@@ -123,7 +152,7 @@ final class KeptDownloadsSettings {
         if (list.getLastSync() <= 0) return Lang.t("Waiting for the first check");
         StringBuilder text = new StringBuilder();
         if (list.getTotal() > 0 && list.getSaved() >= list.getTotal()) {
-            text.append(list.getTotal() == 1 ? Lang.t("1 song, all saved") : Lang.t("{} songs, all saved").replace("{}", String.valueOf(list.getTotal())));
+            text.append(list.getTotal() == 1 ? Lang.t("1 song, all saved") : Lang.format("{} songs, all saved", list.getTotal()));
         } else {
             text.append(Lang.t("{} of {} songs saved").replaceFirst("\\{\\}", String.valueOf(list.getSaved()))
                     .replaceFirst("\\{\\}", String.valueOf(list.getTotal())));
@@ -138,7 +167,7 @@ final class KeptDownloadsSettings {
 
     private static View cover(Context c, KeptList list, int size) {
         FrameLayout frame = new FrameLayout(c);
-        int radius = SoundSettings.dp(c, 8);
+        int radius = SettingsRows.dp(c, 8);
         frame.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
@@ -146,11 +175,11 @@ final class KeptDownloadsSettings {
         });
         frame.setClipToOutline(true);
         GradientDrawable fill = new GradientDrawable();
-        fill.setColor((SoundSettings.brand() & 0xffffff) | 0x40000000);
+        fill.setColor((SettingsRows.brand() & 0xffffff) | 0x40000000);
         frame.setBackground(fill);
         if (KeptDownloads.LIKED.equals(list.getKind()) || list.getCover().isEmpty()) {
             int kind = KeptDownloads.LIKED.equals(list.getKind()) ? SoundIcons.HEART : SoundIcons.PLAYLIST;
-            ImageView mark = SoundSettings.icon(c, kind, SoundSettings.brand(), 24);
+            ImageView mark = SettingsRows.icon(c, kind, SettingsRows.brand(), 24);
             mark.setScaleType(ImageView.ScaleType.CENTER);
             frame.addView(mark, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         } else {
@@ -162,17 +191,12 @@ final class KeptDownloadsSettings {
         return frame;
     }
 
-    private static void report(Context c, KeptSyncReport report) {
-        if (report.getAdded() > 0) {
-            AppNotice.show(c, report.getAdded() == 1 ? Lang.t("Downloaded 1 new song")
-                    : Lang.t("Downloaded {} new songs").replace("{}", String.valueOf(report.getAdded())), AppNoticeKind.SUCCESS);
-        } else if (report.getFailed() > 0) {
-            AppNotice.show(c, report.getFailed() == 1 ? Lang.t("1 song couldn't be downloaded")
-                    : Lang.t("{} songs couldn't be downloaded").replace("{}", String.valueOf(report.getFailed())), AppNoticeKind.WARNING);
-        } else if (report.getStopped()) {
-            AppNotice.show(c, Lang.t("Stopped: the connection changed"), AppNoticeKind.WARNING);
-        } else {
-            AppNotice.show(c, Lang.t("Everything is already downloaded"), AppNoticeKind.SUCCESS);
-        }
+    /** The result of a sync the listener asked for, in a few words for its row. */
+    private static String outcomeOf(KeptSyncReport report) {
+        int added = report.getAdded();
+        int failed = report.getFailed();
+        if (added > 0) return added == 1 ? Lang.t("Downloaded 1 new song") : Lang.format("Downloaded {} new songs", added);
+        if (failed > 0) return failed == 1 ? Lang.t("1 song couldn't be downloaded") : Lang.format("{} songs couldn't be downloaded", failed);
+        return Lang.t(report.getStopped() ? "Stopped: the connection changed" : "Everything is downloaded");
     }
 }

@@ -37,7 +37,6 @@ import java.util.concurrent.ConcurrentHashMap
 object ArtworkBackfill {
     private const val PREF_NAME = "artwork_backfill_v1"
     private const val MAX_PREF_ENTRIES = 1000
-    private val SPOTIFY_ID = Regex("[A-Za-z0-9]{22}")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -46,11 +45,19 @@ object ArtworkBackfill {
     private val memoryBySid: MutableMap<String, String> = com.music.spotui.cache.RecentMap.threadSafe(500)
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
+    /**
+     * Whether [text] has the form of a Spotify id: 22 letters and digits. Every song of a queue is
+     * looked at when the queue is set, and a regular expression took over a second for 10,000 songs
+     * on a slow phone.
+     */
+    internal fun isSpotifyId(text: String): Boolean =
+        text.length == 22 && text.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+
     /** Records a known non-blank cover URL for [spotifyTrackId] so later rows reuse it immediately. */
     fun remember(spotifyTrackId: String, coverUri: String) {
         val sid = spotifyTrackId.trim()
         val url = coverUri.trim()
-        if (sid.isNotEmpty() && url.isNotEmpty() && SPOTIFY_ID.matches(sid)) {
+        if (sid.isNotEmpty() && url.isNotEmpty() && isSpotifyId(sid)) {
             memoryBySid[sid] = url
         }
     }
@@ -71,14 +78,14 @@ object ArtworkBackfill {
     fun extractSpotifyTrackId(song: SongsModel?): String {
         if (song == null) return ""
         val direct = song.spotifyTrackId.trim()
-        if (SPOTIFY_ID.matches(direct)) return direct
+        if (isSpotifyId(direct)) return direct
         val url = song.url.trim()
         if (url.startsWith("spotify:track:")) {
             val candidate = url.removePrefix("spotify:track:")
                 .substringBefore('|')
                 .substringBefore('?')
                 .trim()
-            if (SPOTIFY_ID.matches(candidate)) return candidate
+            if (isSpotifyId(candidate)) return candidate
         }
         return ""
     }
@@ -106,7 +113,7 @@ object ArtworkBackfill {
                 val resolved = findLocalCover(app, songId, sid, title, singer)
                     ?: fetchRemoteCover(app, sid)
                 if (!resolved.isNullOrBlank()) {
-                    if (SPOTIFY_ID.matches(sid)) {
+                    if (isSpotifyId(sid)) {
                         memoryBySid[sid] = resolved
                         savePrefCover(app, sid, resolved)
                         DjHook.updateCover(sid, resolved)
@@ -170,7 +177,7 @@ object ArtworkBackfill {
      */
     suspend fun webCover(context: Context, spotifyTrackId: String): String? {
         val sid = spotifyTrackId.trim()
-        if (!SPOTIFY_ID.matches(sid)) return null
+        if (!isSpotifyId(sid)) return null
         knownCover(context, sid)?.takeIf(::isWebAddress)?.let { return it }
         val fetched = fetchRemoteCover(context, sid) ?: return null
         memoryBySid[sid] = fetched
@@ -188,7 +195,7 @@ object ArtworkBackfill {
         }
 
     private suspend fun fetchRemoteCover(context: Context, sid: String): String? {
-        if (!SPOTIFY_ID.matches(sid)) return null
+        if (!isSpotifyId(sid)) return null
         if (NetworkNotice.isOffline(context)) return null
         val track = Spotify.track(sid).getOrNull() ?: return null
         val images = track.album?.images.orEmpty()

@@ -18,6 +18,7 @@ import java.util.zip.CRC32
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,6 +88,18 @@ class RecognitionSignatureTest {
         }
         assertEquals(bytes.size, at)
         assertTrue(sawToneBand)
+    }
+
+    @Test
+    fun soundThatComesInPiecesGivesTheSameSignature() {
+        val sound = bursts(1_000.0, 7)
+        val listening = RecognitionSignature.Listening()
+        for (piece in sound.asList().chunked(800)) {
+            listening.add(piece.toShortArray())
+            // An attempt in between takes nothing from the next one.
+            if (listening.durationMs == 5_000L) assertArrayEquals(RecognitionSignature.of(sound, 5 * 16_000).encode(), listening.signature().encode())
+        }
+        assertArrayEquals(RecognitionSignature.of(sound).encode(), listening.signature().encode())
     }
 
     @Test

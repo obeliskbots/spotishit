@@ -13,7 +13,7 @@ package com.music.spotui.replay.stats
 import android.content.Context
 import android.util.Log
 import com.metrolist.spotify.Spotify
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.replay.compat.Song
 import kotlinx.coroutines.Dispatchers
@@ -108,17 +108,17 @@ object SpotifyTop {
     @Volatile
     private var loaded = false
 
-    private val accountGenerationState = MutableStateFlow(Api.HomeCache.generation())
+    private val accountGenerationState = MutableStateFlow(HomeCache.generation())
 
     /**
-     * The account data generation ([Api.HomeCache.generation]) after the latest sign-in,
+     * The account data generation ([HomeCache.generation]) after the latest sign-in,
      * sign-out or switch. A ranking on screen that was loaded under an earlier value belongs to
      * another account and is not shown (see [shown]).
      */
     val accountGeneration: StateFlow<Long> = accountGenerationState.asStateFlow()
 
     init {
-        Api.HomeCache.addRetireListener(Runnable { accountGenerationState.value = Api.HomeCache.generation() })
+        HomeCache.addRetireListener(Runnable { accountGenerationState.value = HomeCache.generation() })
     }
 
     /**
@@ -147,10 +147,10 @@ object SpotifyTop {
      */
     suspend fun get(context: Context, range: Range): Top? = withContext(Dispatchers.IO) {
         val app = context.applicationContext
-        val scope = runCatching { Api.HomeCache.scope(app) }.getOrNull() ?: return@withContext null
+        val scope = runCatching { HomeCache.scope(app) }.getOrNull() ?: return@withContext null
         val account = scope.key
         if (account.isBlank()) return@withContext null
-        val current = { Api.HomeCache.isCurrent(app, account, scope.generation) }
+        val current = { HomeCache.isCurrent(app, account, scope.generation) }
         lock.withLock {
             if (!current()) return@withLock null
             load(app)

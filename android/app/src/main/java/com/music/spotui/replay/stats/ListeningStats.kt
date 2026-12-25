@@ -13,6 +13,8 @@
  */
 package com.music.spotui.replay.stats
 
+import com.music.spotui.data.AtomicFiles
+import com.music.spotui.data.ChangeList
 import com.music.spotui.replay.compat.*
 
 import android.content.Context
@@ -25,17 +27,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToStream
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 /**
@@ -66,6 +72,10 @@ import java.util.Locale
  * question. Days are still counted, as a total per day inside the bucket, which
  * is enough for "your biggest day" without a file per day to get there.
  *
+ * What is heard goes into a [ChangeList] beside the file of the open month, so that two minutes of
+ * a song do not write the whole month again. The file itself is written when that list is full and
+ * before anybody reads it.
+ *
  * ## Nothing leaves the device
  *
  * There is no upload, no account and no id. [Backup] can write the whole thing
@@ -81,6 +91,9 @@ object ListeningStats {
         encodeDefaults = true
     }
 
+    /** The form of a line in a [ChangeList]. */
+    private val lineJson = Json { ignoreUnknownKeys = true }
+
     /**
      * The month being written to, held open between samples.
      *
@@ -95,6 +108,18 @@ object ListeningStats {
 
     /** Set when [open] has changes not yet on disk. */
     private var dirty = false
+
+    /** Those changes, for the [ChangeList] of the month. Guarded by [lock]. */
+    private val heard = ArrayList<Heard>()
+
+    /** Whether changes lie in the [ChangeList] of the open month, which its file lacks. Guarded by [lock]. */
+    private var listed = false
+
+    /** Whether the open month has to be written as a whole, because an earlier write failed. Guarded by [lock]. */
+    private var rewrite = false
+
+    /** The [ChangeList] of the month that is written to. Guarded by [writeLock]. */
+    private var changes: ChangeList? = null
 
     /**
      * Where every write to this folder happens.
@@ -177,62 +202,116 @@ object ListeningStats {
             // "Cheema Y & Gur Sidhu" gets a picture of nobody and a genre of
             // nothing.
             bucket.add(song, at, playedMs, countsAsPlay)?.let(ArtistFacts::noticed)
+            noteHeard(Heard(song, at.toString(), playedMs, countsAsPlay), at)
             dirty = true
         }
     }
 
-    /**
-     * Writes the open month out, if anything has changed.
-     *
-     * Called on a cadence rather than on every sample: the numbers are worth
-     * losing a few seconds of, and a music player has better uses for its disk
-     * than re-serialising a month every time a track ticks over.
-     */
-    fun flush() {
-        pending()?.let { (key, snapshot) -> writer.launch { write(key, snapshot) } }
-    }
-
-    /** As [flush], for a caller that is about to read back what it wrote. */
-    private suspend fun flushAndAwait() {
-        pending()?.let { (key, snapshot) -> writer.launch { write(key, snapshot) }.join() }
-    }
-
-    /** The open month as bytes-to-be, or null when nothing has changed. */
-    private fun pending(): Pair<String, StoredBucket>? {
-        if (!ready) return null
-        return synchronized(lock) {
-            if (!dirty) return null
-            val bucket = open ?: return null
-            dirty = false
-            bucket.key to bucket.snapshot()
+    /** Keeps [new] for the next write, together with what was heard of the same song in the same hour. */
+    private fun noteHeard(new: Heard, at: ZonedDateTime) {
+        val last = heard.lastOrNull()
+        if (last != null && last.song == new.song && !(last.play && new.play) &&
+            ZonedDateTime.parse(last.at).truncatedTo(ChronoUnit.HOURS) == at.truncatedTo(ChronoUnit.HOURS)
+        ) {
+            heard[heard.lastIndex] = new.copy(ms = last.ms + new.ms, play = last.play || new.play)
+        } else {
+            heard += new
         }
     }
 
     /**
-     * Serialises a month and swaps it into place.
+     * Stores what was heard, if anything has changed.
      *
-     * Never on the caller's thread. The caller is the playback service's
-     * sampler, which runs on the main thread — see its `reportProgress` — so
-     * encoding a month of listening and writing it there was a JSON pass and a
-     * file write on the UI thread every thirty seconds of playback, growing
-     * with the size of the month.
+     * Called on a cadence rather than on every sample: the numbers are worth
+     * losing a few seconds of, and a music player has better uses for its disk
+     * than writing every time a track ticks over.
+     */
+    fun flush() {
+        if (ready && synchronized(lock) { dirty }) writer.launch { store(whole = false) }
+    }
+
+    /** Has the file of the open month hold everything, for a caller that is about to read it. */
+    private suspend fun flushAndAwait() {
+        if (ready) writer.launch { store(whole = true) }.join()
+    }
+
+    /** As [flushAndAwait], for a caller that copies the files. Blocking. */
+    internal fun writeWhole() = runBlocking { flushAndAwait() }
+
+    /** Adds what was heard to the list beside the open month, or writes the [whole] month when that is asked for or needed. */
+    private suspend fun store(whole: Boolean) = writeLock.withLock {
+        val key: String
+        val new: List<Heard>
+        synchronized(lock) {
+            key = open?.key ?: return@withLock
+            if (!dirty && !(whole && listed)) return@withLock
+            new = if (whole || rewrite) emptyList() else heard.toList()
+        }
+        if (new.isNotEmpty() && changesOf(key).add(new.map { lineJson.encodeToString(Heard.serializer(), it) })) {
+            synchronized(lock) { noteStored(key, new) }
+            version++
+            return@withLock
+        }
+        val snapshot = synchronized(lock) {
+            heard.clear()
+            dirty = false
+            listed = false
+            open?.snapshot()
+        } ?: return@withLock
+        write(snapshot.month, snapshot)
+    }
+
+    /**
+     * [stored] of the month [key] lies in its list now. What was heard of the last song since then
+     * was added to its entry and stays for the next write, as do newer entries.
+     */
+    private fun noteStored(key: String, stored: List<Heard>) {
+        if (open?.key != key || heard.size < stored.size) return
+        val last = stored.last()
+        val now = heard[stored.lastIndex]
+        heard.subList(0, stored.size).clear()
+        if (now != last) heard.add(0, now.copy(ms = now.ms - last.ms, play = now.play && !last.play))
+        dirty = heard.isNotEmpty()
+        listed = true
+    }
+
+    private fun changesOf(key: String): ChangeList {
+        val file = File(directory, "$key.json")
+        return changes?.takeIf { it.file == file } ?: ChangeList(file).also { changes = it }
+    }
+
+    /**
+     * Serialises a month and swaps it into place. Runs on the writer, under [writeLock].
      *
      * Written aside and renamed, so a kill mid-write leaves the previous
      * month rather than a truncated one.
      */
-    private suspend fun write(key: String, snapshot: StoredBucket) = writeLock.withLock {
-        runCatching {
+    private fun write(key: String, snapshot: StoredBucket) {
+        val written = runCatching {
             directory.mkdirs()
-            val file = File(directory, "$key.json")
-            val temporary = File(directory, "$key.json.tmp")
-            temporary.writeText(json.encodeToString(StoredBucket.serializer(), snapshot))
-            if (!temporary.renameTo(file)) {
-                // renameTo will not replace on some filesystems; the delete is
-                // the only thing standing between that and a .tmp per flush.
-                if (file.delete() && temporary.renameTo(file)) Unit else temporary.delete()
-            }
+            writeTo(directory, key, snapshot)
+            changesOf(key).clear()
             version++
         }.onFailure { Log.w(TAG, "Could not write listening bucket $key", it) }
+        synchronized(lock) { if (open?.key == key) rewrite = written.isFailure }
+    }
+
+    /**
+     * Writes [bucket] as the month [key] of [folder]. The text goes to the file as it is made: a
+     * month has several hundred thousand characters, and holding them as one text took three times
+     * that many bytes for a moment.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun writeTo(folder: File, key: String, bucket: StoredBucket) {
+        val file = File(folder, "$key.json")
+        val temporary = File(folder, "$key.json.tmp")
+        // The buffer matters: the encoder passes on every name and value by itself.
+        temporary.outputStream().buffered().use { json.encodeToStream(StoredBucket.serializer(), bucket, it) }
+        if (!temporary.renameTo(file)) {
+            // renameTo will not replace on some filesystems; the delete is
+            // the only thing standing between that and a .tmp per flush.
+            if (file.delete() && temporary.renameTo(file)) Unit else temporary.delete()
+        }
     }
 
     /** The bucket for [month], loading or creating it and retiring the last one. */
@@ -243,13 +322,41 @@ object ListeningStats {
         // has to reach disk before it is dropped on the floor.
         open?.let { previous ->
             val stale = previous.snapshot()
-            writer.launch { write(previous.key, stale) }
-        }
+            writer.launch { writeLock.withLock { write(previous.key, stale) } }
+        } ?: writer.launch { writeLock.withLock { completeEarlier(month) } }
         val loaded = read(key) ?: StoredBucket(month = key)
         return OpenBucket.of(key, loaded).also {
             open = it
+            heard.clear()
+            dirty = false
+            rewrite = false
+            listed = addListed(it)
             prune()
         }
+    }
+
+    /**
+     * Writes the months before [month] whose last songs still lie in their [ChangeList]s, because
+     * the app ended before the next month began. Runs on the writer, under [writeLock].
+     */
+    private fun completeEarlier(month: YearMonth) {
+        for (key in months().filter { it < month }.map(YearMonth::toString)) {
+            if (!ChangeList(File(directory, "$key.json")).isNotEmpty()) continue
+            val bucket = OpenBucket.of(key, read(key) ?: continue)
+            if (addListed(bucket)) write(key, bucket.snapshot())
+        }
+    }
+
+    /** Adds what the [ChangeList] of the month holds beyond its file; false when there is nothing. */
+    private fun addListed(bucket: OpenBucket): Boolean {
+        val lines = ChangeList(File(directory, "${bucket.key}.json")).read()
+        for (line in lines) {
+            runCatching {
+                val heard = lineJson.decodeFromString(Heard.serializer(), line)
+                bucket.add(heard.song, ZonedDateTime.parse(heard.at), heard.ms, heard.play)
+            }.onFailure { Log.w(TAG, "Discarding an unreadable entry of ${bucket.key}", it) }
+        }
+        return lines.isNotEmpty()
     }
 
     // ── Reading ─────────────────────────────────────────────────────────────
@@ -385,6 +492,15 @@ object ListeningStats {
         }.sorted()
     }
 
+    /** The id under which the song [title] by [artist] was recorded in [month], or null when it was not. */
+    internal suspend fun idOf(title: String, artist: String, month: YearMonth): String? = withContext(Dispatchers.IO) {
+        flushAndAwait()
+        val key = albumKey(title, artist)
+        listOfNotNull(read(month.toString()), readImported(month.toString())).firstNotNullOfOrNull { bucket ->
+            bucket.tracks.firstOrNull { albumKey(it.title, it.artist) == key && !it.id.startsWith(HistoryImport.LOCAL_PREFIX) }?.id
+        }
+    }
+
     /**
      * Every month with listening on this device, in its imported play history or on any other
      * device synced to it, oldest first: what the Replay reads, where [months] is what this
@@ -416,7 +532,7 @@ object ListeningStats {
     private fun readFrom(folder: File, key: String): StoredBucket? {
         val file = File(folder, "$key.json")
         if (!file.exists()) return null
-        return runCatching { json.decodeFromString(StoredBucket.serializer(), file.readText()) }
+        return runCatching { json.decodeFromString(StoredBucket.serializer(), file.readBytes().decodeToString()) }
             .onFailure { Log.w(TAG, "Discarding unreadable listening bucket $key", it) }
             .getOrNull()
     }
@@ -449,14 +565,8 @@ object ListeningStats {
                     if (!keep) File(importedDirectory, "$month.json").delete()
                 }
                 fresh.forEach { (key, bucket) ->
-                    runCatching {
-                        val file = File(importedDirectory, "$key.json")
-                        val temporary = File(importedDirectory, "$key.json.tmp")
-                        temporary.writeText(json.encodeToString(StoredBucket.serializer(), bucket.copy(source = null)))
-                        if (!temporary.renameTo(file)) {
-                            if (file.delete() && temporary.renameTo(file)) Unit else temporary.delete()
-                        }
-                    }.onFailure { Log.w(TAG, "Could not write imported bucket $key", it) }
+                    runCatching { writeTo(importedDirectory, key, bucket.copy(source = null)) }
+                        .onFailure { Log.w(TAG, "Could not write imported bucket $key", it) }
                 }
             }
             sourcesChanged()
@@ -545,6 +655,9 @@ object ListeningStats {
         synchronized(lock) {
             open = null
             dirty = false
+            heard.clear()
+            listed = false
+            rewrite = false
             directory.listFiles()?.forEach { it.delete() }
             directory.mkdirs()
             version++
@@ -553,8 +666,10 @@ object ListeningStats {
                 val key = runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
                     ?: return@forEach
                 runCatching {
-                    File(directory, "$key.json")
-                        .writeText(json.encodeToString(StoredBucket.serializer(), bucket))
+                    AtomicFiles.writeText(
+                        File(directory, "$key.json"),
+                        json.encodeToString(StoredBucket.serializer(), bucket),
+                    )
                 }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
             }
         }
@@ -627,7 +742,7 @@ object ListeningStats {
             // whoever its page opens, and crediting a feature the same as a
             // headline act puts a guest verse on a chart of what someone
             // listens to.
-            val lead = primaryArtist(song.artist)
+            val lead = song.leadArtist ?: primaryArtist(song.artist, TrackFacts.isTrackId(song.videoId))
             lead?.let { name ->
                 val artist = artists.getOrPut(name.lowercase(Locale.ROOT)) {
                     NameEntry(name = name, art = song.thumbnailUrl)
@@ -674,8 +789,8 @@ object ListeningStats {
         fun snapshot() = StoredBucket(
             month = key,
             tracks = tracks.values.map { it.deepCopy() },
-            artists = artists.map { (key, entry) -> entry.deepCopy().copy(key = key) },
-            albums = albums.map { (key, entry) -> entry.deepCopy().copy(key = key) },
+            artists = artists.map { (key, entry) -> entry.deepCopy(key) },
+            albums = albums.map { (key, entry) -> entry.deepCopy(key) },
             hours = hours.toList(),
             days = days.toMap(),
             trackDays = trackDays.mapValues { it.value.copy() },
@@ -688,12 +803,7 @@ object ListeningStats {
             fun of(key: String, stored: StoredBucket) = OpenBucket(
                 key = key,
                 tracks = stored.tracks.associateByTo(LinkedHashMap()) { it.id },
-                // Re-keyed on the lead artist, so entries a previous build
-                // filed under a whole credit fold into the person on read
-                // instead of sitting beside them forever.
-                artists = stored.artists
-                    .map { it.copy(name = primaryArtist(it.name) ?: it.name) }
-                    .mergedBy(LinkedHashMap()) { it.name.lowercase(Locale.ROOT) },
+                artists = stored.artists.mergedBy(LinkedHashMap()) { it.name.lowercase(Locale.ROOT) },
                 albums = stored.albums.mergedBy(LinkedHashMap()) { albumKey(it.id, it.name, it.sub.orEmpty()) },
                 hours = LongArray(24) { stored.hours.getOrElse(it) { 0L } },
                 days = stored.days.toMutableMap(),
@@ -754,8 +864,7 @@ object ListeningStats {
                 tracks.merge(mergeKey(entry), entry.deepCopy()) { a, b -> a.also { it.absorb(b) } }
             }
             bucket.artists.forEach { entry ->
-                val lead = entry.deepCopy().copy(name = primaryArtist(entry.name) ?: entry.name)
-                artists.merge(lead.name.lowercase(Locale.ROOT), lead) { a, b -> a.also { it.absorb(b) } }
+                artists.merge(entry.name.lowercase(Locale.ROOT), entry.deepCopy()) { a, b -> a.also { it.absorb(b) } }
             }
             bucket.albums.forEach { entry ->
                 val key = albumKey(entry.id, entry.name, entry.sub.orEmpty())
@@ -856,8 +965,9 @@ object ListeningStats {
             // the artist, not about the evening they were played on: written
             // into every month it would freeze at whatever was known the first
             // time they came up, and be missing from every month before that.
+            val people = foldArtists(artists.values)
             val rankedArtists = if (weekRange != null) {
-                artists.values
+                people
                     .mapNotNull { entry ->
                         val (ms, plays) = entry.weekRange(weekRange)
                         if (ms > 0) entry to (ms to plays) else null
@@ -876,7 +986,7 @@ object ListeningStats {
                         )
                     }
             } else {
-                artists.values
+                people
                     .sortedWith(compareByDescending<NameEntry> { it.ms }.thenByDescending { it.plays })
                     .map {
                         RankedEntry(
@@ -1037,6 +1147,31 @@ object ListeningStats {
         return folded.values.toList()
     }
 
+    /**
+     * [artists] with the rows of one person folded into one: rows with the same catalog id, and a
+     * row without an id that is the first part of a longer name. "Tyler, The Creator" and
+     * "Simon & Garfunkel" were filed under their first part as long as only the joined credit of
+     * the song was known. Copies are folded, never the entries passed in.
+     */
+    internal fun foldArtists(artists: Collection<NameEntry>): List<NameEntry> {
+        val whole = ArrayList<NameEntry>(artists.size)
+        val byId = HashMap<String, NameEntry>()
+        val byFirstPart = HashMap<String, NameEntry>()
+        artists.sortedByDescending { it.name.length }.forEach { entry ->
+            val id = entry.id
+            val same = if (id != null) byId[id] else byFirstPart[entry.name.lowercase(Locale.ROOT)]
+            if (same != null) {
+                same.absorb(entry)
+                return@forEach
+            }
+            val kept = entry.deepCopy()
+            whole += kept
+            if (id != null) byId[id] = kept
+            primaryArtist(entry.name)?.takeIf { it != entry.name }?.let { byFirstPart[it.lowercase(Locale.ROOT)] = kept }
+        }
+        return whole
+    }
+
     /** @see albumKey */
     private val ALBUM_KEY_SEPARATOR = Char(UNIT_SEPARATOR).toString()
 
@@ -1051,7 +1186,7 @@ object ListeningStats {
     private const val UNIT_SEPARATOR = 31
 
     /**
-     * The people named on a track's credit.
+     * The first of the people named on a track's credit.
      *
      * Split conservatively, and on punctuation rather than on words: `,`, `&`,
      * `x` and the feature markers are how every catalogue this app reads joins
@@ -1060,10 +1195,13 @@ object ListeningStats {
      * so they are left alone. A name is still split wrongly now and then
      * ("Simon & Garfunkel"), which costs one duplicated chart row; not splitting
      * at all costs a row for every collaboration anyone has ever recorded.
+     *
+     * The app joins the artists of a [catalog] track with ", " only, so an "&" there belongs to a
+     * name.
      */
-    fun primaryArtist(credit: String): String? {
-        lastCredit?.let { (raw, name) -> if (raw == credit) return name }
-        val name = credit.split(CREDIT_SEPARATORS)
+    fun primaryArtist(credit: String, catalog: Boolean = false): String? {
+        lastCredit?.let { (raw, fromCatalog, name) -> if (raw == credit && fromCatalog == catalog) return name }
+        val name = credit.split(if (catalog) CATALOG_SEPARATOR else CREDIT_SEPARATORS)
             .firstOrNull { it.isNotBlank() }
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
@@ -1071,12 +1209,14 @@ object ListeningStats {
         // sampler: it asks about the same string a dozen times a minute for as
         // long as a track is playing, and a regex split per tick is work with a
         // known answer.
-        lastCredit = credit to name
+        lastCredit = Triple(credit, catalog, name)
         return name
     }
 
     @Volatile
-    private var lastCredit: Pair<String, String?>? = null
+    private var lastCredit: Triple<String, Boolean, String?>? = null
+
+    private val CATALOG_SEPARATOR = Regex(", ")
 
     private val CREDIT_SEPARATORS = Regex(
         """\s*,\s*|\s+&\s+|\s+x\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+""",
@@ -1102,6 +1242,10 @@ object ListeningStats {
     private const val MAX_TRACKS = 600
     private const val MAX_NAMES = 400
 }
+
+/** A part of [song] that was heard: [ms] of it up to [at], and whether it became a play in it. */
+@Serializable
+private data class Heard(val song: Song, val at: String, val ms: Long, val play: Boolean)
 
 /** Daily-level listening for a single track or artist. */
 @Serializable
@@ -1194,7 +1338,8 @@ data class NameEntry(
     var days: MutableMap<String, DayStats> = mutableMapOf(),
 ) {
     /** A copy that shares no counter with this entry. */
-    fun deepCopy(): NameEntry = copy(days = days.mapValuesTo(mutableMapOf()) { it.value.copy() })
+    fun deepCopy(key: String? = this.key): NameEntry =
+        copy(key = key, days = days.mapValuesTo(mutableMapOf()) { it.value.copy() })
 
     fun absorb(other: NameEntry) {
         ms += other.ms

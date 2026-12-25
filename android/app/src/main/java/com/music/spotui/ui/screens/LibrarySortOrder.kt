@@ -15,10 +15,12 @@ package com.music.spotui.ui.screens
  * Ordering applied to the Library. [RECENTS]
  * keeps the order in which the entries were supplied, [ALPHABETICAL] sorts by
  * title, and [CREATOR] sorts by the creator named in the subtitle, then by title.
+ * [UPDATED] puts the podcast with the latest episode first and is offered for podcasts only.
  * [CUSTOM] uses the listener's order across all items.
  */
 enum class LibrarySortOrder(val label: String) {
     RECENTS("Recents"),
+    UPDATED("Recently updated"),
     ALPHABETICAL("Alphabetical"),
     CREATOR("Creator"),
     CUSTOM("Custom order"),

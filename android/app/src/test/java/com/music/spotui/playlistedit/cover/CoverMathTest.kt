@@ -176,8 +176,8 @@ class CoverMathTest {
 
     @Test fun wrapsWordsGreedily() {
         val measure: (String) -> Float = { it.length.toFloat() }
-        assertEquals(listOf("a bb", "ccc"), CoverMath.wrap(listOf("a", "bb", "ccc"), 4f, measure))
-        assertEquals(listOf("toolongword"), CoverMath.wrap(listOf("toolongword"), 4f, measure))
+        assertEquals(listOf("a bb", "ccc"), CoverMath.wrap(CoverMath.parts("a bb  ccc"), 4f, measure))
+        assertEquals(listOf("toolongword"), CoverMath.wrap(CoverMath.parts("toolongword"), 4f, measure))
         assertEquals(emptyList<String>(), CoverMath.wrap(emptyList(), 4f, measure))
     }
 
@@ -192,5 +192,19 @@ class CoverMathTest {
         val word = CoverMath.fitTextSize("Supercalifragilistic", 0.84f, 0.62f, 1.2f, measure)
         assertTrue(20 * 0.6f * word <= 0.84f + 1e-4f)
         assertEquals(0.05f, CoverMath.fitTextSize("x".repeat(200), 0.84f, 0.62f, 1.2f, measure), eps)
+    }
+
+    @Test fun titlesWithoutSpacesTakeSeveralLines() {
+        // Each character is as wide as the font size, as in Japanese and Chinese.
+        val measure: (String) -> Float = { it.length.toFloat() }
+        val title = "夏の夜に聴きたい曲をあつめた"
+        val size = CoverMath.fitTextSize(title, 0.84f, 0.62f, 1.2f, measure)
+        assertTrue("$size", size > 0.15f)
+        val lines = CoverMath.wrap(CoverMath.parts(title), 0.84f / size, measure)
+        assertEquals(title, lines.joinToString(""))
+        assertTrue(lines.all { it.length * size <= 0.84f + eps })
+        assertTrue(lines.size * 1.2f * size <= 0.62f + eps)
+        // Words of other scripts stay whole, also those with a hyphen.
+        assertEquals(listOf("lo-fi ", "beats "), CoverMath.parts("lo-fi beats"))
     }
 }

@@ -11,7 +11,11 @@
 
 package com.music.spotui.ui.repository
 
+import com.music.spotui.additions.AdditionRows
+import com.music.spotui.additions.Additions
+import com.music.spotui.additions.LikedAdditions
 import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.SongsModel
 import javax.inject.Inject
@@ -29,20 +33,20 @@ class AppRepository @Inject constructor(private val api: Api) {
     internal val appContext: android.content.Context get() = api.appContext
 
     /** The playlist header held in memory, or null; never reads the disk. */
-    fun memoryPlaylist(playlistId: String): AlbumsModel? = Api.HomeCache.playlists[playlistId]
+    fun memoryPlaylist(playlistId: String): AlbumsModel? = HomeCache.playlists[playlistId]
 
     /** The playlist track list held in memory, or null; never reads the disk. */
-    fun memoryPlaylistSongs(playlistId: String): List<SongsModel>? = Api.HomeCache.playlistSongs[playlistId]
+    fun memoryPlaylistSongs(playlistId: String): List<SongsModel>? = HomeCache.playlistSongs[playlistId]
 
     /**
      * Returns the stored header of a playlist from the feed snapshot of the
      * signed-in account, or null when the playlist has not been cached.
      */
     fun getCachedPlaylist(playlistId: String): AlbumsModel? {
-        Api.HomeCache.playlists[playlistId]?.let { return it }
+        HomeCache.playlists[playlistId]?.let { return it }
         val (key, generation) = scope()
         return api.readCurrent(key, generation, { api.feedCache.playlist(key, playlistId) }) { saved ->
-            if (Api.HomeCache.playlists[playlistId] == null) Api.HomeCache.playlists[playlistId] = saved
+            if (HomeCache.playlists[playlistId] == null) HomeCache.playlists[playlistId] = saved
         }
     }
 
@@ -51,23 +55,22 @@ class AppRepository @Inject constructor(private val api: Api) {
      * signed-in account. The result is empty when nothing has been stored.
      */
     fun getCachedPlaylistSongs(playlistId: String): List<SongsModel> {
-        Api.HomeCache.playlistSongs[playlistId]?.let { return it }
+        HomeCache.playlistSongs[playlistId]?.let { return it }
         val (key, generation) = scope()
-        return api.readCurrent(key, generation, { api.feedCache.playlistSongs(key, playlistId) }) { saved ->
-            if (Api.HomeCache.playlistSongs[playlistId] == null) Api.HomeCache.playlistSongs[playlistId] = saved
-        } ?: emptyList()
+        return HomeCache.storedPlaylistSongs(appContext, key, generation, playlistId).orEmpty()
     }
 
     /**
      * Returns the stored Liked Songs track list from the in-memory or on-disk feed
-     * snapshot of the signed-in account, or null when nothing has been cached yet.
+     * snapshot of the signed-in account, with the like changes that wait to be sent and the liked
+     * songs of other engines, or null when nothing has been cached yet.
      */
     fun getCachedLikedSongs(): List<SongsModel>? {
-        Api.HomeCache.likedSongs?.let { return it }
         val (key, generation) = scope()
-        return api.readCurrent(key, generation, { api.feedCache.likedSongs(key) }) { saved ->
-            if (Api.HomeCache.likedSongs == null) Api.HomeCache.likedSongs = saved
+        val cached = HomeCache.likedSongs ?: api.readCurrent(key, generation, { api.feedCache.likedSongs(key) }) { saved ->
+            if (HomeCache.likedSongs == null) HomeCache.likedSongs = saved
         }
+        return cached?.let { LikedAdditions.join(appContext, api.applyConfirmedCached(it, key)) }
     }
 
     /**
@@ -78,7 +81,7 @@ class AppRepository @Inject constructor(private val api: Api) {
      * paired with the generation that follows it.
      */
     private fun scope(): Pair<String, Long> {
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
         return api.accountCacheKey() to generation
     }
 
@@ -88,27 +91,32 @@ class AppRepository @Inject constructor(private val api: Api) {
 
     suspend fun provideArtists(force: Boolean = false) = api.getArtists(force)
 
-    suspend fun provideSongs() = api.getSongs()
-
-    suspend fun searchSongs(query: String) = api.searchTracks(query)
-
     suspend fun searchEverything(query: String) = api.searchEverything(query)
 
     suspend fun provideAlbumSongs(albumName: String, artist: String = "") = api.getAlbumSongs(albumName, artist)
 
-    suspend fun provideAlbumPage(albumName: String, artist: String = "") = api.getAlbumPage(albumName, artist)
+    suspend fun provideAlbumPage(albumName: String, artist: String = "", id: String = "") = api.getAlbumPage(albumName, artist, id)
 
     suspend fun provideArtistSongs(artistName: String) = api.getArtistSongs(artistName)
 
     suspend fun provideArtistOverview(artistName: String, artistId: String = "") = api.getArtistOverview(artistName, artistId)
 
+    /** The songs of a playlist as Spotify lists them; see [provideJoinedPlaylistSongs] for playing them. */
     suspend fun providePlaylistSongs(playlistId: String) = api.getPlaylistSongs(playlistId)
 
-    suspend fun providePlaylist(playlistId: String) = api.getPlaylist(playlistId)
+    /** The songs of a playlist together with those the listener added to it on this phone. */
+    suspend fun provideJoinedPlaylistSongs(playlistId: String) =
+        Additions.joined(appContext, playlistId, api.getPlaylistSongs(playlistId))
 
-    suspend fun provideShowEpisodes(showId: String) = api.getShowEpisodes(showId)
+    /** The held songs [rows] of a playlist together with those the listener added to it on this phone. */
+    fun joinAdditions(playlistId: String, rows: List<SongsModel>): List<SongsModel> {
+        if (rows.isEmpty()) return rows
+        Additions.load(appContext)
+        return AdditionRows.join(rows, Additions.of(playlistId), whole = true)
+    }
 
-    suspend fun provideShow(showId: String) = api.getShow(showId)
+    suspend fun providePlaylist(playlistId: String, firstSongs: suspend (List<SongsModel>) -> Unit = {}) =
+        api.getPlaylist(playlistId, firstSongs)
 
     suspend fun provideLibrary(force: Boolean = false) = api.getLibrary(force)
 
@@ -118,7 +126,11 @@ class AppRepository @Inject constructor(private val api: Api) {
 
     suspend fun provideRecommendations(seedTrackIds: List<String>) = api.getRecommendations(seedTrackIds)
 
+    /** Liked Songs as Spotify lists them; see [provideJoinedLikedSongs] for showing and playing them. */
     suspend fun provideLikedSongs() = api.getLikedSongs()
+
+    /** Liked Songs together with those from other engines, which are kept on this phone. */
+    suspend fun provideJoinedLikedSongs() = LikedAdditions.joined(appContext, api.getLikedSongs())
 
     suspend fun provideAccount(force: Boolean = false) = api.getAccount(force)
 

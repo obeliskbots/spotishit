@@ -18,6 +18,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.accounts.AccountsScreen
 import com.music.spotui.ui.theme.SpotuiTheme
 
@@ -27,6 +28,11 @@ import com.music.spotui.ui.theme.SpotuiTheme
  * flow and in-app suggestions can all open it.
  */
 class SpotifyAccountsActivity : ComponentActivity() {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Lang.layOut(this, base)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)

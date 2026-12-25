@@ -13,7 +13,14 @@ package com.music.spotui.podcast
 
 import com.metrolist.spotify.models.SpotifyEpisodeDetails
 import com.metrolist.spotify.models.SpotifyImage
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Checks the podcast helpers that do not need a device: format labels and queue entries. */
@@ -43,5 +50,30 @@ class PodcastsTest {
         assertEquals("The Show", song.album)
         assertEquals("https://example.invalid/show.jpg", song.coverUri)
         assertEquals(3_600_000, song.durationMs)
+    }
+
+    /** The parts of an episode's page ask for the same entry at the same moment. */
+    @Test
+    fun theDetailsOfAnEpisodeAreAskedForOnce() = runBlocking {
+        val before = Podcasts.detailsSource
+        val asked = CopyOnWriteArrayList<String>()
+        var answers = true
+        Podcasts.detailsSource = { id ->
+            asked += id
+            delay(50)
+            if (answers) Result.success(SpotifyEpisodeDetails(id = id, name = "Episode")) else Result.failure(IOException("no connection"))
+        }
+        try {
+            List(3) { async { Podcasts.details("shared") } }.awaitAll().forEach { assertEquals("shared", it.getOrThrow().id) }
+            Podcasts.details("shared")
+            Podcasts.details("other")
+            assertEquals(listOf("shared", "other"), asked)
+            answers = false
+            assertTrue(Podcasts.details("lost").isFailure)
+            answers = true
+            assertTrue("a failure is not kept", Podcasts.details("lost").isSuccess)
+        } finally {
+            Podcasts.detailsSource = before
+        }
     }
 }

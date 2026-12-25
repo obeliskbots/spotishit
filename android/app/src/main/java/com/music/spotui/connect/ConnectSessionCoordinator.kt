@@ -14,14 +14,17 @@ import android.os.Build
 import com.music.spotui.connect.auth.ClientTokenClient
 import com.music.spotui.connect.auth.SpotifyToken
 import com.music.spotui.connect.auth.SpotifyTokenProvider
+import com.music.spotui.connect.core.ClusterDelta
 import com.music.spotui.connect.core.ClusterParser
 import com.music.spotui.connect.core.ClusterSnapshot
 import com.music.spotui.connect.core.ConnectStateMachine
 import com.music.spotui.connect.core.ConnectionEffect
 import com.music.spotui.connect.core.DealerConnectionState
 import com.music.spotui.connect.core.DealerFrame
+import com.music.spotui.connect.core.AuthRejectionGuard
 import com.music.spotui.connect.core.FocusLossGuard
 import com.music.spotui.connect.core.RemoteCommandParser
+import com.music.spotui.connect.core.StateOrder
 import com.music.spotui.connect.core.TakeoverGuard
 import com.music.spotui.connect.net.ConnectHttpClient
 import com.music.spotui.connect.net.DealerTransport
@@ -31,11 +34,12 @@ import com.music.spotui.connect.protocol.ConnectStateProto
 import com.music.spotui.connect.protocol.JsonCodec
 import com.music.spotui.connect.protocol.PutStateReason
 import com.music.spotui.connect.protocol.TrackUri
-import java.net.URLEncoder
+import com.music.spotui.playcount.MirrorList
+import com.music.spotui.playcount.PageOptions
+import com.music.spotui.threads.Workers
 import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
 import java.util.Locale
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -62,9 +66,7 @@ class ConnectSessionCoordinator(
     private val httpClientFactory: (onRejected: (String, Int) -> Unit) -> ConnectHttpClient = { onRejected ->
         ConnectHttpClient(clientTokenClient = clientTokenClient, onAuthRejected = onRejected)
     },
-    private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
-        Thread(runnable, "SpotishitConnectCoord").apply { isDaemon = true }
-    },
+    private val executor: ScheduledExecutorService = Workers.timer("SpotishitConnectCoord"),
     /**
      * True while the play count page (see `com.music.spotui.playcount.PlayCountMirror`) holds the
      * account's playback for the song Spotishit plays. This device then stays registered but does
@@ -73,6 +75,15 @@ class ConnectSessionCoordinator(
     private val mirrorHolds: () -> Boolean = { false },
     /** Device ids of the play count page. They belong to this phone and are never a takeover. */
     private val mirrorDeviceIds: () -> Set<String> = { emptySet() },
+    /**
+     * Told what another device plays on the account, and null when no other device is the active
+     * one. Called on the coordinator's thread, and only when that changed.
+     */
+    private val onRemotePlayback: (RemotePlayback?) -> Unit = {},
+    /** How long a song paused on this phone keeps the phone the account's active device. */
+    private val pausedReleaseMs: () -> Long = { PAUSED_RELEASE_MS },
+    /** How long a song another device asked for may take to start. */
+    private val pendingStartMs: Long = PENDING_START_MS,
 ) {
     private data class ActivePlay(
         val trackId: String,
@@ -83,7 +94,6 @@ class ConnectSessionCoordinator(
         var totalPlayedMs: Long,
         var lastPositionMs: Long,
         var lastPlaying: Boolean,
-        var lastRendering: Boolean,
     )
 
     private data class SelectedRemoteTarget(
@@ -91,8 +101,25 @@ class ConnectSessionCoordinator(
         val selectedAtMs: Long,
     )
 
+    /**
+     * A start that another device asked for and this phone accepted, while its song is still being
+     * looked up or loaded. The player shows the song it held before until then, so the
+     * account is told about the requested song instead.
+     */
+    private class PendingStart(
+        val trackId: String?,
+        val contextUri: String?,
+        val paused: Boolean,
+        /** The song the player held when the start was accepted. */
+        val heldTrackId: String?,
+    )
+
     private val stateMachine = ConnectStateMachine()
+
+    /** How often in a row the connection waited for a failing sign-in service. */
+    private var signInWaits = 0
     private val focusLossGuard = FocusLossGuard()
+    private val authRejections = AuthRejectionGuard()
     private val logRing = ArrayDeque<String>(MAX_LOG_ENTRIES)
 
     private val deviceId: String = storage.getOrCreateDeviceId()
@@ -156,6 +183,12 @@ class ConnectSessionCoordinator(
             lastClusterSnapshot = null
             selectedRemote = null
         }
+        executor.execute {
+            activeElsewhere = null
+            claimConfirmed = false
+            quietElsewhere = false
+            publishRemotePlayback(null)
+        }
     }
 
     @Volatile
@@ -167,7 +200,6 @@ class ConnectSessionCoordinator(
     )
 
     private var liveSocket: DealerTransport? = null
-    private var screenInteractive: Boolean = true
     private var shutDown: Boolean = false
 
     private var activePlay: ActivePlay? = null
@@ -177,14 +209,48 @@ class ConnectSessionCoordinator(
     private var lastSampleElapsedMs: Long = 0L
     private var handedOff: Boolean = false
     private var putDirty: Boolean = false
+
+    /** Why the last state was sent when the service did not take it; null once a state arrived. */
+    private var lostReason: PutStateReason? = null
+
+    /** How many states in a row the service did not take. */
+    private var lostStates: Int = 0
     private var putMessageCounter: Int = 0
     private var lastCommandDeviceId: String? = null
     private var lastCommandId: Int = 0
     private var latestSnapshot: ConnectSnapshot? = null
-    private var isRenderingLocally: Boolean = true
     @Volatile
     private var selectedRemote: SelectedRemoteTarget? = null
-    private var lastClusterActiveDeviceId: String? = null
+    /** The other device the account last named as its active one; null when it was this phone or none. */
+    @Volatile
+    private var activeElsewhere: String? = null
+    private val stateOrder = StateOrder()
+
+    /** Whether the account named this phone as the active device since the phone's playback started. */
+    private var claimConfirmed: Boolean = false
+    private var pendingStart: PendingStart? = null
+
+    /** When this phone last told the account, or was told by another device, that it plays. */
+    private var lastStartAcceptedMs: Long = Long.MIN_VALUE / 2
+    private var handedOffAtMs: Long = 0L
+
+    /** Whether the phone's player was seen stopped since playback moved to another device. */
+    private var stoppedSinceHandOff: Boolean = false
+
+    /** When the player was first seen stopped; 0 while it plays. */
+    private var stoppedAtMs: Long = 0L
+    private var lastDealerMessageMs: Long = 0L
+
+    /** Whether the song was paused from another device, which then expects to resume it here. */
+    private var pausedByRemote: Boolean = false
+
+    @Volatile
+    private var remotePlayback: RemotePlayback? = null
+
+    /** Whether the account was last seen without another device that plays; also kept without a connection. */
+    private var quietElsewhere = false
+    /** The last updates of the account's devices that were handled. Those that follow each other closely can arrive mixed. */
+    private val lastUpdates = kotlin.collections.ArrayDeque<ClusterDelta>()
     private var lastClusterLogLine: String = ""
     private var lastClusterLogElapsedMs: Long = 0L
 
@@ -192,19 +258,19 @@ class ConnectSessionCoordinator(
     private var debouncePutFuture: ScheduledFuture<*>? = null
     private var idleFuture: ScheduledFuture<*>? = null
     private var pingFuture: ScheduledFuture<*>? = null
-    private var playingRefreshFuture: ScheduledFuture<*>? = null
     private var focusCheckFuture: ScheduledFuture<*>? = null
+    private var takeoverFuture: ScheduledFuture<*>? = null
+    private var pausedReleaseFuture: ScheduledFuture<*>? = null
+    private var pendingStartFuture: ScheduledFuture<*>? = null
 
     fun initialize(
         control: ConnectHostControl?,
-        initialScreenInteractive: Boolean = true,
         statusListener: ((ConnectStatus) -> Unit)? = null,
     ) {
         executor.execute {
             shutDown = false
             hostControl = control
             onStatusChanged = statusListener
-            screenInteractive = initialScreenInteractive
             appendLog("connect initialized device=${deviceId.take(8)} enabled=${effectiveEnabled()}")
             evaluateConnection(clockElapsedMs())
         }
@@ -219,6 +285,8 @@ class ConnectSessionCoordinator(
             }
             isDeviceActive = false
             activePlay = null
+            pendingStart = null
+            publishRemotePlayback(null)
             closeLiveSocket()
             releaseObserverAsync()
             hostControl = null
@@ -245,26 +313,42 @@ class ConnectSessionCoordinator(
         ) ConnectGlyphs.PHONE else null
     }
 
-    fun onScreenStateChanged(interactive: Boolean) {
+    /** An update of the player that is queued and not handled yet; a newer one of the same moment replaces it. */
+    private class QueuedUpdate(var snapshot: ConnectSnapshot)
+
+    private val updates = Any()
+
+    /** The update that was queued last, while nothing else of the player was queued after it. Guarded by [updates]. */
+    private var lastQueued: QueuedUpdate? = null
+
+    /**
+     * Takes the player's state. While a request keeps the executor busy, only the newest state of a
+     * song that goes on is kept; a pause, another song and a start from the beginning are kept in order.
+     */
+    fun onPlaybackSnapshot(snapshot: ConnectSnapshot) = synchronized(updates) {
+        val queued = lastQueued
+        if (queued != null && snapshot.goesOnFrom(queued.snapshot)) {
+            queued.snapshot = snapshot
+            return
+        }
+        val update = QueuedUpdate(snapshot)
+        lastQueued = update
         executor.execute {
-            if (shutDown || screenInteractive == interactive) return@execute
-            screenInteractive = interactive
-            if (!interactive) {
-                cancelPlayingRefreshTimer()
-            } else {
-                reschedulePlayingRefreshIfNeeded(clockElapsedMs())
+            val newest = synchronized(updates) {
+                if (lastQueued === update) lastQueued = null
+                update.snapshot
             }
+            if (shutDown) return@execute
+            handlePlaybackSnapshot(newest, clockElapsedMs())
         }
     }
 
-    fun onPlaybackSnapshot(snapshot: ConnectSnapshot) {
-        executor.execute {
-            if (shutDown) return@execute
-            handlePlaybackSnapshot(snapshot, clockElapsedMs())
-        }
-    }
+    private fun ConnectSnapshot.goesOnFrom(earlier: ConnectSnapshot): Boolean =
+        state == earlier.state && pauseReason == earlier.pauseReason && spotifyTrackId == earlier.spotifyTrackId &&
+            trackUri == earlier.trackUri && contextUri == earlier.contextUri && positionMs >= earlier.positionMs
 
     fun onPositionDiscontinuity(newPositionMs: Long, durationMs: Long) {
+        synchronized(updates) { lastQueued = null }
         executor.execute {
             if (shutDown) return@execute
             val current = latestSnapshot ?: return@execute
@@ -277,21 +361,12 @@ class ConnectSessionCoordinator(
     }
 
     fun onQueueChanged(queueUris: List<String>, currentIndex: Int) {
+        synchronized(updates) { lastQueued = null }
         executor.execute {
             if (shutDown) return@execute
             val current = latestSnapshot ?: return@execute
             val updated = current.copy(queueUris = queueUris, queueIndex = currentIndex)
             handlePlaybackSnapshot(updated, clockElapsedMs())
-        }
-    }
-
-    fun onAudioRenderingChanged(renderingLocally: Boolean) {
-        executor.execute {
-            if (shutDown) return@execute
-            isRenderingLocally = renderingLocally
-            activePlay?.let { play ->
-                play.lastRendering = renderingLocally
-            }
         }
     }
 
@@ -307,7 +382,7 @@ class ConnectSessionCoordinator(
                 if (isDeviceActive) {
                     isDeviceActive = false
                     cancelIdleTimer()
-                    cancelPlayingRefreshTimer()
+                    cancelPausedRelease()
                     // A state update that says "not active" (Spotify answers BECAME_INACTIVE with
                     // HTTP 422 while the device still has a current track).
                     if (stateMachine.state is DealerConnectionState.Connected) {
@@ -355,6 +430,7 @@ class ConnectSessionCoordinator(
                 return@execute
             }
             val result = executeHostCommand(command)
+            noteRemotePause(command, result)
             appendLog("play count page command endpoint=${envelope.endpoint} handled=${result.isSuccess}")
         }
     }
@@ -364,6 +440,7 @@ class ConnectSessionCoordinator(
         executor.execute {
             if (shutDown) return@execute
             val result = executeHostCommand(command)
+            noteRemotePause(command, result)
             appendLog("play count page state followed type=${command.commandType} handled=${result.isSuccess}")
         }
     }
@@ -371,22 +448,22 @@ class ConnectSessionCoordinator(
     /**
      * Starts [trackId] at [positionMs] on the play count page's own device [pageDeviceId]. Unlike
      * [transferToRemote], the page is not remembered as a selected remote output, because the song
-     * keeps playing on Spotishit's own player.
+     * keeps playing on Spotishit's own player. With [list], the page is given the songs around it as
+     * well, so other Spotify apps show Spotishit's queue; [options] are Spotishit's shuffle and repeat.
      */
-    fun playOnMirrorDevice(pageDeviceId: String, trackId: String, positionMs: Long): ConnectResult {
+    fun playOnMirrorDevice(
+        pageDeviceId: String,
+        trackId: String,
+        positionMs: Long,
+        list: MirrorList? = null,
+        options: PageOptions? = null,
+    ): ConnectResult {
         if (pageDeviceId.isBlank() || !TrackUri.isValidTrackId(trackId)) {
             return ConnectResult.failure("No page device or track")
         }
         val token = tokenProvider.currentToken()
             ?: return ConnectResult.failure("Spotify authentication required")
-        val spclient = sendSpclientPlayCommand(token, pageDeviceId, trackId, positionMs)
-        if (spclient.isSuccess) return spclient
-        val webApi = sendWebApiTransfer(token, pageDeviceId, trackId, positionMs)
-        return if (webApi.isSuccess) {
-            webApi
-        } else {
-            webApi.copy(message = "command: ${spclient.message}; Web API: ${webApi.message}")
-        }
+        return sendSpclientPlayCommand(token, pageDeviceId, trackId, positionMs, list, options)
     }
 
     fun setConnectEnabled(value: Boolean) {
@@ -412,90 +489,31 @@ class ConnectSessionCoordinator(
         executor.execute { evaluateConnection(clockElapsedMs()) }
     }
 
+    /** Whether [id] is one of this phone's devices ([ownIds]). Any thread. */
+    fun isOwnDevice(id: String): Boolean = id in ownIds
+
     fun getRemoteDevices(): List<ConnectDevice> {
         if (!effectiveEnabled()) return emptyList()
         val mark = accountMark.get()
         val token = tokenProvider.currentToken() ?: return emptyList()
         val cluster = fetchObserverCluster(token)
         if (accountMark.get() != mark) return emptyList()
-        if (cluster != null) {
-            if (!keepCluster(mark, cluster)) return emptyList()
-            return cluster.devices
-        }
-        return try {
-            val response = httpClient.requestJson(
-                method = "GET",
-                url = "${ConnectHttpClient.WEB_API_PLAYER_BASE}/devices",
-                token = token,
-                includeClientToken = false,
-            )
-            if (accountMark.get() != mark) return emptyList()
-            if (!response.isSuccess) return lastClusterSnapshot?.devices ?: emptyList()
-            val root = JsonCodec.parseObjectOrNull(String(response.body, StandardCharsets.UTF_8)) ?: return emptyList()
-            ClusterParser.parseWebApiDevices(root, ownIds)
-        } catch (_: Throwable) {
-            lastClusterSnapshot?.devices ?: emptyList()
-        }
-    }
-
-    fun getActiveRemoteDevice(): ConnectDevice? {
-        val devices = getRemoteDevices()
-        val active = devices.firstOrNull { it.active }
-        if (active != null) return active
-
-        val token = tokenProvider.currentToken() ?: return null
-        return try {
-            val response = httpClient.requestJson(
-                method = "GET",
-                url = ConnectHttpClient.WEB_API_PLAYER_BASE,
-                token = token,
-                includeClientToken = false,
-            )
-            if (!response.isSuccess) return null
-            val root = JsonCodec.parseObjectOrNull(String(response.body, StandardCharsets.UTF_8)) ?: return null
-            val activeId = ClusterParser.parseWebApiActiveDeviceId(root) ?: return null
-            if (activeId in ownIds) return null
-            devices.firstOrNull { it.deviceId == activeId }
-        } catch (_: Throwable) {
-            null
-        }
+        if (cluster == null) return lastClusterSnapshot?.devices.orEmpty()
+        return if (keepCluster(mark, cluster)) cluster.devices else emptyList()
     }
 
     /**
      * Whether a device other than this phone's own (its Connect device, observer and play count
-     * page) is playing on the account right now, from the Connect cluster or else the Web API player
-     * state. Null when neither could be read. Spotify Catchup asks this before it plays, so that it never takes playback
-     * away from another device. Call off the main thread.
+     * page) is playing on the account right now, or null when that could not be read. Spotify Catchup
+     * asks this before it plays, so that it never takes playback away from another device. Call off
+     * the main thread.
      */
-    /** Whether [id] is one of this phone's devices ([ownIds]). Any thread. */
-    fun isOwnDevice(id: String): Boolean = id in ownIds
-
     fun otherDevicePlaying(): Boolean? {
         val token = tokenProvider.currentToken() ?: return null
-        // The Connect cluster read is tried first: it is the request this coordinator already
-        // makes for device lists, and the Web API player state is limited to fewer requests.
         val mark = accountMark.get()
-        val cluster = fetchObserverCluster(token)
-        if (cluster != null && keepCluster(mark, cluster)) {
-            val activeId = cluster.activeDeviceId ?: return false
-            return activeId !in ownIds && cluster.activePlaying
-        }
-        return try {
-            val response = httpClient.requestJson(
-                method = "GET",
-                url = ConnectHttpClient.WEB_API_PLAYER_BASE,
-                token = token,
-                includeClientToken = false,
-            )
-            // 204: no device is active on the account.
-            if (response.code == 204) return false
-            if (!response.isSuccess) return null
-            val root = JsonCodec.parseObjectOrNull(String(response.body, StandardCharsets.UTF_8)) ?: return false
-            val activeId = ClusterParser.parseWebApiActiveDeviceId(root) ?: return false
-            activeId !in ownIds && root.optBoolean("is_playing")
-        } catch (_: Throwable) {
-            null
-        }
+        val cluster = fetchObserverCluster(token)?.takeIf { keepCluster(mark, it) } ?: return null
+        val activeId = cluster.activeDeviceId ?: return false
+        return activeId !in ownIds && cluster.activePlaying
     }
 
     fun transferToRemote(
@@ -510,15 +528,9 @@ class ConnectSessionCoordinator(
         val token = tokenProvider.currentToken()
             ?: return ConnectResult.failure("Spotify authentication required to transfer playback")
 
-        val validTrackId = spotifyTrackId.takeIf { TrackUri.isValidTrackId(it) }
-        val spclientError = sendSpclientPlayCommand(token, deviceId, validTrackId, positionMs)
-        val resultError = if (spclientError.isSuccess) {
-            spclientError
-        } else {
-            sendWebApiTransfer(token, deviceId, validTrackId, positionMs)
-        }
-
-        if (resultError.isSuccess) {
+        val validTrackId = spotifyTrackId.takeIf { TrackUri.itemUri(it) != null }
+        val result = sendSpclientPlayCommand(token, deviceId, validTrackId, positionMs)
+        if (result.isSuccess) {
             // A transfer answered after an account change chose a device of the previous account.
             synchronized(markLock) {
                 if (accountMark.get() == mark) {
@@ -526,7 +538,7 @@ class ConnectSessionCoordinator(
                 }
             }
         }
-        return resultError
+        return result
     }
 
     fun pauseRemote(deviceId: String): ConnectResult {
@@ -535,16 +547,9 @@ class ConnectSessionCoordinator(
         }
         val token = tokenProvider.currentToken()
             ?: return ConnectResult.failure("Spotify authentication required")
-        val spclientError = sendSpclientPauseCommand(token, deviceId)
-        val resultError = if (spclientError.isSuccess) {
-            spclientError
-        } else {
-            sendWebApiPause(token, deviceId)
-        }
-        if (resultError.isSuccess && selectedRemote?.deviceId == deviceId) {
-            selectedRemote = null
-        }
-        return resultError
+        val result = sendSpclientPauseCommand(token, deviceId)
+        if (result.isSuccess && selectedRemote?.deviceId == deviceId) selectedRemote = null
+        return result
     }
 
     fun queryRemoteTrackPosition(spotifyTrackId: String): Long {
@@ -565,7 +570,20 @@ class ConnectSessionCoordinator(
         val token = if (enabled) tokenProvider.currentToken()?.accessToken else null
         val effects = stateMachine.evaluate(enabled = enabled, token = token, nowMs = nowMs)
         applyConnectionEffects(effects)
+        awaitSignInService()
         publishStatus()
+    }
+
+    /**
+     * While the sign-in service fails, asks for a token again after growing waits. A new token of
+     * any other caller opens the connection sooner ([onAuthenticationOrModeChanged]).
+     */
+    private fun awaitSignInService() {
+        if (stateMachine.state !is DealerConnectionState.WaitingForAuth) {
+            signInWaits = 0
+        } else if (tokenProvider.serviceFails()) {
+            scheduleRetry(ConnectStateMachine.computeBackoffDelayMs(++signInWaits))
+        }
     }
 
     private fun applyConnectionEffects(effects: List<ConnectionEffect>) {
@@ -583,6 +601,9 @@ class ConnectSessionCoordinator(
                     isDeviceActive = false
                     cancelConnectionScopedTimers()
                     closeLiveSocket()
+                    activeElsewhere = null
+                    // Without a connection nothing tells when the other device stops.
+                    if (stateMachine.state !is DealerConnectionState.Connecting) publishRemotePlayback(null)
                 }
                 is ConnectionEffect.OpenSocket -> {
                     closeLiveSocket()
@@ -593,25 +614,57 @@ class ConnectSessionCoordinator(
                 }
                 is ConnectionEffect.ScheduleRetry -> {
                     cancelConnectionScopedTimers()
-                    retryFuture?.cancel(false)
-                    appendLog("dealer scheduled retry in ${effect.delayMs}ms")
-                    retryFuture = executor.schedule({
-                        if (!shutDown) evaluateConnection(clockElapsedMs())
-                    }, effect.delayMs, TimeUnit.MILLISECONDS)
+                    scheduleRetry(effect.delayMs)
                 }
                 is ConnectionEffect.RegisterConnectDevice -> {
-                    sendPutState(PutStateReason.NEW_DEVICE, isActive = isDeviceActive && activePlay != null)
+                    registerDevice()
                     startPingTimer()
-                    reschedulePlayingRefreshIfNeeded(clockElapsedMs())
                 }
             }
         }
+    }
+
+    private fun scheduleRetry(delayMs: Long) {
+        retryFuture?.cancel(false)
+        appendLog("dealer scheduled retry in ${delayMs}ms")
+        retryFuture = executor.schedule({
+            if (!shutDown) evaluateConnection(clockElapsedMs())
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * Joins the account's devices on a new connection. Only a phone that plays joins as the active
+     * device. When the account had this phone as its active device before the connection
+     * was lost, another device may have taken over meanwhile without this phone hearing of it, so
+     * the phone joins inactive, reads the account's state from the answer and then either
+     * goes on as the active device or pauses. Without an answer the account is read separately.
+     */
+    private fun registerDevice() {
+        val playing = activePlay?.lastPlaying == true && !handedOff && pendingStart == null
+        val rejoins = playing && claimConfirmed
+        isDeviceActive = !mirrorHolds() && !rejoins && (playing || pendingStart != null)
+        val answer = sendPutState(PutStateReason.NEW_DEVICE, isActive = isDeviceActive && activePlay != null)
+        if (!rejoins) {
+            if (activePlay != null) appendLog("rejoined active=$isDeviceActive playing=$playing")
+            return
+        }
+        val player = if (answer != null) answer.player else readAccount()?.player
+        if (activeElsewhere != null && player?.playing != false) {
+            appendLog("rejoined while another device plays")
+            yieldPlayback()
+            return
+        }
+        appendLog("rejoined; no other device plays")
+        if (mirrorHolds()) return
+        isDeviceActive = true
+        sendPutState(PutStateReason.PLAYER_STATE_CHANGED, isActive = true)
     }
 
     private val socketListener = object : DealerTransport.Listener {
         override fun onMessage(source: DealerTransport, text: String) {
             executor.execute {
                 if (shutDown || source !== liveSocket) return@execute
+                lastDealerMessageMs = clockElapsedMs()
                 handleDealerMessage(source, text)
             }
         }
@@ -620,7 +673,10 @@ class ConnectSessionCoordinator(
             executor.execute {
                 if (source !== liveSocket) return@execute
                 liveSocket = null
+                lastUpdates.clear()
                 cancelConnectionScopedTimers()
+                // Not known without a connection; the answer to the next registration tells.
+                activeElsewhere = null
                 if (shutDown) return@execute
                 val effects = stateMachine.onSocketClosed(
                     reason = reason,
@@ -658,8 +714,14 @@ class ConnectSessionCoordinator(
 
     private fun handleClusterUpdate(frame: DealerFrame.ClusterUpdate, nowMs: Long) {
         val delta = ClusterParser.parseDealerCluster(frame.root) ?: return
-        lastClusterActiveDeviceId = delta.activeDeviceId
-
+        // The second form of an update that was handled a moment ago says nothing new.
+        if (lastUpdates.any(delta::isSameUpdate)) return
+        lastUpdates.addLast(delta)
+        if (lastUpdates.size > KEPT_UPDATES) lastUpdates.removeFirst()
+        if (!stateOrder.accept(delta.serverTimeMs, nowMs)) {
+            appendLog("Connect cluster older than the last answer; left out")
+            return
+        }
         val foreignChanged = delta.changedDeviceIds.any { id -> id !in ownIds && !id.startsWith("hobs_") }
         if (foreignChanged) {
             focusLossGuard.onForeignClusterActivity(nowMs)
@@ -689,26 +751,157 @@ class ConnectSessionCoordinator(
             selectedRemote = null
         }
 
-        if (TakeoverGuard.shouldPauseLocalOnClusterChange(
+        noteAccountState(delta)
+        if (activeElsewhere == null) {
+            takeoverFuture?.cancel(false)
+            takeoverFuture = null
+        } else if (TakeoverGuard.shouldPauseLocalOnClusterChange(
                 activeDeviceId = delta.activeDeviceId,
                 ownDeviceIds = ownIds,
-                // While the play count page holds playback this device reports itself inactive,
-                // yet the song still plays here, so a takeover by another device still pauses it.
-                isLocallyActive = (isDeviceActive || mirrorHolds()) && activePlay != null,
+                isLocallyActive = holdsPlayback(),
                 nowMs = nowMs,
-                lastPutMs = lastPutElapsedMs,
+                lastPutMs = lastClaimMs(),
             )
         ) {
-            appendLog("playback moved to another device; pausing local Spotishit")
-            if (activePlay?.lastPlaying == true) {
-                executeHostCommand(ConnectCommand(commandType = ConnectCommandType.PAUSE))
-            }
-            handedOff = true
-            isDeviceActive = false
-            cancelIdleTimer()
-            cancelPlayingRefreshTimer()
-            publishStatus()
+            yieldPlayback()
+        } else if (holdsPlayback()) {
+            // The update may have been written before the account took this phone's last state, or
+            // it may be a real takeover. The account is read once that state has settled.
+            scheduleTakeoverCheck()
         }
+    }
+
+    /**
+     * Whether this phone is the one that plays for the account. While the play count page holds
+     * playback this device reports itself inactive, yet the song still plays here, so a takeover by
+     * another device still pauses it.
+     */
+    private fun holdsPlayback(): Boolean =
+        (isDeviceActive || mirrorHolds()) && (activePlay != null || pendingStart != null) && !handedOff
+
+    /** When this phone last claimed playback, with a state it sent or a start it accepted. */
+    private fun lastClaimMs(): Long = maxOf(lastPutElapsedMs, lastStartAcceptedMs)
+
+    /** Another device plays for the account now: pauses this phone and stops claiming playback. */
+    private fun yieldPlayback() {
+        appendLog("playback moved to another device; pausing local Spotishit")
+        val playing = activePlay?.lastPlaying == true
+        if (playing || pendingStart != null) {
+            executeHostCommand(ConnectCommand(commandType = ConnectCommandType.PAUSE))
+        }
+        clearPendingStart()
+        handedOff = true
+        handedOffAtMs = clockElapsedMs()
+        stoppedSinceHandOff = !playing
+        isDeviceActive = false
+        cancelIdleTimer()
+        cancelPausedRelease()
+        takeoverFuture?.cancel(false)
+        takeoverFuture = null
+        publishStatus()
+    }
+
+    private fun scheduleTakeoverCheck() {
+        if (takeoverFuture != null) return
+        val wait = (TakeoverGuard.POST_PUT_GRACE_MS - (clockElapsedMs() - lastClaimMs())).coerceIn(0L, TakeoverGuard.POST_PUT_GRACE_MS)
+        takeoverFuture = executor.schedule({
+            takeoverFuture = null
+            if (!shutDown) checkTakeover()
+        }, wait, TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * Reads which device the account has as its active one and yields to another device. When the
+     * account cannot be read, the last device it named counts.
+     */
+    private fun checkTakeover() {
+        if (!holdsPlayback() || activeElsewhere == null) return
+        if (clockElapsedMs() - lastClaimMs() < TakeoverGuard.POST_PUT_GRACE_MS) {
+            scheduleTakeoverCheck()
+            return
+        }
+        val read = readAccount()
+        appendLog("takeover check read=${read != null} active=${if (activeElsewhere != null) "other" else "this phone or none"}")
+        if (activeElsewhere != null) yieldPlayback()
+    }
+
+    /** Reads the account's state and keeps which device is active there; null when it cannot be read. */
+    private fun readAccount(): ClusterSnapshot? {
+        val read = tokenProvider.currentToken()?.let { fetchObserverCluster(it, applied = true) } ?: return null
+        noteAccountState(
+            ClusterDelta(
+                updateReason = "",
+                activeDeviceId = read.activeDeviceId,
+                changedDeviceIds = emptyList(),
+                deviceNames = read.devices.associate { it.deviceId to it.name },
+                deviceTypes = read.devices.associate { it.deviceId to it.deviceType },
+                player = read.player,
+            ),
+        )
+        return read
+    }
+
+    /** Keeps which device the account names as active in [state], and what that device plays. */
+    private fun noteAccountState(state: ClusterDelta) {
+        val id = state.activeDeviceId
+        if (id.isNullOrEmpty()) {
+            activeElsewhere = null
+            quietElsewhere = true
+            publishRemotePlayback(null)
+            return
+        }
+        if (id in ownIds || id.startsWith("hobs_")) {
+            activeElsewhere = null
+            claimConfirmed = true
+            quietElsewhere = true
+            publishRemotePlayback(null)
+            return
+        }
+        activeElsewhere = id
+        val known = remotePlayback?.takeIf { it.deviceId == id }
+        val player = state.player?.inLocalTime(state.serverTimeMs, clockEpochMs()) ?: known?.player ?: return
+        val begins = player.playing && (quietElsewhere || (known == null && remotePlayback != null))
+        quietElsewhere = !player.playing
+        publishRemotePlayback(
+            RemotePlayback(
+                deviceId = id,
+                deviceName = state.deviceNames[id]?.takeIf { it.isNotBlank() } ?: known?.deviceName.orEmpty(),
+                deviceType = state.deviceTypes[id] ?: known?.deviceType.orEmpty(),
+                player = player,
+                begins = begins,
+            ),
+        )
+    }
+
+    private fun publishRemotePlayback(playback: RemotePlayback?) {
+        if (playback == remotePlayback) return
+        remotePlayback = playback
+        try {
+            onRemotePlayback(playback)
+        } catch (error: Throwable) {
+            appendLog("remote playback not shown: ${error.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Sends [endpoint] ("pause", "resume", "seek_to", "skip_next", "skip_prev") with [arguments] to
+     * the player of [targetDeviceId]. Call off the main thread.
+     */
+    fun controlRemote(targetDeviceId: String, endpoint: String, arguments: Map<String, Any?> = emptyMap()): ConnectResult {
+        if (targetDeviceId.isBlank()) return ConnectResult.failure("Target deviceId must not be blank")
+        val token = tokenProvider.currentToken()
+            ?: return ConnectResult.failure("Spotify authentication required")
+        val connId = (stateMachine.state as? DealerConnectionState.Connected)?.connectionId
+        val command = JsonCodec.obj("endpoint" to endpoint, *arguments.map { it.key to it.value }.toTypedArray())
+        val result = executeControlHttp(
+            method = "POST",
+            url = "${ConnectHttpClient.SPCLIENT_BASE}connect-state/v1/player/command/from/$observerId/to/$targetDeviceId",
+            token = token,
+            body = JsonCodec.stringify(JsonCodec.obj("command" to command)),
+            connId = connId,
+        )
+        appendLog("sent $endpoint to the other device ok=${result.isSuccess}")
+        return result
     }
 
     private fun clusterLabel(id: String, names: Map<String, String>): String {
@@ -729,7 +922,7 @@ class ConnectSessionCoordinator(
             latestSnapshot
         }
         val envelope = frame.envelope
-        val resolvedCommand = envelope.resolveCommand(currentSnapshot)
+        val resolvedCommand = envelope.resolveCommand(currentSnapshot)?.let(::withRemoteSong)
         lastCommandDeviceId = envelope.sentByDeviceId
         lastCommandId = envelope.messageId
 
@@ -738,25 +931,139 @@ class ConnectSessionCoordinator(
         // nothing behind.
         val handled = resolvedCommand != null && executeHostCommand(resolvedCommand).isSuccess
 
-        appendLog("remote command endpoint=${envelope.endpoint} handled=$handled")
+        appendLog("remote command endpoint=${envelope.endpoint}${describe(resolvedCommand)} handled=$handled")
         val replyJson = RemoteCommandParser.buildReplyJson(envelope.key, handled)
         source.send(replyJson)
         if (handled) {
+            noteRemotePause(resolvedCommand!!, ConnectResult.ok())
+            noteAcceptedStart(resolvedCommand, currentSnapshot, nowMs)
             putDirty = true
             scheduleDebouncedPut(DELAYED_COMMAND_PUT_MS)
         }
+    }
+
+    private fun noteRemotePause(command: ConnectCommand, result: ConnectResult) {
+        if (result.isSuccess && command.commandType == ConnectCommandType.PAUSE) pausedByRemote = true
+    }
+
+    /** What a pick names, for the log: whether it has a song, and the kind of its list. */
+    private fun describe(command: ConnectCommand?): String {
+        if (command?.commandType != ConnectCommandType.PLAY && command?.commandType != ConnectCommandType.TRANSFER) return ""
+        return " song=${command.spotifyTrackId != null} list=${RemoteListAddress.kind(command.contextUri)} rows=${command.queueTrackUris.size}"
+    }
+
+    /** A transfer that names no playback hands over what the other device was last seen playing. */
+    private fun withRemoteSong(command: ConnectCommand): ConnectCommand {
+        if (command.commandType != ConnectCommandType.TRANSFER || command.spotifyTrackId != null) return command
+        val player = remotePlayback?.player ?: return command
+        val trackId = TrackUri.itemId(player.trackUri) ?: return command
+        return command.copy(
+            trackUri = player.trackUri,
+            spotifyTrackId = trackId,
+            positionMs = player.positionAt(clockEpochMs()),
+            contextUri = player.contextUri,
+            queueTrackUris = player.previous + listOfNotNull(player.trackUri) + player.next,
+            shuffle = player.shuffle,
+        )
+    }
+
+    /**
+     * Another device started playback on this phone with [command]. The phone is the active device
+     * from now on, also while the song is still being looked up or loaded: a state that says
+     * "not active" in between makes the other device drop the phone.
+     */
+    private fun noteAcceptedStart(command: ConnectCommand, held: ConnectSnapshot?, nowMs: Long) {
+        val resume = command.commandType == ConnectCommandType.RESUME
+        if (!resume && command.commandType != ConnectCommandType.PLAY && command.commandType != ConnectCommandType.TRANSFER) return
+        val heldId = held?.let { TrackUri.itemId(it.trackUri) ?: it.spotifyTrackId }
+        val trackId = if (resume) heldId else TrackUri.itemId(command.trackUri) ?: command.spotifyTrackId
+        val paused = !resume && command.boolValue
+        lastStartAcceptedMs = nowMs
+        handedOff = false
+        claimConfirmed = false
+        cancelIdleTimer()
+        cancelPausedRelease()
+        if (mirrorHolds()) return
+        isDeviceActive = true
+        activeSinceEpochMs = clockEpochMs()
+        val plays = activePlay?.takeIf { it.trackId == trackId }
+        if (resume && plays?.lastPlaying == true) return
+        pendingStart = PendingStart(trackId, command.contextUri, paused, heldId)
+        activePlay = trackId?.let { id ->
+            val positionMs = if (resume) held?.positionMs ?: 0L else command.positionMs.coerceAtLeast(0L)
+            val base = if (id == heldId && held != null) held else ConnectSnapshot(shuffleEnabled = held?.shuffleEnabled == true)
+            val snapshot = base.copy(
+                state = if (paused) ConnectPlaybackState.PAUSED else ConnectPlaybackState.BUFFERING,
+                spotifyTrackId = id,
+                trackUri = TrackUri.itemUri(id),
+                positionMs = positionMs,
+                shuffleEnabled = command.shuffle ?: base.shuffleEnabled,
+                repeatMode = command.repeatMode ?: held?.repeatMode ?: base.repeatMode,
+                contextUri = if (resume) held?.contextUri else command.contextUri,
+                reportableToExternalSync = true,
+            )
+            ActivePlay(
+                trackId = id,
+                playbackIdHex = plays?.playbackIdHex ?: SharedPreferencesConnectStorage.randomHex(16),
+                contextUri = resolveContextUri(snapshot, id),
+                snapshot = snapshot,
+                positionTimestampMs = clockEpochMs(),
+                totalPlayedMs = plays?.totalPlayedMs ?: 0L,
+                lastPositionMs = positionMs,
+                lastPlaying = false,
+            )
+        }
+        pendingStartFuture?.cancel(false)
+        pendingStartFuture = executor.schedule({
+            if (!shutDown) expirePendingStart()
+        }, pendingStartMs, TimeUnit.MILLISECONDS)
+        publishStatus()
+    }
+
+    private fun clearPendingStart() {
+        pendingStart = null
+        pendingStartFuture?.cancel(false)
+        pendingStartFuture = null
+    }
+
+    /** The song another device asked for did not start; the account is told what the phone does instead. */
+    private fun expirePendingStart() {
+        if (pendingStart == null) return
+        appendLog("remote start did not begin; reporting the player as it is")
+        clearPendingStart()
+        activePlay = null
+        val snapshot = latestSnapshot
+        if (snapshot?.state != ConnectPlaybackState.PLAYING) isDeviceActive = false
+        putDirty = true
+        if (snapshot != null) handlePlaybackSnapshot(snapshot, clockElapsedMs()) else scheduleDebouncedPut(DEBOUNCE_PUT_DELAY_MS)
+    }
+
+    /**
+     * Whether [snapshot] still shows the player before the accepted start took effect. The start is
+     * over once its song plays (or is loaded, for a paused one), or when another song was
+     * chosen instead.
+     */
+    private fun awaitsStart(snapshot: ConnectSnapshot, trackId: String?, playing: Boolean): Boolean {
+        val pending = pendingStart ?: return false
+        val ready = playing || (pending.paused && snapshot.positionMs > 0L)
+        val over = if (pending.trackId != null) {
+            if (trackId == pending.trackId) ready else trackId != null && trackId != pending.heldTrackId
+        } else {
+            ready && trackId != null &&
+                (trackId != pending.heldTrackId || (pending.contextUri != null && snapshot.contextUri == pending.contextUri))
+        }
+        if (over) clearPendingStart()
+        return !over
     }
 
     private fun executeHostCommand(command: ConnectCommand): ConnectResult {
         val control = hostControl ?: return ConnectResult.failure("Host playback control unavailable")
         return try {
             when (command.commandType) {
-                ConnectCommandType.PLAY -> control.playWithContext(
-                    command.contextUri, command.trackUri, command.queueIndex, command.positionMs, command.boolValue,
-                )
-                ConnectCommandType.TRANSFER -> control.transferPlayback(
-                    command.targetDeviceId, command.trackUri, command.positionMs, command.boolValue,
-                )
+                ConnectCommandType.PLAY, ConnectCommandType.TRANSFER -> control.playPick(command)
+                ConnectCommandType.SET_OPTIONS ->
+                    listOfNotNull(command.shuffle?.let(control::setShuffle), command.repeatMode?.let(control::setRepeatMode))
+                        .firstOrNull { !it.isSuccess } ?: ConnectResult.ok()
                 ConnectCommandType.SET_SHUFFLE -> control.setShuffle(command.boolValue)
                 ConnectCommandType.SET_REPEAT -> control.setRepeatMode(command.intValue)
                 ConnectCommandType.ALIGN_QUEUE -> control.alignQueue(command.queueTrackUris, command.queueIndex)
@@ -770,8 +1077,8 @@ class ConnectSessionCoordinator(
     private fun handlePlaybackSnapshot(snapshot: ConnectSnapshot, nowMs: Long) {
         latestSnapshot = snapshot
         val playing = snapshot.state == ConnectPlaybackState.PLAYING
-        val trackId = snapshot.spotifyTrackId?.takeIf { TrackUri.isValidTrackId(it) }
-            ?: TrackUri.extractTrackId(snapshot.trackUri)
+        val trackId = snapshot.spotifyTrackId?.takeIf { TrackUri.itemUri(it) != null }
+            ?: TrackUri.itemId(snapshot.trackUri)
         val reportable = snapshot.reportableToExternalSync && trackId != null
 
         if (!playing && snapshot.pauseReason == ConnectPauseReason.AUDIO_FOCUS_LOSS) {
@@ -801,6 +1108,30 @@ class ConnectSessionCoordinator(
         }
         lastSampleElapsedMs = nowMs
 
+        if (playing) {
+            // A new start here is the listener's own choice, whatever the account named before.
+            if (stoppedAtMs != 0L && (handedOff || nowMs - stoppedAtMs >= NEW_START_GAP_MS)) claimConfirmed = false
+            stoppedAtMs = 0L
+            pausedByRemote = false
+        } else if (stoppedAtMs == 0L) {
+            stoppedAtMs = nowMs
+        }
+        if (awaitsStart(snapshot, trackId, playing)) {
+            publishStatus()
+            return
+        }
+        if (handedOff && !playing) stoppedSinceHandOff = true
+        if (handedOff && playing && reportable) {
+            // Playback is taken back only by a start on this phone: after a stop, or with another
+            // song well after the hand-off (one right at it is the last song still playing on).
+            val otherSong = activePlay?.trackId != trackId
+            if (stoppedSinceHandOff || (otherSong && nowMs - handedOffAtMs >= NEW_START_GAP_MS)) {
+                handedOff = false
+                claimConfirmed = false
+                putDirty = true
+            }
+        }
+
         val currentPlay = activePlay
         val restarted = currentPlay != null &&
             currentPlay.lastPositionMs > 20_000L &&
@@ -815,7 +1146,6 @@ class ConnectSessionCoordinator(
 
         var newlyStarted = false
         if (reportable && activePlay == null && (playing || snapshot.positionMs > 0L)) {
-            handedOff = false
             newlyStarted = true
             val resolvedTrackId = requireNotNull(trackId)
             val contextUri = resolveContextUri(snapshot, resolvedTrackId)
@@ -828,7 +1158,6 @@ class ConnectSessionCoordinator(
                 totalPlayedMs = 0L,
                 lastPositionMs = snapshot.positionMs,
                 lastPlaying = playing,
-                lastRendering = isRenderingLocally && playing,
             )
             putDirty = true
             cancelIdleTimer()
@@ -837,8 +1166,7 @@ class ConnectSessionCoordinator(
         val active = activePlay
         if (active != null) {
             if (!newlyStarted) {
-                val renderingNow = isRenderingLocally && playing
-                if (renderingNow && active.lastRendering) {
+                if (playing && active.lastPlaying) {
                     val delta = snapshot.positionMs - active.lastPositionMs
                     if (delta in 0L..(elapsed + 3_500L)) {
                         active.totalPlayedMs += minOf(elapsed, delta)
@@ -861,19 +1189,24 @@ class ConnectSessionCoordinator(
                 active.contextUri = resolveContextUri(snapshot, active.trackId)
                 active.positionTimestampMs = clockEpochMs()
                 active.lastPositionMs = snapshot.positionMs
-                val wasPlaying = active.lastPlaying
                 active.lastPlaying = playing
-                active.lastRendering = renderingNow
-                if (handedOff && playing && !wasPlaying) {
-                    handedOff = false
+            }
+            // Only playback makes this phone the active device. A song that is merely shown here,
+            // restored or left paused, does not: Spotify apps send Play to the active device, which
+            // would start this song instead of the one the listener sees there. A song that was
+            // paused from another device goes on being controlled there, also when the play count
+            // page that held it closes.
+            val controlledFromElsewhere = pausedByRemote && claimConfirmed && activeElsewhere == null
+            if ((playing || controlledFromElsewhere) && !isDeviceActive && !handedOff && !mirrorHolds()) {
+                if (claimConfirmed && activeElsewhere != null) {
+                    yieldPlayback()
+                } else {
+                    isDeviceActive = true
+                    activeSinceEpochMs = clockEpochMs()
                     putDirty = true
                 }
             }
-            if (!isDeviceActive && !handedOff && !mirrorHolds()) {
-                isDeviceActive = true
-                activeSinceEpochMs = clockEpochMs()
-                putDirty = true
-            }
+            if (isDeviceActive && !playing) schedulePausedRelease() else cancelPausedRelease()
             cancelIdleTimer()
         } else {
             if (isDeviceActive && idleFuture == null) {
@@ -883,7 +1216,6 @@ class ConnectSessionCoordinator(
                         isDeviceActive = false
                         idleFuture = null
                         sendPutState(PutStateReason.BECAME_INACTIVE, isActive = false)
-                        reschedulePlayingRefreshIfNeeded(clockElapsedMs())
                         publishStatus()
                     }
                 }, IDLE_INACTIVE_DELAY_MS, TimeUnit.MILLISECONDS)
@@ -893,17 +1225,52 @@ class ConnectSessionCoordinator(
         if (stateMachine.state is DealerConnectionState.Connected && putDirty) {
             scheduleDebouncedPut(DEBOUNCE_PUT_DELAY_MS)
         }
-        reschedulePlayingRefreshIfNeeded(nowMs)
         publishStatus()
     }
 
     private fun resolveContextUri(snapshot: ConnectSnapshot, trackId: String): String {
         val extraContext = snapshot.contextUri?.trim()
-        return if (!extraContext.isNullOrEmpty()) extraContext else "${TrackUri.TRACK_PREFIX}$trackId"
+        return if (!extraContext.isNullOrEmpty()) extraContext else TrackUri.itemUri(trackId).orEmpty()
+    }
+
+    /** Whether the account last named another device as its active one. Any thread. */
+    fun playsElsewhere(): Boolean = activeElsewhere != null
+
+    /** The app left the screen: a song that is paused gives the active slot up sooner (see [pausedReleaseMs]). */
+    fun onAppHidden() {
+        executor.execute {
+            if (pausedReleaseFuture == null) return@execute
+            cancelPausedRelease()
+            schedulePausedRelease()
+        }
+    }
+
+    /**
+     * A phone left paused stops being the active device after a while, so that Play in another
+     * Spotify app plays there and not on a phone that was put away.
+     */
+    private fun schedulePausedRelease() {
+        if (pausedReleaseFuture != null) return
+        pausedReleaseFuture = executor.schedule({
+            pausedReleaseFuture = null
+            if (shutDown || !isDeviceActive || activePlay?.lastPlaying == true || pendingStart != null) return@schedule
+            isDeviceActive = false
+            pausedByRemote = false
+            appendLog("paused for long; no longer the active device")
+            sendPutState(PutStateReason.PLAYER_STATE_CHANGED, isActive = false)
+            publishStatus()
+        }, if (pausedByRemote) PAUSED_RELEASE_MS else pausedReleaseMs(), TimeUnit.MILLISECONDS)
+    }
+
+    private fun cancelPausedRelease() {
+        pausedReleaseFuture?.cancel(false)
+        pausedReleaseFuture = null
     }
 
     private fun scheduleDebouncedPut(delayMs: Long) {
         if (stateMachine.state !is DealerConnectionState.Connected) return
+        // Which song starts is not known yet; the state is sent once it is.
+        if (pendingStart != null && activePlay == null) return
         val sinceLast = clockElapsedMs() - lastPutElapsedMs
         if (sinceLast >= DEBOUNCE_PUT_DELAY_MS && delayMs == DEBOUNCE_PUT_DELAY_MS) {
             debouncePutFuture?.cancel(false)
@@ -914,19 +1281,22 @@ class ConnectSessionCoordinator(
         debouncePutFuture?.cancel(false)
         debouncePutFuture = executor.schedule({
             debouncePutFuture = null
-            if (!shutDown && putDirty && stateMachine.state is DealerConnectionState.Connected) {
+            if (!shutDown && putDirty && stateMachine.state is DealerConnectionState.Connected &&
+                (pendingStart == null || activePlay != null)
+            ) {
                 sendPutState(PutStateReason.PLAYER_STATE_CHANGED, isActive = isDeviceActive && activePlay != null)
             }
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
+    /** Sends this device's state and returns the account's state the service answers with, if any. */
     private fun sendPutState(
         reason: PutStateReason,
         isActive: Boolean,
         explicitConnectionId: String? = null,
-    ) {
-        val connId = explicitConnectionId ?: (stateMachine.state as? DealerConnectionState.Connected)?.connectionId ?: return
-        val token = tokenProvider.currentToken() ?: return
+    ): ClusterDelta? {
+        val connId = explicitConnectionId ?: (stateMachine.state as? DealerConnectionState.Connected)?.connectionId ?: return null
+        val token = tokenProvider.currentToken() ?: return null
         putDirty = false
         lastPutElapsedMs = clockElapsedMs()
 
@@ -976,6 +1346,8 @@ class ConnectSessionCoordinator(
                 connectionId = connId,
             )
             if (response.isSuccess) {
+                lostReason = null
+                lostStates = 0
                 val activeDevice = ConnectStateProto.parseActiveDeviceId(response.body)
                 appendLog(
                     "PutState ${reason.label} ok active=$isActive clusterActive=" +
@@ -986,42 +1358,53 @@ class ConnectSessionCoordinator(
                         },
                 )
                 if (reason == PutStateReason.NEW_DEVICE) appendLog("device registered")
-            } else {
-                appendLog("PutState ${reason.label} HTTP ${response.code}")
+                val answer = ClusterParser.parseStateAnswer(response.body) ?: return null
+                val wasConfirmed = claimConfirmed
+                stateOrder.accept(answer.serverTimeMs, clockElapsedMs())
+                noteAccountState(answer)
+                // The account had this phone as its active device and names another one now, though
+                // the phone just reported playing: that device took over.
+                if (isActive && wasConfirmed && activeElsewhere != null && holdsPlayback()) scheduleTakeoverCheck()
+                return answer
             }
+            appendLog("PutState ${reason.label} HTTP ${response.code}")
         } catch (error: Throwable) {
             appendLog("PutState ${reason.label} failed ${error.javaClass.simpleName}")
         }
+        if (lostReason != PutStateReason.NEW_DEVICE) lostReason = reason
+        lostStates++
+        return null
     }
 
     private fun startPingTimer() {
         pingFuture?.cancel(false)
-        pingFuture = executor.scheduleWithFixedDelay({
-            if (!shutDown && stateMachine.state is DealerConnectionState.Connected) {
-                liveSocket?.send("{\"type\":\"ping\"}")
-            }
-        }, DEALER_PING_INTERVAL_MS, DEALER_PING_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        pingFuture = executor.scheduleWithFixedDelay(
+            ::keepConnection, DEALER_PING_INTERVAL_MS, DEALER_PING_INTERVAL_MS, TimeUnit.MILLISECONDS,
+        )
     }
 
-    private fun reschedulePlayingRefreshIfNeeded(nowMs: Long) {
-        val shouldKeepAlive = !shutDown &&
-            screenInteractive &&
-            stateMachine.state is DealerConnectionState.Connected &&
-            isDeviceActive &&
-            activePlay?.lastPlaying == true
-        if (!shouldKeepAlive) {
-            cancelPlayingRefreshTimer()
-            return
+    /**
+     * One beat of the open connection, on [executor]: a ping, and the state of a playing phone when
+     * it would be older than [ACTIVE_REFRESH_INTERVAL_MS] at the next beat. Both leave in the same
+     * moment because every separate transmission keeps a phone's radio awake for many seconds.
+     * A state that did not reach the service, such as a pause, is sent again here a few times.
+     */
+    internal fun keepConnection() {
+        if (shutDown || stateMachine.state !is DealerConnectionState.Connected) return
+        liveSocket?.send("{\"type\":\"ping\"}")
+        val lost = lostReason.takeIf { lostStates <= LOST_STATE_REPEATS && (pendingStart == null || activePlay != null) }
+        if (lost == null && (!isDeviceActive || activePlay?.lastPlaying != true)) return
+        val nowMs = clockElapsedMs()
+        if (lost == null && nowMs - lastPutElapsedMs + DEALER_PING_INTERVAL_MS <= ACTIVE_REFRESH_INTERVAL_MS) return
+        // The dealer answers each ping. Without an answer the connection is lost, and with it the
+        // news that another device took over, so playback is not claimed again.
+        val silentMs = nowMs - lastDealerMessageMs
+        if (silentMs > DEALER_PING_INTERVAL_MS + DEALER_PONG_WAIT_MS) {
+            appendLog("state not refreshed; dealer silent for ${silentMs / 1000}s")
+        } else {
+            val reason = if (lost == PutStateReason.NEW_DEVICE) lost else PutStateReason.PLAYER_STATE_CHANGED
+            sendPutState(reason, isActive = isDeviceActive && activePlay != null)
         }
-        if (playingRefreshFuture != null && !playingRefreshFuture!!.isCancelled) return
-        val initialDelay = (ACTIVE_REFRESH_INTERVAL_MS - (nowMs - lastPutElapsedMs)).coerceIn(1_000L, ACTIVE_REFRESH_INTERVAL_MS)
-        playingRefreshFuture = executor.scheduleWithFixedDelay({
-            if (!shutDown && screenInteractive && isDeviceActive && activePlay?.lastPlaying == true) {
-                sendPutState(PutStateReason.PLAYER_STATE_CHANGED, isActive = true)
-            } else {
-                cancelPlayingRefreshTimer()
-            }
-        }, initialDelay, ACTIVE_REFRESH_INTERVAL_MS, TimeUnit.MILLISECONDS)
     }
 
     private fun scheduleFocusCheck() {
@@ -1042,16 +1425,19 @@ class ConnectSessionCoordinator(
         appendLog("HTTP $code auth rejected")
         tokenProvider.markRejected(rejectedBearer)
         val refreshed = tokenProvider.refreshToken(rejectedBearer)
-        if (refreshed != null && refreshed.accessToken != rejectedBearer) {
+        val renewed = refreshed != null && refreshed.accessToken != rejectedBearer
+        val pauseMs = authRejections.pauseAfterRejection(clockElapsedMs())
+        if (renewed && pauseMs == 0L) {
             evaluateConnection(clockElapsedMs())
             return
         }
-        val effects = stateMachine.onAuthRejected()
-        applyConnectionEffects(effects)
+        applyConnectionEffects(stateMachine.onAuthRejected())
+        if (renewed) scheduleRetry(pauseMs) else awaitSignInService()
         publishStatus()
     }
 
-    private fun fetchObserverCluster(token: SpotifyToken): ClusterSnapshot? {
+    /** Reads the account's state. [applied] when it replaces what is known, so that older updates are left out. */
+    private fun fetchObserverCluster(token: SpotifyToken, applied: Boolean = false): ClusterSnapshot? {
         val connId = (stateMachine.state as? DealerConnectionState.Connected)?.connectionId
         val body = "{\"member_type\":\"CONNECT_STATE\",\"device\":{\"device_info\":{\"capabilities\":{\"can_be_player\":false,\"hidden\":true,\"needs_full_player_state\":true}}}}"
         val url = "${ConnectHttpClient.SPCLIENT_BASE}connect-state/v1/devices/$observerId"
@@ -1065,7 +1451,9 @@ class ConnectSessionCoordinator(
             )
             if (!response.isSuccess) return null
             val root = JsonCodec.parseObjectOrNull(String(response.body, StandardCharsets.UTF_8)) ?: return null
-            ClusterParser.parseObserverSnapshot(root, ownIds)
+            val snapshot = ClusterParser.parseObserverSnapshot(root, ownIds)
+            if (applied) stateOrder.accept(snapshot.serverTimeMs, clockElapsedMs())
+            snapshot.inLocalTime(clockEpochMs())
         } catch (_: Throwable) {
             null
         }
@@ -1086,21 +1474,48 @@ class ConnectSessionCoordinator(
         targetDeviceId: String,
         trackId: String?,
         positionMs: Long,
+        list: MirrorList? = null,
+        pageOptions: PageOptions? = null,
     ): ConnectResult {
         val connId = (stateMachine.state as? DealerConnectionState.Connected)?.connectionId
         val commandObj = if (trackId != null) {
-            val uri = "${TrackUri.TRACK_PREFIX}$trackId"
+            val uri = TrackUri.itemUri(trackId) ?: "${TrackUri.TRACK_PREFIX}$trackId"
             val options = mutableMapOf<String, Any?>(
                 "license" to "on-demand",
-                "skip_to" to JsonCodec.obj("track_uri" to uri),
-                "player_options_override" to JsonCodec.obj(),
+                "skip_to" to if (list == null) {
+                    JsonCodec.obj("track_uri" to uri)
+                } else {
+                    JsonCodec.obj("page_index" to 0, "track_index" to list.index, "track_uri" to uri)
+                },
+                "player_options_override" to if (pageOptions == null) {
+                    JsonCodec.obj()
+                } else {
+                    JsonCodec.obj(
+                        "shuffling_context" to pageOptions.shuffle,
+                        "repeating_context" to (pageOptions.repeat == 1),
+                        "repeating_track" to (pageOptions.repeat == 2),
+                    )
+                },
             )
             if (positionMs > 1_500L) {
                 options["seek_to"] = positionMs
             }
+            val context = if (list == null) {
+                JsonCodec.obj("uri" to uri, "url" to "context://$uri", "metadata" to JsonCodec.obj())
+            } else {
+                // The songs are named in the order Spotishit plays them, which can differ from the
+                // order of the playlist or album they come from. An address to load the list from
+                // ("url") is left out on purpose: the service would use that list instead of these songs.
+                val songs = list.tracks.map { JsonCodec.obj("uri" to it) }
+                JsonCodec.obj(
+                    "uri" to list.contextUri,
+                    "metadata" to JsonCodec.obj(),
+                    "pages" to JsonCodec.arr(JsonCodec.obj("tracks" to JsonCodec.arr(*songs.toTypedArray()))),
+                )
+            }
             JsonCodec.obj(
                 "endpoint" to "play",
-                "context" to JsonCodec.obj("uri" to uri, "url" to "context://$uri", "metadata" to JsonCodec.obj()),
+                "context" to context,
                 "play_origin" to JsonCodec.obj("feature_identifier" to "spotishit", "feature_version" to "connect"),
                 "options" to JsonCodec.obj(*options.map { it.key to it.value }.toTypedArray()),
             )
@@ -1109,66 +1524,14 @@ class ConnectSessionCoordinator(
         }
         val url = "${ConnectHttpClient.SPCLIENT_BASE}connect-state/v1/player/command/from/$observerId/to/$targetDeviceId"
         val payload = JsonCodec.stringify(JsonCodec.obj("command" to commandObj))
-        return executeControlHttp(method = "POST", url = url, token = token, body = payload, connId = connId, includeClientToken = true)
-    }
-
-    private fun sendWebApiTransfer(
-        token: SpotifyToken,
-        targetDeviceId: String,
-        trackId: String?,
-        positionMs: Long,
-    ): ConnectResult {
-        val encoded = URLEncoder.encode(targetDeviceId, StandardCharsets.UTF_8.name())
-        return if (trackId != null) {
-            val body = JsonCodec.stringify(
-                JsonCodec.obj(
-                    "uris" to JsonCodec.arr("${TrackUri.TRACK_PREFIX}$trackId"),
-                    "position_ms" to positionMs.coerceAtLeast(0L),
-                ),
-            )
-            executeControlHttp(
-                method = "PUT",
-                url = "${ConnectHttpClient.WEB_API_PLAYER_BASE}/play?device_id=$encoded",
-                token = token,
-                body = body,
-                connId = null,
-                includeClientToken = false,
-            )
-        } else {
-            val body = JsonCodec.stringify(
-                JsonCodec.obj(
-                    "device_ids" to JsonCodec.arr(targetDeviceId),
-                    "play" to true,
-                ),
-            )
-            executeControlHttp(
-                method = "PUT",
-                url = ConnectHttpClient.WEB_API_PLAYER_BASE,
-                token = token,
-                body = body,
-                connId = null,
-                includeClientToken = false,
-            )
-        }
+        return executeControlHttp(method = "POST", url = url, token = token, body = payload, connId = connId)
     }
 
     private fun sendSpclientPauseCommand(token: SpotifyToken, targetDeviceId: String): ConnectResult {
         val connId = (stateMachine.state as? DealerConnectionState.Connected)?.connectionId
         val url = "${ConnectHttpClient.SPCLIENT_BASE}connect-state/v1/player/command/from/$observerId/to/$targetDeviceId"
         val body = JsonCodec.stringify(JsonCodec.obj("command" to JsonCodec.obj("endpoint" to "pause")))
-        return executeControlHttp(method = "POST", url = url, token = token, body = body, connId = connId, includeClientToken = true)
-    }
-
-    private fun sendWebApiPause(token: SpotifyToken, targetDeviceId: String): ConnectResult {
-        val encoded = URLEncoder.encode(targetDeviceId, StandardCharsets.UTF_8.name())
-        return executeControlHttp(
-            method = "PUT",
-            url = "${ConnectHttpClient.WEB_API_PLAYER_BASE}/pause?device_id=$encoded",
-            token = token,
-            body = "",
-            connId = null,
-            includeClientToken = false,
-        )
+        return executeControlHttp(method = "POST", url = url, token = token, body = body, connId = connId)
     }
 
     private fun executeControlHttp(
@@ -1177,7 +1540,6 @@ class ConnectSessionCoordinator(
         token: SpotifyToken,
         body: String?,
         connId: String?,
-        includeClientToken: Boolean,
     ): ConnectResult {
         return try {
             val response = httpClient.requestJson(
@@ -1186,7 +1548,6 @@ class ConnectSessionCoordinator(
                 token = token,
                 jsonBody = body,
                 connectionId = connId,
-                includeClientToken = includeClientToken,
             )
             when {
                 response.isSuccess -> ConnectResult.ok()
@@ -1205,7 +1566,7 @@ class ConnectSessionCoordinator(
                 )
             }
         } catch (error: Throwable) {
-            ConnectResult.failure(error.message ?: "Network failure", retryable = true)
+            ConnectResult.failure(error.message ?: "Network failure", retryable = true).copy(unanswered = true)
         }
     }
 
@@ -1233,13 +1594,14 @@ class ConnectSessionCoordinator(
             is DealerConnectionState.Connected -> {
                 val reportable = snapshot != null &&
                     snapshot.reportableToExternalSync &&
-                    (snapshot.spotifyTrackId != null || TrackUri.extractTrackId(snapshot.trackUri) != null)
+                    (snapshot.spotifyTrackId != null || TrackUri.itemId(snapshot.trackUri) != null)
                 when {
                     handedOff -> "Playback moved to another device" to ConnectBadgeLevel.OK
                     snapshot != null && !snapshot.reportableToExternalSync && snapshot.trackUri != null ->
                         "Playing from ${snapshot.providerLabel.ifBlank { "external source" }} · not shared" to ConnectBadgeLevel.NEUTRAL
                     !reportable -> "Connected · Ready for Connect playback" to ConnectBadgeLevel.OK
                     activePlay?.lastPlaying == true -> "Playing on Spotify as $displayName" to ConnectBadgeLevel.OK
+                    !isDeviceActive && !mirrorHolds() -> "Connected · Ready for Connect playback" to ConnectBadgeLevel.OK
                     else -> "Paused on Spotify as $displayName" to ConnectBadgeLevel.OK
                 }
             }
@@ -1265,18 +1627,15 @@ class ConnectSessionCoordinator(
         idleFuture = null
     }
 
-    private fun cancelPlayingRefreshTimer() {
-        playingRefreshFuture?.cancel(false)
-        playingRefreshFuture = null
-    }
-
     private fun cancelConnectionScopedTimers() {
         pingFuture?.cancel(false)
         pingFuture = null
         debouncePutFuture?.cancel(false)
         debouncePutFuture = null
+        takeoverFuture?.cancel(false)
+        takeoverFuture = null
         cancelIdleTimer()
-        cancelPlayingRefreshTimer()
+        cancelPausedRelease()
     }
 
     private fun cancelAllTimers() {
@@ -1284,6 +1643,8 @@ class ConnectSessionCoordinator(
         retryFuture = null
         focusCheckFuture?.cancel(false)
         focusCheckFuture = null
+        pendingStartFuture?.cancel(false)
+        pendingStartFuture = null
         cancelConnectionScopedTimers()
     }
 
@@ -1304,6 +1665,17 @@ class ConnectSessionCoordinator(
             line.startsWith("PutState ${PutStateReason.BECAME_INACTIVE.label}") -> line
             line.startsWith("Connect cluster ") -> line
             line.startsWith("play count page ") -> line
+            // What a report about playback that moved, stopped or started by itself needs.
+            line.startsWith("remote command ") -> line
+            line.startsWith("remote start ") -> line
+            line.startsWith("playback moved ") -> line
+            line.startsWith("takeover check ") -> line
+            line.startsWith("rejoined") -> line
+            line.startsWith("paused for long") -> line
+            line.startsWith("state not refreshed") -> line
+            line.startsWith("sent ") -> line
+            // The reason can hold text from the network, so only its kind is shown.
+            line.startsWith("dealer closed reason=") -> line.substringBefore(':')
             else -> null
         }
         if (publicLine != null) {
@@ -1319,7 +1691,24 @@ class ConnectSessionCoordinator(
         const val DELAYED_COMMAND_PUT_MS: Long = 600L
         const val IDLE_INACTIVE_DELAY_MS: Long = 10_000L
         const val DEALER_PING_INTERVAL_MS: Long = 30_000L
+
+        /** The age the state of a playing phone may reach before it is sent again. */
         const val ACTIVE_REFRESH_INTERVAL_MS: Long = 45_000L
+
+        /** How long the dealer may take to answer a ping. */
+        const val DEALER_PONG_WAIT_MS: Long = 5_000L
+
+        /** How often a state the service did not take is sent again with the ping. */
+        const val LOST_STATE_REPEATS: Int = 3
+
+        /** How long the phone stays the active device after a pause from another device. */
+        const val PAUSED_RELEASE_MS: Long = 300_000L
+
+        /** The time a song may take from the command to its first sound on a slow connection. */
+        const val PENDING_START_MS: Long = 20_000L
+
+        /** A stop at least this long, unlike the gap between two songs, makes the next play a new start. */
+        const val NEW_START_GAP_MS: Long = 2_000L
 
         /**
          * The longest time between two playback samples that is counted in full, a little more
@@ -1327,5 +1716,8 @@ class ConnectSessionCoordinator(
          */
         const val MAX_SAMPLE_GAP_MS: Long = 7_000L
         private const val MAX_LOG_ENTRIES = 60
+
+        /** How many handled updates are compared with a new one. */
+        private const val KEPT_UPDATES = 4
     }
 }

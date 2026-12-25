@@ -15,6 +15,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import org.json.JSONObject;
 import org.junit.Test;
 
 /** Unit tests for Now Playing track-id extraction, formatting, and retry cooldown logic. */
@@ -69,9 +70,30 @@ public class PlaybackTrackInfoTest {
     }
 
     @Test
-    public void listenersFormatsCompactCounts() {
-        assertEquals("", PlaybackTrackInfo.listeners(-1));
-        assertEquals("1 monthly listener", PlaybackTrackInfo.listeners(1));
-        assertEquals("42.5M monthly listeners", PlaybackTrackInfo.listeners(42_510_000L));
+    public void anArtistWithoutABiographyHasNone() throws Exception {
+        PlaybackTrackInfo.Info info = PlaybackTrackInfo.parse(new JSONObject(
+                "{\"artistUnion\":{\"id\":\"" + TRACK_ID + "\",\"profile\":{\"name\":\"N-Core\",\"biography\":{\"text\":null}}}}"));
+        assertEquals("N-Core", info.artistName);
+        assertEquals("", info.biography);
+    }
+
+    @Test
+    public void aContributorHasEachRoleOnce() throws Exception {
+        assertEquals("Co-Producer, Producer", rolesOf("Co-Producer", "Producer", "producer"));
+        assertEquals("Composer, Lyricist", rolesOf("Composer, Lyricist", "Lyricist", "", "Composer"));
+        assertEquals("Writer", rolesOf("", "Writer"));
+    }
+
+    /** What the card shows for a contributor who is listed once for each of [roles]. */
+    private static String rolesOf(String... roles) throws Exception {
+        StringBuilder items = new StringBuilder();
+        for (String role : roles) {
+            items.append(items.length() == 0 ? "" : ",")
+                    .append("{\"name\":\"Ada\",\"role\":\"").append(role).append("\"}");
+        }
+        PlaybackTrackInfo.Info info = PlaybackTrackInfo.parse(new JSONObject(
+                "{\"trackUnion\":{\"creditsTrait\":{\"contributors\":{\"items\":[" + items + "]}}}}"));
+        assertEquals(1, info.credits.size());
+        return info.credits.get(0).role;
     }
 }

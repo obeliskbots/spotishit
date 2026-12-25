@@ -16,4 +16,8 @@ import android.app.Application
 object WearHook {
     @Suppress("UNUSED_PARAMETER")
     fun start(app: Application) = Unit
+
+    fun playbackChanged() = Unit
+
+    fun watchPlays(): Boolean = false
 }

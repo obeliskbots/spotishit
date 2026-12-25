@@ -14,6 +14,7 @@ import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import com.music.spotui.cache.BackgroundBudget
+import com.music.spotui.data.AtomicFiles
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.AudioMetadata
 import com.music.spotui.plugin.api.v1.DownloadRequest
@@ -25,6 +26,7 @@ import com.music.spotui.plugin.api.v1.StreamResult
 import com.music.spotui.plugin.api.v1.TrackDescriptor
 import com.music.spotui.plugin.host.PluginHostError
 import com.music.spotui.plugin.host.PluginHostResult
+import com.music.spotui.plugin.host.bundle.LocalNetworkAccess
 import com.music.spotui.plugin.host.media.HostIntroCache
 import com.music.spotui.plugin.host.registry.BuiltInProvider
 import com.music.spotui.plugin.host.registry.ProviderCapability
@@ -44,7 +46,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -357,6 +358,16 @@ class OrpheonProvider(
         if (hadCircuitState) schedulePersistCache()
     }
 
+    /**
+     * Lets the next request reach the extension's servers although they failed a moment ago,
+     * because the song that waits for them is tried again. Another failure pauses it as before.
+     */
+    fun retryNow() {
+        recentMisses.clear()
+        uncertainMisses.clear()
+        synchronized(circuitLock) { circuitOpenUntilMs = 0L }
+    }
+
     private fun recordCircuitMiss(nowMs: Long, contextLabel: String) {
         val trippedCooldownMs = synchronized(circuitLock) {
             val misses = consecutiveMisses.incrementAndGet()
@@ -446,16 +457,17 @@ class OrpheonProvider(
                     consecutiveMisses = consecutiveMisses.get(),
                 )
             ) {
+                // Its servers failed for other songs, which says nothing about this one.
                 return@withContext failure(
-                    PluginContract.ErrorCode.ERROR_NOT_FOUND,
-                    "$displayName is temporarily unavailable",
+                    PluginContract.ErrorCode.ERROR_NETWORK,
+                    "$displayName could not reach its server",
                 )
             }
         }
         // Only reject on a cached status check; never stall an interactive tap waiting 5 s on status().
         if (statusCheckedAt > 0L && now - statusCheckedAt < STATUS_CACHE_MS && !statusLive) {
             return@withContext failure(
-                PluginContract.ErrorCode.ERROR_NOT_FOUND,
+                PluginContract.ErrorCode.ERROR_NETWORK,
                 statusDetail ?: "$displayName is not available",
             )
         }
@@ -473,14 +485,13 @@ class OrpheonProvider(
                 if (joined != null) return@withContext joined
             }
         }
-        activeInteractive.incrementAndGet()
         val future = CompletableFuture<PluginHostResult<StreamResult>>()
         val previous = inFlightInteractive.putIfAbsent(cacheKey, future)
         if (previous != null) {
-            activeInteractive.decrementAndGet()
             val joined = runCatching { previous.get(interactiveTimeoutMs, TimeUnit.MILLISECONDS) }.getOrNull()
             if (joined != null) return@withContext joined
         }
+        activeInteractive.incrementAndGet()
         try {
             val startedAt = System.currentTimeMillis()
             val enriched = ensureIdentity(track)
@@ -665,6 +676,12 @@ class OrpheonProvider(
         if (BackgroundBudget.lowEndDevice(appContext)) LOW_END_PREFETCH_TIMEOUT_MS else PREFETCH_TIMEOUT_MS
     }
 
+    /**
+     * Asks the script for [track] and checks its answer. When the answer is another recording, the
+     * script is asked again within [timeoutMs]: a script with several servers leaves out the one
+     * it just answered with when the same song is asked for again as a tap. When that brings no
+     * answer in time, the song may still be on another server, so it does not count as missing.
+     */
     private fun resolveAndVerify(
         track: TrackDescriptor,
         cacheKey: String,
@@ -673,9 +690,35 @@ class OrpheonProvider(
         probeBytes: Int,
         runner: OrpheonEngine = engine,
     ): PluginHostResult<StreamResult> {
+        val startedAt = System.currentTimeMillis()
+        var result = askAndVerify(track, cacheKey, ahead, timeoutMs, probeBytes, runner)
+        repeat(MAX_RECORDING_ASKS - 1) {
+            if (!isOtherRecording(result)) return result
+            val leftMs = timeoutMs - (System.currentTimeMillis() - startedAt)
+            if (leftMs >= RECORDING_RETRY_MIN_MS) {
+                result = askAndVerify(track, cacheKey, ahead, leftMs, probeBytes, runner, again = true)
+            }
+            if (leftMs < RECORDING_RETRY_MIN_MS || reportedError(result)?.code == PluginContract.ErrorCode.ERROR_NETWORK) {
+                return failure(PluginContract.ErrorCode.ERROR_NETWORK, uncertainMissMessage())
+            }
+        }
+        return result
+    }
+
+    private fun askAndVerify(
+        track: TrackDescriptor,
+        cacheKey: String,
+        ahead: Boolean,
+        timeoutMs: Long,
+        probeBytes: Int,
+        runner: OrpheonEngine,
+        again: Boolean = false,
+    ): PluginHostResult<StreamResult> {
+        val input = OrpheonTracks.map(track, OrpheonTracks.quality(track.preferredQuality), ahead = ahead && !again)
+        val calledAt = System.currentTimeMillis()
         val answer = runner.callHook(
             "audio-source",
-            OrpheonTracks.map(track, OrpheonTracks.quality(track.preferredQuality), ahead = ahead),
+            input,
             timeoutMs,
             priority = if (ahead) OrpheonEngine.PRIORITY_PREFETCH else OrpheonEngine.PRIORITY_INTERACTIVE,
             trackKey = cacheKey,
@@ -702,13 +745,22 @@ class OrpheonProvider(
                 (answer["detail"] as? String) ?: "$displayName could not reach its server",
             )
         }
+        notedMismatch(runner, track, input, calledAt)?.let { return otherRecording(track, it) }
         val url = (answer["url"] as? String)?.takeIf { it.isNotBlank() }
         if (url == null) {
             if (answer["manifest"] != null) return dashResult(track, answer)
             return noStream(runner, null)
         }
+        if (LocalNetworkAccess.refuses(appContext, runCatching { java.net.URI(url).host }.getOrNull().orEmpty())) {
+            return failure(PluginContract.ErrorCode.ERROR_NETWORK, LocalNetworkAccess.REFUSED)
+        }
         val headers = headerMap(answer["headers"])
         val reportedAudio = audioMetadata(answer, (answer["codec"] as? String)?.lowercase())
+        // A song pinned to this extension takes what it offers; otherwise a lossy answer at a
+        // lossless tier leaves the song to a lossless source later in the order. An answer that
+        // already states a lossy format is not downloaded for the check below.
+        val losslessOnly = !track.pinned && OrpheonTracks.wantsLossless(track.preferredQuality)
+        if (losslessOnly && reportedAudio.codec in LOSSY_CODECS) return noLosslessStream(track, reportedAudio)
         val reportedDurationMs = (answer["durationMs"] as? Number)?.toLong() ?: 0L
         val verified = OrpheonTrackVerifier.verify(
             url = url,
@@ -721,6 +773,7 @@ class OrpheonProvider(
         val verifiedResult = when (verified) {
             is OrpheonTrackVerifier.Result.Verified -> verified
             is OrpheonTrackVerifier.Result.Rejected -> {
+                if (verified.otherRecording) return otherRecording(track, verified.reason)
                 Log.w(TAG, "${pkg.manifest.id}: rejected '${track.title}': ${verified.reason}")
                 return if (isTransientRejection(verified.reason)) {
                     failure(
@@ -735,19 +788,7 @@ class OrpheonProvider(
                 }
             }
         }
-        // A song pinned to this extension takes what it offers; otherwise a lossy answer at a
-        // lossless tier leaves the song to a lossless source later in the order.
-        if (!track.pinned && OrpheonTracks.wantsLossless(track.preferredQuality) && !verifiedResult.audio.lossless) {
-            Log.i(
-                TAG,
-                "${pkg.manifest.id}: '${track.title}' answered with ${verifiedResult.audio.codec ?: "a lossy format"} " +
-                    "for a lossless request; the next source is asked",
-            )
-            return failure(
-                PluginContract.ErrorCode.ERROR_NOT_FOUND,
-                "$displayName has no lossless stream for this song",
-            )
-        }
+        if (losslessOnly && !verifiedResult.audio.lossless) return noLosslessStream(track, verifiedResult.audio)
         if (verifiedResult.prefixBytes.size >= 1024) {
             introCache?.put(cacheKey, verifiedResult.prefixBytes, providerId)
         }
@@ -831,7 +872,7 @@ class OrpheonProvider(
             if (raw.isBlank()) return
             val root = JSONObject(raw)
             val now = System.currentTimeMillis()
-            val entries = root.optJSONArray("entries")
+            val entries = root.optJSONArray("entries").takeIf { root.optInt("streamRules", 1) >= STREAM_RULES_VERSION }
             var loaded = 0
             if (entries != null) {
                 for (i in 0 until entries.length()) {
@@ -839,7 +880,8 @@ class OrpheonProvider(
                     val key = obj.optString("key")
                     val url = obj.optString("url")
                     val expiresAt = obj.optLong("expiresAtMs", 0L)
-                    if (key.isBlank() || url.isBlank() || expiresAt <= now + 15_000L) continue
+                    // One that ends later than any lasts was noted while the device had a wrong date.
+                    if (key.isBlank() || url.isBlank() || expiresAt - now !in 15_001L..MAX_VERIFIED_TTL_MS) continue
                     val headersArr = obj.optJSONArray("headers")
                     val headers = buildList {
                         if (headersArr != null) {
@@ -997,6 +1039,7 @@ class OrpheonProvider(
             }
             val root = JSONObject()
                 .put("entries", arr)
+                .put("streamRules", STREAM_RULES_VERSION)
                 .put("misses", missesArr)
                 .put("missRules", MISS_RULES_VERSION)
             val savedCircuitMisses: Int
@@ -1017,13 +1060,7 @@ class OrpheonProvider(
                         .put("rules", CIRCUIT_RULES_VERSION),
                 )
             }
-            val tmp = File(persistedCacheFile.parentFile, persistedCacheFile.name + ".tmp")
-            tmp.writeText(root.toString())
-            if (persistedCacheFile.exists()) persistedCacheFile.delete()
-            if (!tmp.renameTo(persistedCacheFile)) {
-                tmp.copyTo(persistedCacheFile, overwrite = true)
-                tmp.delete()
-            }
+            AtomicFiles.writeText(persistedCacheFile, root.toString())
         }
     }
 
@@ -1111,10 +1148,12 @@ class OrpheonProvider(
             )
         }
         val enriched = ensureIdentity(request.track)
+        val input = OrpheonTracks.map(enriched, OrpheonTracks.quality(request.preferredQuality))
+        val calledAt = System.currentTimeMillis()
         val answer = withContext(Dispatchers.IO) {
             engine.callHook(
                 "download-source",
-                OrpheonTracks.map(enriched, OrpheonTracks.quality(request.preferredQuality)),
+                input,
                 DOWNLOAD_TIMEOUT_MS,
             )
         } ?: return failure(
@@ -1129,6 +1168,7 @@ class OrpheonProvider(
             PluginContract.ErrorCode.ERROR_UNSUPPORTED,
             "$displayName offered a DASH FLAC download, which this build does not join",
         )
+        notedMismatch(engine, enriched, input, calledAt)?.let { return otherRecording(enriched, it) }
         val target = request.targetFd ?: return failure(
             PluginContract.ErrorCode.ERROR_UNKNOWN,
             "The host did not open a download target",
@@ -1178,11 +1218,11 @@ class OrpheonProvider(
         metadata: AudioMetadata,
         callback: IDownloadCallback,
     ) {
-        val builder = Request.Builder().url(url).header("User-Agent", "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME}")
-        for ((name, value) in headers) runCatching { builder.header(name, value) }
-        val call = downloadClient.newCall(builder.build())
-        activeDownloads[requestId] = call
         try {
+            val builder = Request.Builder().url(url).header("User-Agent", "Spotishit/${com.music.spotui.BuildConfig.VERSION_NAME}")
+            for ((name, value) in headers) runCatching { builder.header(name, value) }
+            val call = downloadClient.newCall(builder.build())
+            activeDownloads[requestId] = call
             call.execute().use { response ->
                 if (!response.isSuccessful) {
                     callback.onFailed(
@@ -1261,7 +1301,7 @@ class OrpheonProvider(
 
     /**
      * The answer for a script that found no stream. When one of the script's requests went
-     * unanswered during the call, the result is reported as a network failure with
+     * unanswered or met a failing server during the call, the result is reported as a network failure with
      * [uncertainMissMessage], because the song may only have been out of reach; otherwise it is a
      * catalog miss with the script's [detail].
      */
@@ -1272,12 +1312,44 @@ class OrpheonProvider(
             failure(PluginContract.ErrorCode.ERROR_NOT_FOUND, detail ?: "$displayName has no stream for this song")
         }
 
+    /**
+     * Why the recording the script noted for its answer to [input] is not [track], or null. A song
+     * pinned to this extension is played as the listener chose.
+     */
+    private fun notedMismatch(runner: OrpheonEngine, track: TrackDescriptor, input: Map<String, Any?>, calledAtMs: Long): String? {
+        val uri = input["uri"] as? String ?: return null
+        if (track.pinned) return null
+        return OrpheonMatchNote.mismatch(track, runner.storedEntry(OrpheonMatchNote.STORAGE_KEY, uri), calledAtMs)
+    }
+
+    private fun noLosslessStream(track: TrackDescriptor, answered: AudioMetadata): PluginHostResult.Failure {
+        Log.i(
+            TAG,
+            "${pkg.manifest.id}: '${track.title}' answered with ${answered.codec ?: "a lossy format"} " +
+                "for a lossless request; the next source is asked",
+        )
+        return failure(PluginContract.ErrorCode.ERROR_NOT_FOUND, "$displayName has no lossless stream for this song")
+    }
+
+    private fun otherRecording(track: TrackDescriptor, reason: String): PluginHostResult.Failure {
+        Log.w(TAG, "${pkg.manifest.id}: not used for '${track.title}', $reason")
+        return failure(PluginContract.ErrorCode.ERROR_NOT_FOUND, "${otherRecordingMessage()} ($reason)")
+    }
+
+    private fun otherRecordingMessage(): String = "$displayName has another recording of this song"
+
+    /** True when [result] failed because the script answered with another recording. */
+    private fun isOtherRecording(result: PluginHostResult<StreamResult>): Boolean =
+        reportedError(result)?.message.orEmpty().startsWith(otherRecordingMessage())
+
+    private fun reportedError(result: PluginHostResult<StreamResult>): PluginError? =
+        ((result as? PluginHostResult.Failure)?.error as? PluginHostError.PluginReported)?.pluginError
+
     private fun uncertainMissMessage(): String = "$displayName could not reach one of its servers for this song"
 
     /** True when [result] failed only because a server did not answer, so a second try may succeed. */
     private fun isWorthAskingAgain(result: PluginHostResult<StreamResult>): Boolean {
-        val message = ((result as? PluginHostResult.Failure)?.error as? PluginHostError.PluginReported)
-            ?.pluginError?.message ?: return false
+        val message = reportedError(result)?.message ?: return false
         return message == uncertainMissMessage() || message.startsWith("$displayName stream could not be checked")
     }
 
@@ -1295,6 +1367,7 @@ class OrpheonProvider(
             val name = entry.key?.toString()?.trim().orEmpty()
             val headerValue = entry.value?.toString().orEmpty()
             if (name.isBlank() || name.lowercase() in FORBIDDEN_HEADERS) return@mapNotNull null
+            if (name.any { it <= ' ' || it == '\u007f' } || headerValue.any { it == '\r' || it == '\n' }) return@mapNotNull null
             name to headerValue
         }.take(20).toMap()
     }
@@ -1333,6 +1406,8 @@ class OrpheonProvider(
     internal companion object {
         const val TAG = "Orpheon"
         const val AUDIO_TIMEOUT_MS = 12_000L
+        /** Codec names of lossy audio. "m4a" is not one: such a file may also hold lossless audio. */
+        private val LOSSY_CODECS = setOf("aac", "mp3", "opus", "vorbis")
         /** Largest difference between a DASH manifest's stated length and the catalog's. */
         const val DASH_DURATION_TOLERANCE_MS = 5_000L
         /**
@@ -1371,7 +1446,17 @@ class OrpheonProvider(
         const val CATALOG_MISS_TTL_MS = 3L * 24L * 60L * 60_000L
         const val UNCERTAIN_MISS_TTL_MS = 20 * 60_000L
         const val PINNED_RETRY_MIN_MS = 3_000L
+
+        /**
+         * How often a script is asked for one song while it answers with another recording. A
+         * background lookup needs three: the first two may reach the same server.
+         */
+        const val MAX_RECORDING_ASKS = 3
+        const val RECORDING_RETRY_MIN_MS = 2_000L
         const val MISS_RULES_VERSION = 2
+
+        /** Version of the rules a stream was accepted under. Streams saved under older rules are not restored. */
+        const val STREAM_RULES_VERSION = 2
         const val MAX_SAVED_MISSES = 4096
         const val MISS_KIND_CATALOG = "catalog"
         const val CIRCUIT_BREAKER_THRESHOLD = 6

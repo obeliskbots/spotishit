@@ -71,7 +71,7 @@ class KaraokeStage internal constructor(private val stems: KaraokeStems?) {
         separating = aiMix > 0.5f
     }
 
-    /** Called when the processor is flushed, which happens on every seek. Audio thread. */
+    /** Called when the samples no longer follow the last ones, which happens on every seek. Audio thread. */
     fun flush() {
         epoch++
         frame = 0L

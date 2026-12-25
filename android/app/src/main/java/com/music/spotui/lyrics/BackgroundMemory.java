@@ -14,14 +14,18 @@ package com.music.spotui.lyrics;
 import android.app.Application;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
-import android.os.Build;
 import android.os.Debug;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
+import com.bumptech.glide.Glide;
+import com.music.spotui.stream.LookUi;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import androidx.core.os.HandlerCompat;
 
 /** Framework component for background memory. */
 public final class BackgroundMemory {
@@ -42,7 +46,6 @@ public final class BackgroundMemory {
     /** True once clean code pages were dropped in this background period. */
     private static volatile boolean codeDropped;
     private static volatile boolean screenOffCodeDropped;
-    private static final int CLEAN_CODE_MASK = 7;
     private static volatile int generation;
     /**
      * Counts the returns of the app to the foreground. The pass after a released screen
@@ -71,15 +74,13 @@ public final class BackgroundMemory {
     private static final Object TRACK_RELEASE_TAG = new Object();
     /** Times a track-change code release is tried while playback stays busy before it is skipped. */
     private static final int TRACK_RELEASE_ATTEMPTS = 3;
-    /** True once the clean code pages were released after start-up, in the foreground. */
-    private static volatile boolean startupCodeReleased;
-    /** True once the foreground allocator purge after start-up has run. */
+    /** True once the allocator purge of the current foreground release has run. */
     private static volatile boolean idlePurged;
 
     /** The two native steps of the foreground idle work; host tests replace them. */
     interface IdleNative {
         int purge();
-        long dropClean();
+        long dropClean(int files);
     }
 
     /** Stands in for the native idle steps in host tests; null in the app. */
@@ -112,15 +113,10 @@ public final class BackgroundMemory {
     private static int checkSequence;
     private static long[] activeCheckDelays = new long[0];
     private static int activeCheckStage;
-    private static boolean loaded;
     private static Application application;
     private static String lastTrack = "";
     private static boolean rendererDirty = true;
     private static volatile int followUpRendererRuns;
-    private static native int nativePurge(boolean all);
-    private static native long nativeDropUiCode();
-    private static native long nativeDropDexCode(String[] paths);
-    private static native long nativeDropClean(int mask);
     private static final Runnable RECLAIM = new Runnable() {
         public void run() {
             if (SpicyPerformance.analyze()) return;
@@ -144,8 +140,13 @@ public final class BackgroundMemory {
             SpicyPerformance.artwork(true);
             final boolean unused = ResourceWeb.unused();
             int level = unused ? ComponentCallbacks2.TRIM_MEMORY_COMPLETE : ComponentCallbacks2.TRIM_MEMORY_BACKGROUND;
-            if (application != null) try { application.onTrimMemory(level); }
-            catch (Throwable error) { Log.w("SpicyMemory", "Application cache trim unavailable", error); }
+            if (application != null) {
+                try {
+                    application.onTrimMemory(level);
+                } catch (Throwable error) {
+                    Log.w("SpicyMemory", "Application cache trim unavailable", error);
+                }
+            }
             final String renderer = rendererDirty ? RendererTrim.release() : "skipped";
             if (!"skipped".equals(renderer)) rendererDirty = false;
             final boolean[] deferred = {false};
@@ -169,8 +170,7 @@ public final class BackgroundMemory {
                             deferred[0] = true;
                             return;
                         }
-                        if (!loaded) { System.loadLibrary("spotmemory"); loaded = true; }
-                        int result = nativePurge(Build.VERSION.SDK_INT >= 34);
+                        int result = NativeMemory.purge();
                         // Wait for the hidden video and lyrics surfaces to release their buffers.
                         boolean screenOff = screenOffReclaim && canTrimScreenOffCode();
                         boolean lowRamOff = lowRamScreenOff();
@@ -178,9 +178,10 @@ public final class BackgroundMemory {
                         if ((!playing || screenOff || releaseCodeWhilePlaying()
                                 || (lowRamOff && Debug.getPss() > SCREEN_OFF_PSS_LIMIT_KIB))
                                 && ticket == generation && !SpicyPerformance.analyze()) {
-                            clean = nativeDropClean(CLEAN_CODE_MASK);
+                            clean = NativeMemory.dropClean(HiddenPages.instance.releasableFiles());
                             lastCleanDropAt = SystemClock.elapsedRealtime();
                             if (lowRamOff && !SpicyPerformance.screenInteractive()) screenOffCodeDropped = true;
+                            if (current(ticket)) HiddenPages.instance.compressAgain();
                         }
                         if (!playing) codeDropped = true;
                         Log.i("SpicyMemory", "Background reclaim purge=" + result + " allocatedBeforeKiB=" + before / 1024
@@ -248,7 +249,7 @@ public final class BackgroundMemory {
             pauseEnded();
             return;
         }
-        com.music.spotui.plugins.SpotishitPlugins.visibilityChanged();
+        com.music.spotui.plugins.SpotishitPlugins.refreshIdleWindows();
     };
 
     /**
@@ -261,7 +262,7 @@ public final class BackgroundMemory {
         codeDropped = false;
         MAIN.removeCallbacks(PAUSE_RECLAIM);
         MAIN.removeCallbacks(PAUSE_EXTENSIONS);
-        com.music.spotui.plugins.SpotishitPlugins.visibilityChanged();
+        com.music.spotui.plugins.SpotishitPlugins.refreshIdleWindows();
     }
 
     /**
@@ -368,12 +369,12 @@ public final class BackgroundMemory {
                 // The app may have returned, the screen changed or playback paused while the
                 // main thread was asked; the pages are released only for the current release.
                 if (!trackReleaseCurrent(token)) return;
-                if (!loaded) { System.loadLibrary("spotmemory"); loaded = true; }
-                int purged = nativePurge(Build.VERSION.SDK_INT >= 34);
+                int purged = NativeMemory.purge();
                 if (!trackReleaseCurrent(token)) return;
-                long released = nativeDropClean(CLEAN_CODE_MASK);
+                long released = NativeMemory.dropClean(HiddenPages.instance.releasableFiles());
                 lastCleanDropAt = SystemClock.elapsedRealtime();
                 Log.i("SpicyMemory", "Track change code release purge=" + purged + " releasedKiB=" + released);
+                if (trackReleaseCurrent(token)) HiddenPages.instance.compressAgain();
             } catch (Throwable error) {
                 Log.w("SpicyMemory", "Track change code release unavailable", error);
             } finally {
@@ -421,51 +422,7 @@ public final class BackgroundMemory {
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
                 if (rendererPass > 0 && ticket == generation && !SpicyPerformance.analyze()) {
-                    if (runPostTeardownGc) {
-                        // Run one post-teardown collection + finalization after UI/lyrics unwind
-                        // so Cleaner-backed GPU textures and transient caches release before flush.
-                        java.util.concurrent.CountDownLatch trimLatch = new java.util.concurrent.CountDownLatch(1);
-                        MAIN.post(() -> {
-                            try {
-                                if (ticket == generation && !SpicyPerformance.analyze()) {
-                                    SpicyArt.trim();
-                                    SpicyData.trim();
-                                    com.music.spotui.stream.LookUi.trimMemory();
-                                    if (application != null && SpicyPerformance.releaseArtworkMemory()) {
-                                        try { com.bumptech.glide.Glide.get(application).clearMemory(); }
-                                        catch (Throwable ignored) {}
-                                    }
-                                }
-                            } finally {
-                                trimLatch.countDown();
-                            }
-                        });
-                        try {
-                            trimLatch.await(300L, java.util.concurrent.TimeUnit.MILLISECONDS);
-                        } catch (InterruptedException ignored) {
-                            Thread.currentThread().interrupt();
-                        }
-                        Runtime.getRuntime().gc();
-                        System.runFinalization();
-                        SystemClock.sleep(400L);
-                    }
-                    if (ticket == generation && !SpicyPerformance.analyze()) {
-                        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-                        MAIN.post(() -> {
-                            try {
-                                if (ticket == generation && !SpicyPerformance.analyze()) {
-                                    RendererTrim.release();
-                                }
-                            } finally {
-                                latch.countDown();
-                            }
-                        });
-                        try {
-                            latch.await(500L, java.util.concurrent.TimeUnit.MILLISECONDS);
-                        } catch (InterruptedException ignored) {
-                            Thread.currentThread().interrupt();
-                        }
-                    }
+                    releaseRenderer(ticket, runPostTeardownGc);
                 }
                 long nowMs = SystemClock.elapsedRealtime();
                 long pssKiB = Debug.getPss();
@@ -477,13 +434,13 @@ public final class BackgroundMemory {
                                 pssKiB,
                                 nowMs,
                                 lastCleanDropAt)) {
-                    if (!loaded) { System.loadLibrary("spotmemory"); loaded = true; }
-                    int purged = nativePurge(Build.VERSION.SDK_INT >= 34);
-                    long released = nativeDropClean(CLEAN_CODE_MASK);
+                    int purged = NativeMemory.purge();
+                    long released = NativeMemory.dropClean(HiddenPages.instance.releasableFiles());
                     lastCleanDropAt = SystemClock.elapsedRealtime();
                     Log.i("SpicyMemory", "Screen-off file reclaim stage=" + nextStage
                             + " pssKiB=" + pssKiB + " purge=" + purged
                             + " rendererPass=" + rendererPass + " releasedKiB=" + released);
+                    if (current(ticket)) HiddenPages.instance.compressAgain();
                 }
             } catch (Throwable error) {
                 Log.w("SpicyMemory", "Screen-off file reclaim unavailable", error);
@@ -505,6 +462,64 @@ public final class BackgroundMemory {
         worker.setDaemon(true);
         worker.start();
     };
+
+    /** Whether the memory work that began as {@code ticket} still applies and no lyrics are drawn. */
+    private static boolean current(int ticket) {
+        return ticket == generation && !SpicyPerformance.analyze();
+    }
+
+    /**
+     * Releases what the renderer keeps. With {@code collectFirst}, the caches are emptied and a
+     * collection with finalization runs before it, after the interface and the lyrics have unwound,
+     * so that GPU textures held by cleaners and short-lived caches are gone before the flush.
+     * Worker thread.
+     */
+    private static void releaseRenderer(int ticket, boolean collectFirst) {
+        if (collectFirst) {
+            onMain(300L, () -> {
+                if (current(ticket)) trimCaches();
+            });
+            Runtime.getRuntime().gc();
+            System.runFinalization();
+            SystemClock.sleep(400L);
+        }
+        if (!current(ticket)) return;
+        onMain(500L, () -> {
+            if (current(ticket)) RendererTrim.release();
+        });
+    }
+
+    private static void trimCaches() {
+        SpicyArt.trim();
+        SpicyData.trim();
+        LookUi.trimMemory();
+        if (application == null) return;
+        try {
+            Glide.get(application).clearMemory();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Runs {@code task} on the main thread and waits up to {@code limitMs} for it. Returns whether
+     * it ended in that time; a task that is late still runs.
+     */
+    private static boolean onMain(long limitMs, Runnable task) {
+        CountDownLatch done = new CountDownLatch(1);
+        MAIN.post(() -> {
+            try {
+                task.run();
+            } finally {
+                done.countDown();
+            }
+        });
+        try {
+            return done.await(limitMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
 
     private static void scheduleScreenOffChecks(long[] delaysMs) {
         MAIN.removeCallbacks(SCREEN_OFF_CHECK);
@@ -550,10 +565,7 @@ public final class BackgroundMemory {
         MAIN.postDelayed(RECLAIM, PERIOD_MS);
     }
 
-    static boolean playing() {
-        try { return Boolean.TRUE.equals(SpicyData.call(SpicyData.player(), "isPlaying")); }
-        catch (Throwable ignored) { return false; }
-    }
+    static boolean playing() { return PlayingTrack.playing(); }
 
     /** Delay before a reclaim that playback held back is tried again. */
     private static final long BUSY_RETRY_MS = 5000L;
@@ -620,11 +632,7 @@ public final class BackgroundMemory {
      */
     private static String busyOnMain() {
         final String[] busy = new String[1];
-        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        MAIN.post(() -> { try { busy[0] = playbackBusy(); } finally { latch.countDown(); } });
-        boolean answered = false;
-        try { answered = latch.await(300L, java.util.concurrent.TimeUnit.MILLISECONDS); }
-        catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        boolean answered = onMain(300L, () -> busy[0] = playbackBusy());
         return answered ? busy[0] : "main thread did not answer";
     }
 
@@ -662,13 +670,25 @@ public final class BackgroundMemory {
     }
 
     /**
-     * True when clean code pages may also be released while music plays with the app hidden and
-     * the screen on. Low-end phones keep them: under memory pressure the page cache may drop the
-     * pages, and reading them back from storage during playback could interrupt the audio.
+     * True when clean code pages may also be released while music plays or a screen is shown. They
+     * stay in the system's page cache, so code that runs again gets them back without reading
+     * storage. A phone that is short of memory soon drops cached pages, and reading them back
+     * during playback could interrupt the audio, so they are kept then.
      */
     private static boolean releaseCodeWhilePlaying() {
-        return application != null && !com.music.spotui.BuildConfig.IS_TV
-                && !com.music.spotui.cache.BackgroundBudget.lowEndDevice(application);
+        return application != null && !com.music.spotui.BuildConfig.IS_TV && !shortOfMemory();
+    }
+
+    /** Whether the system reports that it is short of memory. */
+    private static boolean shortOfMemory() {
+        try {
+            android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
+            application.getSystemService(android.app.ActivityManager.class).getMemoryInfo(info);
+            return info.lowMemory;
+        } catch (Throwable error) {
+            Log.w("SpicyMemory", "Memory state unavailable", error);
+            return true;
+        }
     }
 
     static void screenOn() {
@@ -676,13 +696,13 @@ public final class BackgroundMemory {
         followUpRendererRuns = 0;
         cancelTrackRelease();
         resetScreenOffChecks();
-        com.music.spotui.plugins.SpotishitPlugins.visibilityChanged();
+        com.music.spotui.plugins.SpotishitPlugins.refreshIdleWindows();
     }
 
     public static void schedule() {
         if (SpicyPerformance.analyze()) return;
         // Extensions that are not serving playback get the shorter background idle window.
-        com.music.spotui.plugins.SpotishitPlugins.visibilityChanged();
+        com.music.spotui.plugins.SpotishitPlugins.refreshIdleWindows();
         // A paused song keeps the hidden "Count plays on Spotify" page only briefly.
         com.music.spotui.playcount.PlayCountMirror.appHidden();
         stopWork();
@@ -744,6 +764,22 @@ public final class BackgroundMemory {
      */
     public static void uiReleased() {
         rendererDirty = false;
+        settleHidden(true);
+    }
+
+    /**
+     * Returns the memory of the hidden app when {@link com.music.spotui.ui.HiddenUiRelease} has to
+     * keep the activity: the same pass, but the covers stay with the screen that shows them.
+     */
+    public static void uiKept() {
+        settleHidden(false);
+    }
+
+    /**
+     * Runs once in a hidden period, a while after the activity was released or had to stay. After
+     * it nothing of the app's screens is in use, so the last step compresses what is left of them.
+     */
+    private static void settleHidden(final boolean released) {
         // Only a return to the foreground ends this pass. The screen turning off in the meantime
         // starts the background reclaim, which does not release the covers or park the image
         // index, so this pass must still run afterwards.
@@ -760,8 +796,10 @@ public final class BackgroundMemory {
             }
             // The destroyed screen handed its covers back to the image loader's memory cache;
             // they are released with the rest of the screen before the collection.
-            com.music.spotui.ui.HiddenUiRelease.releaseDecodedArtwork();
+            if (released) com.music.spotui.ui.HiddenUiRelease.releaseDecodedArtwork();
             final boolean dropCode = !playing() || releaseCodeWhilePlaying();
+            // On slow television boxes a return would wait for what is taken away here.
+            final boolean staysSmall = !com.music.spotui.BuildConfig.IS_TV;
             final boolean[] deferred = {false};
             Thread worker = new Thread(() -> {
                 try {
@@ -779,15 +817,15 @@ public final class BackgroundMemory {
                         deferred[0] = true;
                         return;
                     }
-                    if (!loaded) { System.loadLibrary("spotmemory"); loaded = true; }
                     long before = Debug.getNativeHeapAllocatedSize();
-                    int result = nativePurge(Build.VERSION.SDK_INT >= 34);
+                    int result = NativeMemory.purge();
                     long clean = 0;
                     if (dropCode && ticket == returns && !SpicyPerformance.analyze()) {
-                        clean = nativeDropClean(CLEAN_CODE_MASK);
+                        clean = NativeMemory.dropClean(staysSmall ? NativeMemory.ALL_FILES_AND_CLASSES : NativeMemory.ALL_FILES);
                         lastCleanDropAt = SystemClock.elapsedRealtime();
+                        if (staysSmall) HiddenPages.instance.compress();
                     }
-                    Log.i("SpicyMemory", "Released screen memory returned purge=" + result
+                    Log.i("SpicyMemory", "Hidden screen memory returned released=" + released + " purge=" + result
                             + " allocatedBeforeKiB=" + before / 1024
                             + " allocatedAfterKiB=" + Debug.getNativeHeapAllocatedSize() / 1024
                             + " cleanCodeReleasedKiB=" + clean
@@ -815,68 +853,57 @@ public final class BackgroundMemory {
         if (shown) {
             returns++;
             rendererDirty = true;
-            com.music.spotui.plugins.SpotishitPlugins.visibilityChanged();
+            com.music.spotui.plugins.SpotishitPlugins.refreshIdleWindows();
         }
     }
 
     /**
-     * Gives free native allocator pages back to the system in the foreground, once per process.
-     * The idle step ({@link com.music.spotui.ui.IdleCollect}) calls it on its own thread once a
-     * screen has stayed unchanged for a while: start-up frees much native memory (artwork and
-     * parsing buffers), and the allocator keeps those pages until it is asked to return them.
+     * Gives memory that finished work left behind back to the system while a screen is shown.
+     * {@link com.music.spotui.ui.IdleCollect} calls it on its own thread once a screen has settled.
      *
-     * After the purge it also releases the clean file-backed code pages once. Start-up reads much
-     * of the app's compiled code (about 17 MB of the code pages on a Pixel 7a), and the screens
-     * that follow use only a part of it. The pages stay in the page cache, so code that runs again
-     * faults them back in without reading storage. Low-end phones and TVs keep them, under the
-     * same rule as the background release while music plays.
+     * The first step returns the free pages of the native allocator, which keeps them until it is
+     * asked (artwork and parsing buffers of the screens before). The second releases the clean
+     * pages of compiled code and of the app's classes: opening a screen reads much that a settled
+     * screen does not use (see {@link #releaseCodeWhilePlaying()} for when it is left out).
      *
-     * [ready] is read on the main thread immediately before each of the two native steps; the
-     * caller's conditions (screen, foreground, input, playback) must hold then, or the step is
-     * skipped. A step counts as done only after its native call has returned, so a skipped step
-     * stays pending ({@link #idleWorkPending()}) for the next quiet interval. Nothing runs on the
-     * main thread or while background memory work runs. Returns the allocator's result, or -1
-     * when the purge did not run in this call.
+     * [ready] is read on the main thread immediately before each step; the caller's conditions
+     * (screen, foreground, input, playback) must hold then, or the step is skipped. Returns true
+     * when nothing is left to do, and false when the caller should try again at the next quiet
+     * interval, which then continues with the skipped step. Nothing runs on the main thread or
+     * while background memory work runs.
      */
-    public static int purgeAfterIdleCollection(java.util.function.BooleanSupplier ready) {
-        if (Looper.myLooper() == Looper.getMainLooper()) return -1;
-        if (!RUNNING.compareAndSet(false, true)) return -1;
+    public static boolean releaseWhileShown(java.util.function.BooleanSupplier ready) {
+        if (Looper.myLooper() == Looper.getMainLooper()) return false;
+        if (!RUNNING.compareAndSet(false, true)) return false;
         try {
+            com.music.spotui.di.SongPlayer.INSTANCE.releaseClosedLists();
             IdleNative steps = idleNativeForTest;
-            int result = -1;
             if (!idlePurged) {
-                if (!readyOnMain(ready)) return -1;
+                if (!readyOnMain(ready)) return false;
                 if (steps != null) {
-                    result = steps.purge();
+                    steps.purge();
                 } else {
-                    if (!loaded) { System.loadLibrary("spotmemory"); loaded = true; }
-                    result = nativePurge(Build.VERSION.SDK_INT >= 34);
+                    NativeMemory.purge();
                 }
                 idlePurged = true;
             }
-            // The conditions are read again: the purge took time, and the release must not run
-            // during a touch, a track start or while the app leaves the foreground.
-            if (!startupCodeReleased && releaseCodeWhilePlaying() && readyOnMain(ready)) {
-                long clean = steps != null ? steps.dropClean() : nativeDropClean(CLEAN_CODE_MASK);
-                startupCodeReleased = true;
+            if (releaseCodeWhilePlaying()) {
+                // The conditions are read again: the purge took time, and the release must not run
+                // during a touch, a track start or while the app leaves the foreground.
+                if (!readyOnMain(ready)) return false;
+                int files = NativeMemory.ALL_FILES_AND_CLASSES;
+                long clean = steps != null ? steps.dropClean(files) : NativeMemory.dropClean(files);
                 lastCleanDropAt = SystemClock.elapsedRealtime();
-                Log.i("SpicyMemory", "Start-up code release releasedKiB=" + clean);
+                Log.i("SpicyMemory", "Settled screen cleanCodeReleasedKiB=" + clean);
             }
-            return result;
+            idlePurged = false;
+            return true;
         } catch (Throwable error) {
-            Log.w("SpicyMemory", "Idle allocator purge unavailable", error);
-            // A purge that cannot run on this device is not tried again.
-            idlePurged = true;
-            startupCodeReleased = true;
-            return -1;
+            Log.w("SpicyMemory", "Release on a settled screen unavailable", error);
+            return true;
         } finally {
             RUNNING.set(false);
         }
-    }
-
-    /** True while a step of {@link #purgeAfterIdleCollection} has not run yet in this process. */
-    public static boolean idleWorkPending() {
-        return !idlePurged || (!startupCodeReleased && releaseCodeWhilePlaying());
     }
 
     /**
@@ -885,15 +912,13 @@ public final class BackgroundMemory {
      */
     private static boolean readyOnMain(java.util.function.BooleanSupplier ready) {
         final boolean[] answer = new boolean[1];
-        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        MAIN.post(() -> {
-            try { answer[0] = playbackBusy() == null && ready.getAsBoolean(); }
-            catch (Throwable ignored) { answer[0] = false; }
-            finally { latch.countDown(); }
+        boolean answered = onMain(300L, () -> {
+            try {
+                answer[0] = playbackBusy() == null && ready.getAsBoolean();
+            } catch (Throwable ignored) {
+                answer[0] = false;
+            }
         });
-        boolean answered = false;
-        try { answered = latch.await(300L, java.util.concurrent.TimeUnit.MILLISECONDS); }
-        catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
         return answered && answer[0];
     }
 
@@ -902,6 +927,28 @@ public final class BackgroundMemory {
         if (app instanceof Application) application = (Application) app;
         MemoryProbe.install(app);
         ForegroundTrim.install(application);
+        HiddenPages.install(application);
+    }
+
+    /** Has a worker give back what the playing song no longer uses (see {@link HiddenPages#codeIsBack}); main thread. */
+    private static void releaseLeftovers() {
+        // Asked in this order, a look that comes while the next song is prepared is made 2 s later.
+        if (playbackBusy() != null || !HiddenPages.instance.codeIsBack() || !releaseCodeWhilePlaying()) return;
+        if (!RUNNING.compareAndSet(false, true)) return;
+        final int ticket = generation;
+        Thread worker = new Thread(() -> {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                if (current(ticket)) HiddenPages.instance.releaseCode();
+                if (current(ticket)) HiddenPages.instance.compressAgain();
+            } catch (Throwable error) {
+                Log.w("SpicyMemory", "Release while a song plays unavailable", error);
+            } finally {
+                RUNNING.set(false);
+            }
+        }, "Spotishit-memory");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     public static void track(String id) {
@@ -938,13 +985,14 @@ public final class BackgroundMemory {
         // Playback resumed: a later pause releases the code pages again, and the extensions get
         // their playback idle windows back.
         pauseEnded();
+        releaseLeftovers();
         if (!known) return;
         if (!id.equals(releasedFor) && releaseCodeWhilePlaying() && !lowRamScreenOff()) {
             releasedFor = id;
             cancelTrackRelease();
             postTrackRelease(trackReleaseToken, 0, TRACK_RELEASE_DELAY_MS);
         }
-        if (RUNNING.get() || MAIN.hasCallbacks(RECLAIM)) return;
+        if (RUNNING.get() || HandlerCompat.hasCallbacks(MAIN, RECLAIM)) return;
         // While playing, RECLAIM itself keeps at least PERIOD_MS between runs.
         if (changed || lastReclaimAt == 0 || SystemClock.elapsedRealtime() - lastReclaimAt >= PERIOD_MS) {
             MAIN.postDelayed(RECLAIM, FIRST_DELAY_MS);

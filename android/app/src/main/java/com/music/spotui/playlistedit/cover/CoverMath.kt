@@ -11,6 +11,9 @@
 
 package com.music.spotui.playlistedit.cover
 
+import java.lang.Character.UnicodeScript
+import java.text.BreakIterator
+import java.util.EnumSet
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -233,30 +236,50 @@ object CoverMath {
         return sample
     }
 
+    /** Scripts that are written without spaces between words, so that a line may end inside a run of them. */
+    private val WITHOUT_SPACES = EnumSet.of(
+        UnicodeScript.HAN, UnicodeScript.HIRAGANA, UnicodeScript.KATAKANA,
+        UnicodeScript.THAI, UnicodeScript.LAO, UnicodeScript.KHMER, UnicodeScript.MYANMAR,
+    )
+
     /**
-     * Greedy word wrap: [words] joined by spaces into lines no wider than [maxWidth], where
-     * [measure] gives a string's width. A word wider than the limit gets a line of its own.
+     * The parts of [line] after which a new line may start, each with the space that follows it: its
+     * words, and for text written without spaces the pieces of a word that Android breaks it into.
      */
-    fun wrap(words: List<String>, maxWidth: Float, measure: (String) -> Float): List<String> {
+    fun parts(line: String): List<String> = line.split(' ').filter { it.isNotEmpty() }.flatMap { word ->
+        val pieces = if (word.codePoints().anyMatch { UnicodeScript.of(it) in WITHOUT_SPACES }) pieces(word) else listOf(word)
+        pieces.dropLast(1) + "${pieces.last()} "
+    }
+
+    private fun pieces(word: String): List<String> {
+        val breaks = BreakIterator.getLineInstance().apply { setText(word) }
+        val ends = generateSequence { breaks.next().takeIf { it != BreakIterator.DONE } }.toList()
+        return ends.mapIndexed { index, end -> word.substring(if (index == 0) 0 else ends[index - 1], end) }
+    }
+
+    /**
+     * Greedy wrap of [parts] (see [CoverMath.parts]) into lines no wider than [maxWidth], where
+     * [measure] gives a string's width. A part wider than the limit gets a line of its own.
+     */
+    fun wrap(parts: List<String>, maxWidth: Float, measure: (String) -> Float): List<String> {
         val lines = ArrayList<String>()
         var line = ""
-        for (word in words) {
-            if (word.isEmpty()) continue
-            val candidate = if (line.isEmpty()) word else "$line $word"
-            if (line.isEmpty() || measure(candidate) <= maxWidth) {
+        for (part in parts) {
+            val candidate = line + part
+            if (line.isEmpty() || measure(candidate.trimEnd()) <= maxWidth) {
                 line = candidate
             } else {
-                lines += line
-                line = word
+                lines += line.trimEnd()
+                line = part
             }
         }
-        if (line.isNotEmpty()) lines += line
+        if (line.isNotEmpty()) lines += line.trimEnd()
         return lines
     }
 
     /**
      * The largest font size, from [largest] down to [smallest] in steps of [step], at which [text]
-     * fits a box of [maxWidth] by [maxHeight] with no word broken. [measure] gives a string's width
+     * fits a box of [maxWidth] by [maxHeight] with none of its [parts] broken. [measure] gives a string's width
      * at font size 1 and [lineHeight] the height of a line at font size 1. Returns [smallest] when
      * nothing larger fits.
      */
@@ -270,14 +293,14 @@ object CoverMath {
         smallest: Float = 0.05f,
         step: Float = 0.005f,
     ): Float {
-        val paragraphs = text.split('\n').map { line -> line.split(' ').filter { it.isNotEmpty() } }
+        val paragraphs = text.split('\n').map(::parts)
         if (paragraphs.all { it.isEmpty() }) return largest
         var size = largest
         while (size > smallest + 1e-6f) {
             val unitWidth = maxWidth / size
-            val wordsFit = paragraphs.all { words -> words.all { measure(it) <= unitWidth } }
-            if (wordsFit) {
-                val lineCount = paragraphs.sumOf { words -> max(1, wrap(words, unitWidth, measure).size) }
+            val partsFit = paragraphs.all { parts -> parts.all { measure(it.trimEnd()) <= unitWidth } }
+            if (partsFit) {
+                val lineCount = paragraphs.sumOf { parts -> max(1, wrap(parts, unitWidth, measure).size) }
                 if (lineCount * lineHeight * size <= maxHeight) return size
             }
             size -= step

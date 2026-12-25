@@ -12,7 +12,8 @@
 package com.music.spotui.ui.components
 
 import android.content.Context
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.padding
@@ -22,12 +23,13 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.play.LikeBus
@@ -35,49 +37,49 @@ import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.ZiroTextPrimary
 
 /**
- * Heart toggle shown on a track row. Tapping it opens [SavedInSheet] for the
- * song. The icon is filled and tinted with the palette accent while the song
- * is in the liked set; the liked state is kept in sync with the sheet.
+ * The save control of a track row, drawn as a heart. A tap saves the song to Liked Songs and shows
+ * where it is saved, as every save button does ([SaveSheet]). The heart is filled in the accent
+ * colour while the song is liked. What cannot be a liked song has no heart ([SaveSheet.canSave]).
  */
 @Composable
 fun SavedInTrackControl(song: SongsModel, context: Context) {
+    if (!SaveSheet.canSave(song.url)) return
     val likedState = remember(song.id) {
         mutableStateOf(LikeBus.expect(context, song.id.toString())).also { LikeBus.bind(it) }
     }
-    val sheetOpen = remember { mutableStateOf(false) }
     val liked = likedState.value
+    val view = LocalView.current
 
     Icon(
-        imageVector = if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-        contentDescription = if (liked) "Remove from Liked Songs" else "Add to Liked Songs",
+        painter = rowIcon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder),
+        contentDescription = if (liked) "Saved" else "Add to Liked Songs",
         modifier = Modifier
             .size(40.dp)
             .animatedHeartModifier(liked)
             .clickable(
-                interactionSource = MutableInteractionSource(),
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { sheetOpen.value = true },
+                onClick = { SaveSheet.tap(context, view, song) },
             )
             .padding(10.dp),
         tint = if (liked) AppPalette else ZiroTextPrimary,
     )
-
-    if (sheetOpen.value) {
-        SavedInSheet(
-            song = song,
-            context = context,
-            onDismiss = { sheetOpen.value = false },
-            onLikedChanged = { likedState.value = it },
-        )
-    }
 }
 
 /** Scales the heart up slightly while the song is liked, animating between the two sizes. */
 @Composable
 private fun Modifier.animatedHeartModifier(liked: Boolean): Modifier {
-    val scale = animateFloatAsState(
-        targetValue = if (liked) 1.18f else 1.0f,
-        label = "playlist-heart-scale",
-    ).value
-    return this.scale(scale)
+    // Nearly every heart rests as it was first shown, so the motion is built at its first change.
+    val first = remember { liked }
+    val moved = remember { booleanArrayOf(false) }
+    if (liked != first) moved[0] = true
+    if (!moved[0]) return scale(heartScale(liked))
+    val size = remember { Animatable(heartScale(first)) }
+    LaunchedEffect(liked) { size.animateTo(heartScale(liked), spring(visibilityThreshold = 0.01f)) }
+    return graphicsLayer {
+        scaleX = size.value
+        scaleY = size.value
+    }
 }
+
+private fun heartScale(liked: Boolean): Float = if (liked) 1.18f else 1f

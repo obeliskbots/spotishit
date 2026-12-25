@@ -42,6 +42,27 @@ class RemoteSyncRulesTest {
     }
 
     @Test
+    fun authRejectionGuard_waitsLongerWhileNewTokensAreRefused() {
+        val guard = AuthRejectionGuard()
+        var now = 10_000L
+        // An expired token is replaced at once.
+        assertEquals(0L, guard.pauseAfterRejection(now))
+        assertEquals(0L, guard.pauseAfterRejection(now + 500L))
+
+        var last = 0L
+        repeat(10) {
+            val pause = guard.pauseAfterRejection(now)
+            assertTrue(pause > last || pause == ConnectStateMachine.MAX_BACKOFF_MS)
+            last = pause
+            now += pause
+        }
+        assertEquals(ConnectStateMachine.MAX_BACKOFF_MS, last)
+
+        // A refusal long after the last one is an expired token again.
+        assertEquals(0L, guard.pauseAfterRejection(now + AuthRejectionGuard.FORGET_AFTER_MS + 1L))
+    }
+
+    @Test
     fun focusLossGuard_evaluatesDelayAndCooldown() {
         val guard = FocusLossGuard()
         guard.onForeignClusterActivity(9_000L)

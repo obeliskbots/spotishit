@@ -11,6 +11,7 @@
 package com.music.spotui.plugin.host.media
 
 import android.net.Uri
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -23,6 +24,7 @@ import com.music.spotui.plugin.api.v1.HeaderEntry
 import com.music.spotui.plugin.api.v1.StreamResult
 import com.music.spotui.plugin.api.v1.TrackDescriptor
 import com.music.spotui.plugin.host.ExampleTonePluginFixtureBinder
+import com.music.spotui.plugin.host.PluginHostError
 import com.music.spotui.plugin.host.PluginHostResult
 import com.music.spotui.plugin.host.TestPluginFixtures
 import org.junit.Assert.assertArrayEquals
@@ -376,6 +378,55 @@ class StreamBridgeTest {
         producerLease = lease,
     )
 
+    /**
+     * Reads a file from [from] on, of which 500 KB arrive in a second, and returns the
+     * milliseconds after which each of [marks] bytes were read, and how often the reader woke up
+     * in the last second. The time is counted by the waits, so a busy computer changes nothing.
+     */
+    private fun readArriving(from: Int, marks: List<Int>): Pair<List<Long>, Int> {
+        val file = File.createTempFile("arriving", ".bin").apply { deleteOnExit() }
+        val total = from + marks.last()
+        file.writeBytes(ByteArray(from))
+        var now = 0L
+        val woken = ArrayList<Long>()
+        val source = ParcelFileDescriptorDataSource(
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY),
+            seekable = true,
+            declaredLengthBytes = total.toLong(),
+            growing = true,
+            pause = { ms ->
+                now += ms
+                woken += now
+                val there = minOf(total.toLong(), from + now * 500L)
+                file.appendBytes(ByteArray((there - file.length()).toInt()))
+            },
+        )
+        try {
+            source.open(DataSpec(Uri.parse("spotishit-plugin-fd://p/arriving"), from.toLong(), C.LENGTH_UNSET.toLong()))
+            val buffer = ByteArray(64 * 1024)
+            var read = 0
+            val reached = marks.map { mark ->
+                while (read < mark) read += source.read(buffer, 0, buffer.size)
+                now
+            }
+            return reached to woken.count { it > now - 1_000L }
+        } finally {
+            source.close()
+        }
+    }
+
+    @Test
+    fun aReaderOfAnArrivingFileRestsOnceTheSongPlays() {
+        for (from in listOf(0, 3_000_000)) {
+            val (reached, wakeUps) = readArriving(from, listOf(1, 500_000, 2_000_000, 4_000_000))
+            assertEquals("the first byte, from $from", 15L, reached[0])
+            assertEquals("a second of the file", 1_005L, reached[1])
+            assertEquals("the part a song begins with", 4_005L, reached[2])
+            assertTrue("the end comes at ${reached[3]} ms", reached[3] <= 8_100L)
+            assertTrue("$wakeUps wake-ups in a second", wakeUps <= 10)
+        }
+    }
+
     @Test
     fun growingFileThatCompletesBetweenSizeChecksEndsTheHoldWhenItsEndIsRead() {
         val file = File.createTempFile("growing-end", ".bin")
@@ -541,6 +592,18 @@ class StreamBridgeTest {
     }
 
     @Test
+    fun aStreamThatNamesARangeSizeIsReadInRanges() {
+        fun stream(rangeBytes: Long) = StreamResult(
+            status = PluginContract.StreamStatus.OK,
+            transportType = PluginContract.TransportType.URL,
+            streamUrl = "https://example.invalid/audio?clen=1000",
+            extras = Bundle().apply { putLong(PluginStreamBridge.EXTRA_RANGE_BYTES, rangeBytes) },
+        )
+        assertTrue(PluginStreamBridge.httpFactory(stream(rangeBytes = 512), null).createDataSource() is RangedReadDataSource)
+        assertTrue(PluginStreamBridge.httpFactory(stream(rangeBytes = 0), null) is HeaderInjectingHttpDataSourceFactory)
+    }
+
+    @Test
     fun drmManifestMapsToWidevineMediaItemWithoutNetwork() {
         val bridged = PluginStreamBridge().bridge(
             pluginId = "org.example.drm",
@@ -561,6 +624,21 @@ class StreamBridgeTest {
         assertTrue(drm.multiSession)
         assertEquals(androidx.media3.common.MimeTypes.APPLICATION_M3U8, config.mimeType)
         bridged.value.close()
+    }
+
+    @Test
+    fun aProtectedStreamWithoutWidevineIsAnInvalidResult() {
+        for (scheme in listOf(null, "playready")) {
+            val bridged = PluginStreamBridge().bridge(
+                pluginId = "org.example.drm",
+                streamResult = StreamResult(
+                    streamUrl = "https://example.invalid/master.m3u8",
+                    drmScheme = scheme,
+                    licenseUrl = "https://example.invalid/license",
+                ),
+            )
+            assertTrue((bridged as PluginHostResult.Failure).error is PluginHostError.InvalidStreamResult)
+        }
     }
 
     @Test

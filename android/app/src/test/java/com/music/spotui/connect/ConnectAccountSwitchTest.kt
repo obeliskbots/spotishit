@@ -58,8 +58,8 @@ class ConnectAccountSwitchTest {
         override fun clearRejection() {}
     }
 
-    private val devicesJson =
-        """{"devices":[{"id":"speaker-a","name":"Kitchen speaker","type":"Speaker","is_active":false,"volume_percent":40}]}"""
+    private val clusterJson =
+        """{"devices":{"speaker-a":{"device_id":"speaker-a","name":"Kitchen speaker","device_type":"SPEAKER","can_play":true}}}"""
 
     /** Lists the devices once; [duringRequest] runs while the device list request is answered. */
     private fun listDevices(duringRequest: (ConnectSessionCoordinator) -> Unit): List<ConnectDevice> {
@@ -79,11 +79,10 @@ class ConnectAccountSwitchTest {
                         clientTokenClient = clientTokenClient,
                         onAuthRejected = onRejected,
                         transport = { method, url, _, _ ->
-                            if (method == "GET" && url.endsWith("/devices")) {
+                            if (method == "PUT" && "/connect-state/v1/devices/" in url) {
                                 duringRequest(coordinator)
-                                HttpResponse(code = 200, body = devicesJson.toByteArray())
+                                HttpResponse(code = 200, body = clusterJson.toByteArray())
                             } else {
-                                // The cluster request is not answered, so the device list is used.
                                 HttpResponse(code = 404, body = ByteArray(0))
                             }
                         },

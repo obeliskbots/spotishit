@@ -11,15 +11,12 @@
 
 package com.music.spotui.ui.onboarding
 
+import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -65,12 +62,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.R
+import com.music.spotui.ui.components.rememberStepClock
+import com.music.spotui.ui.components.sway
+import com.music.spotui.ui.components.turn
+import com.music.spotui.update.LocalNoticePill
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -109,32 +112,12 @@ internal fun SignatureBackdrop(
     modifier: Modifier = Modifier,
     intensity: Float = 1f,
 ) {
-    val active = com.music.spotui.ui.components.rememberAnimationsActive()
-    val driftState: androidx.compose.runtime.State<Float>?
-    val breatheState: androidx.compose.runtime.State<Float>?
-    if (active) {
-        val transition = rememberInfiniteTransition(label = "signature-backdrop")
-        driftState = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(11_000, easing = LinearEasing), RepeatMode.Restart),
-            label = "drift",
-        )
-        breatheState = transition.animateFloat(
-            initialValue = 0.82f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(3_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "breathe",
-        )
-    } else {
-        driftState = null
-        breatheState = null
-    }
+    val clock = rememberStepClock()
     val glow = animateFloatAsState(intensity, tween(900, easing = FastOutSlowInEasing), label = "glow")
     Canvas(modifier = modifier.fillMaxSize().graphicsLayer()) {
         drawRect(BrandNight)
-        val phase = driftState?.value ?: 0f
-        val pulse = breatheState?.value ?: 0.92f
+        val phase = clock?.turn(11_000) ?: 0f
+        val pulse = 0.82f + 0.18f * (clock?.sway(3_400) ?: 0.56f)
         val g = glow.value
         val angle = phase * 2f * PI.toFloat()
         val w = size.width
@@ -195,39 +178,11 @@ internal fun DiscoBall(
     haloStrength: Float = 1f,
     spinning: Boolean = false,
 ) {
-    val active = com.music.spotui.ui.components.rememberAnimationsActive()
-    val haloState: androidx.compose.runtime.State<Float>?
-    val swayState: androidx.compose.runtime.State<Float>?
-    val orbitState: androidx.compose.runtime.State<Float>?
-    if (active) {
-        val transition = rememberInfiniteTransition(label = "disco-ball")
-        haloState = transition.animateFloat(
-            initialValue = 0.86f,
-            targetValue = 1.08f,
-            animationSpec = infiniteRepeatable(tween(1_800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "halo",
-        )
-        swayState = transition.animateFloat(
-            initialValue = -1f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(3_600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "sway",
-        )
-        orbitState = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(if (spinning) 1_600 else 7_000, easing = LinearEasing), RepeatMode.Restart),
-            label = "orbit",
-        )
-    } else {
-        haloState = null
-        swayState = null
-        orbitState = null
-    }
+    val clock = rememberStepClock()
     Box(modifier = modifier.size(size * 1.9f), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize().graphicsLayer()) {
-            val haloScale = haloState?.value ?: 0.97f
-            val orbitValue = orbitState?.value ?: 0f
+            val haloScale = 0.86f + 0.22f * (clock?.sway(1_800) ?: 0.5f)
+            val orbitValue = clock?.turn(if (spinning) 1_600 else 7_000) ?: 0f
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
             val base = this.size.minDimension / 2f
             val radius = base * haloScale * (0.4f + 0.6f * entrance)
@@ -264,7 +219,7 @@ internal fun DiscoBall(
             modifier = Modifier
                 .size(size * 1.5f)
                 .graphicsLayer {
-                    val swayValue = swayState?.value ?: 0f
+                    val swayValue = 2f * (clock?.sway(3_600) ?: 0.5f) - 1f
                     val s = 0.2f + 0.8f * entrance
                     scaleX = s
                     scaleY = s
@@ -278,9 +233,10 @@ internal fun DiscoBall(
 
 /**
  * Fades and lifts the element into place [delayMs] after it is first shown, so the parts of a
- * step arrive one after another.
+ * step arrive one after another. With Android's animations switched off everything is there at once.
  */
 internal fun Modifier.riseIn(delayMs: Int, distance: Dp = 22.dp): Modifier = composed {
+    if (remember { !ValueAnimator.areAnimatorsEnabled() }) return@composed this
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(delayMs.toLong())
@@ -316,26 +272,18 @@ internal fun GlowButton(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val active = enabled && com.music.spotui.ui.components.rememberAnimationsActive()
-    val breathe = if (active) {
-        rememberInfiniteTransition(label = "glow-button").animateFloat(
-            initialValue = 0.55f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1_600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "button-glow",
-        )
-    } else null
+    val clock = rememberStepClock(enabled)
     val fade = animateFloatAsState(if (enabled) 1f else 0.38f, tween(260), label = "button-enabled")
     val shape = remember { RoundedCornerShape(30.dp) }
     val fillBrush = remember { Brush.horizontalGradient(listOf(BrandRed, BrandRedHot, BrandRed)) }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(58.dp)
+            .heightIn(min = 58.dp)
             .pressScale(interaction)
-            // Read breathe and fade in graphicsLayer so the glow does not recompose the button.
+            // The clock and fade are read in graphicsLayer so the glow does not recompose the button.
             .graphicsLayer {
-                shadowElevation = if (enabled) (10f + 8f * (breathe?.value ?: 0.78f)).dp.toPx() else 0f
+                shadowElevation = if (enabled) (14.4f + 3.6f * (clock?.sway(1_600) ?: 0.5f)).dp.toPx() else 0f
                 this.shape = shape
                 ambientShadowColor = BrandRedHot
                 spotShadowColor = BrandRed
@@ -343,7 +291,8 @@ internal fun GlowButton(
                 clip = true
             }
             .background(fillBrush)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -356,6 +305,7 @@ internal fun GlowButton(
                 color = Color.White,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
             )
         }
     }
@@ -374,13 +324,13 @@ internal fun GhostButton(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(54.dp)
+            .heightIn(min = 54.dp)
             .pressScale(interaction)
             .clip(shape)
             .background(Color.White.copy(alpha = 0.04f))
             .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 18.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -388,7 +338,7 @@ internal fun GhostButton(
                 leading()
                 Box(Modifier.size(10.dp))
             }
-            Text(text = text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(text = text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         }
     }
 }
@@ -424,6 +374,31 @@ internal fun StepDots(count: Int, current: Int, modifier: Modifier = Modifier) {
  */
 internal fun onboardingSideBySide(width: Dp, height: Dp): Boolean =
     width > height && height < 600.dp && width >= 480.dp
+
+/**
+ * Whether the heading of an onboarding page scrolls with the rows under it. With large text or in a
+ * low window a heading that stays in place leaves no room for them. [height] is the page's height.
+ */
+@Composable
+internal fun headingScrolls(height: Dp): Boolean = height < 440.dp * LocalDensity.current.fontScale
+
+/**
+ * The ball above a page: [usual] where all of the page, which takes [needed] at the usual text size,
+ * fits in [height]. In a lower window or with large text it gives way to the choices under it.
+ */
+@Composable
+internal fun ballBeside(usual: Dp, needed: Dp, height: Dp): Dp {
+    val missing = (needed * LocalDensity.current.fontScale - height).coerceAtLeast(0.dp)
+    // The ball and its glow take 1.9 times its size.
+    return (usual - missing / 1.9f).let { if (it < 16.dp) 0.dp else it }
+}
+
+/** The space above a page without a ball. A notice, such as "You're offline", takes the place of the ball while it stands. */
+@Composable
+internal fun topWithoutBall(): Dp {
+    val top by animateDpAsState(if (LocalNoticePill.current.spec != null) 44.dp else 16.dp, tween(260), label = "top")
+    return top
+}
 
 /**
  * The frame of an onboarding page, inside the system bars. On short landscape windows

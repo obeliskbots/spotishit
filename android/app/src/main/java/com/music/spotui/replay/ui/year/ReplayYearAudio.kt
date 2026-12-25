@@ -132,12 +132,14 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
 
     /**
      * Fades the clip being heard out and [clip] in. Null fades to silence, for
-     * a card with nothing to play. Already playing [clip] carries on.
+     * a card with nothing to play. Already playing [clip] carries on, and comes
+     * back when it was fading out.
      */
     fun play(clip: Clip?) {
         val current = decks[live]
         if (clip != null && current.key == clip.key) {
             if (!held) current.player.play()
+            fade(current, if (muted) 0f else 1f, FADE_IN_MS)
             return
         }
         stop(current, FADE_OUT_MS)

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<resources>
+    <!-- The names of the app's windows, which Android shows in app choosers and screen readers speak. -->
+    <string name="label_open_link">Open in Spotishit</string>
+    <string name="label_extensions">Extensions</string>
+    <string name="label_accounts">Spotify accounts</string>
+    <string name="label_music_video">Music video</string>
+    <string name="label_add_account">Add a Spotify account</string>
+    <string name="label_playback_account">Spotify playback account</string>
+    <string name="label_sign_in">Sign in</string>
+</resources>

@@ -11,18 +11,15 @@
 
 package com.music.spotui.ui.screens
 
-import com.music.spotui.update.CatalogUnavailable
-import com.music.spotui.update.RefreshCatalogOnConnectionChange
-
-import com.music.spotui.ui.navigation.bottomChromeInset
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,33 +29,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.currentComposer
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,8 +60,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -76,16 +75,14 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -102,36 +99,49 @@ import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.HomeSection
+import com.music.spotui.local.LocalArtworkThumb
 import com.music.spotui.local.LocalGroupRow
-import com.music.spotui.local.LocalGroupSheet
+import com.music.spotui.local.LocalChips
 import com.music.spotui.local.LocalLibraryStore
 import com.music.spotui.local.LocalPermissionCard
-import com.music.spotui.local.LocalSong
 import com.music.spotui.local.LocalSongRow
-import com.music.spotui.local.LocalArtworkThumb
 import com.music.spotui.local.playLocalSongs
 import com.music.spotui.modes.AppModes
 import com.music.spotui.play.TextFit
-import com.music.spotui.stream.GithubNudge
+import com.music.spotui.stream.supportCard
 import com.music.spotui.stream.HomeGlow
 import com.music.spotui.stream.HomeLayout
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.ThemeStore
 import com.music.spotui.ui.components.Loader
+import com.music.spotui.ui.components.themedBackground
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
+import com.music.spotui.ui.navigation.bottomChromeInset
+import com.music.spotui.ui.navigation.localAlbumRoute
+import com.music.spotui.ui.navigation.localArtistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
+import com.music.spotui.ui.theme.GridBackground
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroTextPrimary
-import com.music.spotui.ui.theme.GridBackground
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.HomeViewModel
 import com.music.spotui.ui.viewmodel.PlayerViewModel
+import com.music.spotui.home.homeCard
+import com.music.spotui.ui.window.columnsOnPage
+import com.music.spotui.ui.window.insidePage
+import com.music.spotui.update.CatalogUnavailable
+import com.music.spotui.update.RefreshCatalogOnConnectionChange
 import com.music.spotui.update.UpdateNoticeCard
+import com.music.spotui.vibes.PageStyles
+import com.music.spotui.vibes.Part
+import com.music.spotui.vibes.ShortcutStyle
+import com.music.spotui.vibes.customizePart
+import com.music.spotui.vibes.outline
 import java.time.LocalTime
 
 
@@ -278,6 +288,14 @@ internal fun homeAmbienceStops(): Array<Pair<Float, Color>> {
 }
 
 /**
+ * The colour of what stands at the top of a page with the glow of Home. The glow is dark on a light
+ * page too, unless it is off or has a light colour of the listener's.
+ */
+@Composable
+internal fun colourOnGlow(): Color =
+    if (homeAmbienceStops().first().second.luminance() > 0.45f || ZiroTextPrimary.luminance() > 0.45f) ZiroTextPrimary else Color.White
+
+/**
  * Home: the personalized feed, its fallbacks and the section loader.
  *
  * [onOpenProfilePanel] is supplied by the host so the profile button can open the
@@ -334,6 +352,8 @@ fun HomeScreen(
                 if (shade > 0f) drawRect(glowFrame.plain.copy(alpha = shade))
             },
     ) {
+        // Where the Customize editor finds the glow: the top of the page.
+        Spacer(Modifier.fillMaxWidth().height(150.dp).customizePart(Part.BACKGROUND))
         val feed = (home as? Response.Success)?.data
         // The feed draws its own pinned header under the status bar; the other
         // states keep the plain status bar inset.
@@ -392,18 +412,19 @@ private fun HomeFallbackContent(
     } else if (albums is Response.Loading || artists is Response.Loading) {
         Loader()
     } else {
-        CatalogUnavailable("Couldn't load Home", Modifier.fillMaxSize(), homeViewModel::refresh)
+        CatalogUnavailable(Lang.format("Couldn't load {}", Lang.t("Home")), Modifier.fillMaxSize(), homeViewModel::refresh)
     }
 }
 
 private fun onHomeItemClick(navController: NavController, item: HomeItem) {
     when (item) {
-        is HomeItem.Album -> navController.navigate(albumRoute(item.name, item.artists.ifBlank { item.subtitle }))
+        is HomeItem.Album -> navController.navigate(albumRoute(item.name, item.artists.ifBlank { item.subtitle }, id = item.id))
         is HomeItem.Artist -> navController.navigate(artistRoute(item.name, item.id))
         // Load the real playlist content by its Spotify id (daily mixes, etc).
         is HomeItem.Playlist ->
             if (item.id.isNotBlank()) navController.navigate(playlistRoute(item.id, item.name))
             else navController.navigate(albumRoute(item.name))
+        HomeItem.LikedSongs -> navController.navigate(Routes.Liked.route)
     }
 }
 
@@ -420,7 +441,7 @@ fun HomeFeedContent(
     // ("Jump back in", "Made For …"), it renders as a titled carousel first,
     // not force-squeezed into the grid.
     @Suppress("UNCHECKED_CAST")
-    val sections = remember(feed.sections) { HomeLayout.sections(feed.sections) as List<HomeSection> }
+    val sections = remember(feed.sections) { HomeLayout.sections(feed.sections) }
     val gridSection = remember(sections) { sections.firstOrNull()?.takeIf { it.title.isBlank() } }
     val carousels = remember(sections, gridSection) { if (gridSection != null) sections.drop(1) else sections }
 
@@ -447,11 +468,11 @@ fun HomeFeedContent(
     val context = LocalContext.current
     com.music.spotui.home.HomeModules.init(context)
     val arrangement by com.music.spotui.home.HomeModules.state.collectAsState()
-    var editing by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val pinned = remember(gridSection, arrangement) { gridSection?.let { arrangement.pinned(it.items) }.orEmpty() }
     val suggestions = remember(gridSection, navController) { downloadSuggestions(navController, gridSection) }
-    val openEditor = remember { { editing = true } }
+    val openEditor = remember(context) { { com.music.spotui.vibes.Customize.open(context, "home-layout") } }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().customizePart(Part.LAYOUT)) {
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(
                 modifier = Modifier
@@ -463,8 +484,7 @@ fun HomeFeedContent(
                 MinimalHome(
                     navController = navController,
                     greeting = greeting,
-                    gridSection = gridSection,
-                    tiles = arrangement.tiles,
+                    pinned = pinned,
                     suggestions = suggestions,
                     onOpenControlPanel = onOpenControlPanel,
                     onCustomize = openEditor,
@@ -477,7 +497,7 @@ fun HomeFeedContent(
                     headerBackground = headerBackground,
                     showHeaderAvatar = !hasGreeting || greetingGone ||
                         arrangement.shown.firstOrNull() != com.music.spotui.home.HomeModules.Module.GREETING,
-                    gridSection = gridSection,
+                    pinned = pinned,
                     carousels = carousels,
                     arrangement = arrangement,
                     suggestions = suggestions,
@@ -488,16 +508,6 @@ fun HomeFeedContent(
         }
     }
     DataSaverPrompt(suggestions)
-    if (editing) {
-        com.music.spotui.home.HomeLayoutDialog(
-            onDismiss = { editing = false },
-            onSpotifyRows = {
-                editing = false
-                com.music.spotui.stream.SettingsHome.startAt("Home layout")
-                navController.navigate(Routes.Settings.route)
-            },
-        )
-    }
 }
 
 /** The pinned playlists offered for download in the data sheet and the mobile data suggestion. */
@@ -524,10 +534,7 @@ private fun DataSaverPrompt(suggestions: List<com.music.spotui.net.DownloadSugge
         com.music.spotui.net.DataSaverSuggestion(suggestions) { useSaver ->
             show = false
             com.music.spotui.net.DataMode.suggestionAnswered(context)
-            if (useSaver) {
-                com.music.spotui.net.DataMode.set(context, com.music.spotui.net.DataMode.SAVER)
-                com.music.spotui.update.AppNotice.success(com.music.spotui.stream.Lang.t("Data saver is on. Change it from the button at the top of Home."))
-            }
+            if (useSaver) com.music.spotui.net.DataMode.set(context, com.music.spotui.net.DataMode.SAVER)
         }
     }
 }
@@ -540,8 +547,7 @@ private fun DataSaverPrompt(suggestions: List<com.music.spotui.net.DownloadSugge
 private fun MinimalHome(
     navController: NavController,
     greeting: String?,
-    gridSection: HomeSection?,
-    tiles: Int,
+    pinned: List<HomeItem>,
     suggestions: List<com.music.spotui.net.DownloadSuggestion>,
     onOpenControlPanel: () -> Unit,
     onCustomize: () -> Unit,
@@ -566,7 +572,7 @@ private fun MinimalHome(
             )
             HomeEditButton(onCustomize, Modifier.padding(start = 6.dp))
         }
-        gridSection?.let { HomeShortcutGrid(navController, it.items.take(tiles)) }
+        if (pinned.isNotEmpty()) HomeShortcutGrid(navController, pinned)
         com.music.spotui.home.MinimalPlayer(
             navController = navController,
             modifier = Modifier.weight(1f).padding(bottom = bottomChromeInset(0.dp)),
@@ -605,7 +611,7 @@ private fun HomeFeedList(
     greeting: String?,
     headerBackground: Modifier,
     showHeaderAvatar: Boolean,
-    gridSection: HomeSection?,
+    pinned: List<HomeItem>,
     carousels: List<HomeSection>,
     arrangement: com.music.spotui.home.HomeModules.Arrangement,
     suggestions: List<com.music.spotui.net.DownloadSuggestion>,
@@ -653,6 +659,7 @@ private fun HomeFeedList(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomChromeInset()),
+        flingBehavior = com.music.spotui.vibes.rememberStageFling(),
     ) {
         val shown = arrangement.shown
         val greetingFirst = shown.firstOrNull() == com.music.spotui.home.HomeModules.Module.GREETING
@@ -685,7 +692,7 @@ private fun HomeFeedList(
             UpdateNoticeCard()
         }
         if (showFeed) {
-            GithubNudge.item(this)
+            supportCard()
             // The blocks in the listener's order (Customize Home); hidden blocks are left out.
             shown.forEachIndexed { position, module ->
                 when (module) {
@@ -700,9 +707,9 @@ private fun HomeFeedList(
                             )
                         }
                     }
-                    com.music.spotui.home.HomeModules.Module.SHORTCUTS -> gridSection?.let { section ->
+                    com.music.spotui.home.HomeModules.Module.SHORTCUTS -> if (pinned.isNotEmpty()) {
                         item(key = "home-shortcuts", contentType = "shortcuts") {
-                            HomeShortcutGrid(navController, section.items.take(8))
+                            HomeShortcutGrid(navController, pinned)
                         }
                     }
                     com.music.spotui.home.HomeModules.Module.NOW_PLAYING ->
@@ -771,17 +778,6 @@ private fun LocalHomeScreen(navController: NavController) {
 
     val filters = remember { listOf("All", "Songs", "Albums", "Artists") }
     var selectedFilter by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("All") }
-    var sheetState by remember { androidx.compose.runtime.mutableStateOf<Triple<String, String, List<LocalSong>>?>(null) }
-
-    sheetState?.let { (title, subtitle, songs) ->
-        LocalGroupSheet(
-            title = title,
-            subtitle = subtitle,
-            songs = songs,
-            onDismiss = { sheetState = null },
-            onPlaySong = { index -> playLocalSongs(songs, index, playerViewModel, context) },
-        )
-    }
 
     Box(modifier = Modifier.fillMaxSize().glowFrame(glowFrame).background(glowBrush)) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -795,6 +791,7 @@ private fun LocalHomeScreen(navController: NavController) {
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomChromeInset()),
+                flingBehavior = com.music.spotui.vibes.rememberStageFling(),
             ) {
                 if (!greeting.isNullOrEmpty()) {
                     item(key = "local-home-greeting") {
@@ -827,34 +824,7 @@ private fun LocalHomeScreen(navController: NavController) {
                             .then(headerBackground)
                             .padding(top = 8.dp, bottom = 8.dp),
                     ) {
-                        LazyRow(
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            items(filters.size) { i ->
-                                val label = filters[i]
-                                val isSel = label == selectedFilter
-                                Box(
-                                    modifier = LookUi.bgd(
-                                        Modifier.clip(RoundedCornerShape(50)),
-                                        if (isSel) AppPalette.value.toLong() else GridBackground.value.toLong(),
-                                        null,
-                                        2,
-                                        null,
-                                    )
-                                        .clickable { selectedFilter = label }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = Lang.t(label),
-                                        color = if (isSel) ZiroBackground else ZiroTextPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                            }
-                        }
+                        LocalChips(filters, selectedFilter, Modifier.weight(1f)) { selectedFilter = it }
                         if (!hasGreeting || listState.firstVisibleItemIndex > 0) {
                             LocalSettingsPillButton(
                                 modifier = Modifier.padding(end = 16.dp),
@@ -866,7 +836,7 @@ private fun LocalHomeScreen(navController: NavController) {
                 if (!snapshot.hasPermission) {
                     item { LocalPermissionCard() }
                 } else if (snapshot.songs.isEmpty()) {
-                    item {
+                    if (snapshot.nothingFound) item {
                         Text(
                             text = Lang.t("No music files found on this phone."),
                             color = ZiroTextSecondary,
@@ -879,59 +849,54 @@ private fun LocalHomeScreen(navController: NavController) {
                         val recent = snapshot.recentlyAdded.take(20)
                         item {
                             LocalHomeCarousel(Lang.t("Recently added"), recent) { i, song ->
-                                LocalHomeCard(song.title, song.artist, song.albumArtUri, false) {
+                                LocalHomeCard(song.title, Lang.name(song.artist), song.albumArtUri, false) {
                                     playLocalSongs(recent, i, playerViewModel, context)
                                 }
                             }
                         }
                     }
                     if (selectedFilter == "Songs" && snapshot.songs.isNotEmpty()) {
-                        item {
-                            Spacer(Modifier.height(14.dp))
-                            LocalSectionCard(Lang.t("All songs"), snapshot.songs, countText = snapshot.songs.size.toString()) { i, song ->
-                                LocalSongRow(song = song, onClick = { playLocalSongs(snapshot.songs, i, playerViewModel, context) })
-                            }
+                        localSectionCard("local-home-songs", Lang.t("All songs"), snapshot.songs, top = 14.dp, centred = true, countText = snapshot.songs.size.toString()) { i, song ->
+                            LocalSongRow(song, navController, playerViewModel) { playLocalSongs(snapshot.songs, i, playerViewModel, context) }
                         }
                     }
                     if ((selectedFilter == "All" || selectedFilter == "Albums") && snapshot.albums.isNotEmpty()) {
-                        item {
-                            if (selectedFilter == "Albums") {
-                                Spacer(Modifier.height(8.dp))
-                                LocalSectionCard(Lang.t("Albums"), snapshot.albums, countText = snapshot.albums.size.toString()) { _, album ->
-                                    LocalGroupRow(
-                                        title = album.name,
-                                        subtitle = "${album.artist} · ${localCountLabel("{} songs", album.songs.size)}",
-                                        artUri = album.artUri,
-                                        onClick = { sheetState = Triple(album.name, album.artist, album.songs) },
-                                    )
-                                }
-                            } else {
+                        if (selectedFilter == "Albums") {
+                            localSectionCard("local-home-albums", Lang.t("Albums"), snapshot.albums, top = 8.dp, centred = true, countText = snapshot.albums.size.toString()) { _, album ->
+                                LocalGroupRow(
+                                    title = album.name,
+                                    subtitle = Lang.name(Lang.format("{} · {}", album.artist, localCountLabel("{} songs", album.songs.size))),
+                                    artUri = album.artUri,
+                                    onClick = { navController.navigate(localAlbumRoute(album.id, album.name)) },
+                                )
+                            }
+                        } else {
+                            item {
                                 LocalHomeCarousel(Lang.t("Albums"), snapshot.albums) { _, album ->
-                                    LocalHomeCard(album.name, album.artist, album.artUri, false) {
-                                        sheetState = Triple(album.name, album.artist, album.songs)
+                                    LocalHomeCard(album.name, Lang.name(album.artist), album.artUri, false) {
+                                        navController.navigate(localAlbumRoute(album.id, album.name))
                                     }
                                 }
                             }
                         }
                     }
                     if ((selectedFilter == "All" || selectedFilter == "Artists") && snapshot.artists.isNotEmpty()) {
-                        item {
-                            if (selectedFilter == "Artists") {
-                                Spacer(Modifier.height(8.dp))
-                                LocalSectionCard(Lang.t("Artists"), snapshot.artists, countText = snapshot.artists.size.toString()) { _, artist ->
-                                    val count = localCountLabel("{} songs", artist.songs.size)
-                                    LocalGroupRow(
-                                        title = artist.name,
-                                        subtitle = count,
-                                        artUri = artist.artUri,
-                                        circleArt = true,
-                                        onClick = { sheetState = Triple(artist.name, count, artist.songs) },
-                                    )
-                                }
-                            } else {
+                        if (selectedFilter == "Artists") {
+                            localSectionCard("local-home-artists", Lang.t("Artists"), snapshot.artists, top = 8.dp, centred = true, countText = snapshot.artists.size.toString()) { _, artist ->
+                                val count = localCountLabel("{} songs", artist.songs.size)
+                                LocalGroupRow(
+                                    title = artist.name,
+                                    subtitle = count,
+                                    artUri = artist.artUri,
+                                    circleArt = true,
+                                    onClick = { navController.navigate(localArtistRoute(artist.name)) },
+                                )
+                            }
+                        } else {
+                            item {
                                 LocalHomeCarousel(Lang.t("Artists"), snapshot.artists) { _, artist ->
                                     LocalHomeCard(artist.name, Lang.t("Artist"), artist.artUri, true) {
-                                        sheetState = Triple(artist.name, localCountLabel("{} songs", artist.songs.size), artist.songs)
+                                        navController.navigate(localArtistRoute(artist.name))
                                     }
                                 }
                             }
@@ -958,7 +923,7 @@ private fun <T> LocalHomeCarousel(title: String, items: List<T>, card: @Composab
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp),
     )
-    LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
+    LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp), flingBehavior = com.music.spotui.vibes.rememberStageFling()) {
         items(items.size) { i -> card(i, items[i]) }
     }
 }
@@ -980,14 +945,14 @@ private fun ExtensionHomeBlocksSection(navController: NavController) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(LookUi.round(16f))
-                    .let { LookUi.bgd(it, com.music.spotui.ui.theme.ZiroSurfaceRaised.value.toLong(), LookUi.round(16f), 0, null) }
+                    .themedBackground(com.music.spotui.ui.theme.ZiroSurfaceRaised, LookUi.round(16f))
                     .clickable(enabled = !card.openUri.isNullOrBlank()) {
                         val open = card.openUri ?: return@clickable
                         val parts = open.split(':')
                         if (parts.size == 3 && parts[0] == "spotify") {
                             when (parts[1]) {
                                 "playlist" -> navController.navigate(playlistRoute(parts[2], card.title))
-                                "album" -> navController.navigate(albumRoute(card.title, card.subtitle))
+                                "album" -> navController.navigate(albumRoute(card.title, card.subtitle, id = parts[2]))
                                 "artist" -> navController.navigate(artistRoute(card.title, parts[2]))
                             }
                         }
@@ -1023,7 +988,7 @@ private fun ExtensionHomeBlocksSection(navController: NavController) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(LookUi.round(16f))
-                    .let { LookUi.bgd(it, com.music.spotui.ui.theme.ZiroSurfaceRaised.value.toLong(), LookUi.round(16f), 0, null) }
+                    .themedBackground(com.music.spotui.ui.theme.ZiroSurfaceRaised, LookUi.round(16f))
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1064,7 +1029,7 @@ private fun ExtensionHomeBlocksSection(navController: NavController) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = counted.title,
+                                text = Lang.name(counted.title),
                                 color = ZiroTextPrimary,
                                 fontSize = 14.sp,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -1090,13 +1055,7 @@ private fun LocalSettingsPillButton(
 ) {
     Box(
         contentAlignment = Alignment.Center,
-        modifier = LookUi.bgd(
-            modifier.size(34.dp).clip(CircleShape),
-            GridBackground.value.toLong(),
-            null,
-            2,
-            null,
-        )
+        modifier = modifier.size(34.dp).clip(CircleShape).themedBackground(GridBackground, CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1123,25 +1082,29 @@ private fun HomeSquareCard(
     Column(
         horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
         modifier = Modifier
-            .width(150.dp)
+            .width(homeCard().width)
             .padding(6.dp)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
     ) {
         artwork()
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = title,
+            text = Lang.name(title),
             color = Color(ThemeStore.cardText(Color.White.value.toLong()).toULong()),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             textAlign = if (circle) TextAlign.Center else TextAlign.Start,
         )
         Text(
             text = subtitle,
             color = Color(ThemeStore.cardText(Color(0xFFB3B3B3).value.toLong()).toULong()),
             fontSize = 11.sp,
+            // The page's own 24 sp would set the two lines of a long subtitle far apart.
+            lineHeight = 16.sp,
             maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             textAlign = if (circle) TextAlign.Center else TextAlign.Start,
         )
     }
@@ -1156,7 +1119,7 @@ private fun LocalHomeCard(
     onClick: () -> Unit,
 ) {
     HomeSquareCard(title, subtitle, circle, onClick) {
-        LocalArtworkThumb(artUri = artUri, size = 150.dp, circleArt = circle)
+        LocalArtworkThumb(artUri = artUri, size = homeCard().cover, circleArt = circle)
     }
 }
 
@@ -1202,7 +1165,7 @@ private fun HomeHeaderRow(
             },
             style = com.music.spotui.vibes.Vibes.current.chips,
             colors = com.music.spotui.home.ChipColors.theme(),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).customizePart(Part.CHIPS),
         )
     }
 }
@@ -1230,15 +1193,10 @@ private fun HomeProfileButton(onOpenControlPanel: () -> Unit, modifier: Modifier
     Box(modifier) {
     Box(
         contentAlignment = Alignment.Center,
-        modifier = LookUi.bgd(
-            Modifier
-                .size(34.dp)
-                .clip(CircleShape),
-            Color(0xFFE8622C).value.toLong(),
-            null,
-            2,
-            null,
-        )
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .themedBackground(Color(0xFFE8622C))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1283,9 +1241,26 @@ private fun HomeProfileButton(onOpenControlPanel: () -> Unit, modifier: Modifier
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun HomeShortcutGrid(navController: NavController, items: List<HomeItem>) {
+internal fun HomeShortcutGrid(navController: NavController, items: List<HomeItem>) {
+    val style = PageStyles.current.shortcuts
+    val shape = when (style) {
+        ShortcutStyle.TILES -> LookUi.round(4f)
+        ShortcutStyle.PILLS -> CircleShape
+        ShortcutStyle.OUTLINE -> LookUi.round(9f)
+        ShortcutStyle.PLAIN -> androidx.compose.ui.graphics.RectangleShape
+    }
+    // Pills and outlined tiles hold their cover a little away from the edge.
+    val inset = if (style == ShortcutStyle.PILLS || style == ShortcutStyle.OUTLINE) 5.dp else 0.dp
+    val cover = Modifier.padding(inset).size(48.dp - inset * 2).clip(
+        when (style) {
+            ShortcutStyle.TILES -> androidx.compose.ui.graphics.RectangleShape
+            ShortcutStyle.PILLS -> CircleShape
+            ShortcutStyle.OUTLINE, ShortcutStyle.PLAIN -> LookUi.round(6f)
+        },
+    )
+    val columns = columnsOnPage(2, atMost = 4)
     Column(modifier = Modifier.padding(8.dp, 4.dp)) {
-        items.chunked(2).forEach { rowItems ->
+        items.chunked(columns).forEach { rowItems ->
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
@@ -1295,25 +1270,29 @@ private fun HomeShortcutGrid(navController: NavController, items: List<HomeItem>
                 rowItems.forEach { item ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = LookUi.bgd(
-                            Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(LookUi.round(4f)),
-                            Color(GridBackground.toArgb()).value.toLong(),
-                            null,
-                            2,
-                            null,
-                        )
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(shape)
+                            .let {
+                                when (style) {
+                                    // Glass and outlined tiles draw their edge along this shape.
+                                    ShortcutStyle.TILES, ShortcutStyle.PILLS -> it.themedBackground(GridBackground, shape)
+                                    ShortcutStyle.OUTLINE -> it.border(1.dp, ZiroTextSecondary.copy(alpha = 0.45f), shape)
+                                    ShortcutStyle.PLAIN -> it
+                                }
+                            }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) { onHomeItemClick(navController, item) },
                     ) {
-                        if (item.imageUrl.isNotBlank()) {
+                        if (item == HomeItem.LikedSongs) {
+                            com.music.spotui.ui.components.LikedSongsCover(cover, heart = 20.dp)
+                        } else if (item.imageUrl.isNotBlank()) {
                             com.music.spotui.ui.components.ResilientArtworkImage(
                                 url = item.imageUrl,
-                                modifier = Modifier.size(48.dp),
+                                modifier = cover,
                                 highRes = false,
                                 compact = true,
                                 contentDescription = "",
@@ -1323,35 +1302,23 @@ private fun HomeShortcutGrid(navController: NavController, items: List<HomeItem>
                                 painter = painterResource(R.drawable.widget_placeholder),
                                 contentDescription = "",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(48.dp),
+                                modifier = cover,
                             )
                         }
-                        TextFit.tile(
-                            item.name,
-                            Modifier.padding(8.dp, 4.dp),
-                            ZiroTextPrimary.value.toLong(),
-                            TextFit.homeTile(),
-                            null,
-                            FontWeight.Bold,
-                            null,
-                            0L,
-                            null,
-                            null,
-                            0L,
-                            0,
-                            true,
-                            2,
-                            0,
-                            null,
-                            null,
-                            currentComposer,
-                            0,
-                            0,
-                            0,
+                        val titleSize = TextFit.homeTile()
+                        Text(
+                            text = Lang.name(item.name),
+                            color = ZiroTextPrimary,
+                            fontSize = titleSize.sp,
+                            lineHeight = (titleSize * 1.18f).sp,
+                            fontWeight = FontWeight.Bold,
+                            overflow = TextOverflow.Ellipsis,
+                            maxLines = 2,
+                            modifier = Modifier.padding(8.dp, 4.dp),
                         )
                     }
                 }
-                if (rowItems.size == 1) Spacer(modifier = Modifier.weight(1f))
+                repeat(columns - rowItems.size) { Spacer(modifier = Modifier.weight(1f)) }
             }
         }
     }
@@ -1366,14 +1333,14 @@ private fun HomeFeedSection(navController: NavController, section: HomeSection) 
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp),
     )
-    LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
+    LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp), flingBehavior = com.music.spotui.vibes.rememberStageFling()) {
         itemsIndexed(
             items = section.items,
             key = { i, item ->
                 val itemId = when (item) {
                     is HomeItem.Artist -> item.id
                     is HomeItem.Playlist -> item.id
-                    is HomeItem.Album -> item.name
+                    is HomeItem.Album, HomeItem.LikedSongs -> item.name
                 }
                 "${i}_${itemId.ifBlank { item.name }}"
             },
@@ -1391,15 +1358,19 @@ private fun HomeFeedCard(item: HomeItem, onClick: () -> Unit) {
         is HomeItem.Album -> item.subtitle
         is HomeItem.Playlist -> item.subtitle
         is HomeItem.Artist -> "Artist"
+        HomeItem.LikedSongs -> "Playlist"
     }
-    val artMod = Modifier.size(150.dp).clip(if (isArtist) CircleShape else LookUi.round(8f))
+    val card = homeCard()
+    val artMod = Modifier.size(card.cover).clip(if (isArtist) CircleShape else PageStyles.current.homeCovers.outline(8f))
     HomeSquareCard(item.name, subtitle, isArtist, onClick) {
-        if (item.imageUrl.isNotBlank()) {
+        if (item == HomeItem.LikedSongs) {
+            com.music.spotui.ui.components.LikedSongsCover(artMod, heart = card.cover * 0.4f)
+        } else if (item.imageUrl.isNotBlank()) {
             com.music.spotui.ui.components.ResilientArtworkImage(
                 url = item.imageUrl,
                 modifier = artMod,
                 highRes = false,
-                compact = true,
+                compact = !card.large,
                 contentDescription = "",
             )
         } else {
@@ -1450,6 +1421,7 @@ fun GreetingSection(
     greeting: String = greetingForHour(LocalTime.now().hour),
     suggestions: List<com.music.spotui.net.DownloadSuggestion> = emptyList(),
 ) {
+    val greetingColour = colourOnGlow()
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -1464,7 +1436,7 @@ fun GreetingSection(
             Text(
                 text = greeting,
                 style = MaterialTheme.typography.headlineSmall,
-                color = Color.White,
+                color = greetingColour,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -1474,7 +1446,7 @@ fun GreetingSection(
                 Text(
                     text = "Have a Nice Day",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White,
+                    color = greetingColour,
                     fontSize = 13.sp
                 )
             }
@@ -1492,7 +1464,7 @@ fun HomePlaylistGrid(navController: NavController, albums: List<AlbumsModel>) {
     // small feeds can return fewer) — that previously caused IndexOutOfBounds.
     val gridAlbums = albums.take(8)
 
-    val chunkedAlbums = gridAlbums.chunked(2)
+    val chunkedAlbums = gridAlbums.chunked(columnsOnPage(2, atMost = 4))
     Column(
         modifier = Modifier
             .padding(0.dp, 10.dp)
@@ -1509,22 +1481,17 @@ fun HomePlaylistGrid(navController: NavController, albums: List<AlbumsModel>) {
                     Row(
                         horizontalArrangement = Arrangement.Start,
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = LookUi.bgd(
-                            Modifier
-                                .padding(2.dp)
-                                .clip(LookUi.round(5f)),
-                            Color(GridBackground.toArgb()).value.toLong(),
-                            null,
-                            2,
-                            null,
-                        )
+                        modifier = Modifier
+                            .padding(2.dp)
+                            .clip(LookUi.round(5f))
+                            .themedBackground(GridBackground, LookUi.round(5f))
                             .width(180.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {
                                 val albumModel = chunkedAlbums[it][album]
-                                navController.navigate(albumRoute(albumModel.name, albumModel.artists))
+                                navController.navigate(albumRoute(albumModel.name, albumModel.artists, id = albumModel.spotifyId))
                             }
                     ) {
                         GlideImage(modifier = Modifier
@@ -1536,9 +1503,9 @@ fun HomePlaylistGrid(navController: NavController, albums: List<AlbumsModel>) {
                             failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
                             contentDescription = "Profile")
                         Text(modifier = Modifier.padding(5.dp),
-                            text = chunkedAlbums[it][album].name,
+                            text = Lang.name(chunkedAlbums[it][album].name),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White,
+                            color = ZiroTextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1562,8 +1529,8 @@ private fun <T> HomeFallbackRow(
     onClick: (T) -> Unit,
     caption: @Composable (T) -> Unit,
 ) {
-    Text(heading, color = Color.White, fontSize = headingSize, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp, 10.dp, 0.dp, 0.dp))
-    LazyRow(modifier = Modifier.padding(6.dp)) {
+    Text(heading, color = ZiroTextPrimary, fontSize = headingSize, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp, 10.dp, 0.dp, 0.dp))
+    LazyRow(modifier = Modifier.padding(6.dp), flingBehavior = com.music.spotui.vibes.rememberStageFling()) {
         items(items.size) { i ->
             val entry = items[i]
             Box(
@@ -1598,10 +1565,10 @@ fun HomeAlbums(album: List<AlbumsModel>, navController: NavController) {
         cardHeight = 195.dp,
         items = album.reversed().dropLast(1),
         coverOf = { it.coverUri },
-        onClick = { navController.navigate(albumRoute(it.name, it.artists)) },
+        onClick = { navController.navigate(albumRoute(it.name, it.artists, id = it.spotifyId)) },
     ) { item ->
-        Text(item.name, fontSize = 13.sp, textAlign = TextAlign.Center, color = Color.White, fontWeight = FontWeight.Bold)
-        Text(item.artists, fontSize = 12.sp, textAlign = TextAlign.Center, color = Color.LightGray)
+        Text(Lang.name(item.name), fontSize = 13.sp, textAlign = TextAlign.Center, color = ZiroTextPrimary, fontWeight = FontWeight.Bold)
+        Text(Lang.name(item.artists), fontSize = 12.sp, textAlign = TextAlign.Center, color = Color.LightGray)
     }
 }
 
@@ -1615,7 +1582,7 @@ fun HomeArtists(artists: List<ArtistsModel>, navController: NavController) {
         coverOf = { it.coverUri },
         onClick = { navController.navigate(artistRoute(it.name, it.id)) },
     ) { artist ->
-        Text("This is ${artist.name}", modifier = Modifier.padding(2.dp), color = Color.LightGray, fontSize = 11.sp)
+        Text(Lang.format("This is {}", artist.name), modifier = Modifier.padding(2.dp), color = Color.LightGray, fontSize = 11.sp)
     }
 }
 
@@ -1630,11 +1597,11 @@ fun ImageCard(
     Text(modifier = Modifier
         .padding(20.dp, 10.dp, 0.dp, 0.dp),
         text = "Discover",
-        color = Color.White,
+        color = ZiroTextPrimary,
         fontSize = 22.sp,
         fontWeight = FontWeight.Bold)
     Column(
-        modifier = Modifier.padding(0.dp, 10.dp, 0.dp, 50.dp)
+        modifier = Modifier.insidePage().padding(0.dp, 10.dp, 0.dp, 50.dp)
     ) {
         repeat(albums.size) { album ->
             Card(
@@ -1650,7 +1617,7 @@ fun ImageCard(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {
-                       navController.navigate(albumRoute(albums[album].name, albums[album].artists))
+                       navController.navigate(albumRoute(albums[album].name, albums[album].artists, id = albums[album].spotifyId))
                     }
             ) {
                 Box(
@@ -1686,8 +1653,8 @@ fun ImageCard(
                         contentAlignment = Alignment.BottomCenter
                     ) {
                         Text(
-                            text = "Album : ${albums[album].name}",
-                            style = TextStyle(color = Color.White, fontSize = 20.sp),
+                            text = Lang.format("Album : {}", albums[album].name),
+                            style = TextStyle(color = ZiroTextPrimary, fontSize = 20.sp),
                             textAlign = TextAlign.Center
                         )
 

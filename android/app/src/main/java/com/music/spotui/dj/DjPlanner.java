@@ -16,7 +16,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -343,10 +342,6 @@ final class DjPlanner {
         }
     }
 
-    int chooseLane(Map<Integer, List<Candidate>> eligible, DjMood mood, Session session) {
-        return chooseLane(eligible, mood, session, -1);
-    }
-
     int chooseLane(Map<Integer, List<Candidate>> eligible, DjMood mood, Session session, int exclude) {
         int best = MOOD;
         double bestValue = -1;
@@ -375,17 +370,15 @@ final class DjPlanner {
         return best;
     }
 
-    Segment plan(Collection<Candidate> pool, DjMood mood, Session session, int forcedLane) {
-        return plan(pool, mood, session, forcedLane, -1);
-    }
-
-    Segment plan(Collection<Candidate> pool, DjMood mood, Session session, int forcedLane, int excludeLane) {
+    /** The next set of songs from [pool], from any lane but [excludeLane], which is -1 when every lane may come. */
+    Segment plan(Collection<Candidate> pool, DjMood mood, Session session, int excludeLane) {
         Map<Integer, List<Candidate>> eligible = new HashMap<Integer, List<Candidate>>();
         for (int lane = 0; lane < LANES; lane++) {
             eligible.put(lane, new ArrayList<Candidate>());
         }
         for (Candidate c : pool) {
-            if (!c.track.usable() || session.played.contains(c.track.sid) || session.titles.contains(titleKey(c.track)) || taste.banned(c.track.sid)) {
+            if (!c.track.usable() || session.played.contains(c.track.sid)
+                    || session.titles.contains(titleKey(c.track)) || taste.banned(c.track.sid)) {
                 continue;
             }
             if (taste.fatigue(c.track.sid, c.track.lead()) > 1.2) {
@@ -409,7 +402,7 @@ final class DjPlanner {
                 }
             }
         }
-        int lane = forcedLane >= 0 && eligible.get(forcedLane).size() >= 1 ? forcedLane : chooseLane(eligible, mood, session, excludeLane);
+        int lane = chooseLane(eligible, mood, session, excludeLane);
         List<Candidate> options = eligible.get(lane);
         if (options.isEmpty()) {
             lane = MOOD;
@@ -495,7 +488,9 @@ final class DjPlanner {
             case THROWBACK:
                 return "Last played " + ago(taste.daysSince(t.sid)) + (s != null && s.completes > 2 ? ", " + s.completes + " full plays" : "");
             case FORGOTTEN:
-                return "In your Liked Songs, " + (s != null && s.plays > 0 ? "not played in " + ago(taste.daysSince(t.sid)).replace(" ago", "") : "barely played");
+                return "In your Liked Songs, " + (s != null && s.plays > 0
+                        ? "not played in " + ago(taste.daysSince(t.sid)).replace(" ago", "")
+                        : "barely played");
             case DEEP:
                 return "Unheard " + t.leadDisplay() + (a != null && a.plays > 0 ? " · you've played them " + a.plays + "x" : "");
             case DISCOVER: {
@@ -505,7 +500,9 @@ final class DjPlanner {
             case AI:
                 return c.aiReason.length() > 0 ? c.aiReason : "Picked by the DJ for your taste";
             default:
-                return mood != null && mood.neutral() ? "Matches your usual sound" : "Fits " + (mood == null ? "the mood" : mood.name) + " · " + featuresOf(t).describe();
+                return mood != null && mood.neutral()
+                        ? "Matches your usual sound"
+                        : "Fits " + (mood == null ? "the mood" : mood.name) + " · " + featuresOf(t).describe();
         }
     }
 
@@ -544,10 +541,6 @@ final class DjPlanner {
             return (days / 7) + " weeks ago";
         }
         return days + (days == 1 ? " day ago" : " days ago");
-    }
-
-    static void learn(Session session, DjBandit bandit, int lane, DjPlay outcome, DjFeatures f, DjMood mood) {
-        learn(session, bandit, lane, -1, outcome, f, mood);
     }
 
     static void learn(Session session, DjBandit bandit, int lane, int part, DjPlay outcome, DjFeatures f, DjMood mood) {
@@ -594,13 +587,5 @@ final class DjPlanner {
             mood.nudge(f, up ? 0.16 : -0.2);
         }
         session.note((up ? "loved " : "gave a thumbs down to ") + track.label());
-    }
-
-    static Map<String, Candidate> index(Collection<Candidate> list) {
-        Map<String, Candidate> out = new LinkedHashMap<String, Candidate>();
-        for (Candidate c : list) {
-            out.put(c.track.sid, c);
-        }
-        return out;
     }
 }

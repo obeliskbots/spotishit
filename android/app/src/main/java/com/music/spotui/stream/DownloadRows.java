@@ -33,6 +33,9 @@ public final class DownloadRows {
     /** Message stored with a row that ran past its time limit. */
     public static final String TIMED_OUT = "Download timed out";
 
+    /** A start time for {@link #begin} that {@link #expire} never counts as too long ago. */
+    public static final long UNTIMED = Long.MAX_VALUE;
+
     private static final class Row {
         final State state;
         final long token;
@@ -74,6 +77,22 @@ public final class DownloadRows {
         State next = saved ? State.SAVED : State.FAILED;
         rows.put(key, new Row(next, token, current.startedMs, saved ? null : message));
         return true;
+    }
+
+    /**
+     * Notes that the request of [key] is at work until [atMs], so that its time limit counts from
+     * then. A request that waits for a source, or whose file is still coming in, is not overdue. One
+     * that began as {@link #UNTIMED} stays so.
+     */
+    public synchronized void atWork(String key, long atMs) {
+        Row current = rows.get(key);
+        if (current == null || current.state != State.DOWNLOADING || current.startedMs == UNTIMED) return;
+        rows.put(key, new Row(State.DOWNLOADING, current.token, atMs, null));
+    }
+
+    /** Forgets the row of [key]; the request it held completes without a result. */
+    public synchronized void forget(String key) {
+        rows.remove(key);
     }
 
     /** Whether [key] has a request in progress. */

@@ -102,6 +102,18 @@ final class PlaybackGql {
         return query("queryNpvArtist", NPV_ARTIST, variables);
     }
 
+    /** The text {@code key} of {@code holder}, or an empty one when it is missing or null. */
+    static String text(JSONObject holder, String key) {
+        return holder == null || holder.isNull(key) ? "" : holder.optString(key, "");
+    }
+
+    /** The array "items" of the object {@code key} in {@code holder}; empty when there is none. */
+    static JSONArray items(JSONObject holder, String key) {
+        JSONObject list = holder == null ? null : holder.optJSONObject(key);
+        JSONArray items = list == null ? null : list.optJSONArray("items");
+        return items == null ? new JSONArray() : items;
+    }
+
     static String image(JSONObject holder, int preferred) {
         JSONArray sources = holder == null ? null : holder.optJSONArray("sources");
         if (sources == null || sources.length() == 0) { return ""; }
@@ -120,6 +132,6 @@ final class PlaybackGql {
         String prefix = "spotify:" + kind + ":";
         if (uri == null || !uri.startsWith(prefix)) { return ""; }
         String id = uri.substring(prefix.length());
-        return PlaybackArtistsData.id(id) ? id : "";
+        return PlaybackArtistsData.isId(id) ? id : "";
     }
 }

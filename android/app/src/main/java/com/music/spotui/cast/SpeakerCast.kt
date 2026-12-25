@@ -21,6 +21,8 @@ import com.music.spotui.di.PlaybackTransitionGuard
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.stream.Lang
 import com.music.spotui.update.AppNotice
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +65,7 @@ object SpeakerCast {
 
     private const val POLL_MS = 5_000L
     private const val MAX_SKIPS = 5
+    private const val WAKE_LOCK_MS = 6L * 60L * 60_000L
 
     // Marks a song whose address is still being resolved; statuses of the previous song are ignored.
     private const val PENDING = "pending"
@@ -91,6 +94,13 @@ object SpeakerCast {
     @Volatile private var loadingSince = 0L
     @Volatile private var skips = 0
     @Volatile private var appContext: Context? = null
+
+    /** Counts the outputs the listener chose, so a speaker that answers after the next choice is left again. */
+    private val choices = AtomicInteger()
+
+    /** Opens the connections; replaced by tests, which have no speaker. */
+    internal var connector: (String, Int) -> Socket = CastChannel.Companion::tlsSocket
+
     private var poller: Job? = null
 
     private val _activeName = MutableStateFlow<String?>(null)
@@ -120,7 +130,8 @@ object SpeakerCast {
 
     /**
      * Moves the current song and position to [target] and makes it the output. [done] is called
-     * on the main thread with whether it worked and a message for the listener.
+     * on the main thread with whether it worked and a message for the listener, which is empty when
+     * another output was chosen meanwhile.
      */
     fun start(context: Context, target: CastDevice, done: (Boolean, String) -> Unit) {
         val app = context.applicationContext
@@ -135,18 +146,26 @@ object SpeakerCast {
         }
         // With another speaker as the output, its position and play state carry over.
         val position = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
-        val wasPlaying = SongPlayer.isPlaying()
+        val wasPlaying = SongPlayer.playsOrWaits()
         if (active) returnToPhone(resumeHere = false)
+        val choice = choices.incrementAndGet()
         scope.launch(commands) {
-            val outcome = runCatching { connect(app, target, song, position, autoplay = wasPlaying) }
+            val outcome = runCatching { connect(app, target, song, position, autoplay = wasPlaying) { choice == choices.get() } }
                 .getOrElse { error ->
                     Log.w(TAG, "could not start on ${target.name}: ${error.javaClass.simpleName} ${error.message}")
-                    StartOutcome(false, Lang.t("Couldn't reach {}").replace("{}", target.name))
+                    StartOutcome(false, Lang.format("Couldn't reach {}", target.name))
                 }
+            if (!outcome.ok) if (choice == choices.get()) disconnectQuietly() else stopReceiver()
+            val link = channel
             main.post {
-                if (outcome.ok) {
+                if (choice != choices.get()) {
+                    // The next speaker may have taken the connection over already, which stops this one.
+                    scope.launch(commands) { if (channel === link) stopReceiver() }
+                    done(false, "")
+                } else if (outcome.ok) {
                     // The phone stops before the speaker becomes the output; afterwards pause is forwarded.
-                    if (wasPlaying || SongPlayer.isPlaying()) SongPlayer.pause()
+                    com.music.spotui.connect.RemoteFollow.release()
+                    if (wasPlaying || SongPlayer.playsOrWaits()) SongPlayer.pause()
                     device = target
                     _activeName.value = target.name
                     skips = 0
@@ -157,47 +176,61 @@ object SpeakerCast {
                     prepareNext()
                     sessionChanged()
                     Log.i(TAG, "playing on ${target.name}")
-                    done(true, Lang.t("Playing on {}").replace("{}", target.name))
+                    done(true, Lang.format("Playing on {}", target.name))
                 } else {
-                    disconnectQuietly()
                     done(false, outcome.message)
                 }
             }
         }
     }
 
+    /** Called when another output is chosen: a speaker that still connects does not become the output any more. */
+    fun forgetStart() {
+        choices.incrementAndGet()
+    }
+
     private data class StartOutcome(val ok: Boolean, val message: String)
 
-    /** Connects, starts the Default Media Receiver and loads [song]. Runs on the command thread. */
-    private fun connect(app: Context, target: CastDevice, song: SongsModel, positionMs: Long, autoplay: Boolean): StartOutcome {
-        // An earlier connection is closed first; closing it must not stop the media server, which
-        // this cast starts next and whose address the speaker will be given.
+    /**
+     * Connects, starts the Default Media Receiver and loads [song], as long as the speaker is still
+     * [wanted]. Runs on the command thread.
+     */
+    private fun connect(
+        app: Context, target: CastDevice, song: SongsModel, positionMs: Long, autoplay: Boolean, wanted: () -> Boolean,
+    ): StartOutcome {
+        val unwanted = StartOutcome(false, "")
+        // A speaker that was left while it connected still plays. Closing its connection must not stop
+        // the media server, which this cast starts next and whose address the speaker will be given.
+        stopApp()
         closeChannel()
+        if (!wanted()) return unwanted
         CastMediaServer.start(app, target.name)
         val description = CastMediaServer.describe(app, song)
         val media = description.media ?: return StartOutcome(false, refusalMessage(description.refusal, song, target))
-        val opened = CastChannel(target.host, target.port, ChannelListener(target))
+        val opened = CastChannel(target.host, target.port, ChannelListener(target), connector)
         opened.open()
         channel = opened
         var receiver = opened.request(CastMessages.NS_RECEIVER, CastMessages.RECEIVER_ID, CastMessages.getReceiverStatus())
             ?.let(CastMessages::receiverStatus)
+        if (!wanted()) return unwanted
         if (receiver?.app?.appId != CastMessages.DEFAULT_MEDIA_RECEIVER) {
             val answer = opened.request(CastMessages.NS_RECEIVER, CastMessages.RECEIVER_ID, CastMessages.launch(), 20_000L)
             receiver = answer?.let(CastMessages::receiverStatus)
             if (receiver?.app?.appId != CastMessages.DEFAULT_MEDIA_RECEIVER) {
                 Log.w(TAG, "launch answer: ${answer?.optString("type")} ${answer?.optString("reason")}")
-                return StartOutcome(false, Lang.t("{} didn't start the player").replace("{}", target.name))
+                return StartOutcome(false, Lang.format("{} didn't start the player", target.name))
             }
         }
-        val launched = receiver?.app ?: return StartOutcome(false, Lang.t("{} didn't start the player").replace("{}", target.name))
+        val launched = receiver.app ?: return StartOutcome(false, Lang.format("{} didn't start the player", target.name))
         runningApp = launched
         applyVolume(receiver)
         opened.connectTo(launched.transportId)
+        if (!wanted()) return unwanted
         val loaded = load(media, song, positionMs, autoplay)
         return if (loaded) {
             StartOutcome(true, "")
         } else {
-            StartOutcome(false, Lang.t("{} couldn't play this song").replace("{}", target.name))
+            StartOutcome(false, Lang.format("{} couldn't play this song", target.name))
         }
     }
 
@@ -239,8 +272,7 @@ object SpeakerCast {
         val app = appContext ?: return
         val state = SongPlayer.currentState() ?: return
         val queue = state.queue.value
-        val index = song?.let { s -> queue.indexOfFirst { it.id == s.id } }?.takeIf { it >= 0 }
-            ?: queue.indexOfFirst { it.id == state.songId.value }
+        val index = song?.let { state.rowOf(it.url) }?.takeIf { it >= 0 } ?: state.currentRow()
         val current = queue.getOrNull(index) ?: return
         state.updateSongState(current.coverUri, current.title, current.singer, wasPlaying, current.id, index, current.album)
         SongPlayer.handOverStart(current.url, if (position > 1_500L) position else 0L)
@@ -390,7 +422,7 @@ object SpeakerCast {
                 return@launch
             }
             if (!load(media, song, positionMs, autoplay = true)) {
-                main.post { skipUnplayable(song, Lang.t("{} couldn't play “{}”").replaceFirst("{}", device?.name.orEmpty()).replaceFirst("{}", song.title)) }
+                main.post { skipUnplayable(song, Lang.format("{} couldn't play “{}”", device?.name.orEmpty(), song.title)) }
                 return@launch
             }
             skips = 0
@@ -404,8 +436,7 @@ object SpeakerCast {
         val app = appContext ?: return
         val state = SongPlayer.currentState() ?: return
         val queue = state.queue.value
-        val index = queue.indexOfFirst { it.id == state.songId.value }
-        val next = queue.getOrNull(index + 1) ?: return
+        val next = queue.getOrNull(state.currentRow() + 1) ?: return
         scope.launch {
             delay(4_000L)
             if (active) runCatching { CastMediaServer.describe(app, next) }
@@ -457,10 +488,10 @@ object SpeakerCast {
     private fun refusalMessage(refusal: CastMediaServer.Refusal?, song: SongsModel, target: CastDevice?): String {
         val name = target?.name.orEmpty()
         return when (refusal) {
-            CastMediaServer.Refusal.NO_NETWORK -> Lang.t("Connect to Wi-Fi to play on {}").replace("{}", name)
+            CastMediaServer.Refusal.NO_NETWORK -> Lang.format("Connect to Wi-Fi to play on {}", name)
             CastMediaServer.Refusal.DIRECT_ONLY ->
-                Lang.t("“{}” plays only on this phone until it is saved").replace("{}", song.title)
-            else -> Lang.t("“{}” isn't available for {}").replaceFirst("{}", song.title).replaceFirst("{}", name)
+                Lang.t("Save this song to cast it")
+            else -> Lang.format("“{}” isn't available for {}", song.title, name)
         }
     }
 
@@ -498,6 +529,8 @@ object SpeakerCast {
                 delay(POLL_MS)
                 val link = channel ?: break
                 val launched = runningApp ?: break
+                // Paused, the position stands still, and the speaker reports a start by itself.
+                if (status?.let(::playsOrWill) == false) continue
                 runCatching { link.send(CastMessages.NS_MEDIA, launched.transportId, CastMessages.getMediaStatus().put("requestId", link.nextRequestId())) }
             }
         }
@@ -517,18 +550,20 @@ object SpeakerCast {
     /**
      * Keeps the processor and Wi-Fi awake while a speaker plays, so the phone can serve the song
      * and move to the next one with the screen off. Released while paused and when casting ends.
+     * The wake lock ends by itself after [WAKE_LOCK_MS], should a release ever be missed; each
+     * change of the session, such as the next song, starts that time again.
      */
     @Suppress("DEPRECATION")
     private fun updateLocks() {
         val app = appContext ?: return
         val want = active && isPlaying() == true
         if (want) {
-            if (wakeLock == null) {
-                wakeLock = runCatching {
-                    (app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
-                        .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Spotishit:cast")
-                        .apply { setReferenceCounted(false); acquire(6L * 60L * 60_000L) }
-                }.getOrNull()
+            runCatching {
+                val lock = wakeLock ?: (app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Spotishit:cast")
+                    .apply { setReferenceCounted(false) }
+                    .also { wakeLock = it }
+                lock.acquire(WAKE_LOCK_MS)
             }
             if (wifiLock == null) {
                 wifiLock = runCatching {
@@ -559,14 +594,17 @@ object SpeakerCast {
     }
 
     private fun stopReceiver() {
-        val link = channel
-        val launched = runningApp
-        if (link != null && launched != null) {
-            runCatching {
-                link.request(CastMessages.NS_RECEIVER, CastMessages.RECEIVER_ID, CastMessages.stopApp(launched.sessionId), 4_000L)
-            }
-        }
+        stopApp()
         disconnectQuietly()
+    }
+
+    /** Ends the player that was started on the connected speaker, if any. */
+    private fun stopApp() {
+        val link = channel ?: return
+        val launched = runningApp ?: return
+        runCatching {
+            link.request(CastMessages.NS_RECEIVER, CastMessages.RECEIVER_ID, CastMessages.stopApp(launched.sessionId), 4_000L)
+        }
     }
 
     private fun disconnectQuietly() {
@@ -599,7 +637,7 @@ object SpeakerCast {
                 release()
                 ConnectState.clearExternalRemote()
                 SongPlayer.currentState()?.updatePlayingState(false)
-                AppNotice.warning(Lang.t("Lost the connection to {}").replace("{}", target.name))
+                AppNotice.warning(Lang.format("Lost the connection to {}", target.name))
                 CastMediaServer.stop()
             }
         }
@@ -616,7 +654,7 @@ object SpeakerCast {
                     release()
                     ConnectState.clearExternalRemote()
                     SongPlayer.currentState()?.updatePlayingState(false)
-                    AppNotice.show(Lang.t("Stopped playing on {}").replace("{}", target.name))
+                    AppNotice.show(Lang.format("Stopped playing on {}", target.name))
                     scope.launch(commands) { disconnectQuietly() }
                 }
             }
@@ -652,7 +690,7 @@ object SpeakerCast {
                     loadedSong = null
                     loadedUrl = ""
                     if (failed) {
-                        skipUnplayable(song, Lang.t("{} couldn't play “{}”").replaceFirst("{}", target.name).replaceFirst("{}", song.title))
+                        skipUnplayable(song, Lang.format("{} couldn't play “{}”", target.name, song.title))
                     } else {
                         trackEnded(song)
                     }

@@ -25,11 +25,6 @@ data class HttpResponse(
     val body: ByteArray,
     val retryAfterSeconds: Long = 0L,
 ) {
-    fun text(maxLength: Int = 240): String {
-        val decoded = String(body, StandardCharsets.UTF_8)
-        return if (maxLength in 1 until decoded.length) decoded.substring(0, maxLength) else decoded
-    }
-
     val isSuccess: Boolean
         get() = code in 200..299
 }
@@ -42,8 +37,7 @@ typealias ConnectHttpTransport = (
 ) -> HttpResponse
 
 /**
- * HTTP transport for Spotify `spclient.wg.spotify.com` Connect state/command calls
- * and `api.spotify.com/v1/me/player` device/transfer fallbacks.
+ * HTTP transport for Spotify `spclient.wg.spotify.com` Connect state/command calls.
  */
 class ConnectHttpClient(
     private val clientTokenClient: ClientTokenClient,
@@ -75,7 +69,6 @@ class ConnectHttpClient(
         token: SpotifyToken,
         jsonBody: String? = null,
         connectionId: String? = null,
-        includeClientToken: Boolean = true,
     ): HttpResponse = execute(
         method = method,
         url = url,
@@ -85,7 +78,6 @@ class ConnectHttpClient(
         body = jsonBody?.toByteArray(StandardCharsets.UTF_8),
         connectionId = connectionId,
         includeWebOriginHeaders = true,
-        includeClientToken = includeClientToken,
     )
 
     private fun execute(
@@ -97,7 +89,6 @@ class ConnectHttpClient(
         body: ByteArray?,
         connectionId: String?,
         includeWebOriginHeaders: Boolean,
-        includeClientToken: Boolean = true,
     ): HttpResponse {
         val headers = LinkedHashMap<String, String>()
         headers["Authorization"] = "Bearer ${token.accessToken}"
@@ -107,12 +98,7 @@ class ConnectHttpClient(
             headers["Origin"] = "https://open.spotify.com"
             headers["Referer"] = "https://open.spotify.com/"
         }
-        if (includeClientToken) {
-            val ct = token.clientToken ?: clientTokenClient.getOrFetch()
-            if (!ct.isNullOrEmpty()) {
-                headers["client-token"] = ct
-            }
-        }
+        (token.clientToken ?: clientTokenClient.getOrFetch())?.takeIf { it.isNotEmpty() }?.let { headers["client-token"] = it }
         if (!connectionId.isNullOrEmpty()) {
             headers["X-Spotify-Connection-Id"] = connectionId
         }
@@ -129,7 +115,6 @@ class ConnectHttpClient(
 
     companion object {
         const val SPCLIENT_BASE: String = "https://spclient.wg.spotify.com/"
-        const val WEB_API_PLAYER_BASE: String = "https://api.spotify.com/v1/me/player"
         private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
         private const val MAX_GUNZIP_BYTES = 8 * 1024 * 1024
 

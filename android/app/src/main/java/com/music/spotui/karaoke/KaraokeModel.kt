@@ -12,9 +12,9 @@ package com.music.spotui.karaoke
 
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 
 /**
@@ -30,75 +30,101 @@ object KaraokeModel {
 
     fun file(context: Context): File = File(File(context.noBackupFilesDir, "karaoke"), NAME)
 
-    /** True when the verified model is on the device. */
+    /** True when the model is on the device. Only a verified download gets this name. */
     fun installed(context: Context): Boolean = file(context).let { it.isFile && it.length() == SIZE }
 
-    /** Downloads and verifies the model. Worker thread only; a partial file is removed on failure. */
+    /** Downloads and verifies the model. Worker thread only. */
     @Synchronized
     fun download(context: Context, progress: (Long, Long) -> Unit) {
-        if (installed(context)) return
-        val target = file(context)
+        if (!installed(context)) fetch(URL, file(context), SIZE, SHA256, progress)
+    }
+
+    /**
+     * Stores the file at [address] as [target] when it has [size] bytes and the hash [sha256]. What has
+     * arrived when the download is broken off, such as by the end of the song karaoke was on for, stays in
+     * a file beside [target], and the next call asks for the rest.
+     */
+    internal fun fetch(address: String, target: File, size: Long, sha256: String, progress: (Long, Long) -> Unit) {
         target.parentFile?.mkdirs()
-        val part = File(target.parentFile, "$NAME.part")
+        val part = File(target.path + ".part")
+        if (part.length() >= size) part.delete()
+        val connection = open(address, part.length())
         try {
-            var address = URL
-            var connection: HttpURLConnection
-            var hops = 0
-            while (true) {
-                connection = (java.net.URL(address).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", "Spotishit")
-                }
-                val code = connection.responseCode
-                if (code in 300..399 && hops < 5) {
-                    val next = connection.getHeaderField("Location") ?: throw IOException("Redirect without an address")
-                    connection.disconnect()
-                    address = java.net.URL(java.net.URL(address), next).toString()
-                    require(address.startsWith("https://")) { "The model is only fetched over HTTPS" }
-                    hops++
-                    continue
-                }
-                if (code != 200) {
-                    connection.disconnect()
-                    throw IOException("The model download answered HTTP $code")
-                }
-                break
-            }
             val digest = MessageDigest.getInstance("SHA-256")
-            var done = 0L
+            val continued = connection.responseCode == HttpURLConnection.HTTP_PARTIAL
+            var done = if (continued) part.length() else 0L
+            if (continued) digest.updateWith(part)
             connection.inputStream.use { input ->
-                part.outputStream().use { output ->
+                FileOutputStream(part, continued).use { output ->
                     val buffer = ByteArray(64 * 1024)
-                    var last = 0L
+                    var last = done
                     while (true) {
                         if (Thread.currentThread().isInterrupted) throw InterruptedException()
                         val n = input.read(buffer)
                         if (n < 0) break
                         done += n
-                        if (done > SIZE) throw IOException("The model is larger than expected")
+                        if (done > size) break
                         digest.update(buffer, 0, n)
                         output.write(buffer, 0, n)
                         if (done - last >= 256 * 1024) {
                             last = done
-                            progress(done, SIZE)
+                            progress(done, size)
                         }
                     }
                 }
             }
-            connection.disconnect()
-            val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (done != SIZE || hash != SHA256) throw IOException("The downloaded model does not match the published file")
+            if (done < size) throw IOException("The model download ended early")
+            if (done > size || digest.hex() != sha256) {
+                part.delete()
+                throw IOException("The downloaded model does not match the published file")
+            }
             if (!part.renameTo(target)) throw IOException("The model could not be stored")
-            progress(SIZE, SIZE)
+            progress(size, size)
         } finally {
-            part.delete()
+            connection.disconnect()
         }
     }
 
-    /** Removes the model. */
-    fun remove(context: Context) {
-        file(context).delete()
+    /** Asks for the file at [address] from byte [from] on, and follows its redirects. */
+    private fun open(address: String, from: Long): HttpURLConnection {
+        var current = address
+        repeat(6) {
+            val connection = (java.net.URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Spotishit")
+                if (from > 0L) setRequestProperty("Range", "bytes=$from-")
+            }
+            val code = connection.responseCode
+            if (code == HttpURLConnection.HTTP_OK || (code == HttpURLConnection.HTTP_PARTIAL && from > 0L)) return connection
+            val next = connection.getHeaderField("Location")
+            connection.disconnect()
+            if (code !in 300..399) throw IOException("The model download answered HTTP $code")
+            if (next == null) throw IOException("Redirect without an address")
+            current = java.net.URL(java.net.URL(current), next).toString()
+            require(current.startsWith("https://")) { "The model is only fetched over HTTPS" }
+        }
+        throw IOException("The model download was redirected too often")
     }
+
+    /**
+     * Removes [target] when its content is not the published file, so that the next use downloads it again.
+     * Called when the model cannot be opened: its length alone does not show a damaged file.
+     */
+    internal fun removeDamaged(target: File, sha256: String = SHA256) {
+        val stored = MessageDigest.getInstance("SHA-256").apply { updateWith(target) }.hex()
+        if (stored != sha256) target.delete()
+    }
+
+    private fun MessageDigest.updateWith(file: File) = file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            update(buffer, 0, n)
+        }
+    }
+
+    private fun MessageDigest.hex(): String = digest().joinToString("") { "%02x".format(it) }
 }

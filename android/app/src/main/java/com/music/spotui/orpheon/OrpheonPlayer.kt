@@ -18,7 +18,7 @@ import androidx.navigation.NavController
 import com.metrolist.spotify.Spotify
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.stream.TrackLookup
+import com.music.spotui.stream.CatalogReads
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
@@ -70,7 +70,7 @@ object OrpheonPlayer {
         if (ids.isEmpty()) return
         val target = trackIds.getOrNull(index)
         scope.launch {
-            val songs = withContext(Dispatchers.IO) { ids.mapNotNull(::song) }
+            val songs = withContext(Dispatchers.IO) { CatalogReads.songs(ids) }
             if (songs.isEmpty()) {
                 Log.i(TAG, "none of ${ids.size} tapped songs could be found")
                 return@launch
@@ -123,7 +123,7 @@ object OrpheonPlayer {
                 }
                 "album" -> {
                     val page = OrpheonCatalogIds.album(item) ?: return@launch notFound(app)
-                    navController?.navigate(albumRoute(page.name, page.artist, page.releaseDate))
+                    navController?.navigate(albumRoute(page.name, page.artist, page.releaseDate, page.id))
                 }
                 "artist" -> {
                     val page = OrpheonCatalogIds.artist(item) ?: return@launch notFound(app)
@@ -133,24 +133,9 @@ object OrpheonPlayer {
         }
     }
 
-    private fun song(id: String): SongsModel? {
-        val track = runCatching { TrackLookup.find(id) }.getOrNull() ?: return null
-        return SongsModel(
-            id = ("track:$id".hashCode() and Int.MAX_VALUE),
-            title = track.name,
-            album = track.album,
-            singer = track.artists,
-            coverUri = track.cover,
-            url = SongPlayer.buildSpotifyPlayQuery(id, track.name, track.artists),
-            spotifyTrackId = id,
-            explicit = track.explicit,
-            durationMs = track.durationMs,
-        )
-    }
-
     private fun notFound(app: Context) {
         Log.i(TAG, "a tapped catalog item has no Spotify match")
-        com.music.spotui.update.AppNotice.show(app, "This was not found in the catalog")
+        com.music.spotui.update.AppNotice.show(app, "Not found in the catalog")
     }
 
     /**
@@ -188,7 +173,7 @@ object OrpheonPlayer {
                 val album = withContext(Dispatchers.IO) { Spotify.album(id).getOrNull() }
                 val name = album?.name ?: title
                 val artist = album?.artists?.firstOrNull()?.name.orEmpty()
-                if (name.isNotBlank()) navController?.navigate(albumRoute(name, artist, album?.releaseDate.orEmpty()))
+                if (name.isNotBlank()) navController?.navigate(albumRoute(name, artist, album?.releaseDate.orEmpty(), id))
             }
             "episode" -> scope.launch {
                 val episode = withContext(Dispatchers.IO) { Spotify.episodeDetails(id).getOrNull() }

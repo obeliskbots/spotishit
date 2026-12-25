@@ -46,7 +46,7 @@ class AlacReaderTest {
         var total = 0
         val width = (config.bits + 7) / 8
         val packet = ByteArray(width)
-        AlacReader.decode(bytes, 0, bytes.size, config) { frame ->
+        AlacReader.decode(SlidingBytes.of(bytes), config) { frame ->
             assertEquals(config.sampleRate, frame.sampleRate)
             assertEquals(config.bits, frame.bitsPerSample)
             assertEquals(config.channels, frame.samples.size)
@@ -73,13 +73,13 @@ class AlacReaderTest {
         val bytes = fixture("tone_24_48_stereo_alac.m4a")
         val config = assertNotNullValue(AlacReader.config(bytes))
         val full = ArrayList<Int>()
-        AlacReader.decode(bytes, 0, bytes.size, config) { frame ->
+        AlacReader.decode(SlidingBytes.of(bytes), config) { frame ->
             for (i in 0 until frame.blockSize) full += frame.samples[0][i]
             true
         }
         for (cut in intArrayOf(900, 5_000, 20_000, 30_000)) {
             val part = ArrayList<Int>()
-            AlacReader.decode(bytes, 0, cut, config) { frame ->
+            AlacReader.decode(SlidingBytes.of(bytes, cut), config) { frame ->
                 for (i in 0 until frame.blockSize) part += frame.samples[0][i]
                 true
             }
@@ -91,7 +91,7 @@ class AlacReaderTest {
     @Test
     fun losslessAnalysisDecodesAlacFrames() {
         val bytes = fixture("tone_24_48_stereo_alac.m4a")
-        val result = LosslessAnalysis.analyseAlac(bytes, skipSeconds = 0.0, maxSeconds = 1.0)
+        val result = LosslessAnalysis.analyseAlac(SlidingBytes.of(bytes), AlacReader.config(bytes), AlacReader.streamInfo(bytes), maxSeconds = 1.0)
         val report = assertNotNullValue(result.report)
         assertEquals(48_000, report.sampleRate)
         assertEquals(24, report.bitsPerSample)

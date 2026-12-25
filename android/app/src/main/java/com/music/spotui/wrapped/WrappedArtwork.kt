@@ -130,7 +130,7 @@ private object WrappedGrain {
 
 /**
  * Draws a tapered crescent wave band with a Gaussian [BlurMaskFilter]. Works identically on all
- * supported Android API levels (API 29+) because [BlurMaskFilter] runs in offscreen software
+ * supported Android API levels because [BlurMaskFilter] runs in offscreen software
  * rendering when producing cached bitmaps.
  */
 private fun drawBlurredCrescent(
@@ -526,7 +526,7 @@ internal fun ReplayFeatureCover(year: Int, modifier: Modifier = Modifier) {
         },
     ) {
         Text(
-            text = Lang.t("{}\nReplay").replace("{}", year.toString()),
+            text = Lang.format("{}\nReplay", year),
             color = Color(0xFFD5EE74),
             fontFamily = AppTitle,
             fontWeight = FontWeight.Black,
@@ -556,7 +556,7 @@ internal fun StoryFeatureCover(year: Int, modifier: Modifier = Modifier) {
         },
     ) {
         Text(
-            text = Lang.t("Your {}\nStory").replace("{}", year.toString()),
+            text = Lang.format("Your {}\nStory", year),
             color = WrappedPalette.CardLavender,
             fontFamily = AppTitle,
             fontWeight = FontWeight.Black,

@@ -34,14 +34,12 @@ import java.util.concurrent.Executors
 class TvSyncCryptoAndProtocolTest {
 
     @Test
-    fun pairingCodeGenerationAndFormatting() {
+    fun aTypedPairingCodeMayHoldSpacesAndDashes() {
         val code = TvSyncCrypto.generatePairingCode()
         assertEquals(6, code.length)
         assertTrue(code.all { it.isDigit() })
-        val formatted = TvSyncCrypto.formatPairingCode(code)
-        assertEquals(7, formatted.length)
-        assertEquals(' ', formatted[3])
-        assertEquals(code, TvSyncCrypto.normalizeCode(" ${formatted.replace(' ', '-')} "))
+        assertEquals(code, TvSyncCrypto.normalizeCode(" ${code.take(3)}-${code.drop(3)} "))
+        assertEquals("405613", TvSyncCrypto.normalizeCode("٤٠٥ ٦١٣"))
     }
 
     @Test
@@ -202,5 +200,16 @@ class TvSyncCryptoAndProtocolTest {
             "1 800|bbno",
             PhoneDownloadCatalog.titleArtistKey("1-800", "bbno$, Ironmouse"),
         )
+    }
+
+    @Test
+    fun theLanAnswererSleepsUntilAskedOrClosed() {
+        val socket = TvLanDiscovery.bindResponderSocket()!!
+        assertEquals("a wait without a limit", 0, socket.soTimeout)
+        val waiting = Thread { runCatching { socket.receive(java.net.DatagramPacket(ByteArray(8), 8)) } }.apply { start() }
+        Thread.sleep(100)
+        socket.close()
+        waiting.join(5_000)
+        assertFalse("closing the socket ends the wait", waiting.isAlive)
     }
 }

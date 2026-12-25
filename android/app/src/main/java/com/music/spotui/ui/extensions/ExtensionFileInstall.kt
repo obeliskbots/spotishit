@@ -81,14 +81,10 @@ internal object ExtensionFiles {
         val now = System.currentTimeMillis()
         stagingDir.listFiles()?.forEach { if (now - it.lastModified() > STALE_MS) it.delete() }
         val dest = File(stagingDir, "bundle-${UUID.randomUUID()}.sxt")
-        val input = when {
-            uri.scheme.equals("file", ignoreCase = true) -> {
-                val path = uri.path ?: throw IOException("Extension file could not be read.")
-                FileInputStream(File(path))
-            }
-            else -> context.contentResolver.openInputStream(uri)
-                ?: throw IOException("Extension file could not be read.")
-        }
+        // The app that sent the file may not have given access to it. What Android reports then is no text for the listener.
+        val input = runCatching {
+            if (uri.scheme.equals("file", ignoreCase = true)) FileInputStream(File(uri.path!!)) else context.contentResolver.openInputStream(uri)
+        }.getOrNull() ?: throw IOException("Couldn't read that file")
         try {
             input.use { src ->
                 FileOutputStream(dest).use { out ->
@@ -98,7 +94,7 @@ internal object ExtensionFiles {
                         val n = src.read(buf)
                         if (n < 0) break
                         total += n
-                        if (total > maxBytes) throw IOException("Extension file is too large.")
+                        if (total > maxBytes) throw IOException("That file is too large")
                         out.write(buf, 0, n)
                     }
                 }
@@ -160,7 +156,7 @@ internal suspend fun installExtensionFile(context: Context, uri: Uri, store: Ext
     val name = withContext(Dispatchers.IO) { ExtensionFiles.displayName(context, uri) }
     val staged = withContext(Dispatchers.IO) { runCatching { ExtensionFiles.stage(context, uri) } }
     val file = staged.getOrElse { error ->
-        AppNotice.error(error.message?.takeIf { it.isNotBlank() } ?: Lang.t("Extension file could not be read."))
+        AppNotice.error(error.message?.takeIf { it.isNotBlank() } ?: Lang.t("Couldn't read that file"))
         return
     }
     when (withContext(Dispatchers.IO) { ExtensionFiles.kindOf(file, name) }) {
@@ -174,19 +170,19 @@ internal suspend fun installExtensionFile(context: Context, uri: Uri, store: Ext
                 }
             }
             result.fold(
-                onSuccess = { AppNotice.success(langFormat("{} installed", it.manifest.name)) },
-                onFailure = { AppNotice.error(it.message ?: Lang.t("Could not install extension")) },
+                onSuccess = { AppNotice.success(Lang.format("{} installed", it.manifest.name)) },
+                onFailure = { AppNotice.error(it.message ?: Lang.t("Couldn't install it")) },
             )
         }
         ExtensionFileKind.Apk -> {
             file.delete()
             AppNotice.warning(
-                Lang.t("APK extensions are installed like apps. Open the file from your file manager, then approve it under Developer extensions."),
+                Lang.t("Open the APK in your files app"),
             )
         }
         ExtensionFileKind.Unknown -> {
             file.delete()
-            AppNotice.error(Lang.t("This file isn't a Spotishit or Orpheon extension."))
+            AppNotice.error(Lang.t("Not an extension file"))
         }
     }
 }

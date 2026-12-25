@@ -44,9 +44,9 @@ import com.music.spotui.extensions.ExtensionFeature
 import com.music.spotui.extensions.ExtensionPublisherKind
 import com.music.spotui.extensions.ExternalInstallPreview
 import com.music.spotui.extensions.ExternalInstallState
+import com.music.spotui.extensions.isNewerVersion
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.extensions.StorePalette.Accent as AppPalette
-import com.music.spotui.ui.extensions.StorePalette.Outline as ZiroOutline
 import com.music.spotui.ui.extensions.StorePalette.Red as ZiroRed
 import com.music.spotui.ui.extensions.StorePalette.Surface as ZiroSurface
 import com.music.spotui.ui.extensions.StorePalette.Raised as ZiroSurfaceRaised
@@ -71,16 +71,7 @@ fun ExtensionInstallSheet(
         sheetState = sheetState,
         containerColor = ZiroSurface,
         contentColor = ZiroTextPrimary,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 8.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(ZiroOutline),
-            )
-        },
+        dragHandle = { StoreSheetHandle() },
     ) {
         Column(
             modifier = Modifier
@@ -282,7 +273,7 @@ private fun ReadyContent(
     if (preview.tagline.isNotBlank()) {
         Spacer(Modifier.height(12.dp))
         Text(
-            text = preview.tagline,
+            text = rememberExtensionTranslations(listOf(preview.tagline), listOf(preview.name)).of(preview.tagline),
             color = ZiroTextSecondary,
             fontSize = 13.sp,
             lineHeight = 18.sp,
@@ -364,7 +355,7 @@ private fun ReadyContent(
                     .padding(12.dp),
             ) {
                 Text(
-                    text = langFormat(
+                    text = Lang.format(
                         "Installing {} will automatically turn on \"Allow extensions account credentials\" in Extensions > Advanced so it can use your active Spotify session without another login.",
                         preview.name,
                     ),
@@ -376,12 +367,13 @@ private fun ReadyContent(
         }
     }
 
+    val isUpdate = isNewerVersion(preview.version, preview.installedVersion)
     if (preview.installedVersion != null) {
         Spacer(Modifier.height(10.dp))
-        val statusMsg = if (preview.installedVersion == preview.version) {
-            Lang.t("Already installed")
-        } else {
-            langFormat("Update to v{}", preview.version)
+        val statusMsg = when {
+            preview.installedVersion == preview.version -> Lang.t("Already installed")
+            isUpdate -> Lang.format("Update to v{}", preview.version)
+            else -> Lang.name("v${preview.installedVersion} → v${preview.version}")
         }
         Text(
             text = statusMsg,
@@ -425,11 +417,7 @@ private fun ReadyContent(
             )
         }
     } else {
-        val actionLabel = when {
-            preview.installedVersion == null -> Lang.t("Install")
-            preview.installedVersion != preview.version -> langFormat("Update to v{}", preview.version)
-            else -> Lang.t("Install")
-        }
+        val actionLabel = if (isUpdate) Lang.format("Update to v{}", preview.version) else Lang.t("Install")
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),

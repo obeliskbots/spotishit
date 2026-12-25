@@ -51,7 +51,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -63,6 +62,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.foundation.layout.WindowInsets
@@ -83,9 +83,13 @@ import com.music.spotui.data.entity.SearchResults
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.RecentItem
 import com.music.spotui.data.preferences.addRecentItem
+import com.music.spotui.data.preferences.catalogId
 import com.music.spotui.data.preferences.getRecentItems
+import com.music.spotui.data.preferences.recentAlbum
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
 import com.music.spotui.tvsync.PhoneDownloadCatalog
+import com.music.spotui.ui.components.TiltedCover
 import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppTitle
 import com.music.spotui.ui.viewmodel.SearchViewModel
@@ -105,14 +109,13 @@ private sealed class TvSearchRow {
     }
 
     data class Album(val album: AlbumsModel) : TvSearchRow() {
-        override val key: String get() = "l:${album.name}:${album.artists}"
+        override val key: String get() = "l:${album.spotifyId.ifBlank { "${album.name}:${album.artists}" }}"
     }
 }
 
 /**
  * [results] with at most one entry per list key in each list. Lazy lists refuse a repeated key,
- * and the catalog can return two entries that share one (two editions of an album with the same
- * name and artists, for example), which would end the screen with an error.
+ * and the catalog can return two entries that share one, which would end the screen with an error.
  */
 private fun distinctRows(results: SearchResults): SearchResults = results.copy(
     songs = results.songs.distinctBy { TvSearchRow.Song(it).key },
@@ -161,8 +164,9 @@ fun TvSearchScreen(
     onSelectHome: () -> Unit,
     onSelectLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
+    onOpenAlbum: (name: String, artist: String, id: String) -> Unit,
     onOpenArtist: (name: String, id: String) -> Unit,
+    onOpenShow: (id: String, name: String) -> Unit,
     onOpenCategory: (genre: String, title: String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -176,6 +180,7 @@ fun TvSearchScreen(
 
     val barFocus = remember { FocusRequester() }
     val fieldFocus = remember { FocusRequester() }
+    val pageFocus = LocalTvPageFocus.current
 
     // Typing is debounced so each key press does not start a catalogue request.
     LaunchedEffect(query) {
@@ -194,8 +199,10 @@ fun TvSearchScreen(
     // Opening Search with nothing typed puts the cursor in the bar and brings up the keyboard.
     LaunchedEffect(Unit) {
         delay(80L)
-        runCatching { barFocus.requestFocus() }
-        if (query.isBlank()) editing = true
+        pageFocus?.open {
+            barFocus.requestFocus()
+            if (query.isBlank()) editing = true
+        }
     }
 
     fun finishEditing() {
@@ -255,8 +262,8 @@ fun TvSearchScreen(
                 )
                 playSong(song)
             }
-            "artist" -> onOpenArtist(item.name, item.key.takeIf { it != item.name }.orEmpty())
-            "album" -> onOpenAlbum(item.name, item.singer)
+            "artist" -> onOpenArtist(item.name, item.catalogId)
+            "album" -> onOpenAlbum(item.name, item.singer, item.catalogId)
         }
     }
 
@@ -322,15 +329,14 @@ fun TvSearchScreen(
         var filter by rememberSaveable(query.trim()) { mutableStateOf("All") }
         val shown = if (filter in filters) filter else "All"
 
-        if (query.isNotBlank() && mixed.isNotEmpty()) {
-            Row(
+        if (query.isNotBlank() && filters.size > 1) {
+            TvFilterPills(
+                labels = filters,
+                selected = shown,
+                onSelect = { filter = it },
                 modifier = Modifier.padding(horizontal = TvDimens.screenPadding).padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                filters.forEach { label ->
-                    TvFocusPill(label = label, selected = shown == label, compact = true, onClick = { filter = label })
-                }
-            }
+                compact = true,
+            )
         }
 
         fun openArtist(artist: ArtistsModel) {
@@ -339,24 +345,24 @@ fun TvSearchScreen(
         }
 
         fun openAlbum(album: AlbumsModel) {
-            rememberRecent(RecentItem(type = "album", key = album.name, name = album.name, singer = album.artists, image = album.coverUri))
-            onOpenAlbum(album.name, album.artists)
+            rememberRecent(recentAlbum(album))
+            onOpenAlbum(album.name, album.artists, album.spotifyId)
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 query.isBlank() -> TvBrowseAll(onOpenCategory = onOpenCategory)
 
-                resultsResp is Response.Loading && mixed.isEmpty() -> CircularProgressIndicator(
+                resultsResp is Response.Loading && filters.size == 1 -> CircularProgressIndicator(
                     color = TvColors.accent(),
                     modifier = Modifier.align(Alignment.Center),
                 )
 
-                mixed.isEmpty() && results.episodes.isEmpty() -> Column(
+                filters.size == 1 -> Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("No results found for \"${query.trim()}\"", color = Color.White, fontFamily = AppTitle, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(Lang.format("No results found for \"{}\"", query.trim()), color = Color.White, fontFamily = AppTitle, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
                     Text("Check the spelling, or try fewer or different words.", color = Color.White.copy(alpha = 0.6f), fontFamily = AppSans, fontSize = 14.sp)
                 }
@@ -365,10 +371,12 @@ fun TvSearchScreen(
                     contentPadding = PaddingValues(bottom = 60.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item(key = "top") {
-                        TvSearchShelf("Top results") {
-                            items(mixed.take(12), key = { it.key }) { row ->
-                                TvSearchCard(row, phoneDownloads, ::playSong, ::openArtist, ::openAlbum)
+                    if (mixed.isNotEmpty()) {
+                        item(key = "top") {
+                            TvSearchShelf("Top results") {
+                                items(mixed.take(12), key = { it.key }) { row ->
+                                    TvSearchCard(row, phoneDownloads, ::playSong, ::openArtist, ::openAlbum)
+                                }
                             }
                         }
                     }
@@ -393,7 +401,7 @@ fun TvSearchScreen(
                     if (results.albums.isNotEmpty()) {
                         item(key = "albums") {
                             TvSearchShelf("Albums") {
-                                items(results.albums, key = { "l:${it.name}:${it.artists}" }) { album ->
+                                items(results.albums, key = { TvSearchRow.Album(it).key }) { album ->
                                     TvSearchCard(TvSearchRow.Album(album), phoneDownloads, ::playSong, ::openArtist, ::openAlbum)
                                 }
                             }
@@ -409,7 +417,7 @@ fun TvSearchScreen(
                                         imageUrl = show.coverUri,
                                         circular = false,
                                         onFocused = {},
-                                        onClick = {},
+                                        onClick = { onOpenShow(show.id, show.name) },
                                     )
                                 }
                             }
@@ -466,7 +474,7 @@ fun TvSearchScreen(
                                         imageUrl = show.coverUri,
                                         circular = false,
                                         onFocused = {},
-                                        onClick = {},
+                                        onClick = { onOpenShow(show.id, show.name) },
                                     )
                                 }
                             }
@@ -512,8 +520,8 @@ private fun TvSearchCard(
             val onPhone = remember(row.song.id, phoneDownloads) { PhoneDownloadCatalog.hasTrack(row.song) }
             TvHomeCarouselCard(
                 title = row.song.title,
-                subtitle = listOf(row.song.album, row.song.singer).filter { it.isNotBlank() }.joinToString(" • ") +
-                    if (onPhone) " • On your phone" else "",
+                subtitle = listOf(row.song.album, row.song.singer).filter { it.isNotBlank() }.joinToString(" • ").let(Lang::name) +
+                    if (onPhone) " • " + Lang.t("On your phone") else "",
                 imageUrl = row.song.coverUri,
                 circular = false,
                 onFocused = {},
@@ -530,7 +538,7 @@ private fun TvSearchCard(
         )
         is TvSearchRow.Album -> TvHomeCarouselCard(
             title = row.album.name,
-            subtitle = "Album • ${row.album.artists}",
+            subtitle = "Album • ${Lang.name(row.album.artists)}",
             imageUrl = row.album.coverUri,
             circular = false,
             onFocused = {},
@@ -709,15 +717,14 @@ private fun TvBrowseTile(name: String, color: Color, genre: String, modifier: Mo
         modifier = modifier.height(92.dp),
     ) {
         if (cover.isNotBlank()) {
-            TvImage(
-                model = cover,
+            val sizePx = with(LocalDensity.current) { 64.dp.roundToPx() }
+            TiltedCover(
+                url = remember(cover, sizePx) { TvImages.sized(cover, sizePx) },
                 size = 64.dp,
                 shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 14.dp, y = 10.dp)
-                    .rotate(25f)
-                    .size(64.dp),
+                degrees = 25f,
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = 14.dp, y = 10.dp),
+                rules = { TvImages.decodedAt(it, sizePx).optionalCenterCrop() },
             )
         }
         Text(

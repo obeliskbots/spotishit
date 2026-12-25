@@ -16,59 +16,23 @@ import android.view.View
 import com.music.spotui.lyrics.SpicyLyrics
 
 /**
- * Adapter between Compose's `AndroidView` and the Spicy lyrics view.
- *
- * [create] returns a one-argument function. In [MODE_CREATE] the argument is a [Context] and
- * the result is a newly built lyrics view. In [MODE_BIND] the argument is an existing view that
- * is rebound to the current track. The adapter is also a [Runnable]: the lyrics view calls
- * `run` when the user requests an action, and that runs the callback passed to [create].
+ * The two functions `AndroidView` needs for the Spicy lyrics view: [create] builds a lyrics view,
+ * [bind] points an existing one at the current track. The lyrics view runs the given action when
+ * the listener closes or expands it.
  */
-class SpicyHook private constructor() : (Any?) -> Any?, Runnable {
+object SpicyHook {
+    fun create(
+        inline: Boolean,
+        title: String,
+        artist: String,
+        album: String,
+        action: () -> Unit,
+    ): (Context) -> View = { context -> SpicyLyrics.build(context, inline, action, title, artist, album) }
 
-    private var mode: Int = MODE_CREATE
-    private var inline: Boolean = false
-    private var title: String = ""
-    private var artist: String = ""
-    private var album: String = ""
-    private var callback: (() -> Unit)? = null
-
-    override fun invoke(target: Any?): Any? {
-        if (mode == MODE_CREATE) {
-            return SpicyLyrics.build(target as Context, inline, this, title, artist, album)
-        }
-        SpicyLyrics.bind(target as View, title, artist, album, this)
-        return Unit
-    }
-
-    override fun run() {
-        callback?.invoke()
-    }
-
-    companion object {
-        /** Builds a new lyrics view from a [Context]. */
-        const val MODE_CREATE = 0
-
-        /** Rebinds an existing lyrics view to the current track. */
-        const val MODE_BIND = 1
-
-        /** Creates the adapter for one mode, one lyrics layout and one set of track fields. */
-        @JvmStatic
-        fun create(
-            mode: Int,
-            inline: Boolean,
-            title: String,
-            artist: String,
-            album: String,
-            callback: () -> Unit,
-        ): (Any?) -> Any? {
-            val hook = SpicyHook()
-            hook.mode = mode
-            hook.inline = inline
-            hook.title = title
-            hook.artist = artist
-            hook.album = album
-            hook.callback = callback
-            return hook
-        }
-    }
+    fun bind(
+        title: String,
+        artist: String,
+        album: String,
+        action: () -> Unit,
+    ): (View) -> Unit = { view -> SpicyLyrics.bind(view, title, artist, album, action) }
 }

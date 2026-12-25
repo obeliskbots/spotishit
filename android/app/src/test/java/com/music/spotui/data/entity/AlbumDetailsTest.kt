@@ -11,12 +11,18 @@
 
 package com.music.spotui.data.entity
 
+import android.app.Application
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Tests the release year, written-out date and small print shown on the album page. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class AlbumDetailsTest {
     @Test
     fun yearComesFromEveryStoredDateForm() {
@@ -34,6 +40,7 @@ class AlbumDetailsTest {
         assertEquals("March 29, 2019", AlbumDetails.longDate("2019-03-29T00:00:00Z", "day", us))
         assertEquals("March 29, 2019", AlbumDetails.longDate("2019-03-29", "", us))
         assertEquals("March 2019", AlbumDetails.longDate("2019-03-01T00:00:00Z", "month", us))
+        assertEquals("2019年3月", AlbumDetails.longDate("2019-03-01T00:00:00Z", "month", Locale.JAPAN))
         assertEquals("1975", AlbumDetails.longDate("1975-01-01T00:00:00Z", "year", us))
         assertEquals("1975", AlbumDetails.longDate("1975", "", us))
         assertEquals("", AlbumDetails.longDate("", "day", us))
@@ -65,13 +72,5 @@ class AlbumDetailsTest {
         val unnamed = AlbumDetails(label = "Darkroom", copyrights = listOf("℗ 2019 Universal"))
         assertEquals(listOf("Darkroom", "℗ 2019 Universal"), unnamed.creditLines())
         assertEquals(emptyList<String>(), AlbumDetails().creditLines())
-    }
-
-    @Test
-    fun summaryCountsSongsAndTheirLength() {
-        assertEquals("12 songs, 43 min 10 sec", AlbumDetails.summary(12, (43 * 60 + 10) * 1000L))
-        assertEquals("20 songs, 1 hr 12 min", AlbumDetails.summary(20, (72 * 60 + 30) * 1000L))
-        assertEquals("1 song, 3 min 5 sec", AlbumDetails.summary(1, 185_000L))
-        assertEquals("4 songs", AlbumDetails.summary(4, 0L))
     }
 }

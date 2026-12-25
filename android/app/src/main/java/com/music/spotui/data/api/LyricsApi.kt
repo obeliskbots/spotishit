@@ -15,7 +15,10 @@ import android.content.Context
 import android.util.Log
 import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.Lyrics
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.PlaybackRecoveryPolicy
 import com.music.spotui.lyrics.ResourceMap
+import com.music.spotui.update.NetworkNotice
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -35,7 +38,8 @@ import java.util.concurrent.ConcurrentHashMap
  * title-only search.
  *
  * Results and misses are kept in a bounded in-memory cache keyed by title and
- * artist. A miss is retried after [MISS_RETRY_MS].
+ * artist. A miss is retried after [MISS_RETRY_MS], and so are lyrics that stand in
+ * for Spotify's own because its server did not answer.
  */
 object LyricsApi {
     private const val BASE = "https://lrclib.net/api"
@@ -45,12 +49,15 @@ object LyricsApi {
 
     // A "not found" is often a timeout or a flaky connection rather than a fact,
     // so a cached miss is only trusted for this long.
-    private class Miss(val at: Long = System.currentTimeMillis())
+    private class Miss(val at: Long = System.currentTimeMillis(), val standIn: Lyrics? = null)
     private const val MISS_RETRY_MS = 120_000L
 
     /** Lyrics results and misses ([Miss]) keyed by the cache key, bounded to 24 entries. */
     @Suppress("UNCHECKED_CAST")
     private val cache = ResourceMap.create(24) as ConcurrentHashMap<String, Any> // Lyrics | Miss
+
+    /** The pauses between requests for Spotify's lyrics while its server fails, for all songs together. */
+    private val spotifyPause = RetryPause(longArrayOf(5_000L, 15_000L, 30_000L, 60_000L, 120_000L, 300_000L))
     private val prefetchScope =
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
@@ -71,22 +78,48 @@ object LyricsApi {
             .trim()
     }
 
-    // Maps a cache key to the Spotify track id of the matching queue entry. The
-    // mapping is filled by [registerTracks] and bounded to 256 entries.
-    private val trackIds: ConcurrentHashMap<String, String> =
-        ResourceMap.create(256) as ConcurrentHashMap<String, String>
+    /** Now Playing, the lyrics page and the lock screen ask for the playing song within a second of each other. */
+    private val spotifyAnswer = SharedFetch<Lyrics>()
 
+    /** How many songs of the queues set last are known by their Spotify track id. */
+    private const val TRACK_IDS = 256
+
+    // Maps a cache key to the Spotify track id of the matching queue entry. The
+    // mapping is filled by [trackId] and bounded to [TRACK_IDS] entries.
+    private val trackIds: ConcurrentHashMap<String, String> =
+        ResourceMap.create(TRACK_IDS) as ConcurrentHashMap<String, String>
+
+    /** The songs of queues that are not in [trackIds] yet, the newest last. Guarded by itself. */
+    private val waiting = ArrayDeque<List<SongsModel>>()
 
     /**
-     * Records the Spotify track id of each song that has one, so that [fetch] can
-     * try Spotify's lyrics for it. Songs without an id or a title are skipped.
+     * Keeps the songs that have a Spotify track id, so that [fetch] can try
+     * Spotify's lyrics for them. Songs without an id or a title are skipped.
+     *
+     * This runs on the main thread for every queue that is set. A cache key takes
+     * several regular expressions, so the keys are made by [trackId] when lyrics
+     * are asked for, which the phone's interface does not do here.
      */
-    fun registerTracks(songs: List<com.music.spotui.data.entity.SongsModel>) {
-        for (s in songs) {
-            if (s.spotifyTrackId.isNotBlank() && s.title.isNotBlank()) {
-                trackIds[cacheKey(s.title, s.singer)] = s.spotifyTrackId
-            }
+    fun registerTracks(songs: List<SongsModel>) {
+        val known = songs.filter { it.spotifyTrackId.isNotBlank() && it.title.isNotBlank() }.takeLast(TRACK_IDS)
+        if (known.isEmpty()) return
+        synchronized(waiting) {
+            waiting.addLast(known)
+            // An older queue is dropped once the newer ones fill the mapping by themselves.
+            while (waiting.sumOf { it.size } - waiting.first().size >= TRACK_IDS) waiting.removeFirst()
         }
+    }
+
+    /** The Spotify track id of the song with this title and artist among the queues set last. */
+    internal fun trackId(title: String, artist: String): String? = trackId(cacheKey(title, artist))
+
+    private fun trackId(key: String): String? = synchronized(trackIds) {
+        while (true) {
+            // Held only for this, so a queue that is being set never waits for the keys.
+            val songs = synchronized(waiting) { waiting.removeFirstOrNull() } ?: break
+            for (song in songs) trackIds[cacheKey(song.title, song.singer)] = song.spotifyTrackId
+        }
+        trackIds[key]
     }
 
     /**
@@ -110,7 +143,7 @@ object LyricsApi {
         val key = cacheKey(title, artist)
         when (val cached = cache[key]) {
             is Lyrics -> return cached
-            is Miss -> if (System.currentTimeMillis() - cached.at < MISS_RETRY_MS) return null
+            is Miss -> if (System.currentTimeMillis() - cached.at < MISS_RETRY_MS) return cached.standIn
         }
 
         val primaryArtist = artist.substringBefore(",").trim()
@@ -120,7 +153,10 @@ object LyricsApi {
         //    shows, keyed by track id, so no title/artist matching can go wrong.
         // 2) LRCLIB fallback: exact get + fuzzy search fired CONCURRENTLY, then a
         //    title-only search. Serial fallbacks used to stack 3 × 5s timeouts.
-        val result = fromSpotify(key) ?: kotlinx.coroutines.coroutineScope {
+        val fromSpotify = fromSpotify(key)
+        // Read before the slower lookups, during which Spotify may answer for another song.
+        val spotifyFailed = fromSpotify == null && trackIds[key] != null && spotifyPause.failing()
+        val result = fromSpotify ?: kotlinx.coroutines.coroutineScope {
             val exact = async(kotlinx.coroutines.Dispatchers.IO) {
                 getExact(cleaned, primaryArtist, album, durationSec)
             }
@@ -131,7 +167,7 @@ object LyricsApi {
                 ?: fuzzy.await()
                 ?: searchTitleOnly(cleaned, primaryArtist, durationSec)
         }
-        cache[key] = result ?: Miss()
+        cache[key] = result?.takeUnless { spotifyFailed } ?: Miss(standIn = result)
         return result
     }
 
@@ -141,7 +177,7 @@ object LyricsApi {
      * response has no lines.
      */
     suspend fun fromSpotify(key: String): Lyrics? {
-        val trackId = trackIds[key] ?: return null
+        val trackId = trackId(key) ?: return null
         return fromSpotifyTrack(com.music.spotui.MyApplication.instance, trackId)
     }
 
@@ -152,22 +188,27 @@ object LyricsApi {
     }
 
     private suspend fun fromSpotifyTrack(context: Context, trackId: String): Lyrics? {
+        if (spotifyPause.running()) return null
         // The web token expires hourly — refresh before hitting color-lyrics.
         runCatching {
             SpotifyTokenProvider.ensureToken(context)
         }
-        return com.metrolist.spotify.Spotify.lyrics(trackId).fold(
-            onSuccess = { sp ->
-                Lyrics(
-                    lines = sp.lines.map { LyricLine(it.startMs, it.words) },
-                    synced = sp.synced,
-                ).takeIf { it.lines.isNotEmpty() }
-            },
-            onFailure = {
+        return spotifyAnswer.load(trackId) {
+            com.metrolist.spotify.Spotify.lyrics(trackId).map { sp ->
+                Lyrics(lines = sp.lines.map { LyricLine(it.startMs, it.words) }, synced = sp.synced)
+            }
+        }.onSuccess { spotifyPause.over() }
+            .onFailure {
                 Log.d("LyricsApi", "spotify lyrics miss for $trackId: ${it.message}")
-                null
-            },
-        )
+                noteFailure(context, it)
+            }
+            .getOrNull()?.takeIf { it.lines.isNotEmpty() }
+    }
+
+    /** A failing server ends the requests for a while; an answer about the song does not. */
+    private fun noteFailure(context: Context, error: Throwable) {
+        val failed = PlaybackRecoveryPolicy.isServerFailure(error) || PlaybackRecoveryPolicy.isNetworkThrowable(error)
+        if (!failed) spotifyPause.over() else if (!NetworkNotice.isOffline(context)) spotifyPause.failed()
     }
 
     /** Exact lookup on LRCLIB by title, artist and optionally album and duration. */
@@ -179,7 +220,7 @@ object LyricsApi {
             if (album.isNotBlank()) append("&album_name=").append(enc(album))
             if (durationSec > 0) append("&duration=").append(durationSec)
         }
-        val body = httpGet(url) ?: return null
+        val body = lrclib(url) ?: return null
         return runCatching { parse(JSONObject(body)) }.getOrNull()
     }
 
@@ -197,7 +238,7 @@ object LyricsApi {
         searchUrl("$BASE/search?track_name=${enc(title)}", artist, durationSec)
 
     private fun searchUrl(url: String, preferArtist: String?, durationSec: Int): Lyrics? {
-        val body = httpGet(url) ?: return null
+        val body = lrclib(url) ?: return null
         val arr = runCatching { JSONArray(body) }.getOrNull() ?: return null
         if (arr.length() == 0) return null
         // Prefer the candidate whose duration is closest, that has synced lyrics,
@@ -256,6 +297,10 @@ object LyricsApi {
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    /** Reads an address of LRCLIB and returns its answer, or null; tests replace it. */
+    @Volatile
+    internal var lrclib: (String) -> String? = ::httpGet
 
     private fun httpGet(spec: String): String? = runCatching {
         val conn = (URL(spec).openConnection() as HttpURLConnection).apply {

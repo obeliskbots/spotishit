@@ -317,7 +317,8 @@ final class DjMood {
             }
             out.append(out.length() > 0 ? ", " : "").append("sets: ").append(String.join("/", sets));
         }
-        out.append(out.length() > 0 ? ", " : "").append(familiarity >= 0.75f ? "mostly familiar" : familiarity <= 0.3f ? "mostly new" : "mixed familiar and new");
+        out.append(out.length() > 0 ? ", " : "")
+                .append(familiarity >= 0.75f ? "mostly familiar" : familiarity <= 0.3f ? "mostly new" : "mixed familiar and new");
         return out.toString();
     }
 

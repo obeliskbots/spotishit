@@ -70,11 +70,11 @@ class ListeningSignalsContextTest {
     @Test
     fun savingReplacesThePreviousFileAndLeavesNoTemporaryFile() {
         ListeningSignals.remember((0 until 50).map(::song))
-        val target = File(dir, "cache-signals.json")
+        val target = File(dir, "cache-signals.bin")
         ListeningSignals.writeForTest(target)
         ListeningSignals.remember((50 until 80).map(::song))
         ListeningSignals.writeForTest(target)
-        assertFalse(File(dir, "cache-signals.json.tmp").exists())
+        assertFalse(File(dir, "cache-signals.bin.tmp").exists())
         ListeningSignals.clear()
         ListeningSignals.readForTest(target)
         assertNotNull(ListeningSignals.song(song(79).spotifyTrackId))
@@ -84,7 +84,7 @@ class ListeningSignalsContextTest {
     fun failedReplaceKeepsWhatWasThereAndRemovesTheTemporaryFile() {
         ListeningSignals.remember((0 until 10).map(::song))
         // The target path is taken by a folder that cannot be replaced.
-        val target = File(dir, "cache-signals.json")
+        val target = File(dir, "cache-signals.bin")
         assertTrue(target.mkdirs())
         File(target, "keep").writeText("previous")
         try {
@@ -94,7 +94,7 @@ class ListeningSignalsContextTest {
             // Reported to the caller, which schedules another attempt.
         }
         assertEquals("previous", File(target, "keep").readText())
-        assertFalse(File(dir, "cache-signals.json.tmp").exists())
+        assertFalse(File(dir, "cache-signals.bin.tmp").exists())
     }
 
     private fun song(i: Int): SongsModel {

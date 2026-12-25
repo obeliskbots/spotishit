@@ -16,13 +16,14 @@ space around it, and writes:
 
   mipmap-<density>/ic_launcher_fg_<variant>.webp  adaptive foreground per icon choice
   mipmap-<density>/ic_launcher_monochrome.webp    themed-icon layer (alpha mask)
-  mipmap-<density>/ic_launcher.webp, _round.webp    pre-composited icons for widgets and
-                                                  launchers that do not use adaptive icons
+  drawable-<density>/ic_stat_spotishit.webp       the same mark for the notification of the player
   drawable-nodpi/iconpack_spotishit_*.webp,        an ADW-format icon pack of every style, so
   xml/drawable.xml, xml/appfilter.xml             icon theme apps can offer them
 
 The backgrounds are vector drawables in res/drawable (ic_launcher_bg_<variant>.xml), so
-the pre-composited bitmaps here reproduce them with the same colours.
+the icon pack pictures and the preview here reproduce them with the same colours. Every
+Android version that the app supports uses the adaptive icons (mipmap-anydpi-v26), so there
+are no finished icons for each density.
 
 Run from android/:  python tools/icons/make_launcher_icons.py [--preview out.png]
 """
@@ -40,7 +41,8 @@ RES = os.path.join(HERE, "..", "..", "app", "src", "main", "res")
 PACK_RES = os.path.join(HERE, "..", "..", "app", "src", "mobile", "res")
 BALLS = os.path.join(HERE, "balls")
 
-DENSITIES = {"mdpi": 1.0, "hdpi": 1.5, "xhdpi": 2.0, "xxhdpi": 3.0, "xxxhdpi": 4.0}
+# Screens of a lower density draw the pictures for xhdpi smaller.
+DENSITIES = {"xhdpi": 2.0, "xxhdpi": 3.0, "xxxhdpi": 4.0}
 
 # The master artwork is 432 px for 108 dp; its ball disc is 304 px wide, centred.
 MASTER = 432
@@ -188,6 +190,17 @@ def monochrome(size, style="tiles"):
     return out
 
 
+def notification(size):
+    """The single-colour mark cropped to the ball and its sparkle, for a 24 dp notification icon."""
+    unit = size * 8 / 108.0
+    side = 57.4 * unit
+    left, top = 54.55 * unit - side / 2, 53.7 * unit - side / 2
+    mark = monochrome(size * 8).split()[3].resize((size, size), Image.LANCZOS, (left, top, left + side, top + side))
+    out = Image.new("RGBA", (size, size), (255, 255, 255, 0))
+    out.putalpha(mark)
+    return out
+
+
 def masked(layer, shape):
     """Applies a launcher mask (circle or rounded square) to a 108 dp layer."""
     size = layer.size[0]
@@ -207,7 +220,8 @@ def masked(layer, shape):
     return out.crop((crop, crop, size - crop, size - crop))
 
 
-def legacy(variant, size108, shape):
+def finished(variant, size108, shape):
+    """The icon as a launcher with this mask shows it."""
     layer = Image.alpha_composite(background(variant, size108), foreground(BALL_OF[variant], size108))
     return masked(layer, shape)
 
@@ -328,12 +342,7 @@ def main():
             save_webp(foreground(ball, size), os.path.join(folder, "ic_launcher_fg_%s" % ball),
                       lossy=True)
         save_webp(monochrome(size), os.path.join(folder, "ic_launcher_monochrome"))
-        legacy_size = round(48 * scale)
-        work = round(legacy_size * 108 / 72)
-        save_webp(legacy("disco", work, "square").resize((legacy_size, legacy_size), Image.LANCZOS),
-                  os.path.join(folder, "ic_launcher"), lossy=True)
-        save_webp(legacy("disco", work, "circle").resize((legacy_size, legacy_size), Image.LANCZOS),
-                  os.path.join(folder, "ic_launcher_round"), lossy=True)
+        save_webp(notification(round(24 * scale)), os.path.join(RES, "drawable-" + dens, "ic_stat_spotishit"))
 
     if len(sys.argv) > 2 and sys.argv[1] == "--preview":
         preview(sys.argv[2])
@@ -345,7 +354,7 @@ def preview(path):
     cell = 240
     rows = []
     for shape in ("circle", "square"):
-        row = [legacy(v, size, shape) for v in BACKGROUNDS]
+        row = [finished(v, size, shape) for v in BACKGROUNDS]
         rows.append(row)
     themed = []
     for bg, fg in (("#1F1F1F", "#D6D6D6"), ("#DDE3F0", "#2B3A55"), ("#3B2A1F", "#F1D9C4")):

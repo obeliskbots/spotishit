@@ -12,21 +12,20 @@
 package com.music.spotui.ui.tv
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -35,42 +34,46 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.components.BeatReactivePlayingBars
+import com.music.spotui.ui.components.redrawnAlone
+import com.music.spotui.ui.components.rememberStepClock
+import com.music.spotui.ui.components.sway
+import com.music.spotui.ui.components.visibleDelay
 import com.music.spotui.ui.theme.AppPalette
 import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
@@ -83,6 +86,9 @@ import com.music.spotui.ui.theme.ZiroSurfaceRaised
  * reads the animated value only while drawing, so an animating focus change redraws the control
  * without recomposing it. On low-end devices the scale is applied without animation.
  */
+
+/** Text and icons on a white or light grey control. */
+private val Ink = Color(0xFF0E1114)
 
 /** Returns the focus scale as a state that is only read while drawing. */
 @Composable
@@ -100,9 +106,9 @@ private fun focusScale(focused: Boolean, target: Float): State<Float> {
 
 /** Scales the element in its graphics layer without recomposing on every animation frame. */
 private fun Modifier.layerScale(scale: State<Float>): Modifier = graphicsLayer {
-    val s = scale.value
-    scaleX = s
-    scaleY = s
+    val factor = scale.value
+    scaleX = factor
+    scaleY = factor
 }
 
 /**
@@ -120,9 +126,9 @@ fun TvFocusableSurface(
     unfocusedBorderColor: Color = Color.Transparent,
     focusedScale: Float = 1.04f,
     onFocused: (() -> Unit)? = null,
-    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scale = focusScale(focused, focusedScale)
     val currentOnFocused by rememberUpdatedState(onFocused)
@@ -142,13 +148,26 @@ fun TvFocusableSurface(
                     Modifier
                 },
             )
+            .then(rememberFocusReturn())
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
     ) {
         content(focused)
     }
 }
 
-/** Focusable pill button used for filter chips and actions. */
+/** Buttons beside each other; those that do not fit, as in a language with long words, begin another line. */
+@Composable
+fun TvPillRow(modifier: Modifier = Modifier, spacing: Dp = 12.dp, content: @Composable FlowRowScope.() -> Unit) = FlowRow(
+    modifier = modifier,
+    horizontalArrangement = Arrangement.spacedBy(spacing),
+    verticalArrangement = Arrangement.spacedBy(spacing),
+    content = content,
+)
+
+/**
+ * Focusable pill button used for filter chips and actions. [leadingIcon] is given the colour of the
+ * text, and [compact] makes the pill smaller, for a row of many.
+ */
 @Composable
 fun TvFocusPill(
     label: String,
@@ -156,43 +175,39 @@ fun TvFocusPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     leadingIcon: (@Composable (tint: Color) -> Unit)? = null,
-    onFocused: (() -> Unit)? = null,
     compact: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scale = focusScale(focused, 1.06f)
-    val currentOnFocused by rememberUpdatedState(onFocused)
-    LaunchedEffect(focused) {
-        if (focused) currentOnFocused?.invoke()
-    }
     // Selected: light grey fill. Focused: white fill with a white ring around it, so the two
     // states stay distinguishable when a selected chip is also the focused one.
-    val bg = when {
+    val background = when {
         focused -> Color.White
         selected -> Color(0xFFCFD3D6)
         else -> Color.White.copy(alpha = 0.12f)
     }
-    val fg = if (focused || selected) Color(0xFF0E1114) else Color.White
+    val textColor = if (focused || selected) Ink else Color.White
     Row(
         modifier = modifier
             .layerScale(scale)
             .border(2.dp, if (focused) Color.White else Color.Transparent, CircleShape)
             .padding(3.dp)
             .clip(CircleShape)
-            .background(bg, CircleShape)
+            .background(background, CircleShape)
+            .then(rememberFocusReturn())
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (compact) 7.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         if (leadingIcon != null) {
-            leadingIcon(fg)
+            leadingIcon(textColor)
             Spacer(Modifier.width(8.dp))
         }
         Text(
             text = label,
-            color = fg,
+            color = textColor,
             fontFamily = AppSans,
             fontSize = if (compact) 13.sp else 15.sp,
             fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
@@ -202,8 +217,46 @@ fun TvFocusPill(
 }
 
 /**
+ * A row of filter pills. Moving into the row from above or below lands on the [selected] pill;
+ * without this the focus goes to whichever pill is nearest to the control it leaves.
+ */
+@Composable
+fun TvFilterPills(
+    labels: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val selectedPill = remember { FocusRequester() }
+    val hasSelected = selected in labels
+    Row(
+        modifier = modifier
+            .focusProperties {
+                onEnter = {
+                    val fromOtherRow = requestedFocusDirection == FocusDirection.Up ||
+                        requestedFocusDirection == FocusDirection.Down
+                    if (fromOtherRow && hasSelected) selectedPill.requestFocus()
+                }
+            }
+            .focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+    ) {
+        labels.forEach { label ->
+            TvFocusPill(
+                label = label,
+                selected = label == selected,
+                onClick = { onSelect(label) },
+                modifier = if (label == selected) Modifier.focusRequester(selectedPill) else Modifier,
+                compact = compact,
+            )
+        }
+    }
+}
+
+/**
  * Circular remote-control button (Play, Shuffle, Previous, Next, Repeat). Focus shows a white
- * ring with a small gap around the button.
+ * ring with a small gap around the button. [content] is given the colour for its icon.
  */
 @Composable
 fun TvFocusCircleButton(
@@ -213,18 +266,13 @@ fun TvFocusCircleButton(
     containerColor: Color = Color.White.copy(alpha = 0.14f),
     focusedContainerColor: Color = Color.White,
     contentColor: Color = Color.White,
-    focusedContentColor: Color = Color(0xFF0E1114),
+    focusedContentColor: Color = Ink,
     ringColor: Color = TvColors.focusRing,
-    onFocused: (() -> Unit)? = null,
     content: @Composable BoxScope.(tint: Color, focused: Boolean) -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scale = focusScale(focused, 1.08f)
-    val currentOnFocused by rememberUpdatedState(onFocused)
-    LaunchedEffect(focused) {
-        if (focused) currentOnFocused?.invoke()
-    }
     Box(
         modifier = modifier
             .layerScale(scale)
@@ -237,6 +285,7 @@ fun TvFocusCircleButton(
             .padding(5.dp)
             .clip(CircleShape)
             .background(if (focused) focusedContainerColor else containerColor, CircleShape)
+            .then(rememberFocusReturn())
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -284,39 +333,43 @@ fun TvAnimatedEqualizer(
 ) {
     // While the track is waiting for its first audio the indicator is a small spinner instead.
     val buffering by rememberTvBuffering()
-    if (buffering) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            androidx.compose.material3.CircularProgressIndicator(
+    when {
+        buffering -> Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(
                 color = color,
                 strokeWidth = 2.dp,
                 modifier = Modifier.size(16.dp),
             )
         }
-        return
+        TvPerf.reduceMotion || (!playing && TvPerf.lowEnd) -> RestingBars(color, modifier)
+        TvPerf.lowEnd -> rememberStepClock()?.let { MovingBars(it, color, modifier) } ?: RestingBars(color, modifier)
+        else -> BeatBars(playing, color, modifier)
     }
-    if (TvPerf.reduceMotion || (!playing && TvPerf.lowEnd)) {
-        Canvas(modifier = modifier) { drawBars(color, 0.45f, 0.85f, 0.6f) }
-        return
+}
+
+/** Three bars that do not move. */
+@Composable
+private fun RestingBars(color: Color, modifier: Modifier) {
+    Canvas(modifier = modifier) { drawBars(color, 0.45f, 0.85f, 0.6f) }
+}
+
+/** Three bars that move evenly, each at its own pace, with the time of [clock]. */
+@Composable
+private fun MovingBars(clock: LongState, color: Color, modifier: Modifier) {
+    Canvas(modifier = modifier.redrawnAlone()) {
+        drawBars(color, lerp(0.25f, 0.95f, clock.sway(460)), lerp(0.9f, 0.25f, clock.sway(380)), lerp(0.4f, 1f, clock.sway(520)))
     }
-    if (TvPerf.lowEnd) {
-        val active = com.music.spotui.ui.components.rememberAnimationsActive()
-        if (!active) {
-            Canvas(modifier = modifier) { drawBars(color, 0.45f, 0.85f, 0.6f) }
-            return
-        }
-        val transition = rememberInfiniteTransition(label = "tv-eq")
-        val bar1 = transition.animateFloat(0.25f, 0.95f, infiniteRepeatable(tween(460), RepeatMode.Reverse), label = "eq-1")
-        val bar2 = transition.animateFloat(0.9f, 0.25f, infiniteRepeatable(tween(380), RepeatMode.Reverse), label = "eq-2")
-        val bar3 = transition.animateFloat(0.4f, 1.0f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "eq-3")
-        Canvas(modifier = modifier.graphicsLayer()) { drawBars(color, bar1.value, bar2.value, bar3.value) }
-        return
-    }
-    val state = com.music.spotui.di.SongPlayer.currentState()
+}
+
+/** The bars of the phone app, which follow the beat of the playing track. */
+@Composable
+private fun BeatBars(playing: Boolean, color: Color, modifier: Modifier) {
+    val state = SongPlayer.currentState()
     val songId = state?.songId?.value ?: 0
     val trackId = remember(songId, state?.queue?.value) {
         state?.queue?.value?.firstOrNull { it.id == songId }?.spotifyTrackId.orEmpty()
     }
-    com.music.spotui.ui.components.BeatReactivePlayingBars(
+    BeatReactivePlayingBars(
         songId = songId,
         spotifyTrackId = trackId,
         isPlaying = playing,
@@ -325,18 +378,19 @@ fun TvAnimatedEqualizer(
     )
 }
 
-private fun DrawScope.drawBars(color: Color, a: Float, b: Float, c: Float) {
+/** Draws three bars whose [heights] are parts of the height of the canvas. */
+private fun DrawScope.drawBars(color: Color, vararg heights: Float) {
     val barWidth = size.width / 5f
-    var x = 0f
-    for (h in floatArrayOf(a, b, c)) {
-        val bh = size.height * h
+    var left = 0f
+    for (height in heights) {
+        val barHeight = size.height * height
         drawRoundRect(
             color = color,
-            topLeft = Offset(x, size.height - bh),
-            size = Size(barWidth, bh),
+            topLeft = Offset(left, size.height - barHeight),
+            size = Size(barWidth, barHeight),
             cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
         )
-        x += barWidth * 2f
+        left += barWidth * 2f
     }
 }
 
@@ -351,16 +405,16 @@ fun TvExplicitBadge() {
     ) {
         Text(
             text = "E",
-            color = Color(0xFF0E1114),
+            color = Ink,
             fontSize = 10.sp,
             fontWeight = FontWeight.Black,
         )
     }
 }
 
-/** Badge for tracks the paired phone can stream to the TV over Wi-Fi. */
+/** Badge for tracks the paired phone can stream to the TV over Wi-Fi; [label] says what it is. */
 @Composable
-fun TvPhoneStreamBadge(label: String = "Phone") {
+fun TvPhoneStreamBadge(label: String) {
     Row(
         modifier = Modifier
             .clip(CircleShape)
@@ -385,327 +439,30 @@ fun TvPhoneStreamBadge(label: String = "Phone") {
     }
 }
 
-/** Lightweight custom vector icons for TV controls without adding icon-pack APK bloat. */
-object TvIcons {
-    val Home: ImageVector get() = Icons.Filled.Home
-    val Search: ImageVector get() = Icons.Filled.Search
-    val Play: ImageVector get() = Icons.Filled.PlayArrow
-    val Check: ImageVector get() = Icons.Filled.Check
-    val Info: ImageVector get() = Icons.Filled.Info
-    val Settings: ImageVector get() = Icons.Filled.Settings
-    val Refresh: ImageVector get() = Icons.Filled.Refresh
-
-    val Pause: ImageVector by lazy {
-        ImageVector.Builder("TvPause", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(6f, 5f); lineTo(10f, 5f); lineTo(10f, 19f); lineTo(6f, 19f); close()
-                moveTo(14f, 5f); lineTo(18f, 5f); lineTo(18f, 19f); lineTo(14f, 19f); close()
-            }
-        }.build()
-    }
-
-    val Next: ImageVector by lazy {
-        ImageVector.Builder("TvNext", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(6f, 6f); lineTo(14.5f, 12f); lineTo(6f, 18f); close()
-                moveTo(16f, 6f); lineTo(18.5f, 6f); lineTo(18.5f, 18f); lineTo(16f, 18f); close()
-            }
-        }.build()
-    }
-
-    val Previous: ImageVector by lazy {
-        ImageVector.Builder("TvPrevious", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(5.5f, 6f); lineTo(8f, 6f); lineTo(8f, 18f); lineTo(5.5f, 18f); close()
-                moveTo(18f, 6f); lineTo(9.5f, 12f); lineTo(18f, 18f); close()
-            }
-        }.build()
-    }
-
-    val More: ImageVector by lazy {
-        ImageVector.Builder("TvMore", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(6f, 10.2f); arcTo(1.8f, 1.8f, 0f, true, true, 5.99f, 10.2f); close()
-                moveTo(12f, 10.2f); arcTo(1.8f, 1.8f, 0f, true, true, 11.99f, 10.2f); close()
-                moveTo(18f, 10.2f); arcTo(1.8f, 1.8f, 0f, true, true, 17.99f, 10.2f); close()
-            }
-        }.build()
-    }
-
-    val Library: ImageVector by lazy {
-        ImageVector.Builder("TvLibrary", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(4f, 4f); lineTo(7f, 4f); lineTo(7f, 20f); lineTo(4f, 20f); close()
-                moveTo(9.5f, 4f); lineTo(12.5f, 4f); lineTo(12.5f, 20f); lineTo(9.5f, 20f); close()
-                moveTo(15f, 4.8f); lineTo(17.9f, 4f); lineTo(21.5f, 19.2f); lineTo(18.6f, 20f); close()
-            }
-        }.build()
-    }
-
-    val Lyrics: ImageVector by lazy {
-        ImageVector.Builder("TvLyrics", 24.dp, 24.dp, 24f, 24f).apply {
-            path(
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(12f, 3f); lineTo(12f, 3f)
-                moveTo(9f, 6f); lineTo(15f, 6f); lineTo(15f, 12f); lineTo(9f, 12f); close()
-                moveTo(6f, 11f); quadTo(6f, 16f, 12f, 16f); quadTo(18f, 16f, 18f, 11f)
-                moveTo(12f, 16f); lineTo(12f, 20f)
-                moveTo(9f, 20f); lineTo(15f, 20f)
-            }
-        }.build()
-    }
-
-    val Queue: ImageVector by lazy {
-        ImageVector.Builder("TvQueue", 24.dp, 24.dp, 24f, 24f).apply {
-            path(
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 2.1f,
-                strokeLineCap = StrokeCap.Round,
-            ) {
-                moveTo(4f, 6f); lineTo(20f, 6f)
-                moveTo(4f, 12f); lineTo(20f, 12f)
-                moveTo(4f, 18f); lineTo(14f, 18f)
-            }
-        }.build()
-    }
-
-    val Moon: ImageVector by lazy {
-        ImageVector.Builder("TvMoon", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(19.5f, 14.5f)
-                curveTo(18.1f, 15.1f, 16.6f, 15.4f, 15f, 15.4f)
-                curveTo(10.3f, 15.4f, 6.6f, 11.7f, 6.6f, 7f)
-                curveTo(6.6f, 5.4f, 7f, 3.9f, 7.7f, 2.6f)
-                curveTo(4.4f, 4.1f, 2.2f, 7.4f, 2.2f, 11.3f)
-                curveTo(2.2f, 16.5f, 6.4f, 20.8f, 11.7f, 20.8f)
-                curveTo(15.5f, 20.8f, 18.8f, 18.6f, 20.3f, 15.3f)
-                close()
-            }
-        }.build()
-    }
-
-    val Tv: ImageVector by lazy {
-        ImageVector.Builder("TvScreen", 24.dp, 24.dp, 24f, 24f).apply {
-            path(
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(3f, 5f); lineTo(21f, 5f); lineTo(21f, 16f); lineTo(3f, 16f); close()
-                moveTo(8f, 20f); lineTo(16f, 20f)
-            }
-        }.build()
-    }
-
-    val Phone: ImageVector by lazy {
-        ImageVector.Builder("TvPhone", 24.dp, 24.dp, 24f, 24f).apply {
-            path(
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(7f, 3f); lineTo(17f, 3f); lineTo(17f, 21f); lineTo(7f, 21f); close()
-                moveTo(11f, 18f); lineTo(13f, 18f)
-            }
-        }.build()
-    }
-
-    val Pin: ImageVector by lazy {
-        ImageVector.Builder("TvPin", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(14f, 4f); lineTo(20f, 10f); lineTo(18f, 12f); lineTo(16f, 11f)
-                lineTo(12f, 15f); lineTo(13f, 18f); lineTo(11f, 20f); lineTo(8f, 16f)
-                lineTo(4f, 20f); lineTo(8f, 12f); lineTo(4f, 9f); lineTo(6f, 7f)
-                lineTo(9f, 8f); lineTo(13f, 4f); close()
-            }
-        }.build()
-    }
-}
-
-/**
- * Navigation and transport glyphs drawn on a 24 unit grid in two weights: an outline used while
- * a tab is idle and a filled form used for the active tab, as large-screen music clients do.
- */
-object TvGlyphs {
-    private fun stroked(name: String, width: Float = 2f, block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit): ImageVector =
-        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
-            path(
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = width,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-                pathBuilder = block,
-            )
-        }.build()
-
-    private fun filled(name: String, block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit): ImageVector =
-        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White), pathBuilder = block)
-        }.build()
-
-    val HomeOutline: ImageVector by lazy {
-        stroked("TvHomeOutline") {
-            moveTo(4f, 10.6f); lineTo(12f, 4f); lineTo(20f, 10.6f); lineTo(20f, 20f)
-            lineTo(14.6f, 20f); lineTo(14.6f, 14.4f); lineTo(9.4f, 14.4f); lineTo(9.4f, 20f)
-            lineTo(4f, 20f); close()
-        }
-    }
-    val HomeFilled: ImageVector by lazy {
-        filled("TvHomeFilled") {
-            moveTo(12f, 2.7f); lineTo(21f, 10.1f); lineTo(21f, 21f); lineTo(14.6f, 21f)
-            lineTo(14.6f, 15.2f); lineTo(9.4f, 15.2f); lineTo(9.4f, 21f); lineTo(3f, 21f)
-            lineTo(3f, 10.1f); close()
-        }
-    }
-    val SearchOutline: ImageVector by lazy {
-        stroked("TvSearchOutline") {
-            moveTo(17f, 10.5f); arcTo(6.5f, 6.5f, 0f, true, true, 4f, 10.5f); arcTo(6.5f, 6.5f, 0f, true, true, 17f, 10.5f); close()
-            moveTo(15.4f, 15.4f); lineTo(20.5f, 20.5f)
-        }
-    }
-    val SearchBold: ImageVector by lazy {
-        stroked("TvSearchBold", width = 3f) {
-            moveTo(17f, 10.5f); arcTo(6.5f, 6.5f, 0f, true, true, 4f, 10.5f); arcTo(6.5f, 6.5f, 0f, true, true, 17f, 10.5f); close()
-            moveTo(15.4f, 15.4f); lineTo(20.5f, 20.5f)
-        }
-    }
-    val LibraryOutline: ImageVector by lazy {
-        stroked("TvLibraryOutline") {
-            moveTo(4.5f, 4f); lineTo(4.5f, 20f)
-            moveTo(9f, 4f); lineTo(9f, 20f)
-            moveTo(13.2f, 5.2f); lineTo(16.1f, 4.4f); lineTo(20.2f, 19.2f); lineTo(17.3f, 20f); close()
-        }
-    }
-    val LibraryFilled: ImageVector by lazy {
-        filled("TvLibraryFilled") {
-            moveTo(3.3f, 3.5f); lineTo(5.9f, 3.5f); lineTo(5.9f, 20.5f); lineTo(3.3f, 20.5f); close()
-            moveTo(7.8f, 3.5f); lineTo(10.4f, 3.5f); lineTo(10.4f, 20.5f); lineTo(7.8f, 20.5f); close()
-            moveTo(12.4f, 4.6f); lineTo(16.6f, 3.4f); lineTo(21.2f, 19.6f); lineTo(17f, 20.8f); close()
-        }
-    }
-    val Mic: ImageVector by lazy {
-        stroked("TvMic") {
-            moveTo(9f, 6f); arcTo(3f, 3f, 0f, false, true, 15f, 6f); lineTo(15f, 11f)
-            arcTo(3f, 3f, 0f, false, true, 9f, 11f); close()
-            moveTo(5.5f, 10.5f); quadTo(5.5f, 17f, 12f, 17f); quadTo(18.5f, 17f, 18.5f, 10.5f)
-            moveTo(12f, 17f); lineTo(12f, 21f)
-        }
-    }
-    val Queue: ImageVector by lazy {
-        stroked("TvQueueGlyph") {
-            moveTo(4f, 6f); lineTo(20f, 6f)
-            moveTo(4f, 12f); lineTo(20f, 12f)
-            moveTo(4f, 18f); lineTo(13f, 18f)
-            moveTo(16f, 15.5f); lineTo(20.5f, 18f); lineTo(16f, 20.5f); close()
-        }
-    }
-    val Devices: ImageVector by lazy {
-        stroked("TvDevicesGlyph") {
-            moveTo(3f, 5f); lineTo(16f, 5f); lineTo(16f, 14f); lineTo(3f, 14f); close()
-            moveTo(6f, 18f); lineTo(12f, 18f)
-            moveTo(18f, 9f); lineTo(21f, 9f); lineTo(21f, 19f); lineTo(18f, 19f); close()
-        }
-    }
-    val HeartOutline: ImageVector by lazy {
-        stroked("TvHeartOutline") {
-            moveTo(12f, 20f); curveTo(5f, 15.5f, 3f, 12.2f, 3f, 8.8f); curveTo(3f, 6.1f, 5.1f, 4f, 7.7f, 4f)
-            curveTo(9.5f, 4f, 11f, 5f, 12f, 6.6f); curveTo(13f, 5f, 14.5f, 4f, 16.3f, 4f)
-            curveTo(18.9f, 4f, 21f, 6.1f, 21f, 8.8f); curveTo(21f, 12.2f, 19f, 15.5f, 12f, 20f); close()
-        }
-    }
-    val CheckCircle: ImageVector by lazy {
-        ImageVector.Builder("TvCheckCircle", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(22f, 12f); arcTo(10f, 10f, 0f, true, true, 2f, 12f); arcTo(10f, 10f, 0f, true, true, 22f, 12f); close()
-            }
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(7.5f, 12.3f); lineTo(10.6f, 15.3f); lineTo(16.6f, 9f)
-            }
-        }.build()
-    }
-    val Shuffle: ImageVector by lazy {
-        stroked("TvShuffleGlyph") {
-            moveTo(3f, 7f); lineTo(7f, 7f); curveTo(11f, 7f, 13f, 17f, 17f, 17f); lineTo(20.5f, 17f)
-            moveTo(3f, 17f); lineTo(7f, 17f); curveTo(8.6f, 17f, 9.7f, 15.4f, 10.6f, 13.6f)
-            moveTo(13.4f, 10.4f); curveTo(14.3f, 8.6f, 15.4f, 7f, 17f, 7f); lineTo(20.5f, 7f)
-            moveTo(18f, 4.5f); lineTo(20.5f, 7f); lineTo(18f, 9.5f)
-            moveTo(18f, 14.5f); lineTo(20.5f, 17f); lineTo(18f, 19.5f)
-        }
-    }
-    /** Smart shuffle: the shuffle arrows with a small four-point sparkle at the top left. */
-    val SmartShuffle: ImageVector by lazy {
-        stroked("TvSmartShuffleGlyph") {
-            moveTo(3f, 7f); lineTo(7f, 7f); curveTo(11f, 7f, 13f, 17f, 17f, 17f); lineTo(20.5f, 17f)
-            moveTo(3f, 17f); lineTo(7f, 17f); curveTo(8.6f, 17f, 9.7f, 15.4f, 10.6f, 13.6f)
-            moveTo(13.4f, 10.4f); curveTo(14.3f, 8.6f, 15.4f, 7f, 17f, 7f); lineTo(20.5f, 7f)
-            moveTo(18f, 4.5f); lineTo(20.5f, 7f); lineTo(18f, 9.5f)
-            moveTo(18f, 14.5f); lineTo(20.5f, 17f); lineTo(18f, 19.5f)
-            moveTo(5f, 1.5f); lineTo(5f, 4.5f)
-            moveTo(3.5f, 3f); lineTo(6.5f, 3f)
-        }
-    }
-
-    /** The shuffle glyph for plain or smart shuffle. */
-    fun shuffle(smart: Boolean): ImageVector = if (smart) SmartShuffle else Shuffle
-
-    private val repeat by lazy { repeatGlyph(once = false) }
-    private val repeatOnce by lazy { repeatGlyph(once = true) }
-    private val repeatTrack by lazy { repeatGlyph(once = false, track = true) }
-
-    fun repeat(mode: com.music.spotui.di.TrackRepeat): ImageVector =
-        when (mode) {
-            com.music.spotui.di.TrackRepeat.ONCE -> repeatOnce
-            com.music.spotui.di.TrackRepeat.ON -> repeatTrack
-            else -> repeat
-        }
-
-    private fun repeatGlyph(once: Boolean, track: Boolean = false): ImageVector =
-        stroked(if (once) "TvRepeatOnceGlyph" else if (track) "TvRepeatTrackGlyph" else "TvRepeatGlyph") {
-            moveTo(4f, 12f); lineTo(4f, 10f); curveTo(4f, 8.3f, 5.3f, 7f, 7f, 7f); lineTo(19.5f, 7f)
-            moveTo(17f, 4.5f); lineTo(19.5f, 7f); lineTo(17f, 9.5f)
-            moveTo(20f, 12f); lineTo(20f, 14f); curveTo(20f, 15.7f, 18.7f, 17f, 17f, 17f); lineTo(4.5f, 17f)
-            moveTo(7f, 14.5f); lineTo(4.5f, 17f); lineTo(7f, 19.5f)
-            if (once) {
-                moveTo(10.5f, 11f); lineTo(12.5f, 9.8f); lineTo(12.5f, 14.2f)
-            }
-            if (track) {
-                // An infinity sign inside the loop: the song repeats until repeat is changed.
-                moveTo(12f, 12f); curveTo(10.6f, 10.3f, 8.6f, 10.3f, 8.6f, 12f); curveTo(8.6f, 13.7f, 10.6f, 13.7f, 12f, 12f)
-                curveTo(13.4f, 10.3f, 15.4f, 10.3f, 15.4f, 12f); curveTo(15.4f, 13.7f, 13.4f, 13.7f, 12f, 12f)
-            }
-        }
-    val Back: ImageVector by lazy {
-        stroked("TvBackGlyph", width = 2.4f) {
-            moveTo(15f, 5f); lineTo(8f, 12f); lineTo(15f, 19f)
-        }
-    }
-}
-
 /**
  * True while the player waits for the first audio of the requested track (the source is being
  * resolved or its data has not arrived yet). Polled five times a second.
  */
 @Composable
 fun rememberTvBuffering(): State<Boolean> {
-    val state = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val state = remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
-            val preparing = com.music.spotui.di.SongPlayer.currentState()?.preparingState?.value == true
-            val waiting = com.music.spotui.di.SongPlayer.awaitingStart
-            if (state.value != (preparing || waiting)) state.value = preparing || waiting
-            com.music.spotui.ui.components.visibleDelay(200L)
+            val preparing = SongPlayer.currentState()?.preparingState?.value == true
+            state.value = preparing || SongPlayer.awaitingStart
+            visibleDelay(200L)
         }
     }
     return state
+}
+
+/**
+ * Leads the arrow key towards the end of a line, or with [atEnd] false towards its start, to
+ * [target]. The `start` and `end` of the focus properties go by the direction of the window, which
+ * is the television's; the pages follow the language of the app.
+ */
+@Composable
+internal fun Modifier.arrowTo(target: FocusRequester, atEnd: Boolean): Modifier {
+    val toTheRight = atEnd == (LocalLayoutDirection.current == LayoutDirection.Ltr)
+    return focusProperties { if (toTheRight) right = target else left = target }
 }

@@ -20,7 +20,9 @@ import java.nio.charset.StandardCharsets
 /**
  * Host-side [IExtensionStorage] implementation confined to `files/extensions/<id>/data`.
  *
- * Key-value settings are persisted in `kv.json` using atomic temp-file replacement. Files
+ * Key-value settings are persisted in `kv.json` using atomic temp-file replacement. A changed
+ * value is appended to `kv.changes`, one JSON object per line, and `kv.json` is written again once
+ * the changes outgrow it: an extension that keeps a value per song changes one of thousands. Files
  * opened through [openFile] are placed under `files/` or `cache/` (for names starting with
  * `"cache/"`). When writes approach [quotaBytes], the oldest files under `cache/` are evicted
  * first; writes that still exceed the quota are refused. Opening an existing file for reading
@@ -34,11 +36,15 @@ class ExtensionStorageBroker(
 
     private val lock = Any()
     private val kvFile = File(dataDir, KV_FILE_NAME)
+    private val changesFile = File(dataDir, KV_CHANGES_FILE_NAME)
     private val filesRoot = File(dataDir, FILES_DIR_NAME)
     private val cacheRoot = File(dataDir, CACHE_DIR_NAME)
 
     private var loaded = false
     private val kv = linkedMapOf<String, Any>()
+
+    /** Files opened for writing, until [filesUpTo] finds them longer than asked or removed. */
+    private val written = LinkedHashSet<File>()
 
     /** Host-side location of [name] inside the extension's brokered files, for diagnostics. */
     fun hostFile(name: String): File = File(filesRoot, name)
@@ -55,10 +61,7 @@ class ExtensionStorageBroker(
 
     override fun putString(key: String?, value: String?) {
         synchronized(lock) {
-            if (key.isNullOrEmpty()) return
-            ensureLoadedLocked()
-            if (value == null) kv.remove(key) else kv[key] = value
-            persistKvLocked()
+            changeLocked(key, value)
         }
     }
 
@@ -74,10 +77,7 @@ class ExtensionStorageBroker(
 
     override fun putBoolean(key: String?, value: Boolean) {
         synchronized(lock) {
-            if (key.isNullOrEmpty()) return
-            ensureLoadedLocked()
-            kv[key] = value
-            persistKvLocked()
+            changeLocked(key, value)
         }
     }
 
@@ -93,10 +93,7 @@ class ExtensionStorageBroker(
 
     override fun putInt(key: String?, value: Int) {
         synchronized(lock) {
-            if (key.isNullOrEmpty()) return
-            ensureLoadedLocked()
-            kv[key] = value
-            persistKvLocked()
+            changeLocked(key, value)
         }
     }
 
@@ -112,20 +109,13 @@ class ExtensionStorageBroker(
 
     override fun putLong(key: String?, value: Long) {
         synchronized(lock) {
-            if (key.isNullOrEmpty()) return
-            ensureLoadedLocked()
-            kv[key] = value
-            persistKvLocked()
+            changeLocked(key, value)
         }
     }
 
     override fun remove(key: String?) {
         synchronized(lock) {
-            if (key.isNullOrEmpty()) return
-            ensureLoadedLocked()
-            if (kv.remove(key) != null) {
-                persistKvLocked()
-            }
+            changeLocked(key, null)
         }
     }
 
@@ -160,13 +150,21 @@ class ExtensionStorageBroker(
 
         return try {
             val pfd = ParcelFileDescriptor.open(target, parsedMode)
-            if (!isWrite) {
+            if (isWrite) {
+                written += target
+            } else {
                 target.setLastModified(System.currentTimeMillis())
             }
             pfd
         } catch (_: IOException) {
             null
         }
+    }
+
+    /** Names of the files the extension opened for writing that hold no more than [bytes] so far. */
+    fun filesUpTo(bytes: Long): List<String> = synchronized(lock) {
+        written.removeAll { !it.isFile || it.length() > bytes }
+        written.map { it.name }
     }
 
     override fun deleteFile(name: String?): Boolean = synchronized(lock) {
@@ -199,35 +197,72 @@ class ExtensionStorageBroker(
         kv.clear()
     }
 
+    /** All settings as the text of a JSON object, or null when the extension has stored none yet. */
+    fun settingsJson(): String? = synchronized(lock) {
+        if (!kvFile.isFile && !changesFile.isFile) return null
+        ensureLoadedLocked()
+        kvJsonLocked()
+    }
+
+    /** Replaces all settings by those of [json], the text of a JSON object. */
+    fun replaceSettings(json: String) = synchronized(lock) {
+        val settings = JSONObject(json)
+        loaded = true
+        kv.clear()
+        readLocked(settings)
+        persistKvLocked()
+    }
+
     private fun ensureLoadedLocked() {
         if (loaded) return
         loaded = true
-        if (!kvFile.isFile) return
-        runCatching {
-            val obj = JSONObject(kvFile.readText(StandardCharsets.UTF_8))
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = obj.opt(k)
-                if (v != null && v != JSONObject.NULL) {
-                    kv[k] = v
-                }
+        if (kvFile.isFile) {
+            runCatching { readLocked(JSONObject(kvFile.readBytes().decodeToString())) }
+        }
+        if (changesFile.isFile) {
+            changesFile.forEachLine(StandardCharsets.UTF_8) { line ->
+                // A line that was cut short by a lost process holds no complete change.
+                if (line.isNotEmpty()) runCatching { readLocked(JSONObject(line)) }
             }
         }
     }
 
+    /** Takes over the entries of [settings]; an entry without a value removes the key. */
+    private fun readLocked(settings: JSONObject) {
+        for (key in settings.keys()) {
+            val value = settings.opt(key)
+            if (value == null || value == JSONObject.NULL) kv.remove(key) else kv[key] = value
+        }
+    }
+
+    /** Stores [value] for [key], or removes the key when it is null. */
+    private fun changeLocked(key: String?, value: Any?) {
+        if (key.isNullOrEmpty()) return
+        ensureLoadedLocked()
+        val before = if (value == null) kv.remove(key) else kv.put(key, value)
+        if (before == value) return
+        // A removed value, such as the cookies of a sign-in, is gone from the files at once.
+        if (value == null || changesFile.length() > maxOf(kvFile.length(), MIN_REWRITE_BYTES)) {
+            persistKvLocked()
+        } else {
+            dataDir.mkdirs()
+            // The line break comes first, so a line that was cut short does not reach into this one.
+            val change = JSONObject().put(key, value ?: JSONObject.NULL)
+            changesFile.appendText("\n$change", StandardCharsets.UTF_8)
+        }
+    }
+
+    private fun kvJsonLocked(): String = JSONObject(kv as Map<*, *>).toString()
+
     private fun persistKvLocked() {
         dataDir.mkdirs()
-        val obj = JSONObject()
-        for ((k, v) in kv) {
-            obj.put(k, v)
-        }
         val tmp = File(dataDir, "$KV_FILE_NAME.tmp")
-        tmp.writeText(obj.toString(), StandardCharsets.UTF_8)
+        tmp.writeText(kvJsonLocked(), StandardCharsets.UTF_8)
         if (!tmp.renameTo(kvFile)) {
             kvFile.delete()
             tmp.renameTo(kvFile)
         }
+        changesFile.delete()
     }
 
     internal fun resolveSafeFile(rawName: String?): File? {
@@ -278,7 +313,7 @@ class ExtensionStorageBroker(
 
     private fun computeTotalBytesLocked(): Long {
         var total = 0L
-        if (kvFile.isFile) total += kvFile.length()
+        total += kvFile.length() + changesFile.length()
         total += directorySize(filesRoot)
         total += directorySize(cacheRoot)
         return total
@@ -318,6 +353,10 @@ class ExtensionStorageBroker(
          */
         const val DEFAULT_QUOTA_BYTES: Long = 1024L * 1024L * 1024L
         private const val KV_FILE_NAME = "kv.json"
+        private const val KV_CHANGES_FILE_NAME = "kv.changes"
+
+        /** Changes up to this size are kept in their own file also when `kv.json` is smaller. */
+        private const val MIN_REWRITE_BYTES = 16L * 1024L
         private const val FILES_DIR_NAME = "files"
         private const val CACHE_DIR_NAME = "cache"
         private val SAFE_SEGMENT = Regex("^[A-Za-z0-9._-]{1,128}$")

@@ -19,6 +19,8 @@ This architecture replaces tightly coupled built-in source implementations with 
 1. **Sandboxed mode (default):** Each plugin runs as a separate installed Android APK under its own Linux UID and OS process. Communication with Spotishit crosses process boundaries strictly through versioned AIDL Binder interfaces, `ParcelFileDescriptor` byte streams/pipes, and explicit `Intent` launches.
 2. **Dangerous mode (explicit opt-in per plugin):** A plugin that declares it requires in-process execution (for example, to host an embedded browser runtime sharing audio focus and playback telemetry inside the Spotishit process) can be loaded into Spotishit's process via an isolated `ClassLoader` only after explicit user consent on a dedicated warning screen.
 
+The host also accepts sources that are part of the app (`BuiltInProvider`). They take part in matching, playback and downloads through the same dispatcher and the same user-defined order as plugins. Direct is always registered. `BuiltInYouTube` registers a YouTube source while the license service declines Direct on the device and the YouTube plugin is not installed, so that such a device has a source without any plugin; installing the plugin removes it again.
+
 ---
 
 ## 2. Design Goals and Boundaries
@@ -34,7 +36,7 @@ This architecture replaces tightly coupled built-in source implementations with 
 
 ### 3.1 Package Visibility (Android 11+ / API 30+)
 
-Spotishit builds with `compileSdk 36` and `minSdk 29`. For package visibility, the host and plugins declare `<queries>` entries in `AndroidManifest.xml`:
+Spotishit builds with `compileSdk 36` and `minSdk 26`. For package visibility, the host and plugins declare `<queries>` entries in `AndroidManifest.xml`:
 
 **Host (`com.music.spotishit`) manifest:**
 ```xml
@@ -281,6 +283,11 @@ Result of `IMediaSourcePlugin.matchTrack`.
 - `String displayLabel`
 - `PluginError error` (nullable)
 - `Bundle extras`
+
+The dispatcher compares `matchedTitle`, `matchedArtists` and `matchedIsrc` with the requested track
+(`RecordingIdentity`). When they name another recording, such as a cover, a live version or another
+artist's song, the answer counts as `ERROR_NOT_FOUND` and the next source is asked. Empty fields are not
+judged, and neither are songs the listener pinned to the plugin.
 
 #### `HeaderEntry`
 - `String name`

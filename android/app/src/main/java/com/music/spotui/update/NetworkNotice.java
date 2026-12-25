@@ -20,15 +20,16 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import com.music.spotui.di.CurrentSongState;
 import com.music.spotui.di.SongPlayer;
 import com.music.spotui.di.SpotifyWebPlayer;
 import com.music.spotui.stream.ProtectedOwnership;
+import com.music.spotui.threads.Workers;
 import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -46,13 +47,10 @@ public final class NetworkNotice {
     private static final Map<Network, Boolean> BLOCKED_NETWORKS = new ConcurrentHashMap<>();
     private static final CopyOnWriteArrayList<Runnable> CONNECTIVITY_LISTENERS = new CopyOnWriteArrayList<>();
     private static final AtomicInteger CONNECTIVITY_GENERATION = new AtomicInteger(0);
+    private static final ConnectionLosses LOSSES = new ConnectionLosses();
     private static volatile boolean lastSnapshotValidatedOnline = true;
     private static volatile ConnectivitySnapshot lastSnapshot;
-    private static final ExecutorService SAVED_CHECK_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "Spotishit-network-saved");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService SAVED_CHECK_EXECUTOR = Workers.single("Spotishit-network-saved");
 
     private static Handler main;
     private static ConnectivityManager manager;
@@ -76,13 +74,22 @@ public final class NetworkNotice {
         }
     };
 
+    /** One object, so that registering it again on each start of the main screen adds nothing. */
+    private static final Runnable DATA_MODE_LISTENER = NetworkNotice::dataModeChanged;
+
+    static {
+        // The process also starts without a screen, for example for a widget.
+        ENGINE.onScreen(false, 0L);
+    }
+
     private NetworkNotice() {
     }
 
     public static void initialize(Context context) {
         appContext = context.getApplicationContext();
         com.music.spotui.net.DataMode.init(appContext);
-        com.music.spotui.net.DataMode.addListener(NetworkNotice::dataModeChanged);
+        com.music.spotui.net.DataMode.addListener(DATA_MODE_LISTENER);
+        com.music.spotui.net.ActiveNetwork.addListener(evaluateRunnable);
         register(appContext);
         refreshConnectivity();
     }
@@ -96,7 +103,7 @@ public final class NetworkNotice {
         ConnectivitySnapshot snap = lastSnapshot;
         if (snap == null && manager != null) snap = readConnectivitySnapshot(manager);
         if (snap != null) notifyConnectivityChange(snap);
-        handler().post(NetworkNotice::evaluateAndPublish);
+        handler().post(NetworkNotice::refreshConnectivity);
     }
 
     public static void attach(Activity activity) {
@@ -116,6 +123,7 @@ public final class NetworkNotice {
             host = new WeakReference<>(activity);
             appContext = activity.getApplicationContext();
             activeStarted = true;
+            ENGINE.onScreen(true, SystemClock.elapsedRealtime());
             register(appContext);
             refreshConnectivitySnapshot();
             refreshSavedAvailabilityAsync(true);
@@ -126,6 +134,7 @@ public final class NetworkNotice {
 
     public static void stopped() {
         activeStarted = false;
+        ENGINE.onScreen(false, SystemClock.elapsedRealtime());
     }
 
     public static void refreshConnectivity() {
@@ -342,9 +351,10 @@ public final class NetworkNotice {
             }
             Network active = manager.getActiveNetwork();
             if (active == null) {
-                return new ConnectivitySnapshot(false, false, false, false, 0, false);
+                // Android also names no active network to an app whose requests it blocks.
+                return new ConnectivitySnapshot(false, false, false, false, 0, !BLOCKED_NETWORKS.isEmpty());
             }
-            NetworkCapabilities c = manager.getNetworkCapabilities(active);
+            NetworkCapabilities c = com.music.spotui.net.ActiveNetwork.capabilities(manager);
             if (c == null) {
                 return new ConnectivitySnapshot(false, false, false, false, 0, false);
             }
@@ -397,13 +407,17 @@ public final class NetworkNotice {
             refreshSavedAvailabilityAsync(false);
         }
         ConnectivitySnapshot snapshot = lastSnapshot;
+        boolean noConnection = manualOffline || (snapshot != null && snapshot.getOffline());
+        LOSSES.update(noConnection, snapshot != null && snapshot.getBlocked(), activeStarted, offline);
         NetworkNoticeStore.publish(new NetworkBannerState(
                 state,
                 reason,
-                manualOffline || (snapshot != null && snapshot.getOffline()),
+                noConnection,
                 connectivityGeneration(),
                 savedSongsAvailable,
-                slowSourceOnly
+                slowSourceOnly,
+                LOSSES.getLost(),
+                LOSSES.getReturns()
         ));
 
         Long retryMs = manualOffline ? null : eval.getRetryAfterMs();
@@ -426,20 +440,8 @@ public final class NetworkNotice {
     }
 
     private static String currentPreparingTitle() {
-        try {
-            Object state = SongPlayer.INSTANCE.currentState();
-            if (state == null) {
-                return "";
-            }
-            Object titleState = state.getClass().getMethod("getCurrentSongTitle").invoke(state);
-            if (titleState == null) {
-                return "";
-            }
-            Object value = titleState.getClass().getMethod("getValue").invoke(titleState);
-            return value instanceof String ? (String) value : "";
-        } catch (Throwable ignored) {
-            return "";
-        }
+        CurrentSongState state = SongPlayer.INSTANCE.currentState();
+        return state == null ? "" : state.getTitle().getValue();
     }
 
     private static void refreshSavedAvailabilityAsync(boolean force) {

@@ -34,6 +34,12 @@ object CatchupRules {
     const val SAFE_COUNTED_MS = 20_000L
 
     /**
+     * A song that played on the page for this long at a stretch is not started there again during the
+     * same listen: Spotify has recorded it, or is about to, and a second start would be a second play.
+     */
+    const val PAGE_COUNTED_MS = 28_000L
+
+    /**
      * Time a listen may miss on the hidden page besides the page's own start-up time: the page
      * reports that it took the active slot a moment after it starts, and a resumed song needs a
      * moment to continue there.
@@ -58,8 +64,14 @@ object CatchupRules {
     /** A listen interrupted by the end of the process is continued when the song resumes within this time. */
     const val RESUME_WINDOW_MS = 30 * 60_000L
 
+    /** The fastest a song can play. */
+    private const val MAX_SPEED = 3
+
     /** Plays waiting longer than this are let go: Spotify would record them long after they happened. */
     const val MAX_AGE_MS = 60L * 24 * 60 * 60_000L
+
+    /** What Catchup says while its plays wait for the night. */
+    const val WAITS_FOR_BEDTIME = "Waiting for bedtime"
 
     /** One part of a listen: the track was heard from [startMs] to [endMs]. */
     data class Segment(val startMs: Long, val endMs: Long) {
@@ -155,7 +167,8 @@ object CatchupRules {
     /**
      * Whether a song that starts playing at [positionMs] continues a listen that was saved when the
      * process ended ([draftTrack], last heard at [draftPositionMs], saved at wall time [draftSavedAt]).
-     * The same song resumed close to where it stopped, soon after, is the same listen.
+     * The same song resumed soon after, no further on than it can have played since, is the same listen.
+     * After the clock was set back the time between is unknown and counts as none.
      */
     fun continues(
         draftTrack: String,
@@ -164,10 +177,13 @@ object CatchupRules {
         track: String,
         positionMs: Long,
         now: Long,
-    ): Boolean = draftTrack == track &&
-        now - draftSavedAt in 0L..RESUME_WINDOW_MS &&
-        positionMs >= draftPositionMs - 5_000L &&
-        positionMs <= draftPositionMs + 20_000L
+    ): Boolean {
+        val passed = (now - draftSavedAt).coerceAtLeast(0L)
+        return draftTrack == track &&
+            passed <= RESUME_WINDOW_MS &&
+            positionMs >= draftPositionMs - 5_000L &&
+            positionMs <= draftPositionMs + 20_000L + passed * MAX_SPEED
+    }
 
     /** A key that names one listen: the account, the track and the second it started. */
     fun key(owner: String, trackId: String, startedAtMs: Long): String =
@@ -195,43 +211,71 @@ object CatchupRules {
         return joined
     }
 
+    /**
+     * Where a part that was heard until [endMs] stops on the page, whose song lasts [durationMs]
+     * there (0 when not known). A song that was heard to its end stops a little before it: left
+     * alone, the page's player would go on to a song that the listener never played.
+     */
+    fun stopAt(endMs: Long, durationMs: Long): Long {
+        val stop = endMs - STEP_MS
+        return if (durationMs > 0L) min(stop, durationMs - END_MS).coerceAtLeast(0L) else stop
+    }
+
+    /** See [stopAt]: about half the time between two looks at the page, and the time kept before a song's end. */
+    private const val STEP_MS = 250L
+    private const val END_MS = 1_500L
+
     /** The conditions Catchup checks before it plays anything; see [blocker]. */
     data class Conditions(
         val enabled: Boolean,
         val countingOn: Boolean,
         val signedIn: Boolean,
-        val pageSupported: Boolean,
         val online: Boolean,
         val steady: Boolean,
         val metered: Boolean,
         val mobileAllowed: Boolean,
         val dataSaver: Boolean,
+        /** Whether the listener lets plays be sent at night, which has not come yet. */
+        val beforeBedtime: Boolean,
         val batterySaver: Boolean,
         val batteryLow: Boolean,
         val listening: Boolean,
         val otherDevicePlaying: Boolean,
         val backedOff: Boolean,
         val manual: Boolean,
+        /** Whether the phone's WebView can play Spotify; asking loads the whole web engine. */
+        val pageSupported: () -> Boolean,
     )
 
     /**
      * Why Catchup cannot play now, as a short line for the listener, or null when it can. A
-     * manual start ("Catch up now") passes the Wi-Fi and battery saver checks, never the others.
+     * manual start ("Catch up now") passes the Wi-Fi, bedtime and battery saver checks, never the others.
      */
     fun blocker(c: Conditions): String? = when {
         !c.enabled -> "Spotify Catchup is off"
         !c.countingOn -> "Count plays on Spotify is off"
         !c.signedIn -> "Sign in to Spotify to catch up"
-        !c.pageSupported -> "This phone's WebView can't play Spotify"
         c.listening -> "Waiting while you listen"
         !c.online -> "Waiting for a connection"
         !c.steady -> "Waiting for a steadier connection"
         c.dataSaver -> "Waiting for Wi-Fi (Data saver is on)"
         c.metered && !c.mobileAllowed && !c.manual -> "Waiting for Wi-Fi"
+        c.beforeBedtime && !c.manual -> WAITS_FOR_BEDTIME
         c.batterySaver && !c.manual -> "Waiting while battery saver is on"
         c.batteryLow -> "Waiting for more battery"
         c.otherDevicePlaying -> "Waiting while Spotify plays on another device"
         c.backedOff && !c.manual -> "Taking a short break"
+        !c.pageSupported() -> "This phone's WebView can't play Spotify"
         else -> null
     }
+
+    /**
+     * How long to wait before looking again when the last [looks] looks in a row found the same
+     * reason to wait. The end of playback, a new connection and the listener ask for a look of their
+     * own, so while nothing changes the looks move from one to eight minutes apart.
+     */
+    fun waitMs(looks: Int): Long = 60_000L shl (looks - 3).coerceIn(0, 3)
+
+    /** "1 play" or "N plays". */
+    fun plays(count: Int): String = if (count == 1) "1 play" else "$count plays"
 }

@@ -12,6 +12,7 @@
 package com.music.spotui.data.preferences
 
 import android.content.Context
+import com.music.spotui.additions.LikedAdditions
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.play.LikeBus
 
@@ -55,24 +56,16 @@ fun removeLikedSongId(context: Context, songId: String) {
     LikeBus.changed(context, songId, false)
 }
 
+/** Whether a song is liked, in the account's Liked Songs or, outside the Spotify catalog, on this phone. */
 fun isSongLiked(context: Context, songId: String): Boolean {
     val sharedPreferences = context.getSharedPreferences("LikedSongs", Context.MODE_PRIVATE)
-    return sharedPreferences.contains(songId)
+    return sharedPreferences.contains(songId) || LikedAdditions.holds(context, songId)
 }
 
 /** Ids of every liked song. Ids that are not numeric are ignored. */
 fun getLikedSongIds(context: Context): Set<Int> {
     val sharedPreferences = context.getSharedPreferences("LikedSongs", Context.MODE_PRIVATE)
     return sharedPreferences.all.keys.map { it.toInt() }.toSet()
-}
-
-/**
- * Removes every stored like whose id is not in [keep]. Used after a complete
- * library fetch so that songs removed on Spotify leave the local record too.
- * This does not notify [LikeBus]; the caller refreshes the screens it needs.
- */
-fun reconcileLikedSongIds(context: Context, keep: Set<String>) {
-    removeLikedSongIdsQuietly(context, staleLikedSongIds(context, keep))
 }
 
 /**
@@ -105,10 +98,6 @@ object LikeToggle {
 
     /** The state to request when a control showing [currentlyLiked] is tapped. */
     fun target(currentlyLiked: Boolean): Boolean = !currentlyLiked
-
-    /** The notice shown once a like change has been confirmed and applied. */
-    fun message(target: Boolean): String =
-        if (target) "Added to Liked Songs" else "Removed from Liked Songs"
 }
 
 /** The subset of [songs] whose id is in [songIds], in the order of [songs]. */

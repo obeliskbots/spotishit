@@ -11,33 +11,28 @@
 
 package com.music.spotui.data.cache;
 
-import android.util.Log;
+import static com.music.spotui.data.cache.SnapshotFiles.log;
+import static com.music.spotui.data.cache.SnapshotIndex.INCOMPLETE;
+import static com.music.spotui.data.cache.SnapshotParts.HEADERS;
+import static com.music.spotui.data.cache.SnapshotParts.LIBRARY;
+import static com.music.spotui.data.cache.SnapshotParts.LIKED;
+import static com.music.spotui.data.cache.SnapshotParts.isBlank;
+
+import com.music.spotui.data.AtomicFiles;
 import com.music.spotui.data.entity.AccountModel;
 import com.music.spotui.data.entity.AlbumsModel;
 import com.music.spotui.data.entity.ArtistsModel;
 import com.music.spotui.data.entity.HomeFeedModel;
 import com.music.spotui.data.entity.LibraryEntry;
 import com.music.spotui.data.entity.SongsModel;
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.DirectoryIteratorException;
-import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
-import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -48,7 +43,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -101,8 +95,6 @@ import org.json.JSONTokener;
  * removed first.
  */
 public final class FeedSnapshotCache {
-    private static final String TAG = "FeedSnapshot";
-
     /** Version of the per-list part and index files. */
     static final int FORMAT = 4;
     /** Logins whose folders are kept: the signed-in login and the logins used before it most recently. */
@@ -121,20 +113,8 @@ public final class FeedSnapshotCache {
     private static final String[] LEFTOVERS = {"v4", "v4.tmp", "v4.old", "accounts", "legacy.pending",
             "legacy-imported.json", "index.json.corrupt", FeedSnapshot.FILE_NAME + ".corrupt", FeedSnapshot.TEMP_FILE_NAME};
 
-    private static final String[] CATEGORIES =
-            {"home", "albums", "artists", "library", "followedArtists", "account", "likedSongs"};
-    private static final String HEADERS = "playlists";
-    private static final String LIKED = "likedSongs";
-    private static final String LIBRARY = "library";
-    /** Index entry naming the lists stored while they were still loading, with their row counts (see {@link #saveSongs}). */
-    private static final String INCOMPLETE = "incompleteLists";
     /** Folder of the records written by {@link #markRemoval}. */
     private static final String REMOVALS = "removals";
-    private static final String[] PLAYLIST_META =
-            {"playlistUpdatedAtMs", "playlistFullyRefreshedAtMs", "playlistSignatures"};
-    /** At most this many damaged files, and this many bytes of them, are kept per folder. */
-    private static final int QUARANTINE_FILES = 4;
-    private static final long QUARANTINE_BYTES = 8L * 1024 * 1024;
     /** Longest wait between attempts to import {@code feeds.json} after an attempt failed. */
     private static final long MAX_IMPORT_WAIT_MS = 30 * 60_000L;
 
@@ -240,7 +220,7 @@ public final class FeedSnapshotCache {
      * {@code Lang.scope} adds to the 64-character cookie hash. Any other key is its own login.
      */
     static String ownerOf(String accountKey) {
-        if (accountKey.length() > 65 && accountKey.charAt(64) == '-' && isHex(accountKey, 64)) {
+        if (accountKey.length() > 65 && accountKey.charAt(64) == '-' && SnapshotFiles.isHex(accountKey, 64)) {
             return accountKey.substring(0, 64);
         }
         return accountKey;
@@ -248,7 +228,7 @@ public final class FeedSnapshotCache {
 
     /** The folder that holds the catalog of [accountKey] under the snapshot [directory]. */
     static File folderOf(File directory, String accountKey) {
-        return new File(new File(new File(directory, CATALOG), sha1(ownerOf(accountKey))), sha1(accountKey));
+        return new File(new File(new File(directory, CATALOG), SnapshotFiles.sha1(ownerOf(accountKey))), SnapshotFiles.sha1(accountKey));
     }
 
     // ------------------------------------------------------------------------------------
@@ -286,7 +266,7 @@ public final class FeedSnapshotCache {
 
     public synchronized List<SongsModel> playlistSongs(String accountKey, String playlistId) {
         if (playlistId == null) return null;
-        return readSongs(accountKey, playlistKey(playlistId));
+        return readSongs(accountKey, SnapshotParts.playlistKey(playlistId));
     }
 
     public synchronized AlbumsModel playlist(String accountKey, String playlistId) {
@@ -382,7 +362,7 @@ public final class FeedSnapshotCache {
     /** Saves a complete playlist track list; returns true when it was written. */
     public synchronized boolean savePlaylistSongs(String key, String playlistId, List<SongsModel> value) {
         Objects.requireNonNull(playlistId);
-        return saveSongs(key, playlistKey(playlistId), value, false);
+        return saveSongs(key, SnapshotParts.playlistKey(playlistId), value, false);
     }
 
     /**
@@ -392,7 +372,7 @@ public final class FeedSnapshotCache {
      */
     public synchronized boolean savePartialPlaylistSongs(String key, String playlistId, List<SongsModel> value) {
         Objects.requireNonNull(playlistId);
-        return saveSongs(key, playlistKey(playlistId), value, true);
+        return saveSongs(key, SnapshotParts.playlistKey(playlistId), value, true);
     }
 
     public synchronized void savePlaylist(String key, String playlistId, AlbumsModel value) {
@@ -400,7 +380,7 @@ public final class FeedSnapshotCache {
         if (!ensureAccount(key)) return;
         try {
             JSONObject current = headersForUpdate();
-            JSONObject updated = current == null ? new JSONObject() : shallowCopy(current);
+            JSONObject updated = current == null ? new JSONObject() : SnapshotIndex.shallowCopy(current);
             updated.put(playlistId, FeedSnapshotJson.ALBUM.encode(Objects.requireNonNull(value)));
             if (writeJsonPart(categoryFile(HEADERS), key, HEADERS, updated)) {
                 headers = updated;
@@ -444,9 +424,9 @@ public final class FeedSnapshotCache {
      */
     public synchronized void saveLikedSongsMeta(String key, long updatedAtMs, String signature) {
         if (!ensureAccount(key)) return;
-        boolean unsaved = unsavedLists.contains(LIKED) || isIncomplete(index, LIKED);
+        boolean unsaved = unsavedLists.contains(LIKED) || SnapshotIndex.isIncomplete(index, LIKED);
         try {
-            JSONObject updated = shallowCopy(index);
+            JSONObject updated = SnapshotIndex.shallowCopy(index);
             updated.put("likedSongsUpdatedAtMs", unsaved ? 0L : updatedAtMs);
             updated.put("likedSongsSignature", unsaved || signature == null ? "" : signature);
             if (writeIndex(updated)) index = updated;
@@ -455,22 +435,9 @@ public final class FeedSnapshotCache {
         }
     }
 
-    /**
-     * Removes the songs whose local id is in [songIds] from the stored liked list of [key], as it
-     * is stored now, keeping it complete or partial as it was. Returns true when the list was
-     * rewritten, held none of them or is not stored; false when it could not be rewritten.
-     */
-    public synchronized boolean removeLikedSongs(String key, Set<String> songIds) {
-        return removeSongs(key, LIKED, song -> songIds.contains(String.valueOf(song.getId())));
-    }
-
-    /**
-     * Removes the rows whose track id is in [trackIds] from the stored list of [playlistId] for
-     * [key], under the same rule as {@link #removeLikedSongs}.
-     */
-    public synchronized boolean removePlaylistTracks(String key, String playlistId, Set<String> trackIds) {
-        Objects.requireNonNull(playlistId);
-        return removeSongs(key, playlistKey(playlistId), song -> trackIds.contains(song.getSpotifyTrackId()));
+    /** Rewrites the stored liked list of [key] with [edit] applied to it, under the rule of {@link #editPlaylistTracks}. */
+    public synchronized boolean editLikedSongs(String key, java.util.function.UnaryOperator<List<SongsModel>> edit) {
+        return editSongs(key, LIKED, edit);
     }
 
     /**
@@ -481,7 +448,10 @@ public final class FeedSnapshotCache {
      */
     public synchronized boolean editPlaylistTracks(String key, String playlistId, java.util.function.UnaryOperator<List<SongsModel>> edit) {
         Objects.requireNonNull(playlistId);
-        String partKey = playlistKey(playlistId);
+        return editSongs(key, SnapshotParts.playlistKey(playlistId), edit);
+    }
+
+    private boolean editSongs(String key, String partKey, java.util.function.UnaryOperator<List<SongsModel>> edit) {
         List<SongsModel> stored = readSongs(key, partKey);
         if (stored == null) return true;
         List<SongsModel> edited = edit.apply(stored);
@@ -490,27 +460,15 @@ public final class FeedSnapshotCache {
     }
 
     /**
-     * Filters the stored list under [partKey] and writes it back with the complete or partial mark
-     * it had, so a removal never turns a partial list into a complete one. A failed write marks the
-     * list stale, so it is read again from the library.
+     * Writes [edited] under [partKey] with the complete or partial mark the stored list had, so an
+     * edit never turns a partial list into a complete one. A failed write marks the list stale, so
+     * it is read again from the library.
      */
-    private boolean removeSongs(String key, String partKey, java.util.function.Predicate<SongsModel> removed) {
-        List<SongsModel> stored = readSongs(key, partKey);
-        if (stored == null) return true;
-        List<SongsModel> remaining = new ArrayList<>(stored.size());
-        for (SongsModel song : stored) {
-            if (!removed.test(song)) remaining.add(song);
-        }
-        if (remaining.size() == stored.size()) return true;
-        return writeEdited(key, partKey, remaining);
-    }
-
-    /** Writes [remaining] under [partKey] with the complete or partial mark the stored list had. */
-    private boolean writeEdited(String key, String partKey, List<SongsModel> remaining) {
+    private boolean writeEdited(String key, String partKey, List<SongsModel> edited) {
         if (!ensureAccount(key)) return false;
         File file = songFile(partKey);
         boolean partial = file.exists() && storedPartialRows(file) != Integer.MAX_VALUE;
-        boolean written = writeSongPart(file, key, partKey, remaining, partial);
+        boolean written = writeSongPart(file, key, partKey, edited, partial);
         if (!written) {
             unsavedLists.add(partKey);
             markStale(partKey);
@@ -547,15 +505,15 @@ public final class FeedSnapshotCache {
      */
     public synchronized void savePlaylistMeta(String key, String playlistId, long updatedAtMs, String signature, boolean fullRefresh) {
         if (playlistId == null || !ensureAccount(key)) return;
-        boolean unsaved = unsavedLists.contains(playlistKey(playlistId)) || isIncomplete(index, playlistKey(playlistId));
+        boolean unsaved = unsavedLists.contains(SnapshotParts.playlistKey(playlistId)) || SnapshotIndex.isIncomplete(index, SnapshotParts.playlistKey(playlistId));
         long time = unsaved ? 0L : updatedAtMs;
         try {
-            JSONObject updated = shallowCopy(index);
-            putNested(updated, "playlistUpdatedAtMs", playlistId, time);
+            JSONObject updated = SnapshotIndex.shallowCopy(index);
+            SnapshotIndex.putNested(updated, "playlistUpdatedAtMs", playlistId, time);
             if (fullRefresh || time == 0L) {
-                putNested(updated, "playlistFullyRefreshedAtMs", playlistId, time);
+                SnapshotIndex.putNested(updated, "playlistFullyRefreshedAtMs", playlistId, time);
             }
-            putNested(updated, "playlistSignatures", playlistId, unsaved || signature == null ? "" : signature);
+            SnapshotIndex.putNested(updated, "playlistSignatures", playlistId, unsaved || signature == null ? "" : signature);
             if (writeIndex(updated)) index = updated;
         } catch (JSONException error) {
             saveFailed(error);
@@ -576,7 +534,7 @@ public final class FeedSnapshotCache {
     public static boolean markRemoval(File directory, String owner) {
         if (isBlank(owner)) return false;
         File folder = new File(directory, REMOVALS);
-        File record = new File(folder, sha1(owner));
+        File record = new File(folder, SnapshotFiles.sha1(owner));
         File staged = new File(folder, record.getName() + ".tmp");
         try {
             Files.createDirectories(folder.toPath());
@@ -584,7 +542,7 @@ public final class FeedSnapshotCache {
             Files.move(staged.toPath(), record.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             return true;
         } catch (IOException | SecurityException error) {
-            delete(staged);
+            SnapshotFiles.delete(staged);
             log("record of a pending catalog removal could not be written: " + error.getMessage());
             return false;
         }
@@ -598,9 +556,9 @@ public final class FeedSnapshotCache {
      */
     public static boolean cancelRemoval(File directory, String owner) {
         if (isBlank(owner)) return true;
-        File record = new File(new File(directory, REMOVALS), sha1(owner));
+        File record = new File(new File(directory, REMOVALS), SnapshotFiles.sha1(owner));
         if (!record.exists()) return true;
-        delete(record);
+        SnapshotFiles.delete(record);
         if (record.exists()) {
             log("record of a pending catalog removal could not be dropped for a login that signed in again");
             return false;
@@ -627,7 +585,7 @@ public final class FeedSnapshotCache {
             log("offline catalog removal is no longer requested for this login; nothing was removed");
             return true;
         }
-        String name = sha1(owner);
+        String name = SnapshotFiles.sha1(owner);
         File login = new File(catalog, name);
         boolean[] allowed = {false};
         File[] detached = {null};
@@ -636,7 +594,7 @@ public final class FeedSnapshotCache {
             allowed[0] = true;
             if (!login.exists()) return;
             File gone = detachedName(name);
-            if (rename(login, gone)) detached[0] = gone;
+            if (SnapshotFiles.rename(login, gone)) detached[0] = gone;
         });
         if (!allowed[0]) {
             if (isLiveLogin(owner)) dropRemoval(owner);
@@ -644,7 +602,7 @@ public final class FeedSnapshotCache {
             return false;
         }
         if (selectedLogin != null && selectedLogin.getName().equals(name)) resetSelection();
-        if (detached[0] != null) deleteTree(detached[0]);
+        if (detached[0] != null) SnapshotFiles.deleteTree(detached[0]);
         boolean finished = true;
         if (login.exists()) {
             finished = false;
@@ -681,7 +639,7 @@ public final class FeedSnapshotCache {
         long size = legacyFile.length();
         long modified = legacyFile.lastModified();
         String account;
-        try (Reader reader = reader(legacyFile)) {
+        try (Reader reader = SnapshotFiles.reader(legacyFile)) {
             account = SongListJson.topLevelString(reader, "accountKey");
         } catch (SongListJson.Malformed damaged) {
             log("offline catalog file of an older build was kept: its account cannot be read");
@@ -709,7 +667,7 @@ public final class FeedSnapshotCache {
             log("offline catalog file of an older build of a login that signed out was kept; its removal is tried again at the next start");
             return false;
         }
-        delete(signatureFile);
+        SnapshotFiles.delete(signatureFile);
         return true;
     }
 
@@ -719,19 +677,19 @@ public final class FeedSnapshotCache {
         if (records == null) return;
         for (File record : records) {
             String name = record.getName();
-            if (!record.isFile() || !isHex(name, 40) || name.length() != 40) {
-                deleteTree(record);
+            if (!record.isFile() || !SnapshotFiles.isHex(name, 40) || name.length() != 40) {
+                SnapshotFiles.deleteTree(record);
                 continue;
             }
             String owner;
             try {
-                owner = new String(Files.readAllBytes(record.toPath()), StandardCharsets.UTF_8).trim();
+                owner = new String(AtomicFiles.readBytes(record), StandardCharsets.UTF_8).trim();
             } catch (IOException | SecurityException readError) {
                 log("record of a pending catalog removal could not be read now: " + readError.getMessage());
                 continue;
             }
-            if (isBlank(owner) || !sha1(owner).equals(name)) {
-                delete(record);
+            if (isBlank(owner) || !SnapshotFiles.sha1(owner).equals(name)) {
+                SnapshotFiles.delete(record);
                 continue;
             }
             log("offline catalog removal of a login that signed out is run again");
@@ -741,12 +699,12 @@ public final class FeedSnapshotCache {
 
     /** True while a removal of [owner]'s catalog is recorded (see {@link #markRemoval}). */
     private boolean removalPending(String owner) {
-        return !isBlank(owner) && new File(removals, sha1(owner)).isFile();
+        return !isBlank(owner) && new File(removals, SnapshotFiles.sha1(owner)).isFile();
     }
 
     /** Drops the record of a pending removal of [owner]'s catalog, if there is one. */
     private void dropRemoval(String owner) {
-        delete(new File(removals, sha1(owner)));
+        SnapshotFiles.delete(new File(removals, SnapshotFiles.sha1(owner)));
     }
 
     /** A name under the catalog that no other removal uses, for a login folder moved aside. */
@@ -813,8 +771,8 @@ public final class FeedSnapshotCache {
         readOnly = false;
         indexState = IndexState.MISSING;
         if (!selectedDir.isDirectory()) return;
-        removeTemporaryParts(parts);
-        delete(new File(selectedDir, "index.json.tmp"));
+        SnapshotFiles.removeTemporaryParts(parts);
+        SnapshotFiles.delete(new File(selectedDir, "index.json.tmp"));
         JSONObject loaded = readIndexFile();
         if (indexState == IndexState.UNREADABLE) {
             // A read error is not proof that the index is gone, so nothing is rebuilt or removed.
@@ -888,12 +846,6 @@ public final class FeedSnapshotCache {
         return key != null && key.equals(liveAccountNow());
     }
 
-    /** True when [owner] records the list under [partKey] as written while it was still loading. */
-    private static boolean isIncomplete(JSONObject owner, String partKey) {
-        JSONObject flags = owner == null ? null : owner.optJSONObject(INCOMPLETE);
-        return flags != null && flags.has(partKey);
-    }
-
     /**
      * Makes [key]'s folder the one in use before a save. Saves for a key that is not the
      * signed-in account's are refused. A folder that holds no index yet gets a new one; a
@@ -919,11 +871,11 @@ public final class FeedSnapshotCache {
             boolean newLogin = !selectedLogin.exists();
             if (!selectedDir.isDirectory() && !createFolder(key)) return false;
             try {
-                JSONObject fresh = newIndex(key);
+                JSONObject fresh = SnapshotIndex.newIndex(key);
                 if (!writeIndex(fresh)) {
                     // An empty folder left behind would count as a stored login (see pruneLogins).
-                    removeIfEmpty(selectedDir);
-                    removeIfEmpty(selectedLogin);
+                    SnapshotFiles.removeIfEmpty(selectedDir);
+                    SnapshotFiles.removeIfEmpty(selectedLogin);
                     return false;
                 }
                 index = fresh;
@@ -942,7 +894,7 @@ public final class FeedSnapshotCache {
     /**
      * Called after a part of the account in use was written. After the first such part for a
      * login in this instance, the logins beyond {@link #MAX_ACCOUNTS} are pruned, with that login
-     * counted as stored. The decision depends on the stored parts only (see {@link #isPopulated}),
+     * counted as stored. The decision depends on the stored parts only (see {@link SnapshotParts#isPopulated}),
      * not on whether this instance created the folder.
      */
     private void partWritten() {
@@ -971,7 +923,7 @@ public final class FeedSnapshotCache {
     /**
      * Keeps the folders of at most {@link #MAX_ACCOUNTS} logins: the signed-in login, the login
      * [created] (just created, or null), and the other logins used most recently. Only folders
-     * that hold a stored catalog are counted (see {@link #isPopulated}), and every language of a
+     * that hold a stored catalog are counted (see {@link SnapshotParts#isPopulated}), and every language of a
      * login counts as one. The signed-in account is read, and each folder to remove is renamed
      * aside under a new name, while the signed-in account cannot change, so a login that signs in
      * meanwhile keeps its folder; the folders moved aside are deleted afterwards. When the
@@ -979,15 +931,15 @@ public final class FeedSnapshotCache {
      * kept.
      */
     private void pruneLogins(String created) {
-        File[] logins = catalog.listFiles(file -> file.isDirectory() && isHex(file.getName(), 40)
-                && file.getName().length() == 40 && isPopulated(file));
+        File[] logins = catalog.listFiles(file -> file.isDirectory() && SnapshotFiles.isHex(file.getName(), 40)
+                && file.getName().length() == 40 && SnapshotParts.isPopulated(file));
         if (logins == null || logins.length <= MAX_ACCOUNTS) return;
         Arrays.sort(logins, Comparator.comparingLong(File::lastModified).reversed());
         List<File> detached = new ArrayList<>();
         underSession.accept(() -> {
             String live = liveAccount == null ? "" : liveAccountNow();
             if (live == null) return;
-            String liveLogin = isBlank(live) ? null : sha1(ownerOf(live));
+            String liveLogin = isBlank(live) ? null : SnapshotFiles.sha1(ownerOf(live));
             int slots = MAX_ACCOUNTS;
             for (File login : logins) {
                 String name = login.getName();
@@ -1001,50 +953,15 @@ public final class FeedSnapshotCache {
                     continue;
                 }
                 File gone = detachedName(name);
-                if (rename(login, gone)) detached.add(gone);
+                if (SnapshotFiles.rename(login, gone)) detached.add(gone);
             }
         });
         if (detached.isEmpty()) return;
         for (File gone : detached) {
             if (selectedLogin != null && gone.getName().startsWith(selectedLogin.getName() + ".")) resetSelection();
-            deleteTree(gone);
+            SnapshotFiles.deleteTree(gone);
         }
         log("offline catalog of " + detached.size() + " logins that were not used recently was removed");
-    }
-
-    /**
-     * True when the login folder [login] holds a stored catalog in at least one language: at
-     * least one stored list or other part. A folder left empty by a failed first write, or one
-     * that holds only the index written before its first part, does not count.
-     */
-    private static boolean isPopulated(File login) {
-        File[] variants = login.listFiles(file -> file.isDirectory() && !isUnfinished(file.getName()));
-        if (variants == null) return false;
-        for (File variant : variants) {
-            if (isPopulatedVariant(variant)) return true;
-        }
-        return false;
-    }
-
-    /** True when the language folder [variant] holds at least one part. */
-    private static boolean isPopulatedVariant(File variant) {
-        String[] stored = new File(variant, "parts").list((dir, name) ->
-                (name.startsWith("c-") || name.startsWith("s-")) && name.endsWith(".json"));
-        return stored != null && stored.length > 0;
-    }
-
-    /** Deletes [folder] when it, and every folder below it, holds no file. */
-    private static void removeIfEmpty(File folder) {
-        if (folder != null && folder.isDirectory() && !holdsFiles(folder)) deleteTree(folder);
-    }
-
-    private static boolean holdsFiles(File folder) {
-        File[] children = folder.listFiles();
-        if (children == null) return true;
-        for (File child : children) {
-            if (!child.isDirectory() || holdsFiles(child)) return true;
-        }
-        return false;
     }
 
     // ------------------------------------------------------------------------------------
@@ -1075,7 +992,7 @@ public final class FeedSnapshotCache {
             throws IOException {
         String text;
         try {
-            text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            text = new String(AtomicFiles.readBytes(file), StandardCharsets.UTF_8);
         } catch (NoSuchFileException missing) {
             return null;
         } catch (SecurityException denied) {
@@ -1089,7 +1006,7 @@ public final class FeedSnapshotCache {
             if (value == null || value == JSONObject.NULL) return null;
             return codec.decode(value);
         } catch (JSONException | ClassCastException damaged) {
-            setAside(file, damaged);
+            SnapshotFiles.setAside(file, damaged);
             return null;
         }
     }
@@ -1101,10 +1018,10 @@ public final class FeedSnapshotCache {
     private List<SongsModel> readSongs(String accountKey, String key) {
         if (!matches(accountKey)) return null;
         File file = songFile(key);
-        try (Reader reader = reader(file)) {
+        try (Reader reader = SnapshotFiles.reader(file)) {
             SongListJson.Part part = SongListJson.read(reader);
             if (!accountKey.equals(part.account) || !key.equals(part.key)) return null;
-            if (!key.equals(LIKED)) touch(file);
+            if (!key.equals(LIKED)) SnapshotFiles.touch(file);
             return part.songs;
         } catch (FileNotFoundException missing) {
             // Missing, or not readable now; either way the part is left as it is.
@@ -1113,7 +1030,7 @@ public final class FeedSnapshotCache {
             log("offline catalog part " + file.getName() + " could not be read now: " + denied.getMessage());
             return null;
         } catch (SongListJson.Malformed | RuntimeException damaged) {
-            setAside(file, damaged);
+            SnapshotFiles.setAside(file, damaged);
             return null;
         } catch (IOException readError) {
             // A read error is not proof of damage; the part is kept for the next read.
@@ -1175,7 +1092,7 @@ public final class FeedSnapshotCache {
      * no partial list replaces it.
      */
     private static int storedPartialRows(File file) {
-        try (Reader reader = reader(file)) {
+        try (Reader reader = SnapshotFiles.reader(file)) {
             int rows = SongListJson.partialRows(reader);
             return rows < 0 ? Integer.MAX_VALUE : rows;
         } catch (FileNotFoundException missing) {
@@ -1195,9 +1112,9 @@ public final class FeedSnapshotCache {
         JSONObject flags = index.optJSONObject(INCOMPLETE);
         if (flags != null && flags.optInt(partKey, -1) == count && isStale(partKey)) return true;
         try {
-            JSONObject updated = shallowCopy(index);
-            clearFreshness(updated, partKey);
-            putNested(updated, INCOMPLETE, partKey, count);
+            JSONObject updated = SnapshotIndex.shallowCopy(index);
+            SnapshotIndex.clearFreshness(updated, partKey);
+            SnapshotIndex.putNested(updated, INCOMPLETE, partKey, count);
             if (!writeIndex(updated)) return false;
             index = updated;
             return true;
@@ -1213,10 +1130,10 @@ public final class FeedSnapshotCache {
      * the change, and until then the list stays stale on disk, which only causes another check.
      */
     private void clearIncomplete(String partKey) {
-        if (index == null || !isIncomplete(index, partKey)) return;
+        if (index == null || !SnapshotIndex.isIncomplete(index, partKey)) return;
         try {
-            JSONObject updated = shallowCopy(index);
-            removeNested(updated, INCOMPLETE, partKey);
+            JSONObject updated = SnapshotIndex.shallowCopy(index);
+            SnapshotIndex.removeNested(updated, INCOMPLETE, partKey);
             index = updated;
             String error = lastSaveError;
             writeIndex(updated);
@@ -1240,25 +1157,12 @@ public final class FeedSnapshotCache {
                 && (signatures == null || signatures.optString(playlistId, "").isEmpty());
     }
 
-    /** Sets the refresh time and signature of the list under [partKey] in [updated] to none. */
-    private static void clearFreshness(JSONObject updated, String partKey) throws JSONException {
-        if (partKey.equals(LIKED)) {
-            updated.put("likedSongsUpdatedAtMs", 0L);
-            updated.put("likedSongsSignature", "");
-        } else {
-            String playlistId = partKey.substring("playlist:".length());
-            putNested(updated, "playlistUpdatedAtMs", playlistId, 0L);
-            putNested(updated, "playlistFullyRefreshedAtMs", playlistId, 0L);
-            putNested(updated, "playlistSignatures", playlistId, "");
-        }
-    }
-
     /** Clears the refresh time and signature of the list stored under [partKey]. */
     private void markStale(String partKey) {
         if (index == null || isStale(partKey)) return;
         try {
-            JSONObject updated = shallowCopy(index);
-            clearFreshness(updated, partKey);
+            JSONObject updated = SnapshotIndex.shallowCopy(index);
+            SnapshotIndex.clearFreshness(updated, partKey);
             // The stale state applies in this session even if the index cannot be written now;
             // the next index write stores it.
             index = updated;
@@ -1280,7 +1184,7 @@ public final class FeedSnapshotCache {
     private void prunePlaylists(String key, File justWritten) {
         List<File> lists = new ArrayList<>();
         try {
-            for (File file : jsonFiles(parts)) {
+            for (File file : SnapshotFiles.jsonFiles(parts)) {
                 if (file.getName().startsWith("s-")) lists.add(file);
             }
         } catch (IOException listError) {
@@ -1292,7 +1196,7 @@ public final class FeedSnapshotCache {
         if (library == null) return;
         Set<String> inLibrary = new HashSet<>();
         for (LibraryEntry entry : library) {
-            if (!isBlank(entry.getSpotifyId())) inLibrary.add("s-" + sha1(entry.getSpotifyId()) + ".json");
+            if (!isBlank(entry.getSpotifyId())) inLibrary.add("s-" + SnapshotFiles.sha1(entry.getSpotifyId()) + ".json");
         }
         String kept = justWritten == null ? null : justWritten.getName();
         // The list just written is kept; it counts against the limit when it is not in the library.
@@ -1311,12 +1215,12 @@ public final class FeedSnapshotCache {
             File file = others.get(i);
             String[] header;
             try {
-                header = partHeader(file);
+                header = SnapshotParts.partHeader(file);
             } catch (IOException readError) {
                 // Not readable now; it is looked at again at the next list save.
                 continue;
             }
-            delete(file);
+            SnapshotFiles.delete(file);
             count++;
             if (header != null && header[1].startsWith("playlist:")) removed.add(header[1].substring("playlist:".length()));
         }
@@ -1328,16 +1232,16 @@ public final class FeedSnapshotCache {
     private void forgetPlaylists(String key, Set<String> ids) {
         if (ids.isEmpty() || index == null) return;
         try {
-            JSONObject updated = shallowCopy(index);
+            JSONObject updated = SnapshotIndex.shallowCopy(index);
             for (String id : ids) {
-                for (String name : PLAYLIST_META) removeNested(updated, name, id);
-                removeNested(updated, INCOMPLETE, playlistKey(id));
-                unsavedLists.remove(playlistKey(id));
+                for (String name : SnapshotIndex.PLAYLIST_META) SnapshotIndex.removeNested(updated, name, id);
+                SnapshotIndex.removeNested(updated, INCOMPLETE, SnapshotParts.playlistKey(id));
+                unsavedLists.remove(SnapshotParts.playlistKey(id));
             }
             if (writeIndex(updated)) index = updated;
             JSONObject current = headersForUpdate();
             if (current == null) return;
-            JSONObject trimmed = shallowCopy(current);
+            JSONObject trimmed = SnapshotIndex.shallowCopy(current);
             boolean changed = false;
             for (String id : ids) {
                 if (trimmed.has(id)) {
@@ -1400,17 +1304,7 @@ public final class FeedSnapshotCache {
 
     /** The file of the track list stored under [partKey], in the folder in use. */
     private File songFile(String partKey) {
-        return new File(parts, partName(partKey));
-    }
-
-    /** The file name of the part that holds the list stored under [partKey]. */
-    private static String partName(String partKey) {
-        if (partKey.startsWith("playlist:")) return "s-" + sha1(partKey.substring("playlist:".length())) + ".json";
-        return "c-" + partKey + ".json";
-    }
-
-    private static String playlistKey(String playlistId) {
-        return "playlist:" + playlistId;
+        return new File(parts, SnapshotParts.partName(partKey));
     }
 
     // ------------------------------------------------------------------------------------
@@ -1428,7 +1322,7 @@ public final class FeedSnapshotCache {
         try {
             String text;
             try {
-                text = new String(Files.readAllBytes(indexFile.toPath()), StandardCharsets.UTF_8);
+                text = new String(AtomicFiles.readBytes(indexFile), StandardCharsets.UTF_8);
             } catch (NoSuchFileException gone) {
                 indexState = IndexState.MISSING;
                 return null;
@@ -1448,7 +1342,7 @@ public final class FeedSnapshotCache {
         } catch (JSONException error) {
             log("offline catalog index damaged: " + error.getMessage());
             File corrupt = new File(selectedDir, "index.json.corrupt");
-            delete(corrupt);
+            SnapshotFiles.delete(corrupt);
             try {
                 indexFile.renameTo(corrupt);
             } catch (SecurityException ignored) { }
@@ -1467,7 +1361,7 @@ public final class FeedSnapshotCache {
     private JSONObject rebuildIndex(String key) {
         List<File> files;
         try {
-            files = jsonFiles(parts);
+            files = SnapshotFiles.jsonFiles(parts);
         } catch (IOException listError) {
             indexState = IndexState.UNREADABLE;
             return null;
@@ -1476,21 +1370,21 @@ public final class FeedSnapshotCache {
         for (File file : files) {
             String[] header;
             try {
-                header = partHeader(file);
+                header = SnapshotParts.partHeader(file);
             } catch (IOException readError) {
                 log("offline catalog part " + file.getName() + " could not be read now: " + readError.getMessage());
                 indexState = IndexState.UNREADABLE;
                 return null;
             }
-            if (header == null || !keyMatchesName(file.getName(), header[1])) {
-                setAside(file, new JSONException("Not a part of this catalog"));
+            if (header == null || !SnapshotParts.keyMatchesName(file.getName(), header[1])) {
+                SnapshotFiles.setAside(file, new JSONException("Not a part of this catalog"));
                 continue;
             }
             if (key.equals(header[0])) owned++;
         }
         if (owned == 0) return null;
         try {
-            JSONObject rebuilt = newIndex(key);
+            JSONObject rebuilt = SnapshotIndex.newIndex(key);
             if (!writeIndex(rebuilt)) {
                 log("offline catalog index rebuilt in memory only: " + lastSaveError);
                 return rebuilt;
@@ -1500,39 +1394,6 @@ public final class FeedSnapshotCache {
         } catch (JSONException error) {
             return null;
         }
-    }
-
-    /**
-     * The account and key a part was written for, or null when the part is damaged. A read error
-     * that may be temporary is thrown.
-     */
-    private static String[] partHeader(File file) throws IOException {
-        String name = file.getName();
-        try (Reader reader = reader(file)) {
-            if (name.startsWith("s-") || name.equals("c-" + LIKED + ".json")) {
-                SongListJson.Part part = SongListJson.read(reader);
-                return isBlank(part.account) ? null : new String[]{part.account, part.key};
-            }
-            JSONObject part = new JSONObject(new JSONTokener(readAll(reader)));
-            if (part.optInt("format") != FORMAT) return null;
-            String account = part.optString("account");
-            String key = part.optString("key");
-            return isBlank(account) || isBlank(key) ? null : new String[]{account, key};
-        } catch (SecurityException denied) {
-            // A permission error says nothing about the contents, so the part is not set aside.
-            throw new IOException(denied);
-        } catch (SongListJson.Malformed | JSONException | RuntimeException damaged) {
-            return null;
-        }
-    }
-
-    /** True when a part named [name] may hold the list stored under [key]. */
-    private static boolean keyMatchesName(String name, String key) {
-        if (name.startsWith("c-")) return name.equals("c-" + key + ".json");
-        if (name.startsWith("s-") && key.startsWith("playlist:")) {
-            return name.equals("s-" + sha1(key.substring("playlist:".length())) + ".json");
-        }
-        return false;
     }
 
     // ------------------------------------------------------------------------------------
@@ -1550,29 +1411,25 @@ public final class FeedSnapshotCache {
         for (String name : LEFTOVERS) {
             File leftover = new File(directory, name);
             if (!leftover.exists()) continue;
-            deleteTree(leftover);
+            SnapshotFiles.deleteTree(leftover);
             removed = true;
         }
         File[] logins = catalog.listFiles();
         if (logins != null) {
             for (File login : logins) {
-                if (isUnfinished(login.getName())) {
-                    deleteTree(login);
+                if (SnapshotParts.isUnfinished(login.getName())) {
+                    SnapshotFiles.deleteTree(login);
                     continue;
                 }
-                File[] variants = login.listFiles((dir, name) -> isUnfinished(name));
+                File[] variants = login.listFiles((dir, name) -> SnapshotParts.isUnfinished(name));
                 if (variants != null) {
-                    for (File variant : variants) deleteTree(variant);
+                    for (File variant : variants) SnapshotFiles.deleteTree(variant);
                 }
                 // A login folder that a failed first write left empty is not a stored login.
-                removeIfEmpty(login);
+                SnapshotFiles.removeIfEmpty(login);
             }
         }
         if (removed) log("offline catalog files of development builds were removed; the catalog is loaded again online");
-    }
-
-    private static boolean isUnfinished(String name) {
-        return name.endsWith(".tmp") || name.endsWith(".gone");
     }
 
     /**
@@ -1589,7 +1446,7 @@ public final class FeedSnapshotCache {
         long size = legacyFile.length();
         long modified = legacyFile.lastModified();
         if (!legacyFile.isFile()) {
-            delete(signatureFile);
+            SnapshotFiles.delete(signatureFile);
             return;
         }
         JSONObject recorded = readSignature();
@@ -1598,7 +1455,7 @@ public final class FeedSnapshotCache {
         }
         byte[] bytes;
         try {
-            bytes = Files.readAllBytes(legacyFile.toPath());
+            bytes = AtomicFiles.readBytes(legacyFile);
         } catch (NoSuchFileException gone) {
             return;
         } catch (IOException | SecurityException readError) {
@@ -1606,7 +1463,7 @@ public final class FeedSnapshotCache {
             importFailed();
             return;
         }
-        FeedSnapshot old = parseLegacy(bytes);
+        FeedSnapshot old = FeedSnapshot.parse(bytes);
         String account = old == null ? "" : old.accountKey();
         // A file of a login whose removal is still recorded is not imported; the removal deletes
         // it when it finishes, and nothing is recorded, so it is looked at again afterwards.
@@ -1649,7 +1506,7 @@ public final class FeedSnapshotCache {
     /** The record written by {@link #recordSignature}, or null when there is none or it cannot be read. */
     private JSONObject readSignature() {
         try {
-            return new JSONObject(new JSONTokener(new String(Files.readAllBytes(signatureFile.toPath()), StandardCharsets.UTF_8)));
+            return new JSONObject(new JSONTokener(new String(AtomicFiles.readBytes(signatureFile), StandardCharsets.UTF_8)));
         } catch (IOException | JSONException | SecurityException none) {
             return null;
         }
@@ -1668,41 +1525,6 @@ public final class FeedSnapshotCache {
     }
 
     /**
-     * Reads a version 3 file as the previous build did, checking every value with the codecs
-     * the catalog reads it with. Returns null when it is malformed or written by a newer build.
-     */
-    private static FeedSnapshot parseLegacy(byte[] bytes) {
-        try {
-            FeedSnapshot loaded = new FeedSnapshot(new JSONObject(new String(bytes, StandardCharsets.UTF_8)));
-            if (loaded.version() > FeedSnapshot.VERSION) throw new JSONException("Unsupported snapshot version");
-            FeedSnapshotJson.validate(loaded);
-            if (loaded.version() < FeedSnapshot.VERSION) {
-                Object liked = loaded.get(LIKED);
-                if (liked instanceof JSONArray tracks && hasMissingCover(tracks)) loaded.put(LIKED, null);
-                JSONObject playlists = loaded.entries("playlistSongs");
-                if (playlists != null) {
-                    Iterator<String> ids = playlists.keys();
-                    while (ids.hasNext()) {
-                        if (hasMissingCover(playlists.getJSONArray(ids.next()))) ids.remove();
-                    }
-                }
-                loaded.put("version", FeedSnapshot.VERSION);
-            }
-            return loaded;
-        } catch (JSONException | ClassCastException malformed) {
-            log("offline catalog file of an older build cannot be read: " + malformed.getMessage() + "; it is left as it is");
-            return null;
-        }
-    }
-
-    private static boolean hasMissingCover(JSONArray tracks) throws JSONException {
-        for (int i = 0; i < tracks.length(); i++) {
-            if (isBlank(tracks.getJSONObject(i).getString("coverUri"))) return true;
-        }
-        return false;
-    }
-
-    /**
      * Writes [old] in the per-list layout into a staging folder and renames it into place as the
      * folder of [account], which does not exist. A new login folder takes the file's write time
      * [written] as its use time. Returns false when any step failed; the staging folder is then
@@ -1715,12 +1537,12 @@ public final class FeedSnapshotCache {
         boolean newLogin = !login.exists();
         File staging = new File(login, folder.getName() + ".tmp");
         File stagingParts = new File(staging, "parts");
-        deleteTree(staging);
+        SnapshotFiles.deleteTree(staging);
         try {
-            for (String category : CATEGORIES) {
+            for (String category : SnapshotParts.CATEGORIES) {
                 Object raw = old.get(category);
                 if (raw == null || raw == JSONObject.NULL) continue;
-                File target = new File(stagingParts, partName(category));
+                File target = new File(stagingParts, SnapshotParts.partName(category));
                 if (category.equals(LIKED)) {
                     List<SongsModel> songs = FeedSnapshotJson.SONGS.decode(raw);
                     if (!writeSongPart(target, account, category, songs)) return failImport(staging);
@@ -1734,21 +1556,21 @@ public final class FeedSnapshotCache {
                 while (ids.hasNext()) {
                     String id = ids.next();
                     List<SongsModel> songs = FeedSnapshotJson.SONGS.decode(playlistSongs.get(id));
-                    File target = new File(stagingParts, partName(playlistKey(id)));
-                    if (!writeSongPart(target, account, playlistKey(id), songs)) return failImport(staging);
+                    File target = new File(stagingParts, SnapshotParts.partName(SnapshotParts.playlistKey(id)));
+                    if (!writeSongPart(target, account, SnapshotParts.playlistKey(id), songs)) return failImport(staging);
                 }
             }
             JSONObject playlistHeaders = old.entries("playlists");
             if (playlistHeaders != null && playlistHeaders.length() > 0) {
-                File target = new File(stagingParts, partName(HEADERS));
+                File target = new File(stagingParts, SnapshotParts.partName(HEADERS));
                 if (!writeJsonPart(target, account, HEADERS, playlistHeaders)) return failImport(staging);
             }
-            JSONObject moved = newIndex(account);
+            JSONObject moved = SnapshotIndex.newIndex(account);
             Object likedAt = old.get("likedSongsUpdatedAtMs");
             moved.put("likedSongsUpdatedAtMs", likedAt instanceof Number n ? n.longValue() : 0L);
             Object likedSig = old.get("likedSongsSignature");
             moved.put("likedSongsSignature", likedSig instanceof String s ? s : "");
-            for (String meta : PLAYLIST_META) {
+            for (String meta : SnapshotIndex.PLAYLIST_META) {
                 JSONObject entries = old.entries(meta);
                 if (entries != null) moved.put(meta, entries);
             }
@@ -1767,156 +1589,28 @@ public final class FeedSnapshotCache {
     }
 
     private boolean failImport(File staging) {
-        deleteTree(staging);
+        SnapshotFiles.deleteTree(staging);
         return false;
-    }
-
-    private static JSONObject newIndex(String accountKey) throws JSONException {
-        JSONObject created = new JSONObject();
-        created.put("format", FORMAT);
-        created.put("accountKey", accountKey);
-        created.put("likedSongsUpdatedAtMs", 0L);
-        created.put("likedSongsSignature", "");
-        created.put("playlistUpdatedAtMs", new JSONObject());
-        created.put("playlistFullyRefreshedAtMs", new JSONObject());
-        created.put("playlistSignatures", new JSONObject());
-        return created;
     }
 
     // ------------------------------------------------------------------------------------
     // Files
     // ------------------------------------------------------------------------------------
 
-    private interface Body {
-        void write(Writer out) throws IOException;
-    }
-
-    /** Writes [file] through a temporary file, synced before it replaces the previous copy. */
-    private boolean writeAtomically(File file, Body body) {
+    /** Writes [file] whole, or not at all; an error is kept for {@link #getLastSaveError}. */
+    private boolean writeAtomically(File file, SnapshotFiles.Body body) {
         lastSaveError = null;
-        File temp = new File(file.getParentFile(), file.getName() + ".tmp");
         try {
-            Files.createDirectories(file.getParentFile().toPath());
-            try (FileOutputStream output = new FileOutputStream(temp)) {
-                Writer writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8), 32 * 1024);
-                body.write(writer);
-                writer.flush();
-                output.getFD().sync();
-            }
-            try {
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException unsupportedMove) {
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            }
+            SnapshotFiles.replace(file, body);
             return true;
         } catch (IOException | SecurityException error) {
             saveFailed(error);
-            delete(temp);
             return false;
-        }
-    }
-
-    private static boolean rename(File from, File to) {
-        try {
-            Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE);
-            return true;
-        } catch (IOException | SecurityException error) {
-            log("offline catalog folder could not be renamed: " + error.getMessage());
-            return false;
-        }
-    }
-
-    /** Records that a part was opened now; the parts opened least recently are removed first. */
-    private static void touch(File file) {
-        try {
-            file.setLastModified(System.currentTimeMillis());
-        } catch (SecurityException ignored) {
-            // Only the order in which lists are removed depends on it.
-        }
-    }
-
-    private static Reader reader(File file) throws IOException {
-        return new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8), 32 * 1024);
-    }
-
-    private static String readAll(Reader reader) throws IOException {
-        StringBuilder text = new StringBuilder();
-        char[] buffer = new char[8 * 1024];
-        int read;
-        while ((read = reader.read(buffer)) > 0) text.append(buffer, 0, read);
-        return text.toString();
-    }
-
-    /**
-     * Moves a damaged part aside so it is not read again; the next save writes it anew. Only the
-     * newest few damaged files of a folder are kept (see {@link #QUARANTINE_FILES}).
-     */
-    private static void setAside(File file, Throwable error) {
-        log("offline catalog part " + file.getName() + " damaged: " + error.getMessage());
-        File folder = file.getParentFile();
-        File corrupt = new File(folder, file.getName() + ".corrupt");
-        delete(corrupt);
-        try {
-            if (file.renameTo(corrupt)) corrupt.setLastModified(System.currentTimeMillis());
-            else delete(file);
-        } catch (SecurityException ignored) { }
-        if (folder != null) pruneQuarantine(folder);
-    }
-
-    /** Removes the oldest damaged files of [folder] beyond the count and size budget. */
-    private static void pruneQuarantine(File folder) {
-        File[] corrupt = folder.listFiles((dir, name) -> name.endsWith(".corrupt"));
-        if (corrupt == null || corrupt.length == 0) return;
-        Arrays.sort(corrupt, Comparator.comparingLong(File::lastModified).reversed());
-        long bytes = 0L;
-        for (int i = 0; i < corrupt.length; i++) {
-            bytes += corrupt[i].length();
-            if (i >= QUARANTINE_FILES || bytes > QUARANTINE_BYTES) delete(corrupt[i]);
-        }
-    }
-
-    /**
-     * The {@code .json} files in [folder], sorted by name; empty when the folder does not exist.
-     * Throws when the folder exists but cannot be listed now, so a failed listing is never taken
-     * for an empty folder.
-     */
-    private static List<File> jsonFiles(File folder) throws IOException {
-        List<File> found = new ArrayList<>();
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(folder.toPath(), "*.json")) {
-            for (Path entry : entries) found.add(entry.toFile());
-        } catch (NoSuchFileException absent) {
-            return found;
-        } catch (DirectoryIteratorException iteration) {
-            throw iteration.getCause();
-        } catch (SecurityException denied) {
-            throw new IOException(denied);
-        }
-        found.sort(Comparator.comparing(File::getName));
-        return found;
-    }
-
-    private static void removeTemporaryParts(File folder) {
-        File[] files = folder.listFiles();
-        if (files == null) return;
-        for (File file : files) {
-            if (file.getName().endsWith(".tmp")) delete(file);
         }
     }
 
     private void saveFailed(Exception error) {
         lastSaveError = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-    }
-
-    private static void delete(File path) {
-        try { path.delete(); } catch (SecurityException ignored) { }
-    }
-
-    private static void deleteTree(File path) {
-        File[] children = path.listFiles();
-        if (children != null) {
-            for (File child : children) deleteTree(child);
-        }
-        delete(path);
     }
 
     // ------------------------------------------------------------------------------------
@@ -1937,63 +1631,4 @@ public final class FeedSnapshotCache {
         }
     }
 
-    /** A new object holding the same top-level values; nested values are shared, never changed. */
-    private static JSONObject shallowCopy(JSONObject source) throws JSONException {
-        JSONObject copy = new JSONObject();
-        Iterator<String> keys = source.keys();
-        while (keys.hasNext()) {
-            String key = keys.next();
-            copy.put(key, source.get(key));
-        }
-        return copy;
-    }
-
-    private static void putNested(JSONObject owner, String name, String key, Object value) throws JSONException {
-        JSONObject current = owner.optJSONObject(name);
-        JSONObject updated = current == null ? new JSONObject() : shallowCopy(current);
-        updated.put(key, value);
-        owner.put(name, updated);
-    }
-
-    private static void removeNested(JSONObject owner, String name, String key) throws JSONException {
-        JSONObject current = owner.optJSONObject(name);
-        if (current == null || !current.has(key)) return;
-        JSONObject updated = shallowCopy(current);
-        updated.remove(key);
-        owner.put(name, updated);
-    }
-
-    /** True when the first [length] characters of [value] are hexadecimal digits. */
-    private static boolean isHex(String value, int length) {
-        if (value.length() < length) return false;
-        for (int i = 0; i < length; i++) {
-            if (Character.digit(value.charAt(i), 16) < 0) return false;
-        }
-        return true;
-    }
-
-    private static String sha1(String value) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-1").digest(value.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
-            }
-            return hex.toString();
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException(error);
-        }
-    }
-
-    private static boolean isBlank(String value) {
-        return value == null || kotlin.text.StringsKt.isBlank(value);
-    }
-
-    private static void log(String message) {
-        try {
-            Log.i(TAG, message);
-        } catch (RuntimeException notOnDevice) {
-            // android.util.Log is not available in JVM unit tests.
-        }
-    }
 }

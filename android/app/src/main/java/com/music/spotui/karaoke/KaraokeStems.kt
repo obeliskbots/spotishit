@@ -42,7 +42,7 @@ internal class KaraokeStems(
     interface Events {
         fun preparing(what: String, done: Long, total: Long)
         fun ready()
-        fun failed(reason: String)
+        fun failed()
     }
 
     /** One separated segment: [KEEP] frames of interleaved stereo vocal at 44.1 kHz. */
@@ -106,7 +106,13 @@ internal class KaraokeStems(
             }
             if (stopped) return
             val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
-            separator = MdxSeparator(KaraokeModel.file(context).absolutePath, threads)
+            val model = KaraokeModel.file(context)
+            separator = try {
+                MdxSeparator(model.absolutePath, threads)
+            } catch (error: Throwable) {
+                KaraokeModel.removeDamaged(model)
+                throw error
+            }
             val left = FloatArray(MdxStft.CHUNK)
             val right = FloatArray(MdxStft.CHUNK)
             val vocalLeft = FloatArray(MdxStft.CHUNK)
@@ -152,8 +158,8 @@ internal class KaraokeStems(
             // Stopped.
         } catch (error: Throwable) {
             if (!stopped) {
-                Log.w(TAG, "Vocal separation stopped: ${error.message}")
-                events.failed(error.message ?: error.javaClass.simpleName)
+                Log.w(TAG, "Vocal separation stopped: ${error.message ?: error.javaClass.simpleName}")
+                events.failed()
             }
         } finally {
             runCatching { separator?.close() }

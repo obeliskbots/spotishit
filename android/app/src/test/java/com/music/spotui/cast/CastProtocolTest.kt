@@ -118,7 +118,6 @@ class CastProtocolTest {
         )
         assertTrue(done!!.idle)
         assertEquals(CastMediaStatus.FINISHED, done.idleReason)
-        assertTrue(CastMessages.mediaStatusEmpty(JSONObject("""{"type":"MEDIA_STATUS","status":[]}""")))
         assertNull(CastMessages.mediaStatus(JSONObject("""{"type":"MEDIA_STATUS","status":[]}""")))
     }
 

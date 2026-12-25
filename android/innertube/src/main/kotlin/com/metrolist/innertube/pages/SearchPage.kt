@@ -32,6 +32,20 @@ data class SearchResult(
 )
 
 object SearchPage {
+    private val VIEWS = Regex("^([0-9]+(?:\\.[0-9]+)?)([KMB]?) views?$")
+
+    /** Spotishit: the count of a row's "1.8B views", or null for any other text. */
+    fun viewsOf(text: String?): Long? {
+        val match = VIEWS.find(text?.replace(",", "").orEmpty()) ?: return null
+        val unit = when (match.groupValues[2]) {
+            "K" -> 1_000.0
+            "M" -> 1_000_000.0
+            "B" -> 1_000_000_000.0
+            else -> 1.0
+        }
+        return (match.groupValues[1].toDouble() * unit).toLong()
+    }
+
     fun toYTItem(renderer: MusicResponsiveListItemRenderer): YTItem? {
         val secondaryLine =
             renderer.flexColumns
@@ -158,7 +172,8 @@ object SearchPage {
                         } != null,
                     libraryAddToken = libraryTokens.addToken,
                     libraryRemoveToken = libraryTokens.removeToken,
-                    isEpisode = renderer.isEpisode
+                    isEpisode = renderer.isEpisode,
+                    views = secondaryLine.firstNotNullOfOrNull { viewsOf(it.firstOrNull()?.text) },
                 )
             }
             renderer.isArtist -> {

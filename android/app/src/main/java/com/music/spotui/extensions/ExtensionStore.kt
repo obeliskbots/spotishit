@@ -35,8 +35,11 @@ interface ExtensionStore {
     /** Fetches the catalog again using a 10-minute stale-while-revalidate window unless forced. */
     suspend fun refreshCatalog(force: Boolean = false)
 
-    /** Downloads, verifies and installs a catalog entry. Progress is reported through [state]. */
-    suspend fun install(id: String)
+    /**
+     * Downloads, verifies and installs a catalog entry. Progress is reported through [state].
+     * Returns whether it was installed; the store shows the reason when it was not.
+     */
+    suspend fun install(id: String): Boolean
 
     /** Installs the newer catalog version of an installed bundle, keeping its settings and sign-in. */
     suspend fun update(id: String)
@@ -201,9 +204,9 @@ data class ExtensionListing(
     /** True for an installed extension whose [setup] is not done yet. */
     val setupNeeded: Boolean = false,
     /**
-     * True when the extension's last status says it is not authenticated, for example a browser
-     * check that the service did not accept. Used with [setupNeeded] to decide what needs the
-     * listener's attention ([ExtensionIssues]).
+     * True when the extension's last status, also one from before the app was restarted, says it is
+     * not authenticated, for example a browser check that has not passed yet. Used with
+     * [setupNeeded] to decide what needs the listener's attention ([ExtensionIssues]).
      */
     val needsAction: Boolean = false,
 )

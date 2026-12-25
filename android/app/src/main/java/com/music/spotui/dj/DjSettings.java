@@ -26,7 +26,6 @@ import javax.crypto.spec.GCMParameterSpec;
 final class DjSettings {
     static final String DEFAULT_BASE = "https://api.groq.com/openai/v1";
     static final String DEFAULT_MODEL = "llama-3.3-70b-versatile";
-    static final String DEFAULT_FAST_MODEL = "llama-3.1-8b-instant";
     private static final String PREFS = "spotishit_dj";
     private static final String ALIAS = "spotishit_dj_key";
 
@@ -155,6 +154,11 @@ final class DjSettings {
             e.putString(key, String.valueOf(value));
         }
         e.apply();
+    }
+
+    /** The value stored under [name], or null when the listener never chose one. */
+    Object chosen(String name) {
+        return prefs.getAll().get(name);
     }
 
     boolean hasKey() {

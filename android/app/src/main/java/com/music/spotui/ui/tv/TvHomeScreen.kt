@@ -15,6 +15,7 @@ package com.music.spotui.ui.tv
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,10 +37,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.music.spotui.stream.Lang
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.setValue
@@ -53,7 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.data.entity.HomeFeedModel
@@ -90,7 +94,7 @@ private data class TvQuickPick(
 
 /** Returns the library entries that are real collections (the pinned shortcuts are drawn separately). */
 internal fun List<LibraryEntry>.tvCollections(): List<LibraryEntry> =
-    filter { it.spotifyId != Api.LIKED_SONGS_ID && it.spotifyId != Api.DOWNLOADS_ID && it.spotifyId != Api.CACHED_ID }
+    filter { it.spotifyId != HomeCache.LIKED_SONGS_ID && it.spotifyId != HomeCache.DOWNLOADS_ID && it.spotifyId != HomeCache.CACHED_ID }
 
 internal fun LibraryEntry.tvBackdropKey(): TvBackdropKey? = when {
     isPlaylist && spotifyId.isNotBlank() -> TvBackdropKey.Playlist(spotifyId)
@@ -101,6 +105,7 @@ internal fun HomeItem.tvBackdropKey(): TvBackdropKey? = when (this) {
     is HomeItem.Playlist -> if (id.isNotBlank()) TvBackdropKey.Playlist(id) else null
     is HomeItem.Album -> TvBackdropKey.forArtistLine(artists)
     is HomeItem.Artist -> TvBackdropKey.Artist(id, name)
+    HomeItem.LikedSongs -> TvBackdropKey.Liked
 }
 
 /**
@@ -126,7 +131,7 @@ fun TvHomeScreen(
     onOpenSettings: () -> Unit,
     onOpenLikedSongs: () -> Unit,
     onOpenPlaylist: (id: String, name: String) -> Unit,
-    onOpenAlbum: (name: String, artist: String) -> Unit,
+    onOpenAlbum: (name: String, artist: String, id: String) -> Unit,
     onOpenArtist: (name: String, id: String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -140,7 +145,7 @@ fun TvHomeScreen(
         homeViewModel.warmLikedSongs(context)
     }
 
-    var selectedFilter by remember { mutableStateOf("All") }
+    var selectedFilter by rememberSaveable { mutableStateOf("All") }
     val filters = remember { listOf("All", "Music", "Playlists", "Artists") }
 
     val feed: HomeFeedModel = (homeResponse as? Response.Success)?.data ?: HomeFeedModel()
@@ -170,7 +175,7 @@ fun TvHomeScreen(
                 backdropKey = entry.tvBackdropKey(),
                 onOpen = {
                     if (entry.isPlaylist) onOpenPlaylist(entry.spotifyId, entry.name)
-                    else onOpenAlbum(entry.name, entry.artists)
+                    else onOpenAlbum(entry.name, entry.artists, entry.spotifyId)
                 },
             )
         }
@@ -181,19 +186,17 @@ fun TvHomeScreen(
                     is HomeItem.Playlist -> item.id.ifBlank { item.name }
                     is HomeItem.Album -> item.name
                     is HomeItem.Artist -> item.id.ifBlank { item.name }
+                    // Already the first quick pick.
+                    HomeItem.LikedSongs -> continue
                 }
                 if (!seen.add(key)) continue
                 list += TvQuickPick(
                     id = "home:$key",
                     title = item.name,
-                    subtitle = when (item) {
-                        is HomeItem.Playlist -> item.subtitle.ifBlank { "Playlist" }
-                        is HomeItem.Album -> item.artists.ifBlank { item.subtitle.ifBlank { "Album" } }
-                        is HomeItem.Artist -> "Artist"
-                    },
+                    subtitle = item.tvSubtitle(),
                     imageUrl = item.imageUrl,
                     backdropKey = item.tvBackdropKey(),
-                    onOpen = { openHomeItem(item, onOpenPlaylist, onOpenAlbum, onOpenArtist) },
+                    onOpen = { openHomeItem(item, onOpenPlaylist, onOpenAlbum, onOpenArtist, onOpenLikedSongs) },
                 )
             }
         }
@@ -210,7 +213,7 @@ fun TvHomeScreen(
         TvBackdrops.prefetch(context, shelfKeys)
     }
 
-    var hero by remember(account.name) {
+    val hero = remember(account.name) {
         mutableStateOf(
             TvHeroState(
                 title = "Liked Songs",
@@ -221,11 +224,11 @@ fun TvHomeScreen(
             ),
         )
     }
-    val backdrop by rememberTvBackdrop(hero.backdropKey, hero.artwork.ifBlank { nowPlayingCover })
     // Home opens with Liked Songs focused, as large-screen music clients do.
     val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val pageFocus = LocalTvPageFocus.current
     LaunchedEffect(quickPicks.isNotEmpty()) {
-        if (quickPicks.isNotEmpty()) runCatching { firstFocus.requestFocus() }
+        if (quickPicks.isNotEmpty()) pageFocus?.open { firstFocus.requestFocus() }
     }
 
     val filteredSections = remember(feed, selectedFilter) {
@@ -258,7 +261,11 @@ fun TvHomeScreen(
     // Each focus change asks again, a moment after the focused card's own bring-into-view scroll,
     // so a scroll cut short by moving along a shelf is finished instead of left halfway.
     val scrollJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    val shelfNames = remember(filteredSections) { filteredSections.rowKeys { "sec:${it.title}" } }
+    val focused = remember { TvFocusedShelf() }
     fun bringShelfUp(listIndex: Int) {
+        focused.index = listIndex - firstShelfItem
+        focused.name = shelfNames.getOrNull(focused.index)
         scrollJob[0]?.cancel()
         scrollJob[0] = scope.launch {
             if (listState.firstVisibleItemIndex == listIndex && listState.firstVisibleItemScrollOffset == 0) return@launch
@@ -275,7 +282,21 @@ fun TvHomeScreen(
         }
     }
 
-    TvBackdropLayer(url = backdrop) {
+    // The feed is refreshed while the page is open. When the focused card is no longer part of it,
+    // its shelf gets the focus, or the one that is now in the place of that shelf.
+    val shelfFocus = remember(filteredSections.size) { List(filteredSections.size) { androidx.compose.ui.focus.FocusRequester() } }
+    val wasInList = focused.inList
+    LaunchedEffect(filteredSections) {
+        shelfNames.indexOf(focused.name).let { if (it >= 0) focused.index = it }
+        if (!wasInList) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        if (focused.inList) return@LaunchedEffect
+        val shelf = focused.index.coerceAtMost(shelfFocus.lastIndex)
+        listState.scrollToItem(if (shelf < 0) 0 else firstShelfItem + shelf)
+        runCatching { (shelfFocus.getOrNull(shelf) ?: firstFocus).requestFocus() }
+    }
+
+    TvHeroBackdrop(hero, nowPlayingCover) {
         Column(modifier = Modifier.fillMaxSize()) {
             TvTopBar(
                 activeTab = TvTopTab.HOME,
@@ -302,25 +323,19 @@ fun TvHomeScreen(
             ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().onFocusChanged { focused.inList = it.hasFocus },
                 contentPadding = PaddingValues(bottom = 320.dp),
             ) {
                 item(key = "tv_filters", contentType = "filters") {
-                    Row(
+                    TvFilterPills(
+                        labels = filters,
+                        selected = selectedFilter,
+                        onSelect = { selectedFilter = it },
                         modifier = Modifier
                             .onFocusChanged { if (it.hasFocus) bringShelfUp(0) }
                             .padding(horizontal = TvDimens.screenPadding, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        filters.forEach { label ->
-                            TvFocusPill(
-                                label = label,
-                                selected = selectedFilter == label,
-                                compact = true,
-                                onClick = { selectedFilter = label },
-                            )
-                        }
-                    }
+                        compact = true,
+                    )
                 }
 
                 if (showQuickPicks) {
@@ -333,9 +348,9 @@ fun TvHomeScreen(
                                 .padding(top = 14.dp, bottom = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            QuickPickRow(quickPicks.take(4), account.imageUrl, firstFocus = firstFocus) { hero = it }
+                            QuickPickRow(quickPicks.take(4), account.imageUrl, firstFocus = firstFocus) { hero.value = it }
                             if (quickPicks.size > 4) {
-                                QuickPickRow(quickPicks.drop(4).take(4), account.imageUrl) { hero = it }
+                                QuickPickRow(quickPicks.drop(4).take(4), account.imageUrl) { hero.value = it }
                             }
                         }
                     }
@@ -353,7 +368,7 @@ fun TvHomeScreen(
                                     circular = true,
                                     onFocused = {
                                         bringShelfUp(firstShelfItem - 1)
-                                        hero = TvHeroState(
+                                        hero.value = TvHeroState(
                                             title = artist.name,
                                             subtitle = "Artist",
                                             artwork = artist.coverUri,
@@ -368,32 +383,29 @@ fun TvHomeScreen(
                 }
 
                 // Lazy lists refuse a repeated key. The feed can hold two shelves with the same title
-                // and a shelf can list an item twice, so shelves are keyed by position as on the
-                // phone, and each shelf shows one card per key.
+                // and a shelf can list an item twice, so equal titles are counted, and each shelf
+                // shows one card per key.
                 itemsIndexed(
                     items = filteredSections,
-                    key = { index, sec -> "sec:$index:${sec.title}" },
+                    key = { index, _ -> shelfNames[index] },
                     contentType = { _, _ -> "shelf" },
                 ) { sectionIndex, section ->
-                    TvShelf(title = section.title, rowBringIntoView = rowSpec) {
+                    TvShelf(title = section.title, modifier = Modifier.focusRequester(shelfFocus[sectionIndex]), rowBringIntoView = rowSpec) {
                         items(
                             items = section.items.distinctBy { "${it.name}:${it.imageUrl}" },
                             key = { item -> "${item.name}:${item.imageUrl}" },
                         ) { item ->
                             TvHomeCarouselCard(
                                 title = item.name,
-                                subtitle = when (item) {
-                                    is HomeItem.Playlist -> item.subtitle.ifBlank { "Playlist" }
-                                    is HomeItem.Album -> item.artists.ifBlank { item.subtitle.ifBlank { "Album" } }
-                                    is HomeItem.Artist -> "Artist"
-                                },
+                                subtitle = item.tvSubtitle(),
                                 imageUrl = item.imageUrl,
                                 circular = item is HomeItem.Artist,
+                                isLikedSongs = item == HomeItem.LikedSongs,
                                 onFocused = {
                                     bringShelfUp(firstShelfItem + sectionIndex)
-                                    hero = item.tvHero()
+                                    hero.value = item.tvHero()
                                 },
-                                onClick = { openHomeItem(item, onOpenPlaylist, onOpenAlbum, onOpenArtist) },
+                                onClick = { openHomeItem(item, onOpenPlaylist, onOpenAlbum, onOpenArtist, onOpenLikedSongs) },
                             )
                         }
                     }
@@ -416,6 +428,24 @@ fun TvHomeScreen(
 }
 
 /**
+ * The shelf of Home on which the focus is: its place among the shelves, below 0 for what stands above
+ * them, and its name. It is no state, so a step of the remote builds nothing again.
+ */
+private class TvFocusedShelf {
+    var index = -1
+    var name: String? = null
+    var inList = false
+}
+
+/** The line under a Home card's title. */
+private fun HomeItem.tvSubtitle(): String = when (this) {
+    is HomeItem.Playlist -> subtitle.ifBlank { "Playlist" }
+    is HomeItem.Album -> if (artists.isNotBlank()) Lang.name(artists) else subtitle.ifBlank { "Album" }
+    is HomeItem.Artist -> "Artist"
+    HomeItem.LikedSongs -> "Playlist"
+}
+
+/**
  * The hero text for a Home card. A playlist's subtitle is its description when it reads like one
  * (several words); otherwise it is the owner and joins the type line.
  */
@@ -429,8 +459,9 @@ private fun HomeItem.tvHero(): TvHeroState {
                 else -> ("Playlist" + text.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()) to ""
             }
         }
-        is HomeItem.Album -> "Album • ${artists.ifBlank { subtitle }}" to ""
+        is HomeItem.Album -> "Album • ${Lang.name(artists.ifBlank { subtitle })}" to ""
         is HomeItem.Artist -> "Artist" to ""
+        HomeItem.LikedSongs -> "Playlist" to ""
     }
     return TvHeroState(
         title = name,
@@ -444,14 +475,27 @@ private fun HomeItem.tvHero(): TvHeroState {
 private fun openHomeItem(
     item: HomeItem,
     onOpenPlaylist: (String, String) -> Unit,
-    onOpenAlbum: (String, String) -> Unit,
+    onOpenAlbum: (String, String, String) -> Unit,
     onOpenArtist: (String, String) -> Unit,
+    onOpenLikedSongs: () -> Unit,
 ) {
     when (item) {
         is HomeItem.Playlist -> onOpenPlaylist(item.id, item.name)
-        is HomeItem.Album -> onOpenAlbum(item.name, item.artists)
+        is HomeItem.Album -> onOpenAlbum(item.name, item.artists, item.id)
         is HomeItem.Artist -> onOpenArtist(item.name, item.id)
+        HomeItem.LikedSongs -> onOpenLikedSongs()
     }
+}
+
+/**
+ * The backdrop of the focused item with the page over it. Only this and [TvHeroBlock] follow
+ * [focused], so a step of the remote does not build the rows of the page again.
+ */
+@Composable
+private fun TvHeroBackdrop(focused: State<TvHeroState>, fallback: String, content: @Composable BoxScope.() -> Unit) {
+    val hero = focused.value
+    val backdrop by rememberTvBackdrop(hero.backdropKey, hero.artwork.ifBlank { fallback })
+    TvBackdropLayer(url = backdrop, content = content)
 }
 
 /**
@@ -460,7 +504,8 @@ private fun openHomeItem(
  * at most two lines, so they never run into the line below.
  */
 @Composable
-private fun TvHeroBlock(hero: TvHeroState) {
+private fun TvHeroBlock(focused: State<TvHeroState>) {
+    val hero = focused.value
     val titleSize = tvHeroTitleSize(hero.title)
     Column(
         modifier = Modifier
@@ -470,7 +515,7 @@ private fun TvHeroBlock(hero: TvHeroState) {
         verticalArrangement = Arrangement.Bottom,
     ) {
         Text(
-            text = hero.title,
+            text = Lang.name(hero.title),
             fontFamily = AppTitle,
             color = Color.White,
             fontSize = titleSize,
@@ -577,7 +622,7 @@ private fun QuickPickRow(
                         TvImage(model = pick.imageUrl, size = 60.dp, modifier = Modifier.size(60.dp))
                     }
                     Text(
-                        text = pick.title,
+                        text = Lang.name(pick.title),
                         color = Color.White,
                         fontFamily = AppSans,
                         fontSize = 14.sp,
@@ -597,10 +642,11 @@ private fun QuickPickRow(
 @Composable
 internal fun TvShelf(
     title: String,
+    modifier: Modifier = Modifier,
     rowBringIntoView: androidx.compose.foundation.gestures.BringIntoViewSpec? = null,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
-    Column(modifier = Modifier.padding(top = 22.dp)) {
+    Column(modifier = modifier.padding(top = 22.dp)) {
         Text(
             text = title,
             color = Color.White,
@@ -636,13 +682,17 @@ private val TvNoVerticalBringIntoView = object : androidx.compose.foundation.ges
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
 }
 
-/** Square (or round, for artists) card with a title and subtitle under the artwork. */
+/**
+ * Square (or round, for artists) card with a title and subtitle under the artwork. [isLikedSongs]
+ * draws the heart cover instead of [imageUrl].
+ */
 @Composable
 fun TvHomeCarouselCard(
     title: String,
     subtitle: String,
     imageUrl: String,
     circular: Boolean,
+    isLikedSongs: Boolean = false,
     onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -661,11 +711,15 @@ fun TvHomeCarouselCard(
             onFocused = onFocused,
             modifier = Modifier.size(cardSize),
         ) {
-            TvImage(model = imageUrl, size = cardSize, shape = artShape, contentDescription = title, modifier = Modifier.fillMaxSize())
+            if (isLikedSongs) {
+                TvLikedTile(modifier = Modifier.fillMaxSize(), iconSize = 56.dp, shape = artShape)
+            } else {
+                TvImage(model = imageUrl, size = cardSize, shape = artShape, contentDescription = title, modifier = Modifier.fillMaxSize())
+            }
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = title,
+            text = Lang.name(title),
             color = Color.White,
             fontFamily = AppSans,
             fontSize = 14.sp,

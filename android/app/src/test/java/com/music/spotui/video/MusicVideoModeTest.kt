@@ -84,13 +84,18 @@ class MusicVideoModeTest {
         assertNull(VersionAligner.offsetMs(noise(4_500, 4), noise(4_500, 5)))
         assertNull(VersionAligner.offsetMs(FloatArray(4_500) { 0.5f }, noise(4_500, 6)))
         assertNull(VersionAligner.offsetMs(FloatArray(0), noise(4_500, 7)))
+        // The loudness of another verse can agree best; the moments where it rises must agree too.
+        val loudness = VersionAligner.Correlation(-2_431, 0.69, -3_500, 3_500)
+        assertNull(VersionAligner.offsetMs(loudness, VersionAligner.Correlation(-3_489, 0.61, -3_500, 3_500)))
+        assertEquals(-24_310L, VersionAligner.offsetMs(loudness, VersionAligner.Correlation(-2_430, 0.61, -3_500, 3_500)))
     }
 
     @Test
     fun aMatchOnTheEdgeOfTheSearchedRangeIsNotTrusted() {
         val song = noise(4_500, 8)
         // The only overlap is the shortest one considered, at the largest shift searched.
-        val video = noise(300, 9) + song.copyOf(300)
+        val shortest = (VersionAligner.MIN_OVERLAP_MS / VersionAligner.HOP_MS).toInt()
+        val video = noise(shortest, 9) + song.copyOf(shortest)
         val correlation = VersionAligner.correlate(song, video)
         assertEquals(correlation.ceiling, correlation.lagHops)
         assertNull(VersionAligner.offsetMs(song, video))
@@ -131,6 +136,24 @@ class MusicVideoModeTest {
         assertEquals(1.06f, VideoClockRules.nudgedSpeed(-60L, 1f), 0.0001f)
         assertEquals(1.10f, VideoClockRules.nudgedSpeed(-300L, 1f), 0.0001f)
         assertEquals(1.26f, VideoClockRules.nudgedSpeed(-50L, 1.2f), 0.0001f)
+    }
+
+    @Test
+    fun aPictureThatIsStillLoadingIsNotSentElsewhere() {
+        fun move(drift: Long, ready: Boolean = true, jumped: Boolean = false, sinceSeek: Long = 60_000L) =
+            VideoClockRules.move(drift, ready, jumped, sinceSeek)
+        assertEquals(VideoClockRules.Move.FOLLOW, move(-300L))
+        assertEquals(VideoClockRules.Move.SEEK, move(-600L))
+        assertEquals("a seek was just made", VideoClockRules.Move.FOLLOW, move(-600L, sinceSeek = 500L))
+        assertEquals("the sound went on meanwhile", VideoClockRules.Move.WAIT, move(-3_000L, ready = false, sinceSeek = 3_000L))
+        assertEquals(VideoClockRules.Move.WAIT, move(-800L, ready = false, jumped = true, sinceSeek = 100L))
+        assertEquals("the listener went far", VideoClockRules.Move.SEEK, move(-40_000L, ready = false, jumped = true, sinceSeek = 100L))
+        assertEquals("nothing arrived for long", VideoClockRules.Move.SEEK, move(-9_000L, ready = false, sinceSeek = 11_000L))
+        assertEquals("ahead, so it stands still", VideoClockRules.Move.HOLD, move(1_200L))
+        assertEquals(VideoClockRules.Move.SEEK, move(9_000L))
+        fun unmeasured(drift: Long) = VideoClockRules.move(drift, true, false, 60_000L, measured = false)
+        assertEquals("its place in the song is an estimate", VideoClockRules.Move.FOLLOW, unmeasured(-3_000L))
+        assertEquals(VideoClockRules.Move.SEEK, unmeasured(-5_000L))
     }
 
     @Test

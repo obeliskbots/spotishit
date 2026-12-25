@@ -87,6 +87,22 @@ public final class SeekStudio {
         SeekStyle.apply(c, preset.copy(preset.name));
     }
 
+    /**
+     * Makes ready-made style [index] the seek bar style in the theme's accent colour, for a premade
+     * design whose colours belong together. A white style and one that runs between two different
+     * colours (Prism) keep their own.
+     */
+    public static void applyInAccent(Context c, int index) {
+        if (index < 0 || index >= SeekStyle.PRESETS.length) return;
+        SeekStyle.Style style = SeekStyle.PRESETS[index].copy(SeekStyle.PRESETS[index].name);
+        boolean ownColour = style.v[COLOR] == 1 || style.name.equals("Prism");
+        if (!ownColour) {
+            style.set(COLOR, 0);
+            style.set(END_COLOR, 0);
+        }
+        SeekStyle.apply(c, style);
+    }
+
     /** A still drawing of ready-made style [index], or of the style in use when [index] is -1. */
     public static View styleView(Context c, int index) { return styleView(c, index, EXAMPLE); }
 
@@ -191,7 +207,7 @@ public final class SeekStudio {
             if (!(c instanceof android.app.Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             c.startActivity(intent);
         } catch (RuntimeException unavailable) {
-            SoundSettings.toast(c, "Could not open the Skin Museum");
+            SettingsRows.toast(c, "Could not open the Skin Museum");
         }
     }
 

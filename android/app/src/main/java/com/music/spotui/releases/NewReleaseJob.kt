@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 
 /**
  * The periodic background check for new releases, scheduled by [NewReleases.schedule]. It checks
- * one group of followed artists and finishes; the system runs it again about twelve hours later.
+ * one group of followed artists and finishes; the system runs it again about six hours later.
  */
 class NewReleaseJob : JobService() {
 

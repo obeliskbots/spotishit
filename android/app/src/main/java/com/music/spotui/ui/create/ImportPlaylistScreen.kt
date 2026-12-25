@@ -88,13 +88,18 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.dj.AiPlaylistBuilder
 import com.music.spotui.stream.Lang
-import com.music.spotui.ui.extensions.langFormat
+import com.music.spotui.ui.components.CoversWindowsBelow
+import com.music.spotui.ui.screens.colourOnGlow
 import com.music.spotui.ui.screens.homeAmbienceStops
+import com.music.spotui.ui.screens.songCount
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.AppTitle
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.insideWindow
+import com.music.spotui.update.shownText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -172,8 +177,7 @@ fun ImportPlaylistScreen(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Throwable) {
-                error = failure.message?.takeIf { it.length in 4..160 }
-                    ?: Lang.t("Couldn't read this file.")
+                error = failure.shownText(Lang.t("Couldn't read this file."))
                 stage = ImportStage.FAILED
             }
         }
@@ -188,14 +192,9 @@ fun ImportPlaylistScreen(
             val result = AiPlaylistBuilder.save(context, title, "", matched.mapNotNull { it.match?.id })
             saving = false
             result.onSuccess { id ->
-                com.music.spotui.update.AppNotice.show(
-                    langFormat("{} saved with {} songs", title, matched.size),
-                    com.music.spotui.update.AppNoticeKind.SUCCESS,
-                )
                 onSaved(id, title)
             }.onFailure {
-                error = it.message?.takeIf { m -> m.length in 4..160 }
-                    ?: Lang.t("Couldn't save the playlist. Try again in a moment.")
+                error = it.shownText(Lang.t("Couldn't save the playlist. Try again in a moment."))
             }
         }
     }
@@ -213,6 +212,7 @@ fun ImportPlaylistScreen(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         EdgeToEdgeWindow(resize = true)
+        CoversWindowsBelow()
         Box(
             Modifier
                 .fillMaxSize()
@@ -222,6 +222,7 @@ fun ImportPlaylistScreen(
             Column(
                 Modifier
                     .fillMaxSize()
+                    .insideWindow()
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .imePadding(),
@@ -286,10 +287,10 @@ private fun TopBar(onClose: () -> Unit) {
                 .clickable(role = Role.Button, onClickLabel = Lang.t("Close")) { onClose() },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = Lang.t("Close"), tint = ZiroTextPrimary)
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = Lang.t("Close"), tint = colourOnGlow())
         }
         Spacer(Modifier.width(6.dp))
-        Text(Lang.t("Import playlist"), color = ZiroTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(Lang.t("Import playlist"), color = colourOnGlow(), fontSize = 18.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -339,7 +340,7 @@ private fun MatchingStage(reading: Boolean, format: String, done: Int, total: In
                     fontWeight = FontWeight.Black,
                 )
                 if (!reading && total > 0) {
-                    Text(langFormat("of {}", total), color = ZiroTextSecondary, fontSize = 14.sp)
+                    Text(Lang.format("of {}", total), color = ZiroTextSecondary, fontSize = 14.sp)
                 }
             }
         }
@@ -354,8 +355,8 @@ private fun MatchingStage(reading: Boolean, format: String, done: Int, total: In
         Spacer(Modifier.height(8.dp))
         val detail = when {
             reading -> ""
-            done == 0 -> if (format.isNotBlank()) langFormat("{} file · {} songs", format, total) else ""
-            else -> langFormat("{} found so far", found)
+            done == 0 -> if (format.isNotBlank()) "$format · ${songCount(total)}" else ""
+            else -> Lang.format("{} found so far", found)
         }
         Text(detail, color = ZiroTextSecondary, fontSize = 15.sp, textAlign = TextAlign.Center)
     }
@@ -423,14 +424,15 @@ private fun ReviewStage(
                     onValueChange = onName,
                     maxLines = 2,
                     cursorBrush = SolidColor(ZiroRed),
-                    textStyle = TextStyle(color = ZiroTextPrimary, fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black),
+                    textStyle = TextStyle(color = ZiroTextPrimary, fontFamily = AppTitle, fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(summary(matched, missing.size), color = ZiroTextSecondary, fontSize = 14.sp)
                 if (skipped > 0) {
                     Text(
-                        langFormat("{} rows without a title were skipped", skipped),
+                        if (skipped == 1) Lang.t("1 row without a title was skipped")
+                        else Lang.format("{} rows without a title were skipped", skipped),
                         color = ZiroTextSecondary.copy(alpha = 0.75f),
                         fontSize = 13.sp,
                     )
@@ -446,8 +448,8 @@ private fun ReviewStage(
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip(langFormat("Found · {}", matched.size), selected = !showMissing, compact = true) { onShowMissing(false) }
-                    Chip(langFormat("Not found · {}", missing.size), selected = showMissing, compact = true) { onShowMissing(true) }
+                    Chip(Lang.format("Found · {}", matched.size), selected = !showMissing, compact = true) { onShowMissing(false) }
+                    Chip(Lang.format("Not found · {}", missing.size), selected = showMissing, compact = true) { onShowMissing(true) }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -477,8 +479,8 @@ private fun ReviewStage(
 private fun summary(matched: List<ImportRow>, missing: Int): String {
     val minutes = matched.sumOf { (it.match?.durationMs ?: 0).toLong() } / 60000
     val time = if (minutes >= 60) "${minutes / 60} hr ${minutes % 60} min" else "$minutes min"
-    val songs = langFormat("{} songs", matched.size)
-    return if (missing > 0) "$songs · $time · " + langFormat("{} not found", missing) else "$songs · $time"
+    val songs = songCount(matched.size)
+    return if (missing > 0) "$songs · $time · " + Lang.format("{} not found", missing) else "$songs · $time"
 }
 
 @Composable
@@ -497,7 +499,7 @@ private fun FoundRow(song: ImportedSong, onPlay: () -> Unit, onRemove: () -> Uni
     Row(
         modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClickLabel = langFormat("Play {}", song.title)) { onPlay() }
+            .clickable(role = Role.Button, onClickLabel = Lang.format("Play {}", song.title)) { onPlay() }
             .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -516,14 +518,14 @@ private fun FoundRow(song: ImportedSong, onPlay: () -> Unit, onRemove: () -> Uni
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(song.title, color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(song.artist, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(song.title), color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(song.artist), color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(
             Modifier
                 .size(44.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Button, onClickLabel = langFormat("Remove {}", song.title)) { onRemove() },
+                .clickable(role = Role.Button, onClickLabel = Lang.format("Remove {}", song.title)) { onRemove() },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Default.Close, contentDescription = null, tint = ZiroTextSecondary, modifier = Modifier.size(20.dp))
@@ -549,14 +551,14 @@ private fun MissingRow(track: CsvTrack) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                track.title.ifBlank { track.spotifyId },
+                Lang.name(track.title.ifBlank { track.spotifyId }),
                 color = ZiroTextPrimary.copy(alpha = 0.7f),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val detail = listOf(track.artist, langFormat("Line {}", track.line)).filter { it.isNotBlank() }.joinToString(" · ")
+            val detail = listOf(Lang.name(track.artist), Lang.format("Line {}", track.line)).filter { it.isNotBlank() }.joinToString(" · ")
             Text(detail, color = ZiroTextSecondary.copy(alpha = 0.8f), fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

@@ -11,7 +11,6 @@
 
 package com.music.spotui.vibes
 
-import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -33,6 +32,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,7 +53,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -73,6 +72,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
@@ -89,12 +89,17 @@ import com.music.spotui.R
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.lyrics.SpicyPerformance
 import com.music.spotui.ui.components.DrawInvalidationSignal
+import com.music.spotui.ui.components.FRAME_STEP_MS
+import com.music.spotui.ui.components.accentOnDark
+import com.music.spotui.ui.components.awaitDecorStep
+import com.music.spotui.ui.components.awaitFrameStep
 import com.music.spotui.ui.components.drawBehindSignal
+import com.music.spotui.ui.components.haptic
+import com.music.spotui.ui.components.redrawnAlone
 import com.music.spotui.ui.theme.ZiroAccent
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroTextPrimary
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -104,27 +109,6 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-
-// ---------------------------------------------------------------------------------------------
-// Shared frame cadence
-// ---------------------------------------------------------------------------------------------
-
-/** The step, in milliseconds, of the clock that every continuous Vibes animation follows. */
-const val VIBE_FRAME_MS = 33L
-
-/**
- * Waits for the next step of the shared Vibes clock, then for the display frame, and runs
- * [onFrame] with that frame's time. Particles, decorations, turning buttons and covers and the
- * mini player's edge sweep all wait for the same steps, so they draw together in one display
- * frame instead of each adding frames of its own. [periodMs] is rounded down to a whole number
- * of steps, with a minimum of one.
- */
-suspend fun <R> awaitVibeFrame(periodMs: Long = VIBE_FRAME_MS, onFrame: (Long) -> R): R {
-    val period = max(VIBE_FRAME_MS, periodMs / VIBE_FRAME_MS * VIBE_FRAME_MS)
-    val wait = period - SystemClock.uptimeMillis() % period
-    if (wait > 1L) delay(wait)
-    return withFrameNanos(onFrame)
-}
 
 // ---------------------------------------------------------------------------------------------
 // Full-screen particles and decorations
@@ -148,6 +132,12 @@ fun VibeLayer(onPlayer: Boolean, modifier: Modifier = Modifier) {
     }
     val particles = if (show && s.falling) s.particles else Particles.OFF
     val decor = if (show) s.decor else Decor.NONE
+    val density = LocalDensity.current
+    val decorTop = with(density) { max(0f, WindowInsets.statusBars.getTop(this) - DECOR_OVER_STATUS_BAR.toPx()) }
+    val topPart = with(density) { decorTop.toDp() }
+    if (CustomizeMode.open) {
+        Spacer(modifier.fillMaxWidth().height(topPart + decor.editedReach).customizePart(Part.DECOR))
+    }
     if (particles == Particles.OFF && decor == Decor.NONE) return
     // Observe the battery mode so switching between Off and Battery saver hides or restores the
     // layer immediately without waiting for activity recreation.
@@ -155,8 +145,6 @@ fun VibeLayer(onPlayer: Boolean, modifier: Modifier = Modifier) {
     val powerMode by com.music.spotui.power.PowerMode.state.collectAsState()
     if (remember(powerMode) { Vibes.reducedMotion(context) }) return
     val playing = SongPlayer.currentState()?.playingState?.value ?: false
-    val density = LocalDensity.current
-    val decorTop = with(density) { max(0f, WindowInsets.statusBars.getTop(this) - 9.dp.toPx()) }
     VibeScene(
         particles = particles,
         amount = s.amount.scale,
@@ -165,18 +153,38 @@ fun VibeLayer(onPlayer: Boolean, modifier: Modifier = Modifier) {
         restWhenPaused = true,
         // The wire hangs just under the status bar icons, so the decorations stay clear of titles.
         decorTop = decorTop,
-        // With only a decoration to draw, the layer covers the top band instead of the whole screen.
+        // With only a decoration to draw, the layer is no taller than what hangs there, so a moving
+        // decoration has only its own strip of the screen drawn again.
         modifier = if (particles == Particles.OFF) {
-            modifier.fillMaxWidth().height(with(density) { decorTop.toDp() } + 150.dp)
+            modifier.fillMaxWidth().height(topPart + decor.reach)
         } else {
             modifier.fillMaxSize()
         },
+        room = 0.dp,
     )
+}
+
+/** How far the wire of a decoration hangs over the lower edge of the status bar. */
+private val DECOR_OVER_STATUS_BAR = 9.dp
+
+/**
+ * The space Now Playing leaves above its top row while a decoration hangs there, so that a chain
+ * along the top edge stays clear of the row: as much as on a high screen, and more in a window
+ * without a status bar, such as the lower half of a split screen. Zero without a decoration.
+ */
+@Composable
+internal fun roomUnderDecor(): Dp {
+    val context = LocalContext.current
+    val s = Vibes.effective
+    if (s.decor == Decor.NONE || s.where == Where.TABS || remember(context) { Vibes.reducedMotion(context) }) return 0.dp
+    val statusBar = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    return 16.dp + (DECOR_OVER_STATUS_BAR - statusBar).coerceAtLeast(0.dp)
 }
 
 /**
  * Draws [particles] and [decor] in this element. With [animate] off a single settled frame is
- * drawn, which the studio uses for its vibe cards. [decorTop] is where decorations hang from.
+ * drawn, which the studio uses for its vibe cards. [decorTop] is where decorations hang from and
+ * [room] how far anything may be drawn past the edges of this element.
  * With [restWhenPaused] on and no particles, a decoration slows to a stop over a few seconds
  * after the music pauses and asks for no frames until it plays again, so an idle screen costs
  * nothing to keep decorated.
@@ -194,6 +202,7 @@ fun VibeScene(
     seed: Long = 11L,
     accent: Color = ZiroAccent,
     highlight: Color = ZiroRed,
+    room: Dp = 40.dp,
 ) {
     val context = LocalContext.current
     val lite = remember { Vibes.lite(context) }
@@ -240,7 +249,7 @@ fun VibeScene(
                     decorCache.release()
                     last = 0L
                 }
-                awaitVibeFrame(step) { now ->
+                awaitDecorStep(step) { now ->
                     val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
                     last = now
                     val playingFrame = playingNow.value
@@ -259,9 +268,9 @@ fun VibeScene(
             }
         }
     }
-    androidx.compose.foundation.layout.Spacer(
+    Spacer(
         modifier
-            .graphicsLayer()
+            .redrawnAlone(room)
             .drawBehindSignal(drawSignal) {
                 drawIntoCanvas { canvas ->
                     val native = canvas.nativeCanvas
@@ -401,7 +410,7 @@ fun Modifier.vibePress(source: MutableInteractionSource, ring: Color = Color.Whi
                     scope.launch { sy.animateTo(inY, tween(100, easing = FastOutSlowInEasing)) }
                 }
                 is PressInteraction.Release -> {
-                    if (haptics) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    if (haptics) view.haptic(HapticFeedbackConstants.CONTEXT_CLICK)
                     if (press != Press.OFF) {
                         // A quick tap releases before the squeeze shows, so the squeeze runs first.
                         scope.launch { sx.animateTo(inX, tween(70)); sx.animateTo(1f, back) }
@@ -581,6 +590,11 @@ class FaceColors(val cover: Color, val accent: Color, val highlight: Color, val 
 fun rememberFaceColors(cover: Color): FaceColors =
     FaceColors(cover, ZiroAccent, ZiroRed, ZiroTextPrimary, ZiroBackground)
 
+/** The face colours of Now Playing's controls. Its page is dark in every theme, so the text colour is white there. */
+@Composable
+private fun playerFaceColors(cover: Color): FaceColors =
+    FaceColors(cover, accentOnDark(ZiroAccent), accentOnDark(ZiroRed), Color.White, if (ZiroBackground.luminance() > 0.3f) Color(0xFF101010) else ZiroBackground)
+
 private fun lum(c: Color): Float = VibeField.luminance(c.toArgb())
 
 /** The symbol colour that reads best on the face of [style]. */
@@ -758,7 +772,7 @@ fun rememberFaceClock(running: Boolean): androidx.compose.runtime.State<Float> {
                 continue
             }
             // The shared 30 a second steps are plenty for a slowly turning face.
-            awaitVibeFrame { now ->
+            awaitFrameStep { now ->
                 if (last != 0L) clock.floatValue += ((now - last) / 1e9f).coerceIn(0f, 0.1f)
                 last = now
             }
@@ -784,7 +798,7 @@ fun VibePlayButton(
     starting: Boolean = false,
     waiting: Boolean = false,
 ) {
-    val colors = rememberFaceColors(cover)
+    val colors = playerFaceColors(cover)
     val source = remember { MutableInteractionSource() }
     val moving = (style == ButtonStyle.DISCO || style == ButtonStyle.CANDY) && playing
     val clock = rememberFaceClock(moving)
@@ -794,6 +808,8 @@ fun VibePlayButton(
         modifier = modifier
             .size(size)
             .vibePress(source, ring = if (style == ButtonStyle.NEON) colors.accent else Color.White)
+            // Neon and glass faces draw a little past the button.
+            .redrawnAlone(room = size / 4)
             .drawBehind { drawFace(style, colors, clock.value, glow) }
             .semantics { contentDescription = label }
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick),
@@ -827,7 +843,7 @@ fun VibeControl(
     cover: Color = Color.Gray,
 ) {
     val s = Vibes.current
-    val colors = rememberFaceColors(cover)
+    val colors = playerFaceColors(cover)
     val source = remember { MutableInteractionSource() }
     val dash = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
@@ -873,7 +889,7 @@ fun ButtonStyle.miniFace(): Boolean = this != ButtonStyle.CLASSIC && this != But
 // Like burst and tab bounce
 // ---------------------------------------------------------------------------------------------
 
-/** Hearts that fly out of the like button when a song is saved. */
+/** What flies out of the like button when a song is saved (see [LikeEffect]). */
 @Stable
 class LikeBurst internal constructor(private val scope: kotlinx.coroutines.CoroutineScope) {
     internal val progress = Animatable(1f)
@@ -913,11 +929,9 @@ fun rememberLikeBurst(liked: Boolean, song: Any?): LikeBurst {
     return burst
 }
 
-private val burstHeart = Path()
-
 /**
  * Draws [burst] around this element and pops it when the burst starts. [spread] scales how far
- * the hearts fly, for buttons in small cards.
+ * the pieces fly, for buttons in small cards.
  */
 fun Modifier.likeBurst(burst: LikeBurst, colorA: Color, colorB: Color, spread: Float = 1f): Modifier = this
     .graphicsLayer { val s = burst.pop.value; scaleX = s; scaleY = s }
@@ -925,25 +939,77 @@ fun Modifier.likeBurst(burst: LikeBurst, colorA: Color, colorB: Color, spread: F
         drawContent()
         val p = burst.progress.value
         if (p >= 1f) return@drawWithContent
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val base = size.minDimension / 2f
-        val ease = 1f - (1f - p) * (1f - p)
-        for (i in 0 until 9) {
-            val angle = (-PI / 2 + (i - 4) * 0.42).toFloat()
-            val dist = base * (0.7f + 1.9f * ease * spread) * (if (i % 2 == 0) 1f else 0.82f)
-            val pos = center + Offset(cos(angle) * dist, sin(angle) * dist - base * 0.6f * p * spread)
-            val s = base * (if (i % 2 == 0) 0.34f else 0.26f) * (1f - 0.4f * p)
-            val color = (if (i % 3 == 0) colorB else colorA).copy(alpha = (1f - p).coerceIn(0f, 1f))
-            burstHeart.reset()
-            burstHeart.moveTo(pos.x, pos.y + s * 0.72f)
-            burstHeart.cubicTo(pos.x - s * 1.1f, pos.y + s * 0.04f, pos.x - s * 0.72f, pos.y - s * 1.04f, pos.x, pos.y - s * 0.48f)
-            burstHeart.cubicTo(pos.x + s * 0.72f, pos.y - s * 1.04f, pos.x + s * 1.1f, pos.y + s * 0.04f, pos.x, pos.y + s * 0.72f)
-            burstHeart.close()
-            drawPath(burstHeart, color)
-        }
-        // A ring spreads out from the button.
-        drawCircle(colorA.copy(alpha = 0.5f * (1f - p)), base * (1f + 1.2f * ease), center, style = Stroke(width = 2.dp.toPx() * (1f - p)))
+        drawLikeEffect(Vibes.current.likeEffect, p, colorA, colorB, Offset(size.width / 2f, size.height / 2f), size.minDimension / 2f, spread)
     }
+
+private val burstPiece = Path()
+
+/**
+ * Draws one moment of a like effect around [center]: [p] runs from 0 to 1, and [base] is half the
+ * size of the button it comes out of. [spread] scales how far the pieces fly.
+ */
+internal fun DrawScope.drawLikeEffect(effect: LikeEffect, p: Float, colorA: Color, colorB: Color, center: Offset, base: Float, spread: Float = 1f) {
+    val ease = 1f - (1f - p) * (1f - p)
+    val fade = (1f - p).coerceIn(0f, 1f)
+    fun out(angle: Float, far: Float) = center + Offset(cos(angle) * far, sin(angle) * far)
+    when (effect) {
+        LikeEffect.HEARTS -> for (i in 0 until 9) {
+            val angle = (-PI / 2 + (i - 4) * 0.42).toFloat()
+            val pos = out(angle, base * (0.7f + 1.9f * ease * spread) * (if (i % 2 == 0) 1f else 0.82f)) - Offset(0f, base * 0.6f * p * spread)
+            val s = base * (if (i % 2 == 0) 0.34f else 0.26f) * (1f - 0.4f * p)
+            burstPiece.reset()
+            burstPiece.moveTo(pos.x, pos.y + s * 0.72f)
+            burstPiece.cubicTo(pos.x - s * 1.1f, pos.y + s * 0.04f, pos.x - s * 0.72f, pos.y - s * 1.04f, pos.x, pos.y - s * 0.48f)
+            burstPiece.cubicTo(pos.x + s * 0.72f, pos.y - s * 1.04f, pos.x + s * 1.1f, pos.y + s * 0.04f, pos.x, pos.y + s * 0.72f)
+            burstPiece.close()
+            drawPath(burstPiece, (if (i % 3 == 0) colorB else colorA).copy(alpha = fade))
+        }
+        LikeEffect.STARS -> for (i in 0 until 8) {
+            val angle = (-PI / 2 + i * PI / 4).toFloat()
+            val pos = out(angle, base * (0.7f + 1.8f * ease * spread) * (if (i % 2 == 0) 1f else 0.74f))
+            val s = base * (if (i % 2 == 0) 0.4f else 0.26f) * (1f - 0.55f * p)
+            burstPiece.reset()
+            // Five points that turn as they fly.
+            for (k in 0 until 10) {
+                val turn = (-PI / 2 + k * PI / 5).toFloat() + p * 2.2f
+                val r = if (k % 2 == 0) s else s * 0.45f
+                val x = pos.x + cos(turn) * r
+                val y = pos.y + sin(turn) * r
+                if (k == 0) burstPiece.moveTo(x, y) else burstPiece.lineTo(x, y)
+            }
+            burstPiece.close()
+            drawPath(burstPiece, (if (i % 2 == 0) colorA else colorB).copy(alpha = fade))
+        }
+        LikeEffect.SPARKS -> for (i in 0 until 14) {
+            val angle = (i * 2 * PI / 14).toFloat() + 0.2f
+            val reach = if (i % 2 == 0) 1f else 0.7f
+            val from = base * (0.9f + 1.7f * ease * spread * reach)
+            val length = base * 0.55f * fade * reach
+            drawLine((if (i % 2 == 0) colorA else colorB).copy(alpha = fade), out(angle, from), out(angle, from + length), base * 0.11f, StrokeCap.Round)
+        }
+        LikeEffect.CONFETTI -> for (i in 0 until 16) {
+            val angle = (-PI / 2 + (i - 7.5) * 0.23).toFloat()
+            val pace = 0.75f + (i * 7 % 5) * 0.12f
+            // The pieces are thrown up and fall back down.
+            val pos = out(angle, base * (0.6f + 2.5f * ease * spread * pace)) + Offset(0f, base * 1.5f * p * p * spread)
+            val piece = base * 0.2f
+            val shade = when (i % 3) { 0 -> colorA; 1 -> colorB; else -> lerp(colorA, Color.White, 0.6f) }
+            rotate(i * 47f + p * 420f * (if (i % 2 == 0) 1f else -1f), pos) {
+                drawRect(shade.copy(alpha = fade), pos - Offset(piece, piece * 0.55f), Size(piece * 2f, piece * 1.1f))
+            }
+        }
+        LikeEffect.RINGS -> for (i in 0 until 3) {
+            val own = ((p - i * 0.16f) / 0.68f).coerceIn(0f, 1f)
+            if (own <= 0f || own >= 1f) continue
+            val grow = 1f - (1f - own) * (1f - own)
+            drawCircle((if (i == 1) colorB else colorA).copy(alpha = 0.85f * (1f - own)), base * (0.8f + 1.9f * grow * spread), center, style = Stroke(width = base * 0.2f * (1f - own)))
+        }
+    }
+    // A ring spreads out from the button.
+    if (effect == LikeEffect.HEARTS || effect == LikeEffect.STARS) {
+        drawCircle(colorA.copy(alpha = 0.5f * fade), base * (1f + 1.2f * ease), center, style = Stroke(width = 2.dp.toPx() * (1f - p)))
+    }
+}
 
 /** Makes a tab icon bounce when it becomes the selected tab. */
 @Composable
@@ -996,14 +1062,14 @@ fun rememberArtMotion(playing: Boolean, frameMs: Long = 0L): ArtMotion {
         if (!moving) return@LaunchedEffect
         var last = 0L
         // The motions follow the shared clock; [frameMs] can ask for a slower rate.
-        val pace = max(frameMs, if (lite) 2 * VIBE_FRAME_MS else VIBE_FRAME_MS)
+        val pace = max(frameMs, if (lite) 2 * FRAME_STEP_MS else FRAME_STEP_MS)
         while (true) {
             if (!SpicyPerformance.analyze()) {
                 last = 0L
                 com.music.spotui.ui.components.awaitVisible()
                 continue
             }
-            awaitVibeFrame(pace) { now ->
+            awaitFrameStep(pace) { now ->
                 if (last != 0L) {
                     val dt = ((now - last) / 1e9f).coerceIn(0f, 0.1f)
                     motion.phase.floatValue += dt
@@ -1076,7 +1142,8 @@ fun Modifier.artMotion(motion: ArtMotion, art: Art): Modifier = graphicsLayer {
 }
 
 /** Turns a cover drawn as a record while the music plays. */
-fun Modifier.vinylSpin(motion: ArtMotion): Modifier = graphicsLayer { rotationZ = motion.spin.floatValue }
+fun Modifier.vinylSpin(motion: ArtMotion): Modifier =
+    redrawnAlone(room = 1.dp).graphicsLayer { rotationZ = motion.spin.floatValue }
 
 /** Draws record grooves and a label hole over a round cover. */
 fun Modifier.vinylGrooves(): Modifier = drawWithContent {

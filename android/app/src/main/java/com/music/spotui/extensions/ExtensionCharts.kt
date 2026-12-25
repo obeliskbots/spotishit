@@ -17,12 +17,12 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.music.spotui.BuildConfig
+import com.music.spotui.threads.Workers
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
-import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,9 +73,7 @@ object ExtensionCharts {
     const val MAX_IDS = 200
 
     private val ID_PATTERN = Regex("^[A-Za-z0-9._-]{1,128}$")
-    private val worker = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "extension-charts").apply { isDaemon = true }
-    }
+    private val worker = Workers.single("extension-charts")
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
     @Volatile private var counts: Map<String, Long>? = null

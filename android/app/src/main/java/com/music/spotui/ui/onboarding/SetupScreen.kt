@@ -11,7 +11,6 @@
 
 package com.music.spotui.ui.onboarding
 
-import android.app.Activity
 import android.content.Context
 import android.util.Log
 import androidx.activity.compose.BackHandler
@@ -89,11 +88,10 @@ import com.music.spotui.plugin.host.registry.ProviderDefaults
 import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.Controls
 import com.music.spotui.stream.Lang
-import com.music.spotui.stream.WhatsNew
 import com.music.spotui.ui.extensions.ExtensionIcon
 import com.music.spotui.ui.extensions.ExtensionsViewModel
 import com.music.spotui.ui.navigation.Routes
-import com.music.spotui.ui.plugins.ProviderQualityTiers
+import com.music.spotui.extensions.PROVIDER_QUALITY_TIERS
 import com.music.spotui.ui.theme.AppTitle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
@@ -186,8 +184,6 @@ fun SetupScreen(navController: NavController) {
         navController.navigate(Controls.start(Routes.Home.route)) {
             popUpTo(Routes.Setup.route) { inclusive = true }
         }
-        // Large screens switch to the wide layout once Home shows.
-        (context as? Activity)?.let(WhatsNew::show)
     }
 
     val zoom by animateFloatAsState(if (leaving) 7f else 1f, tween(560, easing = FastOutSlowInEasing), label = "zoom")
@@ -309,8 +305,8 @@ private fun runningLine(running: List<SetupTask>): String {
     return when {
         first.id == "order" -> Lang.t("Setting your play order…")
         first.id == "library" -> Lang.t("Warming up your library…")
-        running.size == 1 -> Lang.t("Installing") + " " + first.title + "…"
-        else -> Lang.t("Installing {} extensions…").replace("{}", running.size.toString())
+        running.size == 1 -> Lang.format("Installing {}…", first.title)
+        else -> Lang.format("Installing {} extensions…", running.size)
     }
 }
 
@@ -412,10 +408,10 @@ private fun applyDefaultOrder(): Boolean {
         val existing = ordering.getPreferredOrder(capability).orEmpty()
         val full = DEFAULT_PLAY_ORDER + existing.filter { it !in DEFAULT_PLAY_ORDER }
         ordering.setProviderOrder(capability, full)
-        ProviderQualityTiers.all.forEach { tier ->
-            val defaults = if (ProviderDefaults.isLosslessTier(tier.value)) DEFAULT_LOSSLESS_ORDER else DEFAULT_PLAY_ORDER
-            val tierExisting = ordering.getPreferredOrder(capability, tier.value).orEmpty()
-            ordering.setProviderOrder(capability, defaults + tierExisting.filter { it !in defaults }, tier.value)
+        PROVIDER_QUALITY_TIERS.forEach { tier ->
+            val defaults = if (ProviderDefaults.isLosslessTier(tier)) DEFAULT_LOSSLESS_ORDER else DEFAULT_PLAY_ORDER
+            val tierExisting = ordering.getPreferredOrder(capability, tier).orEmpty()
+            ordering.setProviderOrder(capability, defaults + tierExisting.filter { it !in defaults }, tier)
         }
     }
     return true

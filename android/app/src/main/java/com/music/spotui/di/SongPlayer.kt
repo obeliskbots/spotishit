@@ -11,11 +11,7 @@
 
 package com.music.spotui.di
 
-import android.app.ActivityManager
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -28,70 +24,56 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.core.app.NotificationCompat
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.PlaceholderDataSource
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.ContentMetadata
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.audio.AudioRendererEventListener
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioOffloadSupportProvider
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.music.spotui.audio.AudioOffloadPolicy
+import com.music.spotui.audio.OffloadCheck
+import com.music.spotui.audio.OutputDelay
 import com.music.spotui.audio.PlayAlongside
-import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.hls.HlsMediaSource
-import java.util.ArrayList
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 
-import com.metrolist.music.constants.AudioQuality
-import com.metrolist.music.utils.YTPlayerUtils
 import com.metrolist.spotify.Spotify
 import com.music.spotui.audio.BeatVisualizerAudioProcessor
 import com.music.spotui.audio.CrossfadeFilterAudioProcessor
+import com.music.spotui.cache.PredictiveCache
+import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.preferences.downloadedPathForQuery
 import com.music.spotui.data.preferences.findSpotifyCachedPath
+import com.music.spotui.data.preferences.savedFilesLoaded
 import com.music.spotui.data.preferences.savedPlaybackPath
 import com.music.spotui.data.preferences.isDownloaded
-import com.music.spotui.data.preferences.StreamQuality
+import com.music.spotui.downloads.DownloadSources
 import com.music.spotui.stream.PlaybackAccounts
 import com.music.spotui.audio.PlayerVolume
+import com.music.spotui.podcast.EpisodeDownloads
 import com.music.spotui.plugin.api.PluginContract
-import com.music.spotui.plugin.api.v1.AudioMetadata
 import com.music.spotui.plugin.api.v1.StreamResult
 import com.music.spotui.plugin.host.registry.ProviderDefaults
 import com.music.spotui.plugin.host.PluginHostError
 import com.music.spotui.plugin.host.PluginHostResult
 import com.music.spotui.plugin.host.dispatch.ResolvedPlayback
 import com.music.spotui.plugin.host.media.Media3StreamSource
-import com.music.spotui.stream.DownloadRows
-import com.music.spotui.stream.DownloadRules
-import com.music.spotui.stream.Lang
+import com.music.spotui.plugins.CopyPlays
 import com.music.spotui.stream.PluginRoutes
 import com.music.spotui.stream.TrackIdentityCheck
 import com.music.spotui.webengine.FirefoxEngineRuntime
 import com.music.spotui.lyrics.ResourceMedia
-import com.music.spotui.data.preferences.currentStreamingQuality
-import com.music.spotui.data.preferences.getCrossfadeMs
 import com.music.spotui.data.preferences.isAutoDownloadAfterPlayEnabled
-import com.music.spotui.data.preferences.isCrossfadeDjMode
-import com.music.spotui.data.preferences.isPreloadEnabled
 import com.music.spotui.data.preferences.isSpotifyPlaybackCacheEnabled
+import com.music.spotui.net.DataMode
+import com.music.spotui.orpheon.OrpheonRuntime
+import com.music.spotui.play.ListEnd
 import com.music.spotui.stream.CrossfadeStart
-import com.music.spotui.stream.DownloadRequest
+import com.music.spotui.stream.DirectFailureCause
 import com.music.spotui.stream.DirectProvider
 import com.music.spotui.stream.NowArtwork
-import com.music.spotui.stream.PlaybackFfmpeg
 import com.music.spotui.stream.PlaybackStart
 import com.music.spotui.stream.ProtectedBuffering
 import com.music.spotui.stream.ProtectedCodec
@@ -101,28 +83,32 @@ import com.music.spotui.stream.ProtectedStartup
 import com.music.spotui.stream.ProviderBridge
 import com.music.spotui.stream.SoundFx
 import com.music.spotui.stream.Tune
+import com.music.spotui.threads.BlockingCalls
 import com.music.spotui.update.NetworkNotice
 import com.music.spotui.update.NetworkNoticeStore
 import com.music.spotui.update.NetworkTimingDataSourceFactory
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.IOException
 import java.net.URL
-import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
@@ -138,12 +124,13 @@ import kotlin.math.sin
  */
 object SongPlayer {
     private const val TAG = "SongPlayer"
-    private const val SPOTIFY_TRACK_PREFIX = "spotify:track:"
+    private val SPOTIFY_ID = Regex("[A-Za-z0-9]{22}")
     private const val MIN_CACHE_BYTES = 64L * 1024L
-    /** How long the notice for a failed source the listener chose stays on screen. */
-    private const val PINNED_FAILURE_NOTICE_MS = 6_500L
+
     private const val EPISODE_COPY_RETRY_MS = 3L * 60_000L
-    private const val PRELOAD_BYTES = 1024L * 1024L
+
+    /** How long a renewed address has to have served the song before it may be renewed again. */
+    private const val RENEWED_ADDRESS_MS = 5L * 60_000L
 
     // Queries whose serving and failed providers are remembered.
     private const val PROVIDER_MEMORY_QUERIES = 64
@@ -195,7 +182,12 @@ object SongPlayer {
     private var pluginResolvingToken = -1L
     private var pluginResolveJob: Job? = null
     private var pluginHandoffReadyAtMs = 0L
+    private val extensionStreams = ExtensionStreams(scope, ::songForQuery, ::isCurrentPlaybackRequest)
+    private val extensionStandby = ExtensionStandby(extensionStreams, ::newNativePlaybackIdentity)
     private var activePluginCacheKey: String? = null
+
+    /** The cache key of the stream that plays now, or null when a file or another player plays. */
+    internal val playingCacheKey: String? get() = activePluginCacheKey
 
     /** The owner of the cache hold on [activePluginCacheKey] (see PlaybackCache.hold). */
     private val activeCacheHold = Any()
@@ -208,12 +200,9 @@ object SongPlayer {
         activePluginCacheKey = key
         return com.music.spotui.cache.PlaybackCache.hold(activeCacheHold, key)
     }
-    private val activeFdMirrors = ConcurrentHashMap<String, Job>()
-    private val recentPluginUrls = android.util.LruCache<Triple<String, String, String>, StreamResult>(256)
 
-    private val streamCache = ConcurrentHashMap<String, String>()
-    private val sourceCache = ConcurrentHashMap<String, String>()
-
+    /** Finds the addresses that need no extension. */
+    private val addresses = StreamAddresses(::songForQuery, ::spotifyCachedPlaybackPath, ::cacheDataSourceFactory)
 
     /**
      * Query and position of the restored playback point. [play] resumes this query when no media
@@ -233,7 +222,6 @@ object SongPlayer {
     var currentSource: String = ""
     @Volatile
     var currentQuality: String = ""
-    private val qualityCache = ConcurrentHashMap<String, String>()
 
     /** The provider that serves the stream for [query], or null. Main thread. */
     fun servingProviderId(query: String): String? = pluginServingProvider[query]
@@ -283,11 +271,11 @@ object SongPlayer {
         return if (source == "Downloaded" && cached == currentRequest) "Cached" else null
     }
 
-    /** Notification channel for the "Couldn't play this track" notice shown while the app is in the background. */
-    private const val PLAYBACK_ERROR_CHANNEL = "spotishit_playback_errors"
     /** Failure skips allowed in a row before playback stops on the current row (see consecutiveFailureSkips). */
     private const val MAX_CONSECUTIVE_FAILURE_SKIPS = 2
-    private const val PLAYBACK_ERROR_NOTIFICATION_ID = 0x5350
+
+    /** How long a song has to play before the failures ahead of it no longer count as a run. */
+    private const val PLAYED_ON_MS = 30_000L
 
     private val playbackRequestSequence = AtomicLong(0L)
     @Volatile
@@ -298,12 +286,11 @@ object SongPlayer {
     private var resolvedNativeRequest: Pair<Long, String>? = null
     private var refreshedStreamToken = -1L
 
+    /** When that address was renewed, on the clock of [SystemClock.elapsedRealtime]. */
+    private var streamRefreshedAtMs = 0L
+
     /** The request token whose audio is a music video's sound track (see MusicVideoMode), or -1. */
     private var videoAudioToken = -1L
-
-    /** The player that plays a music video's sound track, which keeps decoded audio; see applyAudioOffload. */
-    @Volatile
-    private var videoAudioPlayer: ExoPlayer? = null
 
     /**
      * The player that keeps the outgoing sound playing while a version switch starts the other
@@ -320,6 +307,15 @@ object SongPlayer {
     /** True while the start that blendRestart asked for is being made, so playSong keeps the holder. */
     private var blendStartPending = false
 
+    /** True once a switch to the video was given up, and the song starts again under its own sound that still plays. */
+    private var blendTurnedBack = false
+
+    /** True until the media session and Connect know the player that a version switch put in place. */
+    private var blendSessionPending = false
+
+    /** True until that player handles audio focus and unplugged headphones itself. */
+    private var blendFocusPending = false
+
     /**
      * Queue ids that failed to start during the current run of automatic skips. Cleared by any
      * playback request that comes from outside the skip path, so a queue where nothing plays
@@ -329,24 +325,48 @@ object SongPlayer {
     private var advancingPastFailure = false
 
     /**
-     * Rows passed over in a row because their request could not start, counted since the last
-     * track that actually started. A single unplayable song is skipped; when the following songs
-     * fail as well, the cause is not the song (for example a source that refuses every request),
-     * so playback stops on the current row instead of running through the whole queue.
+     * Rows passed over in a row because their song failed, at its start or in the middle, counted
+     * since the last track that played on for [PLAYED_ON_MS] or was chosen by the listener. A single
+     * unplayable song is skipped; when the following songs fail as well, the cause is not the song
+     * (for example a source that refuses every request), so playback stops on the current row
+     * instead of running through the whole queue.
      */
     private var consecutiveFailureSkips = 0
+
+    /** When the last song that started was first heard, on the clock of [SystemClock.elapsedRealtime], or 0. */
+    private var heardSinceMs = 0L
+
+    /** Ends the run of [consecutiveFailureSkips], and an outage, when the song heard last played on for a while. */
+    private fun settleFailureRun() {
+        if (heardSinceMs > 0L && SystemClock.elapsedRealtime() - heardSinceMs >= PLAYED_ON_MS) {
+            consecutiveFailureSkips = 0
+            notices.outageOver()
+        }
+        heardSinceMs = 0L
+    }
     @Volatile
     var holdingFailedTrack = false
         private set
+
+    /** True from the request of a song until a route plays it, the start fails or it is paused. */
     @Volatile
     var awaitingStart = false
-        private set
+        private set(value) {
+            if (field == value) return
+            field = value
+            onStartChanged?.invoke()
+        }
     private var startWatchdog: Job? = null
     private var rateLimitRetryJob: Job? = null
     private var waitForRateLimitToken = -1L
     private var networkRecoveryJob: Job? = null
     @Volatile
     private var networkRecoveryActive: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            onStartChanged?.invoke()
+        }
     private var networkRecoveryAttempt: Int = 0
     enum class ConnectionWait { NONE, OFFLINE, RETRYING, RETRY_AVAILABLE }
     private val connectionWaitState = MutableStateFlow(ConnectionWait.NONE)
@@ -355,7 +375,21 @@ object SongPlayer {
     private var nativeBuffering: Boolean = false
     @Volatile
     private var lastFailureWasNetwork: Boolean = false
+
+    /**
+     * The request a source of which failed because of its server or the connection. The song may
+     * play from that source later, so it is held and asked for again when no other source has it.
+     * It is kept as long as [pluginFailedProviders] leaves that source out. Main thread.
+     */
+    private var serverFailedFor: String? = null
+
+    /** The request of [serverFailedFor] when Spotify's own servers were among those that failed. Main thread. */
+    private var spotifyFailedFor: String? = null
     private var reassertJob: Job? = null
+
+    /** The player that was paused because Android gave it no audio focus; it does not start by itself. */
+    @Volatile
+    private var refusedSound: java.lang.ref.WeakReference<ExoPlayer>? = null
 
     /**
      * True from the moment SongPlayer pauses the player for its own reasons (a failed stream, a
@@ -401,8 +435,14 @@ object SongPlayer {
     @Volatile
     private var listenerChosenRequest: String? = null
 
-    /** The last failure of a source the current song is pinned to: the request and its reason. */
-    private var lastPinnedFailure: Pair<String, String>? = null
+    /** The request last started from the app's own screens or a media button, also when its caller did not mark it. */
+    private var userStartedRequest: String? = null
+
+    /** Tells the listener that a song could not be played. */
+    private val notices = FailureNotices(::songForQuery, ::activePin) { query ->
+        pluginFailedProviders.remove(query)
+        play()
+    }
 
     /**
      * The request and provider of a source chosen under This song that could not play it in this
@@ -418,12 +458,25 @@ object SongPlayer {
     private var pluginStreamReopened: Pair<String, String>? = null
 
     /**
+     * The song and provider whose stream is being opened again for a seek back that the stream
+     * itself could not serve; null once it is ready at the new position.
+     */
+    private var pluginStreamRewound: Pair<String, String>? = null
+
+    /**
      * Tags the origin of the next [playSong] request (`user`, `queue-end`, `remote`,
      * `media-button`, or `auto-skip`) for diagnostic logging.
      */
     @JvmStatic
     fun markNextPlayOrigin(origin: String) {
         nextPlayOrigin = origin
+    }
+
+    /** [playSong] for a song the listener chose: a row of a list, or a page's Play button. */
+    @JvmStatic
+    fun playChosen(query: String, context: Context) {
+        markNextPlayOrigin("user")
+        playSong(query, context)
     }
 
     /**
@@ -478,8 +531,12 @@ object SongPlayer {
             val method = frame.methodName
             when {
                 cls.contains("ConnectPlayerBridge") || cls.contains("ConnectHost") -> return "remote"
-                cls.contains("PlaybackService") && (method.contains("MediaButton") || method.contains("onCustomCommand") || method.contains("onPlayerCommandRequest")) -> return "media-button"
-                cls.contains("PlaybackService") && (method.contains("advance") || method.contains("Ended") || method.contains("complete")) -> return "queue-end"
+                cls.contains("PlaybackService") &&
+                    (method.contains("MediaButton") || method.contains("onCustomCommand") || method.contains("onPlayerCommandRequest")) ->
+                    return "media-button"
+                cls.contains("PlaybackService") &&
+                    (method.contains("advance") || method.contains("Ended") || method.contains("complete")) ->
+                    return "queue-end"
                 cls.contains("Controls") && method.contains("mediaButton") -> return "media-button"
                 cls.contains("Tune") && method.contains("skip") -> return "auto-skip"
                 cls.contains("ProtectedSpotify") || cls.contains("StandbyDirect") -> return "auto-skip"
@@ -519,16 +576,20 @@ object SongPlayer {
             var startRendered = startCounters?.renderedOutputBufferCount ?: 0
             var webProgress = SpotifyWebPlayer.startProgressSerial
             var engineProgress = FirefoxEngineRuntime.startProgressSerial()
+            val dispatcher = PluginRoutes.host()?.dispatcher
+            var searchProgress = dispatcher?.tapProgress
             var lastProgress = android.os.SystemClock.elapsedRealtime()
             var routePreparedAfterMs = 0L
             var adHeld = false
             var webMoved = false
             var directStarted = false
+            val clock = RunningClock()
+            val growth = BufferGrowth(clock.now())
             while (isCurrentPlaybackRequest(query, token)) {
                 val elapsedBeforeDelay = (android.os.SystemClock.elapsedRealtime() - requestStartMs).coerceAtLeast(0L)
                 delay(if (elapsedBeforeDelay < 1_000L) 50L else 250L)
                 if (!isCurrentPlaybackRequest(query, token)) return@launch
-                val now = android.os.SystemClock.elapsedRealtime()
+                val now = clock.now()
                 val currentPlayer = player
                 val mediaItemNow = currentPlayer?.currentMediaItem
                 val countersNow = currentPlayer?.audioDecoderCounters
@@ -560,6 +621,9 @@ object SongPlayer {
                 }
                 val position = currentPlayer?.currentPosition ?: 0L
                 val renderedNow = countersNow?.renderedOutputBufferCount ?: 0
+                // A player needs about a second of audio to start, so a stream whose audio arrives is about to.
+                val arriving = currentPlayer != null && nativeIdentityByPlayer[currentPlayer]?.query == query &&
+                    growth.sinceGrowth(now, currentPlayer.bufferedPosition) < BufferGrowth.ARRIVING_MS
                 val hasRenderedAudio = countersNow == null ||
                     renderedNow > startRendered ||
                     position > nativePosition + 150L
@@ -577,12 +641,27 @@ object SongPlayer {
                 val advertisementHold = web && SpotifyWebPlayer.advertisementClockAdvancing
                 if (advertisementHold != adHeld) {
                     adHeld = advertisementHold
-                    Log.i(TAG, if (advertisementHold) "advertisement clock advancing; start watchdog holds the request" else "advertisement clock not advancing; start watchdog counts the stall")
+                    Log.i(
+                        TAG,
+                        if (advertisementHold) {
+                            "advertisement clock advancing; start watchdog holds the request"
+                        } else {
+                            "advertisement clock not advancing; start watchdog counts the stall"
+                        },
+                    )
                 }
                 val progressed = advertisementHold || (if (web) serial != webProgress || engineSerial != engineProgress else nativeStarted)
                 if (web && progressed) webMoved = true
                 val started = if (web) SpotifyWebPlayer.isAudible && webMoved else nativeStarted
                 val silenceElapsedMs = (now - requestStartMs).coerceAtLeast(0L)
+                if (!started && !web && !directStarting && currentPlayer != null && silenceElapsedMs >= 1_500L &&
+                    currentPlayer.playbackState == Player.STATE_READY && !currentPlayer.playWhenReady &&
+                    refusedSound?.get() === currentPlayer && nativeIdentityByPlayer[currentPlayer]?.query == query
+                ) {
+                    Log.w(TAG, "start ended as a pause: no audio focus for $query")
+                    endStartAsPause()
+                    return@launch
+                }
                 if (!started && silenceElapsedMs >= 1_500L &&
                     NetworkNoticeStore.state.value.offline &&
                     (web || directStarting || pluginResolvingToken == token)
@@ -590,40 +669,13 @@ object SongPlayer {
                     failTerminally(context, query, allowQueueAdvance = false, networkFailure = true)
                     return@launch
                 }
-                lastProgress = PlaybackTransitionGuard.advanceStartClock(now, lastProgress, progressed)
+                // A source that was asked or could not play the song shows that the search moves on.
+                val searchMoved = pluginResolvingToken == token && dispatcher?.tapProgress != searchProgress
+                searchProgress = dispatcher?.tapProgress
+                lastProgress = PlaybackTransitionGuard.advanceStartClock(now, lastProgress, progressed || searchMoved)
                 when (PlaybackTransitionGuard.startVerdict(now, lastProgress, started)) {
                     PlaybackTransitionGuard.StartVerdict.STARTED -> {
-                        awaitingStart = false
-                        restorePoint.clearStart(query)
-                        consecutiveFailureSkips = 0
-                        networkRecoveryActive = false
-                        networkRecoveryAttempt = 0
-                        connectionWaitState.value = ConnectionWait.NONE
-                        lastFailureWasNetwork = false
-                        nativeBuffering = false
-                        boundState?.updatePreparingState(false)
-                        NetworkNotice.playbackStartEnded(token, true, false)
-                        val tapToAudioMs = (now - requestStartMs).coerceAtLeast(0L)
-                        val providerLabel = when {
-                            ProtectedSpotify.owns() -> "Direct"
-                            currentSource.isNotBlank() -> currentSource
-                            web -> "Spotify web"
-                            else -> "Native"
-                        }
-                        if ((ProtectedSpotify.owns() || providerLabel == "Direct") && !PlaybackStart.isInBackoff()) {
-                            PlaybackStart.resetBackoffOnSuccess(context, query)
-                        }
-                        if (ProtectedSpotify.owns() || providerLabel == "Direct") {
-                            com.music.spotui.stream.DirectDeviceVerdict.noteSuccess(context)
-                        }
-                        PlaybackStart.logTapToAudio(context, query, providerLabel, tapToAudioMs)
-                        // Re-offer upcoming tracks to extension prefetch once steady playback starts,
-                        // covering cases where Direct preparation suppressed prefetch during tap selection.
-                        val settledQueue = boundState?.queue?.value
-                        val settledId = watchSong?.id ?: boundState?.songId?.value ?: -1
-                        if (!settledQueue.isNullOrEmpty() && settledId >= 0) {
-                            PlaybackStart.next(context, settledQueue, settledId, true)
-                        }
+                        noteStartHeard(context, query, token, watchSong, web, (now - requestStartMs).coerceAtLeast(0L))
                         return@launch
                     }
                     PlaybackTransitionGuard.StartVerdict.FAILED -> {
@@ -637,20 +689,22 @@ object SongPlayer {
                     PlaybackTransitionGuard.StartVerdict.WAITING -> {
                         if (pluginResolvingToken != token &&
                             PlaybackTransitionGuard.shouldFallBackEarly(
-                                silenceElapsedMs, directStarting, advertisementHold, routePreparedAfterMs,
+                                silenceElapsedMs, directStarting, advertisementHold, routePreparedAfterMs, arriving,
                             )
                         ) {
                             NetworkNotice.recordTimeout("silent-start")
-                            val silentMsg = "start watchdog: no real audio after ${silenceElapsedMs}ms for $query; closing current route and trying fallback"
+                            val silentMsg = "start watchdog: no real audio after ${silenceElapsedMs}ms for $query; " +
+                                "closing current route and trying fallback"
                             Log.w(TAG, silentMsg)
                             PlaybackStart.recordDiagnostic(context, silentMsg)
                             ProtectedSpotify.selection()
                             if (!fallbackAttempt &&
                                 !NetworkNotice.isPoorOrOffline(context) &&
                                 !PlaybackStart.isRateLimitOrLicenseFailure(context, query) &&
-                                PluginRoutes.streamRouted()
+                                PluginRoutes.streamRouted(query)
                             ) {
                                 NetworkNotice.playbackStartEnded(token, false, true)
+                                serverFailedFor = query
                                 retryWithConfiguredFallback(query, context, token)
                             } else {
                                 NetworkNotice.playbackStartEnded(token, false, true)
@@ -666,6 +720,64 @@ object SongPlayer {
                 engineProgress = engineSerial
             }
         }
+    }
+
+    /** Ends the wait for the request [token], whose sound came [tapToAudioMs] after it was made. */
+    private fun noteStartHeard(
+        context: Context,
+        query: String,
+        token: Long,
+        song: SongsModel?,
+        web: Boolean,
+        tapToAudioMs: Long,
+    ) {
+        awaitingStart = false
+        restorePoint.clearStart(query)
+        heardSinceMs = SystemClock.elapsedRealtime()
+        networkRecoveryActive = false
+        networkRecoveryAttempt = 0
+        connectionWaitState.value = ConnectionWait.NONE
+        lastFailureWasNetwork = false
+        nativeBuffering = false
+        PluginRoutes.host()?.dispatcher?.forgetGivenUpStarts()
+        boundState?.updatePreparingState(false)
+        NetworkNotice.playbackStartEnded(token, true, false)
+        val providerLabel = when {
+            ProtectedSpotify.owns() -> "Direct"
+            currentSource.isNotBlank() -> currentSource
+            web -> "Spotify web"
+            else -> "Native"
+        }
+        if ((ProtectedSpotify.owns() || providerLabel == "Direct") && !PlaybackStart.isInBackoff()) {
+            PlaybackStart.resetBackoffOnSuccess(context, query)
+        }
+        if (ProtectedSpotify.owns() || providerLabel == "Direct") {
+            com.music.spotui.stream.DirectDeviceVerdict.noteSuccess(context)
+        }
+        PlaybackStart.logTapToAudio(context, query, providerLabel, tapToAudioMs)
+        // Re-offer upcoming tracks to extension prefetch once steady playback starts,
+        // covering cases where Direct preparation suppressed prefetch during tap selection.
+        val settledQueue = boundState?.queue?.value
+        val settledId = song?.id ?: boundState?.songId?.value ?: -1
+        if (!settledQueue.isNullOrEmpty() && settledId >= 0) {
+            PlaybackStart.next(context, settledQueue, settledId, true)
+        }
+    }
+
+    /**
+     * Leaves the current song loaded and paused when it may not be heard: during a phone call, or
+     * hidden without the foreground service on Android 17. Another source would stay silent too.
+     */
+    private fun endStartAsPause() {
+        userPausedRequestToken = currentRequestToken
+        reassertJob?.cancel()
+        awaitingStart = false
+        nativeBuffering = false
+        NetworkNotice.playbackStartEnded(currentRequestToken, false, false)
+        boundState?.updatePreparingState(false)
+        boundState?.updatePlayingState(false)
+        nativePlayingChanged?.invoke(false)
+        ResumePoint.saveNow()
     }
 
     private fun isCurrentPlaybackRequest(songsModel: String?, j: Long): Boolean =
@@ -706,9 +818,13 @@ object SongPlayer {
     @Volatile
     var onPlayerSwapped: ((ExoPlayer) -> Unit)? = null
 
+    /** Called when [awaitsSong] or [awaitingStart] changes, so the media session reports it at once. */
+    @Volatile
+    var onStartChanged: (() -> Unit)? = null
 
-
-
+    /** True while the current song is being started, or waits for the connection to be started again. */
+    val awaitsSong: Boolean
+        get() = awaitingStart || networkRecoveryActive
 
     @JvmOverloads
     fun setNowPlayingMeta(
@@ -724,14 +840,6 @@ object SongPlayer {
     }
 
     fun buildSpotifyPlayQuery(spotifyTrackId: String, title: String, artist: String): String = SPOTIFY_TRACK_PREFIX + spotifyTrackId
-
-    private fun cleanSpotifySearchTitle(title: String): String =
-        title.substringBefore("(").substringBefore("[").trim()
-
-    private fun searchTextForPlayback(song: SongsModel): String {
-        val title = cleanSpotifySearchTitle(song.title)
-        return if (song.singer.isNotBlank()) "$title - ${song.singer}" else title
-    }
 
     private fun spotifyTrackIdForPlayback(songsModel: SongsModel): String {
         val id = songsModel.spotifyTrackId
@@ -804,7 +912,7 @@ object SongPlayer {
         val tier = PluginRoutes.playbackTier(appContext)
         val preferredCacheReady = pin is PluginRoutes.Pin.None && PluginRoutes.streamRouted() &&
             PluginRoutes.beforeDirect(PluginRoutes.sourceRows(appContext, tier), excluded).any { row ->
-                firstSourceIntroCached(appContext, song, row.providerId, tier)
+                extensionStreams.firstSourceIntroCached(appContext, song, row.providerId, tier)
             }
         return shouldUseDirectCacheAheadOfExtensions(pin, ProviderDefaults.DIRECT_ID in excluded, preferredCacheReady)
     }
@@ -828,151 +936,8 @@ object SongPlayer {
     class StandbyResolution(val standby: PluginStandby?, val noteBurnerFailed: Boolean = false)
 
     /** Resolves extension playback for the next queue row and reports a NoteBurner miss to the caller. */
-    fun resolvePluginStandby(context: Context, song: SongsModel, query: String): StandbyResolution {
-        val noStandby = StandbyResolution(null)
-        val appContext = context.applicationContext
-        if (NetworkNotice.isOffline(appContext) || query.startsWith("episode:") ||
-            com.music.spotui.radio.RadioDirectory.isRadio(query) ||
-            com.music.spotui.audiobook.FreeAudiobooks.isChapter(query) ||
-            com.music.spotui.library.ServerLibrary.isServer(query)
-        ) return noStandby
-        val host = PluginRoutes.host() ?: return noStandby
-        val pin = PluginRoutes.pinFor(appContext, song)
-        if (pin is PluginRoutes.Pin.Unrouted) return noStandby
-        val pinnedId = (pin as? PluginRoutes.Pin.Host)?.providerId
-        if (pinnedId == ProviderDefaults.DIRECT_ID) return noStandby
-        val tier = PluginRoutes.playbackTier(appContext)
-        val unavailable = PluginRoutes.switchedOffFor(appContext, song) + PluginRoutes.unplayableExclusions(song)
-        val rows = PluginRoutes.sourceRows(appContext, tier)
-        val afterDirect = if (pinnedId == null) {
-            val before = PluginRoutes.beforeDirect(rows, unavailable).mapTo(hashSetOf()) { it.providerId }
-            rows.map { it.providerId }.filterNot { it in before }
-        } else {
-            emptyList()
-        }
-        val track = PluginRoutes.descriptor(song, tier, pinned = pinnedId != null)
-        val ruledOut = unavailable + ProviderDefaults.DIRECT_ID + afterDirect
-        // A provider known not to have the track (a confirmed refusal, or a recent failure that
-        // was not a network problem, timeout or rate limit) is left out, so the standby does not
-        // start that extension's process again only to be refused. A pinned song keeps its pin.
-        val knownMissing = if (pinnedId == null) {
-            rows.map { it.providerId }.filter { it !in ruledOut && host.dispatcher.isKnownUnavailable(it, track) }
-        } else {
-            emptyList()
-        }
-        val excluded = ruledOut + knownMissing
-        val noteBurner = ProviderDefaults.NOTEBURNER_ID
-        val noteBurnerAheadOfDirect = pinnedId == null && PluginRoutes.noteBurnerBeforeDirect(rows, unavailable)
-        var noteBurnerFailed = noteBurnerAheadOfDirect && host.dispatcher.isKnownUnavailable(noteBurner, track)
-        fun recordFailure(result: PluginHostResult<ResolvedPlayback>?) {
-            val failure = (result as? PluginHostResult.Failure)?.error as? PluginHostError.AllProvidersFailed ?: return
-            if (noteBurnerAheadOfDirect && failure.attempts.any {
-                    it.providerId == noteBurner && it.error !is PluginHostError.Cancelled
-                }
-            ) noteBurnerFailed = true
-        }
-        val resolved = runCatching {
-            runBlocking(Dispatchers.IO) {
-                host.dispatcher.resolvePlayback(
-                    track = track,
-                    interactiveTap = false,
-                    pinnedProviderId = pinnedId,
-                    excludedProviderIds = excluded,
-                    enrichIdentity = false,
-                    // A song pinned to one extension can only play from that extension, so the
-                    // process it needs at the track boundary may as well start now for a gapless
-                    // start; there is no source order the standby could jump ahead in. Other
-                    // songs start an idle extension only where speculative work may do so.
-                    allowColdExternalStart = pinnedId != null ||
-                        com.music.spotui.cache.BackgroundBudget.mayStartExternalForPrefetch(appContext),
-                    // The standby is the song that plays next, so it is not spaced like prefetch.
-                    upNext = true,
-                    cachedStream = { providerId, descriptor ->
-                        recentPluginStream(appContext, query, providerId, descriptor.preferredQuality)
-                    },
-                )
-            }
-        }.getOrNull()
-        recordFailure(resolved)
-        val playback = (resolved as? PluginHostResult.Success)?.value
-            ?: return StandbyResolution(null, noteBurnerFailed)
-        val standby = preparePluginStandby(appContext, song, query, tier, playback)
-        return StandbyResolution(standby, standby == null && (noteBurnerFailed ||
-            (noteBurnerAheadOfDirect && playback.providerId == noteBurner)))
-    }
-
-    private fun preparePluginStandby(
-        appContext: Context, song: SongsModel, query: String, tier: String, value: ResolvedPlayback,
-        identity: NativePlaybackIdentity = newNativePlaybackIdentity(query, song.id),
-    ): PluginStandby? {
-        val host = PluginRoutes.host() ?: return null
-        val stream = value.streamResult ?: return null
-        if (value.claimed) return null
-        val supportedTransport = stream.transportType == PluginContract.TransportType.URL ||
-            stream.transportType == PluginContract.TransportType.PIPE_FD ||
-            stream.transportType == PluginContract.TransportType.SEEKABLE_FD
-        if (!supportedTransport) {
-            runCatching { stream.streamFd?.close() }
-            runCatching { stream.introPrefixFd?.close() }
-            return null
-        }
-        val bridged = host.streamBridge.bridge(
-            pluginId = value.providerId,
-            streamResult = stream,
-            title = song.title,
-            artist = song.singer,
-            coverUri = song.coverUri,
-            album = song.album,
-        ) as? PluginHostResult.Success ?: return null
-
-        val source = bridged.value
-        val item = source.mediaItem.buildUpon().setMediaId(identity.token.toString())
-        val resolvedTier = value.streamTier ?: tier
-        val upstream = pluginUpstream(appContext, query, song, value.providerId, resolvedTier, stream, source)
-        val key = pluginMediaKey(query, value.providerId, resolvedTier, stream, song)
-            ?.takeIf { isSpotifyPlaybackCacheEnabled(appContext) }
-            ?.takeIf { preparePluginCacheKey(appContext, it, stream) }
-        val factory = if (key == null) {
-            losslessTap(appContext, upstream, stream, source, value.providerId, resolvedTier, query, song)
-        } else {
-            item.setCustomCacheKey(key)
-            val canonicalTrack = canonicalPluginTrackKey(query, song)
-            if (stream.transportType == PluginContract.TransportType.URL &&
-                !com.music.spotui.cache.DeferredStreamDataSource.isPlaceholder(stream.streamUrl)
-            ) {
-                recentPluginUrls.put(Triple(canonicalTrack, value.providerId, resolvedTier), stream.copy(introPrefixFd = null, introPrefixBytes = 0))
-            } else if (stream.transportType == PluginContract.TransportType.SEEKABLE_FD && stream.seekable) {
-                mirrorSeekableFdToPlaybackCache(appContext, key, stream, source.mediaItem.localConfiguration?.uri, value.providerId)
-            }
-            pluginCacheFactory(appContext, upstream)
-        }
-        val mediaItem = item.build()
-        val media = pluginMediaSource(stream, mediaItem, factory)
-        val qualityLabel = stream.audio?.qualityLabel?.takeIf { it.isNotBlank() } ?: ""
-        return PluginStandby(
-            providerId = value.providerId,
-            providerDisplayName = value.providerDisplayName,
-            qualityLabel = qualityLabel,
-            cacheKey = key,
-            mediaSource = media,
-            streamSource = source,
-        ).let { standby ->
-            // The standby holds its cache key until it is closed or promoted (see CrossfadeStart).
-            // When the cached copy under the key is being removed, no standby is prepared; the
-            // song then starts through its own route when it is reached.
-            // A standby that plays from the cached copy alone checks it again once the hold is
-            // taken, because the copy may have been removed after it was found complete.
-            if (com.music.spotui.cache.PlaybackCache.hold(standby, key) &&
-                (upstream !== PlaceholderDataSource.FACTORY || playsFromCacheAlone(appContext, key, held = true))
-            ) {
-                standby
-            } else {
-                com.music.spotui.cache.PlaybackCache.drop(standby)
-                source.close()
-                null
-            }
-        }
-    }
+    fun resolvePluginStandby(context: Context, song: SongsModel, query: String): StandbyResolution =
+        extensionStandby.resolve(context, song, query)
 
     /**
      * Transfers ownership of a preloaded standby source to [SongPlayer] when [CrossfadeStart]
@@ -987,8 +952,11 @@ object SongPlayer {
         streamSource: Media3StreamSource?,
         cachedLocal: Boolean,
     ) {
-        if (displayName.isNotEmpty()) currentSource = displayName
+        // A download in the chosen folder has an address, like a song of the phone's own library.
+        val download = displayName == "Local" && !query.startsWith("content://") && !com.music.spotui.local.PlaylistFiles.needsOwnCopy(query)
+        if (displayName.isNotEmpty()) currentSource = if (download) "Downloaded" else displayName
         currentQuality = quality
+        if (download) showQualityOfDownload(query)
         cachedQuery = if (cachedLocal) query else null
         setActiveCacheKey(cacheKey)
         if (providerId != null && providerId.isNotEmpty()) {
@@ -1012,7 +980,7 @@ object SongPlayer {
     /**
      * Makes [songs] the indexed queue: every queued song can be looked up by its query or
      * Spotify id, with its explicit flag, duration, metadata and alternative stream key, until
-     * the queue after the next one replaces it.
+     * the queue after the next one replaces it or [releaseClosedLists] lets go of it.
      */
     fun registerQueue(songs: List<SongsModel>) {
         songLookups.setQueue(songs)
@@ -1021,6 +989,9 @@ object SongPlayer {
         positionHandler.removeCallbacks(nextRouteCheck)
         positionHandler.post(nextRouteCheck)
     }
+
+    /** These [songs], with those that the active queue holds as the same objects. */
+    fun asQueued(songs: List<SongsModel>): List<SongsModel> = songLookups.asQueued(songs)
 
     /** Re-indexes the active queue after a cover or length was filled into its songs. */
     fun patchQueue(songs: List<SongsModel>) {
@@ -1034,6 +1005,12 @@ object SongPlayer {
     private fun registerScreenList(songs: List<SongsModel>) {
         if (songs.size > SMALL_REGISTRATION) songLookups.addList(songs) else registerSongs(songs)
     }
+
+    /**
+     * Frees large lists whose pages are closed, and the queue before the current one unless its
+     * song still plays. The current queue and its songs stay registered.
+     */
+    fun releaseClosedLists() = songLookups.releaseClosedLists(currentRequest)
 
     private const val SMALL_REGISTRATION = 64
 
@@ -1153,6 +1130,15 @@ object SongPlayer {
         phoneLanStreamToken = currentRequestToken
     }
 
+    /** Reads what the download [query] was saved as, which takes files, and names it once it is known. */
+    private fun showQualityOfDownload(query: String) {
+        val app = appCtx ?: return
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) { DownloadSources.formatOf(app, query) } ?: return@launch
+            if (currentRequest == query && currentSource == "Downloaded") currentQuality = saved
+        }
+    }
+
     /**
      * Plays a local file (downloaded or captured audio) through the native player, waiting for
      * Spotify teardown when required and optionally restoring the saved position.
@@ -1174,18 +1160,32 @@ object SongPlayer {
         val song = songForQuery(currentRequest)
         PlaybackStart.clearActiveResumedSession()
         setNowPlayingMeta(song?.title.orEmpty(), song?.singer.orEmpty(), song?.coverUri.orEmpty(), song?.album.orEmpty())
-        currentSource = sourceLabel ?: if (path.startsWith("content://")) "Local" else "Downloaded"
+        currentSource = sourceLabel ?: if (path.startsWith("content://") && !com.music.spotui.stream.DownloadFolder.isDocument(path)) "Local" else "Downloaded"
         currentQuality = qualityLabel ?: "Offline"
+        if (currentSource == "Downloaded" && qualityLabel == null) showQualityOfDownload(currentRequest)
         nativeIdentityByPlayer[p] = identity
         markPlayerLocality(p, isLocal = true)
         appCtx?.let { SoundFx.prepareTrack(it, p, song) }
         p.setMediaItem(buildMediaItem(path, null, identity))
         p.prepare()
+        val episodeId = com.music.spotui.podcast.npv.EpisodeNow.episodeId(identity.query)
         if (shouldRestorePosition) {
-            val restored = takeRestorePosition(identity.query)
+            var restored = takeRestorePosition(identity.query)
+            val app = appCtx
+            // A downloaded episode goes on where the listener stopped, as a streamed one does.
+            if (episodeId != null && app != null) {
+                restored = com.music.spotui.podcast.PodcastProgress.startPosition(
+                    app, episodeId, restored, song?.durationMs?.toLong() ?: 0L, inFile = true,
+                )
+            }
             if (restored > 0L && isCurrentPlaybackRequest(identity.query, requestToken)) {
                 p.seekTo(restored)
             }
+        }
+        if (episodeId != null) appCtx?.let { app ->
+            com.music.spotui.podcast.PodcastProgress.track(app)
+            com.music.spotui.podcast.InsertedAds.startSaved(app, episodeId, File(path), song?.durationMs?.toLong() ?: 0L)
+            com.music.spotui.podcast.SponsorSkip.track(app)
         }
         if (userPausedRequestToken == requestToken) return
         p.play()
@@ -1209,6 +1209,7 @@ object SongPlayer {
      */
     fun isPreparingSpotifyPlayback(): Boolean {
         if (com.music.spotui.tvsync.TvCast.active || com.music.spotui.cast.SpeakerCast.active) return false
+        if (com.music.spotui.connect.RemoteFollow.live) return false
         if (rateLimitRetryJob?.isActive == true) return true
         if (ProtectedSpotify.owns()) return ProtectedSpotify.preparing()
         return SpotifyWebPlayer.isPreparing
@@ -1220,7 +1221,7 @@ object SongPlayer {
      * indicator instead of a paused state.
      */
     fun isBufferingOrLoading(): Boolean {
-        if (com.music.spotui.tvsync.TvCast.active) return false
+        if (com.music.spotui.tvsync.TvCast.active || com.music.spotui.connect.RemoteFollow.live) return false
         // While a Cast speaker is the output, its own loading state is shown (see SpeakerCast).
         if (com.music.spotui.cast.SpeakerCast.active) return com.music.spotui.cast.SpeakerCast.isBuffering()
         if (networkRecoveryActive || networkRecoveryJob?.isActive == true) return awaitingStart
@@ -1473,11 +1474,6 @@ object SongPlayer {
     }
 
     /**
-     * Whether [query] has a start position past the beginning waiting for it (a held start target,
-     * or a stored restore point that no route has taken). A prepared standby starts at the
-     * beginning and cannot apply it, so the request then takes a route that takes the position.
-     */
-    /**
      * Whether request [token] for [query] may be served by the prepared standby player. The
      * standby starts from the beginning and starts playing as it is adopted, so it serves only a
      * start from the beginning that was not paused meanwhile (see [deferPausedStart]).
@@ -1485,6 +1481,11 @@ object SongPlayer {
     private fun mayAdoptStandby(query: String, token: Long): Boolean =
         !startsMidway(query) && userPausedRequestToken != token
 
+    /**
+     * Whether [query] has a start position past the beginning waiting for it (a held start target,
+     * or a stored restore point that no route has taken). A prepared standby starts at the
+     * beginning and cannot apply it, so the request then takes a route that takes the position.
+     */
     private fun startsMidway(query: String): Boolean =
         if (restorePoint.hasStartTarget(query)) {
             restorePoint.startTarget(query) > 0L
@@ -1520,16 +1521,18 @@ object SongPlayer {
     }
 
     /**
-     * Sends a seek of the current song to the active remote output (a paired TV or a Cast
-     * speaker). Returns true when one took it.
+     * Sends a seek of the current song to the active remote output (a paired TV, a Cast
+     * speaker or a followed Spotify device). Returns true when one took it.
      */
     @JvmStatic
     fun forwardSeekToRemote(positionMs: Long): Boolean =
         com.music.spotui.tvsync.TvCast.forwardSeek(positionMs) ||
-            com.music.spotui.cast.SpeakerCast.forwardSeek(positionMs)
+            com.music.spotui.cast.SpeakerCast.forwardSeek(positionMs) ||
+            com.music.spotui.connect.RemoteFollow.forwardSeek(positionMs)
 
     private fun remoteOutputActive(): Boolean =
-        com.music.spotui.tvsync.TvCast.active || com.music.spotui.cast.SpeakerCast.active
+        com.music.spotui.tvsync.TvCast.active || com.music.spotui.cast.SpeakerCast.active ||
+            com.music.spotui.connect.RemoteFollow.active
 
     /**
      * Whether the local player holds the current request, so that its position and length are
@@ -1594,12 +1597,24 @@ object SongPlayer {
         // While a paired TV is the output, the TV's state is reported (see TvCast).
         com.music.spotui.tvsync.TvCast.isPlaying()?.let { return it }
         com.music.spotui.cast.SpeakerCast.isPlaying()?.let { return it }
+        com.music.spotui.connect.RemoteFollow.isPlaying()?.let { return it }
         val p = player ?: return false
         return try {
             p.isPlaying
         } catch (ignored: Exception) {
             false
         }
+    }
+
+    /**
+     * Whether music plays or starts by itself: a song that is being started, or one that waits for a
+     * server or for the connection. What takes over the sound pauses the player in all these cases.
+     */
+    fun playsOrWaits(): Boolean = isPlaying() || awaitsSong || isBufferingOrLoading()
+
+    /** Pauses a song that waits after a failure and would start by itself. Main thread. */
+    fun endWait() {
+        if (networkRecoveryActive) pause()
     }
 
     /**
@@ -1610,6 +1625,7 @@ object SongPlayer {
     fun play() {
         if (com.music.spotui.tvsync.TvCast.forwardPlay()) return
         if (com.music.spotui.cast.SpeakerCast.forwardPlay()) return
+        if (com.music.spotui.connect.RemoteFollow.forwardPlay()) return
         if (rateLimitRetryJob?.isActive == true) return
         userPausedRequestToken = -1L
         appCtx?.let { ctx ->
@@ -1631,6 +1647,8 @@ object SongPlayer {
             }
             if ((networkRecoveryActive || holdingFailedTrack) && currentRequest.isNotBlank()) {
                 if (awaitingStart) return
+                SpotifyTokenProvider.retryNow()
+                OrpheonRuntime.retryNow()
                 markNextPlayOrigin("manual-retry")
                 playSong(currentRequest, ctx)
                 return
@@ -1707,6 +1725,7 @@ object SongPlayer {
     fun pause() {
         if (com.music.spotui.tvsync.TvCast.forwardPause()) return
         if (com.music.spotui.cast.SpeakerCast.forwardPause()) return
+        if (com.music.spotui.connect.RemoteFollow.forwardPause()) return
         // A pause during a version switch also stops the outgoing sound that still plays.
         if (blendHolder != null) releaseBlendHolder(appCtx)
         rateLimitRetryJob?.cancel()
@@ -1746,6 +1765,9 @@ object SongPlayer {
         runCatching { player?.playWhenReady = false }
         restorePoint.discard(restorePreferences(), query)
         listEndCue = query
+        // The source and quality shown belonged to the song that ended.
+        currentSource = ""
+        currentQuality = ""
         nativePlayingChanged?.invoke(false)
     }
 
@@ -1761,11 +1783,23 @@ object SongPlayer {
         pluginResolveJob?.cancel()
         currentRequestToken = playbackRequestSequence.incrementAndGet()
         cancelCrossfade()
+        clearRadioTitleWatcher()
         if (blendHolder != null) releaseBlendHolder(appCtx)
         player?.stop()
     }
 
+    /**
+     * Moves the current song to [position], on whichever player or device has it, and tells the
+     * seek bars ([positionMs]): while the song is paused they do not look for a new position
+     * themselves. Returns false when there is no song to move. Main thread.
+     */
     fun seekTo(position: Long): Boolean {
+        if (!moveTo(position)) return false
+        positionState.tryEmit(position.coerceAtLeast(0L))
+        return true
+    }
+
+    private fun moveTo(position: Long): Boolean {
         if (forwardSeekToRemote(position)) return true
         // A seek after the list ended belongs to the selected song, which has not started: the
         // position is held as its start target and the player that holds the ended song is left alone.
@@ -1886,6 +1920,7 @@ object SongPlayer {
     fun getDuration(): Long {
         com.music.spotui.tvsync.TvCast.durationMs()?.let { return it }
         com.music.spotui.cast.SpeakerCast.durationMs()?.let { return it }
+        com.music.spotui.connect.RemoteFollow.durationMs()?.let { return it }
         val p = player
         if (p == null || showsPreviousSong()) {
             val query = reportedQuery() ?: return 0L
@@ -1911,6 +1946,7 @@ object SongPlayer {
     fun getCurrentPosition(): Long {
         com.music.spotui.tvsync.TvCast.positionMs()?.let { return it }
         com.music.spotui.cast.SpeakerCast.positionMs()?.let { return it }
+        com.music.spotui.connect.RemoteFollow.positionMs()?.let { return it }
         if (ProtectedSpotify.hasPendingSeek()) return ProtectedSpotify.pendingSeekPosition()
         if (webPlaybackActive()) return SpotifyWebPlayer.positionMs
         val p = player
@@ -1958,11 +1994,12 @@ object SongPlayer {
         // A seek still waiting to be saved belongs to the player being released.
         ResumePoint.forgetSeek()
         val releasingPlayer = player
+        clearRadioTitleWatcher()
         if (releasingPlayer != null) {
             PlaybackStart.DirectPcmTap.onTrackStopping(releasingPlayer, appCtx, currentRequest)
             nativeIdentityByPlayer.remove(releasingPlayer)
             PlaybackStart.forgetPlayer(releasingPlayer)
-            releaseSeekOffloadHold(releasingPlayer)
+            releaseDecodedHold(releasingPlayer)
             releasingPlayer.release()
         }
         player = null
@@ -2001,7 +2038,9 @@ object SongPlayer {
         // counted before the request may be forwarded to a TV or speaker, which is still a choice.
         val listenerChoice = isListenerChoice(markedOrigin, playOrigin)
         if (listenerChoice) boundState?.noteUserSelection()
+        settleFailureRun()
         if (listenerChoice) {
+            consecutiveFailureSkips = 0
             listenerChosenRequest = query
         } else if (listenerChosenRequest != query) {
             listenerChosenRequest = null
@@ -2013,12 +2052,14 @@ object SongPlayer {
         // While a paired TV is the output, the chosen track plays there instead (see TvCast).
         // While a Cast speaker is the output, the chosen track plays there (see SpeakerCast).
         if (com.music.spotui.tvsync.TvCast.forwardPlaySong(query, handedStartMs) ||
-            com.music.spotui.cast.SpeakerCast.forwardPlaySong(query, handedStartMs)
+            com.music.spotui.cast.SpeakerCast.forwardPlaySong(query, handedStartMs) ||
+            com.music.spotui.connect.RemoteFollow.forwardPlaySong(query)
         ) {
             if (continuesRequest) discardRestorePoint(query)
             return
         }
         val userSelection = playOrigin == "user" || playOrigin == "media-button"
+        if (userSelection) userStartedRequest = query else if (userStartedRequest != query) userStartedRequest = null
         // A listener's choice of the same song during a connection wait is a new start, not the
         // retry of the waiting one.
         val isNetworkRecovery = playOrigin == "network-recovery" || playOrigin == "manual-retry" ||
@@ -2046,9 +2087,12 @@ object SongPlayer {
             boundState?.updatePreparingState(true)
         }
         val offline = NetworkNotice.isOffline(appContext)
-        val preferCompleteCache = NetworkNotice.isPoorOrOffline(appContext)
+        val weakNetwork = NetworkNotice.isPoorOrOffline(appContext)
+        // A whole copy on the phone, of whatever quality, is played first while the network is
+        // weak and while Data saver is on.
+        val preferCompleteCache = weakNetwork || DataMode.saverNow(appContext)
         val skip = PlaybackTransitionGuard.refresh(appContext)
-        if (!isNetworkRecovery && !preferCompleteCache &&
+        if (!isNetworkRecovery && !weakNetwork &&
             redirectUnavailableRequest(appContext, query, skip, userSelection)
         ) return
         val requestStartMs = android.os.SystemClock.elapsedRealtime()
@@ -2072,20 +2116,10 @@ object SongPlayer {
         val retryAfterFailure = directHandoff || skipWeb
         val outgoingQuery = currentRequest
         if (outgoingQuery.isNotBlank() && outgoingQuery != query) {
-            val activePlayer = player
-            val outgoingPosition = runCatching { activePlayer?.currentPosition ?: 0L }.getOrDefault(0L)
-            val outgoingDuration = runCatching { activePlayer?.duration ?: 0L }.getOrDefault(0L)
-            // When the outgoing Direct session will be parked by PlaybackStart.selected below, keep
-            // its in-progress PCM capture alive so background fast-capture can finish writing the
-            // persistent copy from the current position without discarding the prefix.
-            if (activePlayer != null && !PlaybackStart.willParkActiveDirectSession()) {
-                PlaybackStart.DirectPcmTap.onTrackStopping(activePlayer, appContext, outgoingQuery)
-            }
-            val outgoingSong = songForQuery(outgoingQuery)
-            val knownDuration = if (outgoingDuration > 0L) outgoingDuration else (outgoingSong?.durationMs?.toLong() ?: 0L)
-            com.music.spotui.cache.PredictiveCache.onPlayEnded(outgoingSong, outgoingPosition, knownDuration)
+            noteOutgoingSong(appContext, outgoingQuery)
         }
-        com.music.spotui.cache.PredictiveCache.onPlayStarted(song)
+        PredictiveCache.onPlayStarted(song)
+        CopyPlays.songBegan(appContext)
         if (!offline) ProtectedSpotify.selected(appContext, query)
         PlaybackStart.selected(appContext, query, retryAfterFailure)
         ProtectedSpotify.selection()
@@ -2117,11 +2151,17 @@ object SongPlayer {
         pluginStreamQuery = null
         phoneLanStreamQuery = null
         videoAudioToken = -1L
-        videoAudioPlayer = null
+        offload.videoPlayer = null
         if (!retryAfterFailure) {
             pluginFailedProviders.remove(query)
             pinGaveWay = null
             pluginStreamReopened = null
+            serverFailedFor = null
+            spotifyFailedFor = null
+        }
+        if (directHandoff && DirectFailureCause.note(appContext, query, song?.spotifyTrackId.orEmpty())) {
+            serverFailedFor = query
+            spotifyFailedFor = query
         }
         if (skipSpotifyOnceForRequest == query || directHandoff) {
             skipSpotifyOnceForRequest = ""
@@ -2133,6 +2173,7 @@ object SongPlayer {
         NowArtwork.preload(appContext, song?.coverUri, nextCover)
 
         cancelCrossfade()
+        clearRadioTitleWatcher()
         val p = player ?: return
         com.music.spotui.lyrics.SpicyNotification.begin()
         pauseInternally(p)
@@ -2161,98 +2202,27 @@ object SongPlayer {
         }
         if (localQuery != null) {
             PlaybackStart.noteCacheHit(appContext, query, "local-uri")
-            val handoffPlan = SpotifyWebPlayer.beginNativeHandoff()
             scope.launch(Dispatchers.Main) {
                 if (!isCurrentPlaybackRequest(query, requestToken)) return@launch
+                if (mayAdoptStandby(query, requestToken) && CrossfadeStart.adoptSavedStandby(appContext, query)) return@launch
+                val handoffPlan = SpotifyWebPlayer.beginNativeHandoff()
                 playFromLocalPath(localQuery, requestToken, handoffPlan, true)
             }
             return
         }
 
         scope.launch(Dispatchers.Main.immediate) route@{
-            // The listener switched this song to its music video: the video's sound plays instead
-            // of the song's audio (see MusicVideoMode). Any other request ends video mode here.
-            com.music.spotui.video.MusicVideoMode.takeOver(query)?.let { streams ->
-                playMusicVideoAudio(appContext, p, query, song, requestToken, streams)
-                return@route
+            // Looked for while the tap is handled, so that the sources of a new song need not wait for it.
+            val directCopy = if (!retryAfterFailure && song != null) {
+                async(Dispatchers.IO) { savedDirectCachePathForStart(appContext, song) }
+            } else {
+                null
             }
-            val savedPath = withContext(Dispatchers.IO) { savedPlaybackPath(appContext, song, query) }
-            if (!isCurrentPlaybackRequest(query, requestToken)) return@route
-            if (savedPath != null) {
-                PlaybackStart.noteCacheHit(appContext, query, "saved")
-                if (mayAdoptStandby(query, requestToken) && CrossfadeStart.adoptSavedStandby(appContext, query)) return@route
-                val handoffPlan = SpotifyWebPlayer.beginNativeHandoff()
-                playFromLocalPath(savedPath, requestToken, handoffPlan, true)
-                return@route
-            }
+            if (playWithoutSource(appContext, p, query, song, requestToken, offline)) return@route
 
-            // In Offline mode a song with no copy on the phone cannot start, and no connection
-            // will come: the request ends at once (see failTerminallyOnMain) instead of asking
-            // every source first.
-            if (song != null && com.music.spotui.net.DataMode.offlineNow()) {
-                val missing = withContext(Dispatchers.IO) {
-                    PlaybackTransitionGuard.refresh(appContext)
-                    PlaybackTransitionGuard.offlineMissing(song)
-                }
-                if (!isCurrentPlaybackRequest(query, requestToken)) return@route
-                if (missing) {
-                    Log.i(TAG, "Offline mode: $query has no copy on the phone")
-                    failTerminally(appContext, query)
-                    return@route
-                }
-            }
+            if (!retryAfterFailure && playPhoneDownload(appContext, p, query, song, requestToken)) return@route
 
-            // Podcast episodes play from the publisher's own audio file when the catalog names
-            // one, starting where the listener stopped. Without such a file the web player plays
-            // the episode when web playback is on; otherwise the request fails with a notice.
-            if (query.startsWith("episode:")) {
-                playEpisode(appContext, p, query, song, requestToken, offline)
-                return@route
-            }
-
-            // Free audiobook chapters play the public-domain recording's MP3 file, starting where
-            // the listener stopped.
-            if (com.music.spotui.audiobook.FreeAudiobooks.isChapter(query)) {
-                playAudiobookChapter(appContext, p, query, song, requestToken)
-                return@route
-            }
-
-            // Live radio stations come from radio extensions and play their stream directly.
-            if (com.music.spotui.radio.RadioDirectory.isRadio(query)) {
-                playRadio(appContext, p, query, song, requestToken, offline)
-                return@route
-            }
-
-            // Songs on the listener's own server come from a library extension, which names the
-            // file's address and the request headers the server needs.
-            if (com.music.spotui.library.ServerLibrary.isServer(query)) {
-                playServerSong(appContext, p, query, song, requestToken)
-                return@route
-            }
-
-            // On Spotishit TV, if the track is downloaded on the paired Spotishit Mobile phone
-            // on the local Wi-Fi network, stream it straight from the phone before hitting remote
-            // providers. Falls through seamlessly if the phone is unreachable.
-            if (!retryAfterFailure && com.music.spotui.tvsync.TvMode.isTv(appContext)) {
-                val phoneMatch = com.music.spotui.tvsync.PhoneDownloadCatalog.resolveForPlayback(appContext, song, query)
-                if (phoneMatch != null) {
-                    val confirmed = withContext(Dispatchers.IO) {
-                        com.music.spotui.tvsync.PhoneDownloadCatalog.probeTrackAvailability(
-                            appContext,
-                            phoneMatch.first,
-                            phoneMatch.second,
-                        )
-                    }
-                    if (!isCurrentPlaybackRequest(query, requestToken)) return@route
-                    if (confirmed != null) {
-                        val handoffPlan = SpotifyWebPlayer.beginNativeHandoff()
-                        playFromPhoneLan(appContext, p, query, song, requestToken, confirmed, handoffPlan)
-                        return@route
-                    }
-                }
-            }
-
-            val extensionPlayback = PluginRoutes.streamRouted()
+            val extensionPlayback = PluginRoutes.streamRouted(query)
             val pin = if (song != null) PluginRoutes.pinFor(appContext, song) else PluginRoutes.Pin.None
             val pinnedId = (pin as? PluginRoutes.Pin.Host)?.providerId
             // A complete Direct copy starts instantly. A pin to another source always wins. When
@@ -2269,32 +2239,15 @@ object SongPlayer {
             val directCacheAllowed = when {
                 pinnedId != null -> pinnedId == ProviderDefaults.DIRECT_ID
                 !extensionBeforeDirect -> true
+                com.music.spotui.cache.PlaybackCache.isKnownOnMain ->
+                    preferReadyDirectPlayback(appContext, song, pin, PluginRoutes.switchedOffFor(appContext, song))
                 else -> withContext(Dispatchers.IO) {
                     preferReadyDirectPlayback(appContext, song, pin, PluginRoutes.switchedOffFor(appContext, song))
                 }
             }
             if (!isCurrentPlaybackRequest(query, requestToken)) return@route
             if (preferCompleteCache && song != null && pin !is PluginRoutes.Pin.Unrouted) {
-                val excluded = PluginRoutes.switchedOffFor(appContext, song) + PluginRoutes.unplayableExclusions(song) +
-                    pluginFailedProviders[query].orEmpty()
-                val tier = PluginRoutes.playbackTier(appContext)
-                val cached = if (extensionPlayback) withContext(Dispatchers.IO) {
-                    findCompleteCachedStream(appContext, query, song, tier, pinnedId, excluded)
-                } else null
-                if (!isCurrentPlaybackRequest(query, requestToken)) return@route
-                if (cached != null) {
-                    PlaybackStart.noteCacheHit(appContext, query, "offline-extension")
-                    val handoff = SpotifyWebPlayer.beginNativeHandoff()
-                    if (handoff.waitForSpotifyTeardown) delay(750)
-                    if (isCurrentPlaybackRequest(query, requestToken)) {
-                        player?.let { applyPluginResult(appContext, it, query, song, requestToken, pin, cached) }
-                    }
-                    return@route
-                }
-                if (song.spotifyPlayable != false && ProviderDefaults.DIRECT_ID !in excluded &&
-                    directCacheAllowed &&
-                    tryPlayDirectSavedCache(appContext, query, song, requestToken)
-                ) return@route
+                if (playCompleteCopy(appContext, query, song, requestToken, pin, extensionPlayback, directCacheAllowed)) return@route
             }
             // A standby that was resolved and prepared before the outgoing track ended serves this
             // request directly, whether it came from Direct, a persistent cache copy, a stream
@@ -2314,8 +2267,8 @@ object SongPlayer {
                 CrossfadeStart.consumePreparedDirect(query, song.id)
             CrossfadeStart.cancel()
 
-            if (!retryAfterFailure && song != null && directCacheAllowed) {
-                val path = withContext(Dispatchers.IO) { savedDirectCachePathForStart(appContext, song) }
+            if (directCopy != null && song != null && directCacheAllowed) {
+                val path = directCopy.await()
                 if (!isCurrentPlaybackRequest(query, requestToken)) return@route
                 if (path != null && tryPlayDirectSavedCache(appContext, query, song, requestToken, path)) return@route
             }
@@ -2328,23 +2281,7 @@ object SongPlayer {
                 com.music.spotui.tvsync.PhoneStreamClient.available(appContext) &&
                 !tvHoldsCachedStream(appContext, song)
             ) {
-                val relayed = withContext(Dispatchers.IO) {
-                    com.music.spotui.tvsync.PhoneStreamClient.open(appContext, song)
-                }
-                if (!isCurrentPlaybackRequest(query, requestToken)) return@route
-                if (relayed != null) {
-                    val handoffPlan = SpotifyWebPlayer.beginNativeHandoff()
-                    playFromPhoneLan(appContext, p, query, song, requestToken, relayed, handoffPlan)
-                    return@route
-                }
-                // The phone's sources ahead of Direct did not have the track: the TV continues the
-                // same order without asking them again, which usually means its own Direct next.
-                com.music.spotui.tvsync.PhoneStreamClient.declinedFor(song.spotifyTrackId)?.let { declined ->
-                    if (declined.tried.isNotEmpty()) {
-                        pluginFailedProviders.getOrPut(query) { mutableSetOf() }.addAll(declined.tried)
-                        Log.i(TAG, "phone tried ${declined.tried} for '${song.title}'; continuing with '${declined.next.ifBlank { "the TV's sources" }}'")
-                    }
-                }
+                if (playPhoneStream(appContext, p, query, song, requestToken)) return@route
             }
 
             if (!offline && song != null && !query.startsWith("episode:") && extensionPlayback) {
@@ -2361,6 +2298,7 @@ object SongPlayer {
                         appContext, query, song, requestToken, pin,
                         allowParkedDirect = !retryAfterFailure && !handoff.waitForSpotifyTeardown,
                         skipFailedNoteBurner = preparedDirectFallback,
+                        atOnce = true,
                     )
                     return@route
                 }
@@ -2388,43 +2326,275 @@ object SongPlayer {
 
             if (!skipWeb && SpotifyWebPlayer.canAcceptPlaybackRequest && song != null && song.spotifyTrackId.isNotBlank()) {
                 if (deferPausedStart(query, requestToken)) return@route
-                ProtectedSpotify.providerResult(appContext, query, false)
-                stopVisualizerCaptureIfIdle(appContext)
-                currentSource = "Spotify web"
-                currentQuality = "Auto"
-                SpotifyWebPlayer.onPlaybackUnavailable = {
-                    if (isCurrentPlaybackRequest(query, requestToken)) {
-                        retryWithConfiguredFallback(query, appContext, requestToken)
-                    }
-                }
-                // The web player starts where the request starts: a restored or handed-over
-                // position, or a seek made while the request started.
-                val webStart = takeRestorePosition(query)
-                discardRestorePointForWebPlayback()
-                SpotifyWebPlayer.playFrom(
-                    song.spotifyTrackId, song.title, song.singer,
-                    song.durationMs.coerceAtLeast(0).toLong(), webStart,
-                )
-                boundState?.updatePlayingState(true)
-                nativePlayingChanged?.invoke(true)
+                playInBrowser(appContext, query, song, requestToken)
                 return@route
             }
 
-            scope.launch(Dispatchers.Main) {
-                try {
-                    val token = requestToken
-                    if (!isCurrentPlaybackRequest(query, token)) return@launch
-                    startResolvedStream(p, query, song, token, resolveStreamUrl(query, appContext, true))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "playSong failed for $query", e)
-                    if (isCurrentPlaybackRequest(query, requestToken)) {
-                        if (retryAfterFailure) {
-                            failTerminally(appContext, query)
-                        } else {
-                            retryWithConfiguredFallback(query, appContext, requestToken)
-                        }
+            playResolvedAddress(appContext, p, query, song, requestToken, retryAfterFailure)
+        }
+    }
+
+    /** Tells the caches how far [outgoingQuery], the song before a new request, was played. */
+    private fun noteOutgoingSong(appContext: Context, outgoingQuery: String) {
+        val activePlayer = player
+        val outgoingPosition = runCatching { activePlayer?.currentPosition ?: 0L }.getOrDefault(0L)
+        val outgoingDuration = runCatching { activePlayer?.duration ?: 0L }.getOrDefault(0L)
+        // When PlaybackStart.selected, which playSong calls next, will park the outgoing Direct
+        // session, keep its in-progress PCM capture alive so background fast-capture can finish
+        // writing the persistent copy from the current position without discarding the prefix.
+        if (activePlayer != null && !PlaybackStart.willParkActiveDirectSession()) {
+            PlaybackStart.DirectPcmTap.onTrackStopping(activePlayer, appContext, outgoingQuery)
+        }
+        noteHeard(outgoingQuery, outgoingPosition, outgoingDuration)
+    }
+
+    /** Reports that the song of [query], which its player gave [playerDurationMs], was left at [positionMs]. */
+    private fun noteHeard(query: String, positionMs: Long, playerDurationMs: Long) {
+        val song = songForQuery(query)
+        val durationMs = if (playerDurationMs > 0L) playerDurationMs else (song?.durationMs?.toLong() ?: 0L)
+        PredictiveCache.onPlayEnded(song, servingProviderId(query), positionMs, durationMs)
+    }
+
+    /**
+     * Plays what needs none of the sources of songs: the sound of a music video, a copy on the
+     * phone, a podcast episode, an audiobook chapter, a radio station or a song of the listener's
+     * own server. Ends a request that has no copy and cannot get one. Returns whether the request
+     * is taken care of, which it also is when another one has replaced it.
+     */
+    private suspend fun playWithoutSource(
+        appContext: Context,
+        p: ExoPlayer,
+        query: String,
+        song: SongsModel?,
+        requestToken: Long,
+        offline: Boolean,
+    ): Boolean {
+        // The listener switched this song to its music video: the video's sound plays instead
+        // of the song's audio (see MusicVideoMode). Any other request ends video mode here.
+        com.music.spotui.video.MusicVideoMode.takeOver(query)?.let { streams ->
+            playMusicVideoAudio(appContext, p, query, song, requestToken, streams)
+            return true
+        }
+        val savedPath = if (savedFilesLoaded(appContext, query)) {
+            com.music.spotui.threads.afterThisMessage()
+            savedPlaybackPath(appContext, song, query)
+        } else {
+            withContext(Dispatchers.IO) { savedPlaybackPath(appContext, song, query) }
+        }
+        if (!isCurrentPlaybackRequest(query, requestToken)) return true
+        if (savedPath != null) {
+            PlaybackStart.noteCacheHit(appContext, query, "saved")
+            if (mayAdoptStandby(query, requestToken) && CrossfadeStart.adoptSavedStandby(appContext, query)) return true
+            val handoffPlan = SpotifyWebPlayer.beginNativeHandoff()
+            playFromLocalPath(savedPath, requestToken, handoffPlan, true)
+            return true
+        }
+
+        // In Offline mode a song with no copy on the phone cannot start, and no connection
+        // will come: the request ends at once (see failTerminallyOnMain) instead of asking
+        // every source first.
+        if (song != null && com.music.spotui.net.DataMode.offlineNow()) {
+            val missing = withContext(Dispatchers.IO) {
+                PlaybackTransitionGuard.refresh(appContext)
+                PlaybackTransitionGuard.offlineMissing(song)
+            }
+            if (!isCurrentPlaybackRequest(query, requestToken)) return true
+            if (missing) {
+                Log.i(TAG, "Offline mode: $query has no copy on the phone")
+                failTerminally(appContext, query)
+                return true
+            }
+        }
+
+        // A local file of a playlist that names no artist plays from its own copy only.
+        if (com.music.spotui.local.PlaylistFiles.needsOwnCopy(query)) {
+            Log.i(TAG, "no copy of the local file $query on this phone")
+            failTerminally(appContext, query)
+            return true
+        }
+
+        // Podcast episodes play from the publisher's own audio file when the catalog names
+        // one, starting where the listener stopped. Without such a file the web player plays
+        // the episode when web playback is on; otherwise the request fails with a notice.
+        if (query.startsWith("episode:")) {
+            playEpisode(appContext, p, query, song, requestToken, offline)
+            return true
+        }
+
+        // Free audiobook chapters play the public-domain recording's MP3 file, starting where
+        // the listener stopped.
+        if (com.music.spotui.audiobook.FreeAudiobooks.isChapter(query)) {
+            playAudiobookChapter(appContext, p, query, song, requestToken)
+            return true
+        }
+
+        // Live radio stations come from radio extensions and play their stream directly.
+        if (com.music.spotui.radio.RadioDirectory.isRadio(query)) {
+            playRadio(appContext, p, query, song, requestToken, offline)
+            return true
+        }
+
+        // Songs on the listener's own server come from a library extension, which names the
+        // file's address and the request headers the server needs.
+        if (com.music.spotui.library.ServerLibrary.isServer(query)) {
+            playServerSong(appContext, p, query, song, requestToken)
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Plays the copy that the paired phone has downloaded. Only the TV build does so. Returns
+     * whether the request is taken care of.
+     */
+    private suspend fun playPhoneDownload(
+        appContext: Context,
+        p: ExoPlayer,
+        query: String,
+        song: SongsModel?,
+        requestToken: Long,
+    ): Boolean {
+        // On Spotishit TV, if the track is downloaded on the paired Spotishit Mobile phone
+        // on the local Wi-Fi network, stream it straight from the phone before hitting remote
+        // providers. Falls through seamlessly if the phone is unreachable.
+        if (com.music.spotui.tvsync.TvMode.isTv(appContext)) {
+            val phoneMatch = com.music.spotui.tvsync.PhoneDownloadCatalog.resolveForPlayback(appContext, song, query)
+            if (phoneMatch != null) {
+                val confirmed = withContext(Dispatchers.IO) {
+                    com.music.spotui.tvsync.PhoneDownloadCatalog.probeTrackAvailability(
+                        appContext,
+                        phoneMatch.first,
+                        phoneMatch.second,
+                    )
+                }
+                if (!isCurrentPlaybackRequest(query, requestToken)) return true
+                if (confirmed != null) {
+                    val handoffPlan = SpotifyWebPlayer.beginNativeHandoff()
+                    playFromPhoneLan(appContext, p, query, song, requestToken, confirmed, handoffPlan)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Plays a whole copy of [song] from the playback cache, of whatever quality: one that an
+     * extension left there, or one from Direct. Returns whether the request is taken care of.
+     */
+    private suspend fun playCompleteCopy(
+        appContext: Context,
+        query: String,
+        song: SongsModel,
+        requestToken: Long,
+        pin: PluginRoutes.Pin,
+        extensionPlayback: Boolean,
+        directCacheAllowed: Boolean,
+    ): Boolean {
+        val pinnedId = (pin as? PluginRoutes.Pin.Host)?.providerId
+        val excluded = PluginRoutes.switchedOffFor(appContext, song) + PluginRoutes.unplayableExclusions(song) +
+            pluginFailedProviders[query].orEmpty()
+        val tier = PluginRoutes.playbackTier(appContext)
+        val cached = if (extensionPlayback) withContext(Dispatchers.IO) {
+            extensionStreams.findCompleteCachedStream(appContext, query, song, tier, pinnedId, excluded)
+        } else null
+        if (!isCurrentPlaybackRequest(query, requestToken)) return true
+        if (cached != null) {
+            PlaybackStart.noteCacheHit(appContext, query, "offline-extension")
+            val handoff = SpotifyWebPlayer.beginNativeHandoff()
+            if (handoff.waitForSpotifyTeardown) delay(750)
+            if (isCurrentPlaybackRequest(query, requestToken)) {
+                player?.let { applyPluginResult(appContext, it, query, song, requestToken, pin, cached) }
+            }
+            return true
+        }
+        return song.spotifyPlayable != false && ProviderDefaults.DIRECT_ID !in excluded &&
+            directCacheAllowed &&
+            tryPlayDirectSavedCache(appContext, query, song, requestToken)
+    }
+
+    /**
+     * Plays [song] as the paired phone streams it. When the phone has no source for it, the
+     * sources it asked are left out of the TV's own chain. Returns whether the request is taken
+     * care of.
+     */
+    private suspend fun playPhoneStream(
+        appContext: Context,
+        p: ExoPlayer,
+        query: String,
+        song: SongsModel,
+        requestToken: Long,
+    ): Boolean {
+        val relayed = withContext(Dispatchers.IO) {
+            com.music.spotui.tvsync.PhoneStreamClient.open(appContext, song)
+        }
+        if (!isCurrentPlaybackRequest(query, requestToken)) return true
+        if (relayed != null) {
+            val handoffPlan = SpotifyWebPlayer.beginNativeHandoff()
+            playFromPhoneLan(appContext, p, query, song, requestToken, relayed, handoffPlan)
+            return true
+        }
+        // The phone's sources ahead of Direct did not have the track: the TV continues the
+        // same order without asking them again, which usually means its own Direct next.
+        com.music.spotui.tvsync.PhoneStreamClient.declinedFor(song.spotifyTrackId)?.let { declined ->
+            if (declined.tried.isNotEmpty()) {
+                pluginFailedProviders.getOrPut(query) { mutableSetOf() }.addAll(declined.tried)
+                val next = declined.next.ifBlank { "the TV's sources" }
+                Log.i(TAG, "phone tried ${declined.tried} for '${song.title}'; continuing with '$next'")
+            }
+        }
+        return false
+    }
+
+    /** Hands the request to the web player, which starts where the request starts. */
+    private fun playInBrowser(appContext: Context, query: String, song: SongsModel, requestToken: Long) {
+        ProtectedSpotify.providerResult(appContext, query, false)
+        stopVisualizerCaptureIfIdle(appContext)
+        currentSource = "Spotify web"
+        currentQuality = "Auto"
+        SpotifyWebPlayer.onPlaybackUnavailable = {
+            if (isCurrentPlaybackRequest(query, requestToken)) {
+                retryWithConfiguredFallback(query, appContext, requestToken)
+            }
+        }
+        // The web player starts where the request starts: a restored or handed-over
+        // position, or a seek made while the request started.
+        val webStart = takeRestorePosition(query)
+        discardRestorePointForWebPlayback()
+        SpotifyWebPlayer.playFrom(
+            song.spotifyTrackId, song.title, song.singer,
+            song.durationMs.coerceAtLeast(0).toLong(), webStart,
+        )
+        boundState?.updatePlayingState(true)
+        nativePlayingChanged?.invoke(true)
+    }
+
+    /** Plays the address that needs no extension, or tries the next source when there is none. */
+    private fun playResolvedAddress(
+        appContext: Context,
+        p: ExoPlayer,
+        query: String,
+        song: SongsModel?,
+        requestToken: Long,
+        retryAfterFailure: Boolean,
+    ) {
+        scope.launch(Dispatchers.Main) {
+            try {
+                if (!isCurrentPlaybackRequest(query, requestToken)) return@launch
+                startResolvedStream(p, query, song, requestToken, addresses.resolve(query, appContext, true))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "playSong failed for $query", e)
+                if (isCurrentPlaybackRequest(query, requestToken)) {
+                    if (PlaybackRecoveryPolicy.isNetworkThrowable(e) || PlaybackRecoveryPolicy.isServerFailure(e)) {
+                        serverFailedFor = query
+                        spotifyFailedFor = query
+                    }
+                    if (retryAfterFailure) {
+                        failTerminally(appContext, query)
+                    } else {
+                        retryWithConfiguredFallback(query, appContext, requestToken)
                     }
                 }
             }
@@ -2435,7 +2605,8 @@ object SongPlayer {
      * Resolves [query] through the plugin host's ordered chain and starts the result on [player].
      * The chain excludes providers that already failed for this query and providers the user has
      * switched off for this song on the current network. A pinned song is never moved to another
-     * provider; its failure is reported instead.
+     * provider; its failure is reported instead. With [atOnce] the search does not wait behind other
+     * work of the main thread; it is for a start, not for calls out of the player's own callbacks.
      */
     private fun playThroughPluginChain(
         appContext: Context,
@@ -2445,6 +2616,8 @@ object SongPlayer {
         requestedPin: PluginRoutes.Pin,
         allowParkedDirect: Boolean = false,
         skipFailedNoteBurner: Boolean = false,
+        renewFrom: String? = null,
+        atOnce: Boolean = false,
     ) {
         if (NetworkNotice.isOffline(appContext)) {
             failTerminally(appContext, query, networkFailure = true)
@@ -2459,7 +2632,8 @@ object SongPlayer {
             Log.i(TAG, "'${song.title}' is not playable in the catalog; leaving out catalog sources ${unplayable.joinToString(",")}")
         }
         val tier = PluginRoutes.playbackTier(appContext)
-        val excluded = pluginFailedProviders[query].orEmpty() + PluginRoutes.switchedOffFor(appContext, song) + unplayable
+        val failedBefore = pluginFailedProviders[query].orEmpty()
+        val excluded = failedBefore + PluginRoutes.switchedOffFor(appContext, song) + unplayable
         val skipNoteBurner = skipFailedNoteBurner &&
             PluginRoutes.noteBurnerBeforeDirect(PluginRoutes.sourceRows(appContext, tier), excluded)
         val track = PluginRoutes.descriptor(song, tier, pinned = pinnedId != null)
@@ -2476,33 +2650,45 @@ object SongPlayer {
         pluginResolvingToken = token
         // A source pinned to the song the listener chose counts as in use, so its warnings show.
         pinnedId?.let { com.music.spotui.extensions.ExtensionAttention.used(it) }
-        pluginResolveJob = scope.launch(Dispatchers.Main) {
+        val main = if (atOnce) Dispatchers.Main.immediate else Dispatchers.Main
+        // It is started once [pluginResolveJob] holds it, because it can come to its end at once.
+        val search = scope.launch(main, CoroutineStart.LAZY) {
+            val askedAt = SystemClock.elapsedRealtime()
             val result = try {
-                val resolved = host.dispatcher.resolvePlayback(
-                    track = track,
-                    interactiveTap = true,
-                    pinnedProviderId = pinnedId,
-                    excludedProviderIds = if (skipNoteBurner) excluded + ProviderDefaults.NOTEBURNER_ID else excluded,
-                    enrichIdentity = false,
-                    isCurrent = { isCurrentPlaybackRequest(query, token) && !ProtectedSpotify.owns() },
-                    cachedStream = { providerId, descriptor ->
-                        recentPluginStream(appContext, query, providerId, descriptor.preferredQuality)
-                    },
-                    claimBuiltIn = { provider, descriptor ->
-                        if (provider is DirectProvider) {
-                            if (allowParkedDirect && PlaybackStart.hasParkedDirectSession(query) &&
-                                (tryPlayDirectSavedCache(appContext, query, song, token) ||
-                                    PlaybackStart.tryResumeParkedDirectSession(appContext, query, song, token))
-                            ) {
-                                PluginHostResult.Success(com.music.spotui.plugin.host.registry.PlaybackClaim(ProviderDefaults.DIRECT_ID))
+                // [renewFrom] is asked for a new address first, and left out when it has none.
+                val renewed = renewFrom?.let { host.dispatcher.refreshPlayback(track, it) as? PluginHostResult.Success }
+                val unusable = excluded + setOfNotNull(renewFrom, ProviderDefaults.NOTEBURNER_ID.takeIf { skipNoteBurner })
+                // A song that lies in Google Drive need not wait for the source chosen for it.
+                suspend fun inDrive() = extensionStreams.driveCopyInstead(appContext, track)
+                val chain = renewed
+                    ?: extensionStreams.driveStream(appContext, host, song, track, pinnedId, unusable, failedBefore.isNotEmpty())
+                    ?: host.dispatcher.resolvePlayback(
+                        track = track,
+                        interactiveTap = true,
+                        pinnedProviderId = pinnedId,
+                        excludedProviderIds = unusable,
+                        enrichIdentity = false,
+                        isCurrent = { isCurrentPlaybackRequest(query, token) && !ProtectedSpotify.owns() },
+                        cachedStream = { providerId, descriptor ->
+                            extensionStreams.recentPluginStream(appContext, query, providerId, descriptor.preferredQuality)
+                        },
+                        claimBuiltIn = { provider, descriptor ->
+                            if (provider is DirectProvider) {
+                                if (allowParkedDirect && PlaybackStart.hasParkedDirectSession(query) &&
+                                    (tryPlayDirectSavedCache(appContext, query, song, token) ||
+                                        PlaybackStart.tryResumeParkedDirectSession(appContext, query, song, token))
+                                ) {
+                                    PluginHostResult.Success(com.music.spotui.plugin.host.registry.PlaybackClaim(ProviderDefaults.DIRECT_ID))
+                                } else {
+                                    provider.claimPlayback(appContext, query, song, token)
+                                }
                             } else {
-                                provider.claimPlayback(appContext, query, song, token)
+                                provider.claimPlayback(descriptor)
                             }
-                        } else {
-                            provider.claimPlayback(descriptor)
-                        }
-                    },
-                )
+                        },
+                        waitsForPin = pinnedId == null || inDrive() == null,
+                    )
+                val resolved = if (chain is PluginHostResult.Failure) inDrive() ?: chain else chain
                 if (resolved is PluginHostResult.Success && !resolved.value.claimed &&
                     isCurrentPlaybackRequest(query, token)
                 ) {
@@ -2530,10 +2716,19 @@ object SongPlayer {
                 return@launch
             }
             when (result) {
-                is PluginHostResult.Success -> applyPluginResult(appContext, target, query, song, token, pin, result.value)
+                is PluginHostResult.Success -> {
+                    applyPluginResult(appContext, target, query, song, token, pin, result.value)
+                    if (!result.value.claimed && !result.value.fromPlaybackCache) {
+                        com.music.spotui.drive.DriveSongs.waited(
+                            appContext, song.spotifyTrackId, result.value.providerId, SystemClock.elapsedRealtime() - askedAt,
+                        )
+                    }
+                }
                 is PluginHostResult.Failure -> failPluginPlayback(appContext, query, token, result.error)
             }
         }
+        pluginResolveJob = search
+        search.start()
     }
 
     /**
@@ -2552,23 +2747,27 @@ object SongPlayer {
     ) {
         pluginServingProvider[query] = value.providerId
         com.music.spotui.extensions.ExtensionAttention.playing(value.providerId)
-        pinGaveWay?.takeIf { it.first == query && it.second != value.providerId }?.let { (_, chosen) ->
+        if (pinGaveWay?.let { (song, chosen) -> song == query && chosen != value.providerId } == true) {
             pinGaveWay = null
-            if (isAppForeground()) {
+            // A copy from the phone or from Google Drive starts at once, and the player names it.
+            if (notices.isAppForeground() && !value.fromPlaybackCache) {
                 com.music.spotui.update.AppNotice.show(
                     appContext,
-                    com.music.spotui.stream.Lang.t("{} couldn't play this song · playing from {}")
-                        .replaceFirst("{}", com.music.spotui.downloads.DownloadSources.nameOf(chosen))
-                        .replaceFirst("{}", value.providerDisplayName.ifBlank {
-                            com.music.spotui.downloads.DownloadSources.nameOf(value.providerId)
-                        }),
+                    com.music.spotui.stream.Lang.format(
+                        "Playing from {} instead",
+                        value.providerDisplayName.ifBlank { com.music.spotui.downloads.DownloadSources.nameOf(value.providerId) },
+                    ),
                     com.music.spotui.update.AppNoticeKind.INFO,
                     com.music.spotui.update.AppNotice.LONG_MS,
                 )
             }
         }
         val skipped = value.attempts.joinToString(",") { it.providerId }
-        Log.i(TAG, "plugin route for '${song.title}' tier=${PluginRoutes.playbackTier(appContext)} served by ${value.providerId} claimed=${value.claimed} after failed=[$skipped]")
+        Log.i(
+            TAG,
+            "plugin route for '${song.title}' tier=${PluginRoutes.playbackTier(appContext)} " +
+                "served by ${value.providerId} claimed=${value.claimed} after failed=[$skipped]",
+        )
         for (attempt in value.attempts) Log.i(TAG, "plugin attempt ${attempt.providerId} failed: ${attempt.error.message}")
         if (value.attempts.any { it.error is PluginHostError.RemoteDead }) {
             com.music.spotui.diag.ExtensionExitLog.report(appContext)
@@ -2579,12 +2778,13 @@ object SongPlayer {
                     (attempt.error as? PluginHostError.PluginReported)?.pluginError?.code ==
                     PluginContract.ErrorCode.ERROR_RATE_LIMITED
             }
-        if (directSkippedForRateLimit && isAppForeground()) {
+        if (directSkippedForRateLimit && notices.isAppForeground()) {
             PlaybackStart.notifyDirectRateLimited(false, true, false)
         }
         if (value.claimed) {
             if (value.attempts.isNotEmpty()) {
                 pluginFailedProviders.getOrPut(query) { mutableSetOf() }.addAll(value.attempts.map { it.providerId })
+                if (value.attempts.any { PlaybackRecoveryPolicy.isPassingPluginError(it.error) }) serverFailedFor = query
             }
             pluginStreamQuery = null
             setNowPlayingMeta(song.title, song.singer, song.coverUri, song.album)
@@ -2657,17 +2857,16 @@ object SongPlayer {
         if (pin is PluginRoutes.Pin.Host) return
         val host = PluginRoutes.host()
         host?.dispatcher?.reportWrongTrack(providerId, PluginRoutes.descriptor(song, PluginRoutes.playbackTier(appContext), pinned = false))
-        activePluginCacheKey?.let { key ->
-            for ((route, stream) in recentPluginUrls.snapshot()) {
-                if (pluginMediaKey(route.first, route.second, route.third, stream) == key) recentPluginUrls.remove(route)
-            }
+        val playedKey = activePluginCacheKey
+        playedKey?.let { key ->
+            extensionStreams.forgetAddresses(key)
             setActiveCacheKey(null)
-            removeWrongCopy(appContext, key)
+            extensionStreams.removeWrongCopy(appContext, key)
         }
         val reached = runCatching { owner.currentPosition }.getOrDefault(0L)
         if (reached > 1_500L) setRestorePoint(query, reached)
         pluginStreamQuery = null
-        pluginFailedProviders.getOrPut(query) { mutableSetOf() }.add(providerId)
+        leaveStream(appContext, query, providerId, playedKey)
         runCatching { owner.stop() }
         playThroughPluginChain(appContext, query, song, token, pin)
     }
@@ -2708,17 +2907,17 @@ object SongPlayer {
         activeDeferredFactory = null
         // The key is checked against the stream before this player holds it, so a different
         // copy under it can still be removed (see preparePluginCacheKey).
-        val key = pluginMediaKey(query, route.providerId, tier, stream, song)
+        val key = extensionStreams.pluginMediaKey(query, route.providerId, tier, stream, song)
             ?.takeIf { isSpotifyPlaybackCacheEnabled(appContext) }
-            ?.takeIf { preparePluginCacheKey(appContext, it, stream) }
+            ?.takeIf { extensionStreams.preparePluginCacheKey(appContext, it, stream) }
         // The hold never waits on this thread. When the key's cached copy is being removed, the
         // copy is not played from alone: the upstream asks the provider for bytes that are gone.
         // A route that came from the cache is checked again once the hold is taken, because the
         // copy may have been removed after the route found it.
         val cacheReliable = setActiveCacheKey(key)
-        val cacheOnly = route.fromPlaybackCache && playsFromCacheAlone(appContext, key, cacheReliable)
+        val cacheOnly = route.fromPlaybackCache && ExtensionStreams.playsFromCacheAlone(appContext, key, cacheReliable)
         val upstream = if (cacheOnly) PlaceholderDataSource.FACTORY
-            else pluginUpstream(
+            else extensionStreams.pluginUpstream(
                 appContext = appContext,
                 query = query,
                 song = song,
@@ -2729,9 +2928,10 @@ object SongPlayer {
                 token = token,
                 onDeferredCreated = { activeDeferredFactory = it },
                 cacheReliable = cacheReliable,
+                midway = startsMidway(query),
             )
         val factory = if (key == null) {
-            losslessTap(appContext, upstream, stream, source, route.providerId, tier, query, song)
+            extensionStreams.losslessTap(appContext, upstream, stream, source, route.providerId, tier, query, song)
         } else {
             item.setCustomCacheKey(key)
             val cache = mediaCache(appContext)
@@ -2741,172 +2941,26 @@ object SongPlayer {
             } else if (source.hasIntroPrefix) {
                 PlaybackStart.noteWarmHit(query)
             }
+            val length = com.music.spotui.cache.PlaybackCache.contentLength(appContext, key)
+            val onDemand = com.music.spotui.cache.DeferredStreamDataSource.isPlaceholder(stream.streamUrl)
             Log.i(
                 TAG,
                 "plugin stream '${song.title}' via ${route.providerId}: cached=${cachedPrefix / 1024} KB " +
-                    "of ${com.music.spotui.cache.PlaybackCache.contentLength(appContext, key).let { if (it > 0) "${it / 1024} KB" else "unknown" }}" +
-                    if (com.music.spotui.cache.DeferredStreamDataSource.isPlaceholder(stream.streamUrl)) " (address resolved on demand)" else "",
+                    "of ${if (length > 0) "${length / 1024} KB" else "unknown"}" +
+                    if (onDemand) " (address resolved on demand)" else "",
             )
-            val canonicalTrack = canonicalPluginTrackKey(query, song)
-            if (stream.transportType == PluginContract.TransportType.URL &&
-                !com.music.spotui.cache.DeferredStreamDataSource.isPlaceholder(stream.streamUrl)
-            ) {
-                recentPluginUrls.put(Triple(canonicalTrack, route.providerId, tier), stream.copy(introPrefixFd = null, introPrefixBytes = 0))
-            } else if (stream.transportType == PluginContract.TransportType.SEEKABLE_FD && stream.seekable) {
-                mirrorSeekableFdToPlaybackCache(appContext, key, stream, source.mediaItem.localConfiguration?.uri, route.providerId)
-            }
-            pluginCacheFactory(appContext, upstream)
+            extensionStreams.keepForReplay(appContext, key, query, song, route.providerId, tier, stream, source)
+            extensionStreams.pluginCacheFactory(appContext, upstream)
         }
         val mediaItem = item.build()
-        val media = pluginMediaSource(stream, mediaItem, factory)
+        val media = extensionStreams.pluginMediaSource(stream, mediaItem, factory)
         val restorePos = takeRestorePosition(query)
-        val localSource = cacheOnly || playsFromCacheAlone(appContext, key, cacheReliable)
+        val localSource = cacheOnly || ExtensionStreams.playsFromCacheAlone(appContext, key, cacheReliable)
         markPlayerLocality(player, isLocal = localSource)
         SoundFx.prepareTrack(appContext, player, song)
         player.setMediaSource(media, restorePos)
         player.playWhenReady = userPausedRequestToken != token
         player.prepare()
-    }
-
-    /**
-     * The upstream for a bridged plugin stream. A stream served from the playback cache before
-     * its address is known (see [recentPluginStream]) gets an upstream that asks the provider for
-     * a current address when playback reaches the first byte that is not cached.
-     */
-    /**
-     * Whether a player can play the cached copy under [key] alone: its hold was taken without a
-     * removal in progress ([held]) and the copy is complete. Called after the hold is taken, so a
-     * copy removed between the route that found it and the player that adopts it is not used.
-     */
-    @JvmStatic
-    internal fun playsFromCacheAlone(appContext: Context, key: String?, held: Boolean): Boolean =
-        held && key != null && com.music.spotui.cache.PlaybackCache.isFullyCached(appContext, key)
-
-    private fun pluginUpstream(
-        appContext: Context,
-        query: String,
-        song: SongsModel,
-        providerId: String,
-        tier: String,
-        stream: StreamResult,
-        source: Media3StreamSource,
-        token: Long = -1L,
-        onDeferredCreated: ((com.music.spotui.cache.DeferredStreamDataSource.Factory) -> Unit)? = null,
-        cacheReliable: Boolean = true,
-    ): DataSource.Factory {
-        if (!com.music.spotui.cache.DeferredStreamDataSource.isPlaceholder(stream.streamUrl)) {
-            return NetworkTimingDataSourceFactory(source.dataSourceFactory, "plugin-stream")
-        }
-        val expected = stream.audio?.contentLengthBytes ?: -1L
-        val key = pluginMediaKey(query, providerId, tier, stream, song)
-        if (cacheReliable && key != null && com.music.spotui.cache.PlaybackCache.isFullyCached(appContext, key)) {
-            return PlaceholderDataSource.FACTORY
-        }
-        val resolver = resolver@{
-            if (token >= 0L && !isCurrentPlaybackRequest(query, token)) return@resolver null
-            val descriptor = PluginRoutes.descriptor(song, tier, pinned = true)
-            val orpheon = com.music.spotui.orpheon.OrpheonRuntime.streamProvider(providerId)
-            if (orpheon != null) {
-                // The song is known to be available from this provider (its bytes are cached), so
-                // the request skips the miss and circuit checks that protect unpinned taps.
-                val result = runBlocking(Dispatchers.IO) {
-                    withTimeoutOrNull(15_000L) { orpheon.resolveStream(descriptor, null) }
-                }
-                val fresh = (result as? PluginHostResult.Success)?.value ?: return@resolver null
-                val url = fresh.streamUrl?.takeIf { it.isNotBlank() } ?: return@resolver null
-                recentPluginUrls.put(
-                    Triple(canonicalPluginTrackKey(query, song), providerId, tier),
-                    fresh.copy(introPrefixFd = null, introPrefixBytes = 0),
-                )
-                return@resolver com.music.spotui.cache.DeferredStreamDataSource.Resolved(
-                    url = url,
-                    headers = fresh.headers,
-                    contentLength = fresh.audio?.contentLengthBytes ?: -1L,
-                )
-            }
-            val host = PluginRoutes.host() ?: return@resolver null
-            val resolved = runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(20_000L) {
-                    host.dispatcher.resolvePlayback(
-                        track = descriptor,
-                        interactiveTap = true,
-                        pinnedProviderId = providerId,
-                        enrichIdentity = false,
-                        isCurrent = { token < 0L || isCurrentPlaybackRequest(query, token) },
-                        cachedStream = { _, _ -> null },
-                    )
-                }
-            } as? PluginHostResult.Success ?: return@resolver null
-            val fresh = resolved.value.streamResult ?: return@resolver null
-            if (fresh.transportType == PluginContract.TransportType.URL) {
-                val url = fresh.streamUrl?.takeIf { it.isNotBlank() } ?: return@resolver null
-                runCatching { fresh.streamFd?.close() }
-                runCatching { fresh.introPrefixFd?.close() }
-                return@resolver com.music.spotui.cache.DeferredStreamDataSource.Resolved(
-                    url = url,
-                    headers = fresh.headers,
-                    contentLength = fresh.audio?.contentLengthBytes ?: -1L,
-                )
-            }
-            val bridged = host.streamBridge.bridge(
-                pluginId = providerId,
-                streamResult = fresh,
-                title = song.title,
-                artist = song.singer,
-                coverUri = song.coverUri,
-                album = song.album,
-            ) as? PluginHostResult.Success ?: run {
-                runCatching { fresh.streamFd?.close() }
-                runCatching { fresh.introPrefixFd?.close() }
-                return@resolver null
-            }
-            val length = resolveStreamLength(fresh)
-            com.music.spotui.cache.DeferredStreamDataSource.Resolved(
-                contentLength = length,
-                customDataSource = bridged.value.dataSourceFactory.createDataSource(),
-                onClose = { bridged.value.close() },
-            )
-        }
-        val deferred = com.music.spotui.cache.DeferredStreamDataSource.Factory(
-            label = song.title.ifBlank { query },
-            resolver = resolver,
-            expectedLength = expected,
-            onLengthMismatch = {
-                if (key != null) removeWrongCopy(appContext, key, expected)
-            },
-            // Start resolving the rest of the track shortly after the cached intro begins playing
-            // so playback transitions seamlessly past the intro with no mid-track stall.
-            lookAhead = token >= 0L,
-            startDelayMs = com.music.spotui.cache.DeferredStreamDataSource.DEFAULT_EARLY_DELAY_MS,
-        )
-        onDeferredCreated?.invoke(deferred)
-        return NetworkTimingDataSourceFactory(deferred, "plugin-deferred")
-    }
-
-    /**
-     * True when the playback cache holds enough of [providerId]'s stream of [song] to start it.
-     * An external extension's copy may be stored under the asset name the extension gave it
-     * rather than the default one, so the same search the tap's cached start uses
-     * ([recentPluginStream]) decides when the default key holds nothing. Blocking: call off the
-     * main thread.
-     */
-    private fun firstSourceIntroCached(appContext: Context, song: SongsModel, providerId: String, tier: String): Boolean {
-        if (!isSpotifyPlaybackCacheEnabled(appContext)) return false
-        if (providerId == ProviderDefaults.DIRECT_ID) return false
-        val spotifyId = song.spotifyTrackId.takeIf { it.length == 22 } ?: return false
-        val canonicalTrack = "$SPOTIFY_TRACK_PREFIX$spotifyId"
-        val orpheon = providerId.startsWith(com.music.spotui.orpheon.OrpheonRuntime.PROVIDER_PREFIX)
-        val key = if (orpheon) {
-            val provider = com.music.spotui.orpheon.OrpheonRuntime.streamProvider(providerId) ?: return false
-            val descriptor = PluginRoutes.descriptor(song, tier, pinned = false)
-            com.music.spotui.cache.PlaybackCache.extensionKey(providerId, tier, canonicalTrack, provider.assetKey(descriptor))
-        } else {
-            val asset = com.music.spotui.cache.PlaybackCache.externalAssetKey(providerId, tier, spotifyId)
-            com.music.spotui.cache.PlaybackCache.extensionKey(providerId, tier, canonicalTrack, asset)
-        }
-        if (com.music.spotui.cache.PlaybackCache.hasInstantStart(appContext, key)) return true
-        if (orpheon) return false
-        return runCatching { recentPluginStream(appContext, canonicalTrack, providerId, tier) }.getOrNull() != null
     }
 
     /** Resumes a ready Direct session without repeating lookups when no preferred copy is cached. */
@@ -2933,411 +2987,6 @@ object SongPlayer {
         return true
     }
 
-    private fun resolveStreamLength(stream: StreamResult): Long {
-        val declared = stream.audio?.contentLengthBytes ?: -1L
-        if (declared > 0L) return declared
-        val growing = stream.extras.getBoolean(
-            com.music.spotui.plugin.host.media.PluginStreamBridge.EXTRA_PROGRESSIVE_FD,
-            false,
-        )
-        if (stream.transportType == PluginContract.TransportType.SEEKABLE_FD && !growing) {
-            return runCatching { stream.streamFd?.statSize ?: -1L }.getOrDefault(-1L)
-        }
-        return -1L
-    }
-
-    /**
-     * Removes the cached copy under [key] that playback found wrong (a recording of another
-     * length, a malformed file, a stream that no longer matches it). The removal runs in the
-     * background through PlaybackCache.removeCopy: the copy stays while a player holds it, and a
-     * copy written under [key] since this decision, one of another length than [knownLength],
-     * stays as well. Main thread.
-     */
-    private fun removeWrongCopy(
-        appContext: Context,
-        key: String,
-        knownLength: Long = com.music.spotui.cache.PlaybackCache.contentLength(appContext, key),
-    ) {
-        scope.launch(Dispatchers.IO) {
-            com.music.spotui.cache.PlaybackCache.removeCopy(appContext, key, expectedLength = knownLength)
-        }
-    }
-
-    /**
-     * Checks the cached bytes of [key] against [stream] and records its length and format
-     * metadata. Returns false when a different copy under [key] is in use elsewhere (see
-     * PlaybackCache.admitStream); the stream then plays without being cached under [key].
-     */
-    private fun preparePluginCacheKey(appContext: Context, key: String, stream: StreamResult): Boolean {
-        if (com.music.spotui.cache.DeferredStreamDataSource.isPlaceholder(stream.streamUrl)) return true
-        val length = resolveStreamLength(stream)
-        if (!com.music.spotui.cache.PlaybackCache.admitStream(appContext, key, length)) return false
-        com.music.spotui.cache.PlaybackCache.recordStreamMetadata(
-            context = appContext,
-            key = key,
-            length = length,
-            mimeType = stream.audio?.mimeType,
-            qualityLabel = stream.audio?.qualityLabel,
-            container = stream.audio?.container,
-            pipeOnly = stream.transportType == PluginContract.TransportType.PIPE_FD && !stream.seekable,
-        )
-        return true
-    }
-
-    /**
-     * Copies a seekable-FD extension stream into [com.music.spotui.cache.PlaybackCache] on a
-     * background thread using a duplicated descriptor, so the full track is cached for future
-     * zero-IPC replays even if playback is paused or skipped early.
-     *
-     * While the extension [providerId] is still writing the file, the copy holds its own bounded
-     * lease on the extension's binding, so a skip that closes the player's stream source (and its
-     * lease) does not let the binding manager unbind the extension in the middle of the copy. The
-     * lease ends when the file reaches its declared length, when it stops growing, or when the
-     * copy ends.
-     */
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun mirrorSeekableFdToPlaybackCache(
-        appContext: Context,
-        key: String,
-        stream: StreamResult,
-        uri: Uri?,
-        providerId: String,
-    ) {
-        if (uri == null || com.music.spotui.cache.PlaybackCache.isFullyCached(appContext, key)) return
-        val existing = activeFdMirrors[key]
-        if (existing?.isActive == true) return
-        val dupFd = runCatching { stream.streamFd?.dup() }.getOrNull() ?: return
-        val length = resolveStreamLength(stream)
-        val growing = length > 0L && stream.extras.getBoolean(
-            com.music.spotui.plugin.host.media.PluginStreamBridge.EXTRA_PROGRESSIVE_FD,
-            false,
-        )
-        val lease = if (growing) mirrorLease(providerId) else null
-        // Started only after it is registered and its completion handler is installed, so the
-        // handler always finds its own entry, also for a copy cancelled before it starts.
-        val job = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            try {
-                // Give ExoPlayer a brief uncontested head start on the initial chunks.
-                delay(1_200L)
-                if (com.music.spotui.cache.PlaybackCache.isFullyCached(appContext, key)) return@launch
-                val cache = mediaCache(appContext)
-                val upstream = com.music.spotui.plugin.host.media.ParcelFileDescriptorDataSource(
-                    parcelFileDescriptor = dupFd,
-                    seekable = true,
-                    declaredLengthBytes = if (length > 0L) length else C.LENGTH_UNSET.toLong(),
-                    closeFdOnClose = false,
-                    growing = growing,
-                    producerLease = lease,
-                )
-                val cacheSource = CacheDataSource(
-                    cache,
-                    upstream,
-                    androidx.media3.datasource.FileDataSource(),
-                    com.music.spotui.cache.PlaybackCache.sinkFactory(cache).createDataSink(),
-                    CacheDataSource.FLAG_BLOCK_ON_CACHE or CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR,
-                    null,
-                )
-                val spec = DataSpec.Builder()
-                    .setUri(uri)
-                    .setKey(key)
-                    .setPosition(0L)
-                    .setLength(if (length > 0L) length else C.LENGTH_UNSET.toLong())
-                    .build()
-                CacheWriter(cacheSource, spec, null, null).cache()
-                var cached = com.music.spotui.cache.PlaybackCache.cachedPrefixBytes(appContext, key)
-                // If ExoPlayer briefly held a cache-fragment write lock while actively streaming,
-                // run follow-up passes so any remaining fragments are committed cleanly.
-                var pass = 0
-                while (length > 0L && cached < length && pass < 2) {
-                    pass++
-                    delay(1_500L)
-                    if (com.music.spotui.cache.PlaybackCache.isFullyCached(appContext, key)) break
-                    runCatching { CacheWriter(cacheSource, spec, null, null).cache() }
-                    cached = com.music.spotui.cache.PlaybackCache.cachedPrefixBytes(appContext, key)
-                }
-                if (length <= 0L && cached > 0L) {
-                    com.music.spotui.cache.PlaybackCache.recordContentLength(appContext, key, cached)
-                }
-                if (com.music.spotui.cache.PlaybackCache.isFullyCached(appContext, key)) {
-                    com.music.spotui.cache.PlaybackCache.evictDuplicateProviders(
-                        appContext,
-                        com.music.spotui.cache.PlaybackCache.spotifyIdOf(key),
-                        key,
-                    )
-                    com.music.spotui.cache.PlaybackCache.notifyCacheUpdated()
-                }
-                Log.i(TAG, "cached extension FD stream key=$key (${cached / 1024} KB)")
-                com.music.spotui.cache.PlaybackCache.scheduleSweep()
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Throwable) {
-                Log.d(TAG, "extension FD cache mirror skipped for $key: ${error.javaClass.simpleName}")
-            } finally {
-                runCatching { dupFd.close() }
-            }
-        }
-        activeFdMirrors[key] = job
-        // Runs also when the copy is cancelled before it starts, so the entry, the duplicate
-        // descriptor and the binding hold are released either way (closing the descriptor again
-        // does nothing). Only this copy's own entry is removed, never a newer copy of the key.
-        job.invokeOnCompletion {
-            activeFdMirrors.remove(key, job)
-            runCatching { dupFd.close() }
-            lease?.release()
-        }
-        job.start()
-    }
-
-    /**
-     * A hold on the binding of the extension [providerId] for a copy of a file it is still
-     * writing, limited to [com.music.spotui.plugin.host.media.PluginStreamBridge.GROWING_LEASE_MAX_MS].
-     * Null when the extension is not bound (nothing to keep) or the host has not started.
-     */
-    private fun mirrorLease(providerId: String): com.music.spotui.plugin.host.media.ProducerLease? = runCatching {
-        val manager = com.music.spotui.plugins.SpotishitPlugins.host?.bindingManager ?: return@runCatching null
-        // One call checks the binding and takes the hold, so a session that ends in between is
-        // never replaced by a later one that cannot supply this file.
-        val hold = manager.holdLeaseIfBound(
-            providerId,
-            com.music.spotui.plugin.host.media.PluginStreamBridge.GROWING_LEASE_MAX_MS,
-        ) ?: return@runCatching null
-        com.music.spotui.plugin.host.media.ProducerLease(hold)
-    }.getOrNull()
-
-    /** A cache-backed data source factory that writes through the shared playback cache. */
-    private fun pluginCacheFactory(appContext: Context, upstream: DataSource.Factory): CacheDataSource.Factory {
-        val cache = mediaCache(appContext)
-        return CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(upstream)
-            .setCacheWriteDataSinkFactory(com.music.spotui.cache.PlaybackCache.sinkFactory(cache))
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    }
-
-    /** True when an extension answered with an HLS playlist address. */
-    private fun isHlsPluginStream(stream: StreamResult): Boolean =
-        stream.transportType == PluginContract.TransportType.URL &&
-            com.music.spotui.plugin.host.media.PluginStreamBridge.isHlsStream(stream.streamUrl, stream.audio?.mimeType)
-
-    /** True when an extension answered with a DASH manifest (see `OrpheonDash`). */
-    private fun isDashPluginStream(stream: StreamResult): Boolean =
-        stream.transportType == PluginContract.TransportType.URL &&
-            com.music.spotui.plugin.host.media.PluginStreamBridge.isDashStream(stream.streamUrl, stream.audio?.mimeType)
-
-    /**
-     * Media source for an extension's URL stream: HLS and DASH are read from their segments,
-     * anything else as one progressive file. A DASH manifest arrives inline as a `data:` address
-     * and is parsed here, so only its segments are requested over the network.
-     */
-    private fun pluginMediaSource(stream: StreamResult, mediaItem: MediaItem, factory: DataSource.Factory): MediaSource {
-        // An error status from the extension's server hands over to the next source after one
-        // retry instead of the player's long series of retries (see ExtensionStreamRetryPolicy).
-        val retries = ExtensionStreamRetryPolicy()
-        if (mediaItem.localConfiguration?.drmConfiguration != null || isHlsPluginStream(stream)) {
-            return HlsMediaSource.Factory(factory).setLoadErrorHandlingPolicy(retries).createMediaSource(mediaItem)
-        }
-        if (isDashPluginStream(stream)) {
-            val bytes = com.music.spotui.orpheon.OrpheonDash.bytesOf(stream.streamUrl)
-            if (bytes != null) {
-                val manifest = androidx.media3.exoplayer.dash.manifest.DashManifestParser()
-                    .parse(android.net.Uri.parse("https://dash.manifest.invalid/"), java.io.ByteArrayInputStream(bytes))
-                return androidx.media3.exoplayer.dash.DashMediaSource.Factory(factory)
-                    .setLoadErrorHandlingPolicy(retries)
-                    .createMediaSource(manifest, mediaItem)
-            }
-        }
-        return ProgressiveMediaSource.Factory(factory).setLoadErrorHandlingPolicy(retries).createMediaSource(mediaItem)
-    }
-
-    /**
-     * Keeps the opening of a FLAC or ALAC pipe stream that the playback cache does not store, so
-     * the lossless check can read it (see [com.music.spotui.lossless.LosslessTap]). The stream is
-     * registered under a result key made of the source, quality, track and the stream's announced
-     * sample rate and bit depth, which stays the same when the song plays again. Other streams
-     * get [upstream] unchanged.
-     */
-    private fun losslessTap(
-        appContext: Context,
-        upstream: DataSource.Factory,
-        stream: StreamResult,
-        source: Media3StreamSource,
-        providerId: String,
-        tier: String,
-        query: String,
-        song: SongsModel?,
-    ): DataSource.Factory {
-        if (stream.transportType != PluginContract.TransportType.PIPE_FD) return upstream
-        val audio = stream.audio ?: return upstream
-        if (!com.music.spotui.lossless.LosslessTap.wanted(audio.mimeType, audio.codec, audio.container)) return upstream
-        val key = com.music.spotui.cache.PlaybackCache.extensionKey(
-            providerId,
-            tier,
-            canonicalPluginTrackKey(query, song),
-            "pipe:${audio.sampleRateHz}:${audio.bitDepth}",
-        )
-        return com.music.spotui.lossless.LosslessTap.wrap(appContext, upstream, source.mediaItem.localConfiguration?.uri, key)
-    }
-
-    private fun pluginMediaKey(
-        query: String,
-        provider: String,
-        tier: String,
-        stream: StreamResult,
-        song: SongsModel? = songForQuery(query),
-    ): String? {
-        // A pipe stream has no seekable file behind it; it is cached only when the extension
-        // names a stable key for the file it sends. The playback cache then holds the bytes the
-        // player reads, so the lossless check can read them, and a later seekable copy of the
-        // same file uses the same key.
-        if (!stream.seekable && stream.transportType != PluginContract.TransportType.PIPE_FD) return null
-        // An HLS playlist or a DASH manifest is read as many files, so it has no single cache key.
-        if (isHlsPluginStream(stream) || isDashPluginStream(stream)) return null
-        val canonicalTrack = canonicalPluginTrackKey(query, song)
-        val asset = when (stream.transportType) {
-            PluginContract.TransportType.URL ->
-                stream.extras.getString(PluginContract.ExtraKeys.MEDIA_CACHE_KEY)?.takeIf { it.isNotBlank() }
-                    ?: stream.streamUrl?.takeIf { it.isNotBlank() }
-                    ?: return null
-            PluginContract.TransportType.SEEKABLE_FD ->
-                stream.extras.getString(PluginContract.ExtraKeys.MEDIA_CACHE_KEY)?.takeIf { it.isNotBlank() }
-                    ?: com.music.spotui.cache.PlaybackCache.externalAssetKey(
-                        provider,
-                        tier,
-                        canonicalTrack.removePrefix(SPOTIFY_TRACK_PREFIX),
-                    )
-            PluginContract.TransportType.PIPE_FD ->
-                stream.extras.getString(PluginContract.ExtraKeys.MEDIA_CACHE_KEY)?.takeIf { it.isNotBlank() }
-                    ?: return null
-            else -> return null
-        }
-        return com.music.spotui.cache.PlaybackCache.extensionKey(provider, tier, canonicalTrack, asset)
-    }
-
-    private fun recentPluginStream(
-        context: Context,
-        query: String,
-        provider: String,
-        tier: String,
-        completeOnly: Boolean = false,
-    ): StreamResult? {
-        if (!isSpotifyPlaybackCacheEnabled(context)) return null
-        val cache = mediaCache(context)
-        val song = songForQuery(query)
-        val canonicalTrack = canonicalPluginTrackKey(query, song)
-        val stream = recentPluginUrls.get(Triple(canonicalTrack, provider, tier))
-            ?: recentPluginUrls.get(Triple(query, provider, tier))
-        if (stream != null) {
-            val key = pluginMediaKey(query, provider, tier, stream, song) ?: return null
-            val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
-            if (length > 0L && cache.isCached(key, 0L, length)) return stream
-            val fresh = stream.expiresAtEpochMs > System.currentTimeMillis() + 30_000L
-            if (!completeOnly && fresh && cache.isCached(key, 0L, 128L * 1024L)) return stream
-        }
-        // Persistent playback-cache start for Orpheon extensions. After an app or device restart
-        // the in-memory address list above is empty, but the media cache still holds the bytes.
-        // A still-valid verified address from the provider is used directly; otherwise, when at
-        // least the opening of the song is cached, playback starts from the cache at once and the
-        // address is resolved when playback reaches the first byte that is not cached.
-        if (provider.startsWith("orpheon.")) {
-            val trackId = song?.spotifyTrackId?.takeIf { it.isNotBlank() }
-                ?: canonicalTrack.removePrefix(SPOTIFY_TRACK_PREFIX)
-            val extId = provider.removePrefix("orpheon.")
-            val asset = "$extId|$trackId|${com.music.spotui.orpheon.OrpheonTracks.quality(tier)}"
-            val key = com.music.spotui.cache.PlaybackCache.extensionKey(provider, tier, canonicalTrack, asset)
-            val prefix = com.music.spotui.cache.PlaybackCache.cachedPrefixBytes(context, key)
-            val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
-            if (completeOnly) {
-                if (length <= 0L || prefix < length) return null
-            } else if (prefix < com.music.spotui.cache.PlaybackCache.INSTANT_START_BYTES) return null
-            if (song != null && (length <= 0L || prefix < length)) {
-                val verified = com.music.spotui.orpheon.OrpheonRuntime.streamProvider(provider)
-                    ?.cachedStream(PluginRoutes.descriptor(song, tier, pinned = false))
-                if (verified != null && verified.transportType == PluginContract.TransportType.URL) return verified
-            }
-            val extras = android.os.Bundle().apply {
-                putString(PluginContract.ExtraKeys.MEDIA_CACHE_KEY, asset)
-            }
-            return StreamResult(
-                transportType = PluginContract.TransportType.URL,
-                streamUrl = "https://${com.music.spotui.cache.DeferredStreamDataSource.PLACEHOLDER_HOST}/${Uri.encode(asset)}",
-                seekable = true,
-                expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
-                audio = com.music.spotui.plugin.api.v1.AudioMetadata(
-                    mimeType = "audio/flac",
-                    container = "flac",
-                    codec = "flac",
-                    lossless = true,
-                    contentLengthBytes = length,
-                ),
-                extras = extras,
-            )
-        }
-        // Persistent playback-cache start for external extensions (such as NoteBurner or YouTube).
-        // When the track bytes are already held in PlaybackCache, playback starts immediately
-        // without spawning or binding the extension process; uncached tails resolve lazily on demand.
-        val trackId = song?.spotifyTrackId?.takeIf { it.isNotBlank() }
-            ?: canonicalTrack.removePrefix(SPOTIFY_TRACK_PREFIX)
-        if (trackId.isNotBlank()) {
-            val keyPrefix = com.music.spotui.cache.PlaybackCache.extensionKey(provider, tier, canonicalTrack, "")
-            val preferredAsset = com.music.spotui.cache.PlaybackCache.externalAssetKey(provider, tier, trackId)
-            val asset = com.music.spotui.cache.PlaybackCache.cachedExtensionAsset(
-                keys = runCatching { cache.keys }.getOrDefault(emptySet()),
-                keyPrefix = keyPrefix,
-                preferredAsset = preferredAsset,
-            ) { candidateKey ->
-                if (completeOnly) com.music.spotui.cache.PlaybackCache.isFullyCached(context, candidateKey)
-                else com.music.spotui.cache.PlaybackCache.hasInstantStart(context, candidateKey)
-            }
-            if (asset != null) {
-                val key = keyPrefix + asset
-                val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
-                val mime = com.music.spotui.cache.PlaybackCache.streamMimeType(context, key) ?: "audio/mp4"
-                val container = com.music.spotui.cache.PlaybackCache.streamContainer(context, key) ?: "m4a"
-                val quality = com.music.spotui.cache.PlaybackCache.streamQualityLabel(context, key) ?: "Cached"
-                val extras = android.os.Bundle().apply {
-                    putString(PluginContract.ExtraKeys.MEDIA_CACHE_KEY, asset)
-                }
-                return StreamResult(
-                    transportType = PluginContract.TransportType.URL,
-                    streamUrl = "https://${com.music.spotui.cache.DeferredStreamDataSource.PLACEHOLDER_HOST}/${Uri.encode(asset)}",
-                    seekable = true,
-                    expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
-                    audio = com.music.spotui.plugin.api.v1.AudioMetadata(
-                        mimeType = mime,
-                        container = container,
-                        qualityLabel = quality,
-                        contentLengthBytes = length,
-                    ),
-                    extras = extras,
-                )
-            }
-        }
-        return null
-    }
-
-    private suspend fun findCompleteCachedStream(
-        context: Context,
-        query: String,
-        song: SongsModel,
-        preferredTier: String,
-        pinnedProviderId: String?,
-        excluded: Set<String>,
-    ): ResolvedPlayback? {
-        if (!isSpotifyPlaybackCacheEnabled(context)) return null
-        val host = PluginRoutes.host() ?: return null
-        val tiers = listOf(preferredTier, PluginContract.Quality.LOSSLESS, PluginContract.Quality.HIGH,
-            PluginContract.Quality.DATA_SAVER).distinct()
-        for (tier in tiers) {
-            host.dispatcher.resolveCachedPlayback(
-                track = PluginRoutes.descriptor(song, tier, pinned = pinnedProviderId != null),
-                pinnedProviderId = pinnedProviderId,
-                excludedProviderIds = excluded,
-                cachedStream = { provider, _ -> recentPluginStream(context, query, provider, tier, completeOnly = true) },
-            )?.let { return it }
-        }
-        return null
-    }
-
     /** Checks the same eligible complete streams used when starting playback offline. */
     internal suspend fun hasCompleteOfflineStream(context: Context, song: SongsModel): Boolean =
         completeOfflineSource(context, song) != null
@@ -3358,9 +3007,9 @@ object SongPlayer {
             (pinnedId == null || pinnedId == ProviderDefaults.DIRECT_ID) &&
             (pinnedId != null || Tune.cacheAllowed(context, song)) &&
             spotifyCachedPlaybackPath(context, song) != null
-        ) return OfflineSource(com.music.spotui.ui.plugins.ProviderOrderStateHolder.DIRECT_DISPLAY_NAME, null)
-        if (!PluginRoutes.streamRouted()) return null
-        val resolved = findCompleteCachedStream(
+        ) return OfflineSource("Direct (built in)", null)
+        if (!PluginRoutes.streamRouted(song.url)) return null
+        val resolved = extensionStreams.findCompleteCachedStream(
             context, song.url, song, PluginRoutes.playbackTier(context), pinnedId, excluded,
         ) ?: return null
         return OfflineSource(resolved.providerDisplayName.ifBlank { resolved.providerId }, resolved.streamTier)
@@ -3381,6 +3030,15 @@ object SongPlayer {
         gaveWay(query, PluginRoutes.pinFor(appContext, song))
 
     /**
+     * Leaves out [providerId] for [query] in this playback, because its stream, whose bytes are stored
+     * under [key], did not play. When that was a copy in Google Drive, the copy is left out as well.
+     */
+    private fun leaveStream(appContext: Context, query: String, providerId: String, key: String?) {
+        pluginFailedProviders.getOrPut(query) { mutableSetOf() }.add(providerId)
+        key?.let { com.music.spotui.drive.DriveStreams.gaveUp(appContext, it) }
+    }
+
+    /**
      * Continues [song] from the automatic order after the source chosen for it, [providerId],
      * could not play it on a working connection. The song keeps its position, and the source that
      * takes over is named in a notice when it starts.
@@ -3389,7 +3047,7 @@ object SongPlayer {
         Log.i(TAG, "source chosen for '${song.title}' ($providerId) could not play it; continuing with the automatic order")
         pluginFailedProviders.getOrPut(query) { mutableSetOf() }.add(providerId)
         pinGaveWay = query to providerId
-        lastPinnedFailure = null
+        notices.pinnedFailure = null
         playThroughPluginChain(appContext, query, song, token, PluginRoutes.Pin.None)
     }
 
@@ -3412,6 +3070,7 @@ object SongPlayer {
         if (networkErr) {
             lastFailureWasNetwork = true
         }
+        if (networkErr || PlaybackRecoveryPolicy.isPassingPluginError(error)) serverFailedFor = query
         if (error is PluginHostError.RemoteDead ||
             (error is PluginHostError.AllProvidersFailed && error.attempts.any { it.error is PluginHostError.RemoteDead })
         ) {
@@ -3431,7 +3090,7 @@ object SongPlayer {
             return
         }
         if (!pinned && song != null && !NetworkNotice.isPoorOrOffline(appContext) && playWebFallback(appContext, query, song, token)) return
-        lastPinnedFailure = (error as? PluginHostError.PinnedUnavailable)
+        notices.pinnedFailure = (error as? PluginHostError.PinnedUnavailable)
             ?.userMessage?.takeIf { pinned && it.isNotBlank() }
             ?.let { query to it }
         if (rateLimited) Log.i(TAG, "plugin playback refused for too many requests; staying on $query")
@@ -3472,18 +3131,6 @@ object SongPlayer {
         boundState?.updatePlayingState(true)
         nativePlayingChanged?.invoke(true)
         return true
-    }
-
-    private fun resolveYtQuality(query: String): String {
-        val cached = qualityCache[query]
-        if (cached != null) return cached
-        val normalized = when (sourceCache[query]) {
-            "flac" -> "FLAC"
-            "lossless" -> "Lossless"
-            else -> qualityCache[query] ?: "High (128 kbps)"
-        }
-        qualityCache[query] = normalized
-        return normalized
     }
 
     fun continueSpotifyContext(
@@ -3551,7 +3198,7 @@ object SongPlayer {
         scope.launch(Dispatchers.Main) {
             try {
                 if (!isCurrentPlaybackRequest(nextSong.url, requestToken)) return@launch
-                val resolvedUrl = resolveStreamUrl(nextSong.url, appContext, true)
+                val resolvedUrl = addresses.resolve(nextSong.url, appContext, true)
                 val p = player ?: return@launch
                 startResolvedStream(p, nextSong.url, nextSong, requestToken, resolvedUrl)
             } catch (e: CancellationException) {
@@ -3563,7 +3210,11 @@ object SongPlayer {
                 }
             }
         }
-        Log.d(TAG, "continuing in Spotify context ${playbackContext.kind}:${playbackContext.id} completed=$completedTrackId next=${nextSong.spotifyTrackId} index=$nextIndex")
+        Log.d(
+            TAG,
+            "continuing in Spotify context ${playbackContext.kind}:${playbackContext.id} " +
+                "completed=$completedTrackId next=${nextSong.spotifyTrackId} index=$nextIndex",
+        )
         return true
     }
 
@@ -3621,10 +3272,6 @@ object SongPlayer {
         }
     }
 
-    /** The last server song that could not be resolved and the extension's reason, for [showCouldNotPlay]. */
-    @Volatile
-    private var lastServerFailure: Pair<String, String>? = null
-
     /**
      * Plays the song named by [query] ("server:<extension>/<item>") from the listener's own server.
      * The library extension names the file's HTTPS address and the headers the server needs (for
@@ -3642,12 +3289,14 @@ object SongPlayer {
         song: SongsModel?,
         token: Long,
     ) {
-        val resolved = withContext(Dispatchers.IO) { com.music.spotui.library.ServerLibrary.resolve(query) }
+        val resolved = withContext(Dispatchers.IO) {
+            com.music.spotui.library.ServerLibrary.resolve(query, com.music.spotui.stream.PluginRoutes.playbackTier(appContext))
+        }
         if (!isCurrentPlaybackRequest(query, token)) return
         val stream = resolved.getOrElse { error ->
             Log.w(TAG, "server song not playable: ${error.message}")
-            lastServerFailure = query to (error.message ?: "")
-            failTerminally(appContext, query, networkFailure = NetworkNotice.isOffline(appContext))
+            notices.serverFailure = query to (error.message ?: "")
+            failTerminally(appContext, query, networkFailure = NetworkNotice.isOffline(appContext) || error is IOException)
             return
         }
         SpotifyWebPlayer.beginNativeHandoff()
@@ -3662,7 +3311,7 @@ object SongPlayer {
         )
         val mediaItem = buildMediaItem(stream.streamUrl.orEmpty(), stream.audio?.mimeType?.takeIf { it.startsWith("audio/") }, identity)
             .buildUpon()
-            .setCustomCacheKey(com.music.spotui.library.ServerLibrary.cacheKey(query))
+            .setCustomCacheKey(com.music.spotui.library.ServerLibrary.cacheKey(query, stream))
             .build()
         currentSource = com.music.spotui.library.ServerLibrary.sourceName(appContext, query)
         currentQuality = com.music.spotui.library.ServerLibrary.qualityLabel(stream)
@@ -3675,7 +3324,7 @@ object SongPlayer {
             .setAllowCrossProtocolRedirects(false)
             .setDefaultRequestProperties(stream.headers.associate { it.name to it.value })
         val upstream = DefaultDataSource.Factory(appContext, http)
-        p.setMediaSource(ProgressiveMediaSource.Factory(pluginCacheFactory(appContext, upstream)).createMediaSource(mediaItem))
+        p.setMediaSource(ProgressiveMediaSource.Factory(extensionStreams.pluginCacheFactory(appContext, upstream)).createMediaSource(mediaItem))
         p.prepare()
         val restorePos = takeRestorePosition(query)
         if (restorePos > 0L) p.seekTo(restorePos)
@@ -3687,17 +3336,35 @@ object SongPlayer {
         }
     }
 
+    /** The currently registered ICY title listener and the player it was added to. Main thread only. */
+    private var radioTitleWatcher: Pair<ExoPlayer, Player.Listener>? = null
+
+    /** Removes any active radio title listener from its player so silent stations cannot leak listeners. */
+    private fun clearRadioTitleWatcher() {
+        val current = radioTitleWatcher ?: return
+        radioTitleWatcher = null
+        runCatching { current.first.removeListener(current.second) }
+    }
+
     /**
      * Shows the programme title that the station sends with its stream (ICY "StreamTitle") as the
-     * artist line while [query] plays on [p]. The listener removes itself once another request is
-     * playing.
+     * artist line while [query] plays on [p]. Any previous radio listener is removed first, and
+     * the listener is also removed on stop, release, or track change even if the station sends no
+     * titles.
      */
-    private fun watchRadioTitles(p: ExoPlayer, query: String, token: Long, station: com.music.spotui.plugin.api.v1.RadioStation) {
+    internal fun watchRadioTitles(p: ExoPlayer, query: String, token: Long, station: com.music.spotui.plugin.api.v1.RadioStation) {
+        clearRadioTitleWatcher()
         val songId = boundState?.songId?.value ?: return
-        p.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (!isCurrentPlaybackRequest(query, token)) {
+                    clearRadioTitleWatcher()
+                }
+            }
+
             override fun onMetadata(metadata: androidx.media3.common.Metadata) {
                 if (!isCurrentPlaybackRequest(query, token)) {
-                    p.removeListener(this)
+                    clearRadioTitleWatcher()
                     return
                 }
                 for (i in 0 until metadata.length()) {
@@ -3709,7 +3376,9 @@ object SongPlayer {
                     metaArtist = line
                 }
             }
-        })
+        }
+        radioTitleWatcher = p to listener
+        p.addListener(listener)
     }
 
     /**
@@ -3745,15 +3414,17 @@ object SongPlayer {
             val length = song.durationMs.toLong().takeIf { it > 0L } ?: copy?.durationMs ?: 0L
             if (copy != null && length > 0L) {
                 episodeCopyAttempt = query to SystemClock.elapsedRealtime()
-                if (restorePoint.storedTarget(restorePreferences(), query) <= 0L) {
-                    val resume = com.music.spotui.podcast.PodcastProgress.resumePosition(appContext, episodeId, song.durationMs.toLong())
-                    if (resume > 0L) setRestorePoint(query, resume)
-                }
+                aimEpisodeCopy(appContext, query, episodeId, song.durationMs.toLong())
                 val started = com.music.spotui.stream.ProtectedSpotify.beginEpisode(
                     appContext, query, song, token, episodeId, copy.url, copy.fileId, length,
                 )
                 if (started) {
                     Log.i(TAG, "episode $episodeId plays the service's copy")
+                    // The attempt prepares at the position the episode goes on from. It stays the
+                    // start target of the request, so the publisher's file starts there as well
+                    // when the attempt fails.
+                    val start = takeRestorePosition(query)
+                    if (start > 0L && !seekDirect(start)) Log.i(TAG, "start of the episode at $start ms not accepted")
                     com.music.spotui.podcast.PodcastProgress.track(appContext)
                     com.music.spotui.podcast.SponsorSkip.track(appContext)
                     return
@@ -3784,13 +3455,28 @@ object SongPlayer {
             nativePlayingChanged?.invoke(true)
             return
         }
+        if (com.music.spotui.podcast.Podcasts.lookupFailed(episodeId)) {
+            Log.w(TAG, "no answer about the audio of episode $episodeId")
+            failTerminally(appContext, query, networkFailure = true)
+            return
+        }
         Log.w(TAG, "no playable audio for episode $episodeId")
         com.music.spotui.update.AppNotice.show(
-            com.music.spotui.stream.Lang.t("This episode has no audio file that can be played here"),
+            com.music.spotui.stream.Lang.t("This episode can't be played"),
             com.music.spotui.update.AppNoticeKind.WARNING,
             com.music.spotui.update.AppNotice.LONG_MS,
         )
         failTerminally(appContext, query)
+    }
+
+    /**
+     * Sets where the service's copy of the episode [query] starts: at the position kept for this
+     * start, which may be a seek made while the copy was looked up, or where the listener stopped.
+     */
+    internal fun aimEpisodeCopy(context: Context, query: String, episodeId: String, lengthMs: Long) {
+        val kept = restorePoint.startTarget(query).takeIf { it > 0L } ?: restorePoint.storedTarget(restorePreferences(), query)
+        val start = com.music.spotui.podcast.PodcastProgress.startPosition(context, episodeId, kept, lengthMs, inFile = false)
+        if (start > 0L && start != kept) setRestorePoint(query, start)
     }
 
     /**
@@ -3806,11 +3492,13 @@ object SongPlayer {
         song: SongsModel?,
         token: Long,
     ) {
-        val url = runCatching { com.music.spotui.audiobook.FreeAudiobooks.chapterUrl(appContext, query) }.getOrNull()
+        val found = runCatching { com.music.spotui.audiobook.FreeAudiobooks.chapterUrl(appContext, query) }
+        val url = found.getOrNull()
         if (!isCurrentPlaybackRequest(query, token)) return
         if (url == null) {
             Log.w(TAG, "no recording address for $query")
-            failTerminally(appContext, query, networkFailure = NetworkNotice.isOffline(appContext))
+            val unanswered = PlaybackRecoveryPolicy.isNetworkThrowable(found.exceptionOrNull())
+            failTerminally(appContext, query, networkFailure = NetworkNotice.isOffline(appContext) || unanswered)
             return
         }
         SpotifyWebPlayer.beginNativeHandoff()
@@ -3828,7 +3516,7 @@ object SongPlayer {
         p.prepare()
         val key = query.substringBefore('?')
         val restorePos = takeRestorePosition(query).takeIf { it > 0L }
-            ?: com.music.spotui.podcast.PodcastProgress.resumePosition(appContext, key, song?.durationMs?.toLong() ?: 0L)
+            ?: com.music.spotui.podcast.PodcastProgress.resumePosition(appContext, key, song?.durationMs?.toLong() ?: 0L, inFile = true)
         if (restorePos > 0L) p.seekTo(restorePos)
         com.music.spotui.podcast.PodcastProgress.track(appContext)
         com.music.spotui.audiobook.FreeAudiobooks.notePlayed(appContext, query)
@@ -3864,15 +3552,17 @@ object SongPlayer {
         nativeIdentityByPlayer[p] = identity
         resolvedNativeRequest = token to item.mediaId
         videoAudioToken = token
-        videoAudioPlayer = p
+        offload.videoPlayer = p
         markPlayerLocality(p, isLocal = false)
         // The picture is held to this player's position, which hardware offload reports in steps.
-        applyAudioOffload(appContext, p, promoting = false)
+        offload.applyTo(appContext, p, promoting = false)
         SoundFx.prepareTrack(appContext, p, song)
         // The sound is read with the headers of the client that issued the address and in
         // bounded ranges, as YouTube's media servers expect; the player's default source sends
         // its own user agent and one open-ended request, which those servers refuse.
-        val source = com.music.spotui.video.RangedReadDataSource.youTubeFactory(streams.audioHeaders, streams.rangeBytes)
+        val source = com.music.spotui.plugin.host.media.RangedReadDataSource.youTubeFactory(
+            streams.audioHeaders, streams.rangeBytes, com.metrolist.music.utils.YTPlayerUtils.mediaCalls,
+        )
         p.setMediaSource(ProgressiveMediaSource.Factory(source).createMediaSource(item))
         p.prepare()
         val restorePos = takeRestorePosition(query)
@@ -3887,8 +3577,10 @@ object SongPlayer {
 
     /**
      * Handles a playback error of a music video's sound track. A network failure waits for the
-     * connection like any stream and keeps video mode; any other failure ends video mode and the
-     * song plays from its usual source at the same moment. Returns whether the error was handled.
+     * connection like any stream and keeps video mode, and so does an address the server no longer
+     * accepts, which is asked for again; any other failure ends video mode and the song plays from
+     * its usual source at the same moment. So does every failure while the song still sounds because
+     * the video has not started. Returns whether the error was handled.
      */
     private fun handleMusicVideoError(owner: ExoPlayer, error: PlaybackException): Boolean {
         val token = videoAudioToken
@@ -3898,24 +3590,80 @@ object SongPlayer {
         videoAudioToken = -1L
         resolvedNativeRequest = null
         val reached = runCatching { owner.currentPosition }.getOrDefault(0L)
-        if (NetworkNotice.isOffline(context) || PlaybackRecoveryPolicy.isNetworkPlaybackException(error)) {
+        if (songSoundsInSwitch() == null &&
+            (NetworkNotice.isOffline(context) || PlaybackRecoveryPolicy.isNetworkPlaybackException(error))
+        ) {
             if (reached > 1_500L) setRestorePoint(query, reached)
             lastFailureWasNetwork = true
             failTerminally(context, query, allowQueueAdvance = false, networkFailure = true)
             return true
         }
-        val resume = com.music.spotui.video.MusicVideoMode.failed(query, reached)
-        Log.w(TAG, "music video sound failed (${error.errorCodeName}) at $reached ms; playing the song from $resume ms")
-        handOverStart(query, resume)
-        markNextPlayOrigin("video")
-        playSong(query, context)
+        fun playSongInstead() {
+            Log.w(TAG, "music video sound failed (${error.errorCodeName}) at $reached ms")
+            playSongInsteadOfVideo(context, query, reached)
+        }
+        if (!PlaybackRecoveryPolicy.isRefusedAddress(error)) {
+            playSongInstead()
+            return true
+        }
+        // The address ended: the video goes on with a new one from the same moment.
+        scope.launch(Dispatchers.Main) {
+            val renewed = com.music.spotui.video.MusicVideoMode.renew(context, query)
+            if (!isCurrentPlaybackRequest(query, token)) return@launch
+            if (!renewed) return@launch playSongInstead()
+            Log.i(TAG, "music video goes on with new addresses at $reached ms")
+            startVersion(context, query, reached)
+        }
         return true
     }
 
     // ---- Version switch blend ----
 
+    /** The player in which the song still plays while its video is being started, or null. */
+    private fun songSoundsInSwitch(): ExoPlayer? = blendHolder?.takeIf { !blendHolderCarriesVideo && it.isPlaying }
+
+    /** Whether the song [songId] still sounds while its video is being started in another player. */
+    fun soundsBesideVideo(songId: Int): Boolean = songSoundsInSwitch() != null && songForQuery(blendHolderQuery)?.id == songId
+
+    /** Whether the player stopped during a version switch in which the song before still sounded. */
+    private var stoppedInSwitch = false
+
+    /**
+     * Shows that the current song does not play. While the song still sounds beside a version that failed,
+     * it plays as far as the listener can tell; what is shown then follows when that sound ends.
+     */
+    private fun showStopped() {
+        stoppedInSwitch = songSoundsInSwitch() != null
+        if (stoppedInSwitch) return
+        boundState?.updatePlayingState(false)
+        nativePlayingChanged?.invoke(false)
+    }
+
+    /** Starts the version of [query] that is chosen now at [positionMs]; the outgoing sound of a switch goes on. */
+    private fun startVersion(context: Context, query: String, positionMs: Long) {
+        handOverStart(query, positionMs)
+        markNextPlayOrigin("video")
+        blendStartPending = blendHolder != null
+        playSong(query, context)
+        blendStartPending = false
+    }
+
+    /**
+     * Ends video mode, whose sound stopped at [reachedMs] of the video, and plays the song at the same
+     * moment. When the song still sounds, [blendRestart] goes on with it and blends the new start in.
+     */
+    private fun playSongInsteadOfVideo(context: Context, query: String, reachedMs: Long) {
+        val sounding = songSoundsInSwitch()
+        val moment = com.music.spotui.video.MusicVideoMode.failed(query, reachedMs)
+        blendTurnedBack = sounding != null
+        startVersion(context, query, if (sounding != null) sounding.currentPosition + BLEND_LEAD_MS else moment)
+    }
+
     /** Longest wait for the other version to start playing in the new player. */
     private const val BLEND_START_TIMEOUT_MS = 15_000L
+
+    /** How far ahead of the outgoing sound the other version is started, for the time its start takes. */
+    private const val BLEND_LEAD_MS = 400L
 
     /** Length of the crossfade between the two versions, after BitChord's version swap. */
     private const val BLEND_MS = 550L
@@ -3925,6 +3673,9 @@ object SongPlayer {
 
     /** The player whose position a music video's picture follows: the video's sound, wherever it plays. */
     fun musicVideoClock(): ExoPlayer? = if (blendHolderCarriesVideo) blendHolder ?: player else player
+
+    /** The player that sounds while a song is being switched to its video: the song's, until the blend. */
+    fun versionSwitchSong(): ExoPlayer? = blendHolder ?: player
 
     /** Whether a version switch is blending the two versions or waiting for the new one to start. */
     val blending: Boolean
@@ -3939,7 +3690,8 @@ object SongPlayer {
      *
      * The start itself goes through [playSong] like any start, so every source, label and
      * listener is set up as usual; the new player is held silent until it plays, then moved to
-     * the outgoing sound's moment and blended in over [BLEND_MS] with equal-power gains. Returns
+     * the outgoing sound's moment and blended in over [BLEND_MS] with equal-power gains. A video
+     * that does not start leaves the song playing, which is then started again the same way. Returns
      * true once the new version plays at full volume, false when the switch was abandoned (the
      * request changed, playback was paused, or the new version did not start). Main thread.
      */
@@ -3965,6 +3717,7 @@ object SongPlayer {
         blendHolderQuery = query
         blendHolderDirect = detached
         blendHolderCarriesVideo = !toVideo
+        blendTurnedBack = false
         // The restart closes the request's stream source; the outgoing player still reads from it.
         blendHolderPluginSource = activePluginStreamSource
         activePluginStreamSource = null
@@ -3978,49 +3731,36 @@ object SongPlayer {
         val bundle = createPlayerWithFilter(app, handleAudioFocus = false)
         val fresh = bundle.player
         player = fresh
+        blendSessionPending = true
+        blendFocusPending = true
         com.music.spotui.lossless.LosslessCheck.activePlayerChanged(fresh)
         currentPlayerFilter = bundle.filter
         currentPlayerVisualizer = bundle.visualizer
         PlayerVolume.holdAllBut(old)
         PlayerVolume.exo(fresh, 1f)
-        handOverStart(query, map(old.currentPosition + 400L))
-        markNextPlayOrigin("video")
-        blendStartPending = true
-        playSong(query, app)
-        blendStartPending = false
+        startVersion(app, query, map(old.currentPosition + BLEND_LEAD_MS))
         Log.i(TAG, "version switch: waiting for the ${if (toVideo) "video" else "song"} to start")
 
-        // Wait until the new version plays, keeping it silent meanwhile.
-        var lastPosition = -1L
-        val started = withTimeoutOrNull(BLEND_START_TIMEOUT_MS) {
-            var result: Boolean? = null
-            while (result == null) {
-                val now = player
-                if (blendHolder !== old || currentRequest != query) {
-                    result = false
-                } else if (old.playbackState == Player.STATE_ENDED) {
-                    result = true
-                } else if (now != null && now !== old) {
-                    // A start path may set the volume directly; the hold applies again.
-                    if (now.volume > 0.001f) PlayerVolume.exo(now, 1f)
-                    val position = now.currentPosition
-                    if (now.isPlaying && lastPosition >= 0L && position > lastPosition) result = true
-                    lastPosition = if (now.isPlaying) position else -1L
-                }
-                if (result == null) delay(16L)
-            }
-            result
-        } == true
+        var started = startsBeside(old, query)
+        if (!started && !blendTurnedBack && blendHolder === old && currentRequest == query && songSoundsInSwitch() != null) {
+            Log.w(TAG, "version switch: the video did not start; the song goes on")
+            playSongInsteadOfVideo(app, query, player?.currentPosition ?: 0L)
+            started = startsBeside(old, query)
+        }
         val incoming = player
         if (!started || blendHolder !== old || incoming == null || incoming === old || currentRequest != query) {
             Log.w(TAG, "version switch abandoned (started=$started)")
-            if (blendHolder === old) releaseBlendHolder(app)
+            if (blendHolder === old) {
+                // The song waits for the connection at the moment that was heard last.
+                if (blendTurnedBack && currentRequest == query) restorePoint.holdStart(query, old.currentPosition)
+                releaseBlendHolder(app)
+            }
             return false
         }
 
         // Move the new version to the outgoing sound's moment once, as BitChord does after its
         // standby starts.
-        val target = map(old.currentPosition)
+        val target = if (blendTurnedBack) old.currentPosition else map(old.currentPosition)
         val drift = incoming.currentPosition - target
         if (kotlin.math.abs(drift) > BLEND_ALIGN_SLACK_MS && old.playbackState != Player.STATE_ENDED) {
             seekTo(target)
@@ -4038,8 +3778,7 @@ object SongPlayer {
         // Equal-power crossfade; the sum of two matching versions is trimmed so it stays below
         // about 1.5 dB over either one, as in BitChord's blends.
         PlayerVolume.releaseHold()
-        onPlayerSwapped?.invoke(incoming)
-        com.music.spotui.connect.ConnectManager.watchPlayer(incoming)
+        showSwitchedPlayer(incoming)
         val begun = SystemClock.elapsedRealtime()
         while (true) {
             if (blendHolder !== old || player !== incoming) {
@@ -4058,20 +3797,50 @@ object SongPlayer {
         }
         PlayerVolume.exo(incoming, 1f)
         PlayerVolume.exo(old, 0f)
-        runCatching {
-            incoming.setAudioAttributes(buildAudioAttributes(), PlayAlongside.focus(true))
-            incoming.setHandleAudioBecomingNoisy(true)
-        }
         releaseBlendHolder(app)
         com.music.spotui.connect.ConnectManager.notifyPlaybackChanged()
-        Log.i(TAG, "version switch: now playing the ${if (toVideo) "video" else "song"}")
-        return true
+        Log.i(TAG, "version switch: now playing the ${if (toVideo && !blendTurnedBack) "video" else "song"}")
+        return !blendTurnedBack
+    }
+
+    /**
+     * Waits until the player beside [old] plays [query], and keeps it silent meanwhile. False when it
+     * does not start in time. The song after a video that did not start has all the time that [old],
+     * the same song, still sounds.
+     */
+    private suspend fun startsBeside(old: ExoPlayer, query: String): Boolean {
+        var lastPosition = -1L
+        var until = SystemClock.elapsedRealtime() + BLEND_START_TIMEOUT_MS
+        while (blendHolder === old && currentRequest == query) {
+            if (old.playbackState == Player.STATE_ENDED) return true
+            val now = player
+            if (now != null && now !== old) {
+                // A start path may set the volume directly; the hold applies again.
+                if (now.volume > 0.001f) PlayerVolume.exo(now, 1f)
+                val position = now.currentPosition
+                if (now.isPlaying && lastPosition >= 0L && position > lastPosition) return true
+                lastPosition = if (now.isPlaying) position else -1L
+            }
+            if (blendTurnedBack && old.isPlaying) until = SystemClock.elapsedRealtime() + BLEND_START_TIMEOUT_MS
+            if (SystemClock.elapsedRealtime() >= until) return false
+            delay(16L)
+        }
+        return false
+    }
+
+    /** Gives the media session and Connect the player of a version switch, once per switch. */
+    private fun showSwitchedPlayer(incoming: ExoPlayer) {
+        if (!blendSessionPending) return
+        blendSessionPending = false
+        onPlayerSwapped?.invoke(incoming)
+        com.music.spotui.connect.ConnectManager.watchPlayer(incoming)
     }
 
     /**
      * Ends the outgoing sound of a version switch: a Direct session is parked or finished as
      * after a crossfade, any other player is stopped and released, and the stream source it read
-     * from is closed. Main thread.
+     * from is closed. A switch that ends early, for example with a pause, leaves the new player in
+     * place, which then takes over the session and audio focus here. Main thread.
      */
     private fun releaseBlendHolder(context: Context?) {
         val holder = blendHolder ?: return
@@ -4084,17 +3853,26 @@ object SongPlayer {
         } else {
             PlayerVolume.releaseHold()
         }
+        player?.takeIf { it !== holder }?.let { incoming ->
+            showSwitchedPlayer(incoming)
+            if (blendFocusPending) runCatching {
+                incoming.setAudioAttributes(buildAudioAttributes(), PlayAlongside.focus(true))
+                incoming.setHandleAudioBecomingNoisy(true)
+            }
+        }
+        blendSessionPending = false
+        blendFocusPending = false
         val query = blendHolderQuery
         val detached = blendHolderDirect
         blendHolderDirect = null
-        if (videoAudioPlayer === holder) videoAudioPlayer = null
+        if (offload.videoPlayer === holder) offload.videoPlayer = null
         val parked = context != null && runCatching {
             PlaybackStart.finishOrParkCrossfadedDirect(context, detached, query)
         }.getOrDefault(false)
         if (!parked) {
             if (context != null) runCatching { PlaybackStart.DirectPcmTap.onTrackStopping(holder, context, query) }
             PlaybackStart.forgetPlayer(holder)
-            releaseSeekOffloadHold(holder)
+            releaseDecodedHold(holder)
             runCatching {
                 holder.stop()
                 holder.release()
@@ -4105,6 +3883,8 @@ object SongPlayer {
         blendHolderPluginSource = null
         blendHolderDeferred?.cancel()
         blendHolderDeferred = null
+        if (stoppedInSwitch && player?.isPlaying != true) showStopped()
+        stoppedInSwitch = false
     }
 
     /**
@@ -4134,8 +3914,9 @@ object SongPlayer {
         SoundFx.prepareTrack(context, p, song)
         p.setMediaItem(item)
         p.prepare()
-        val restorePos = takeRestorePosition(query).takeIf { it > 0L }
-            ?: com.music.spotui.podcast.PodcastProgress.resumePosition(context, episodeId, song?.durationMs?.toLong() ?: 0L)
+        val restorePos = com.music.spotui.podcast.PodcastProgress.startPosition(
+            context, episodeId, takeRestorePosition(query), song?.durationMs?.toLong() ?: 0L, inFile = true,
+        )
         if (restorePos > 0L) p.seekTo(restorePos)
         com.music.spotui.podcast.PodcastProgress.track(context)
         val listedMs = song?.durationMs?.toLong()?.takeIf { it > 0L }
@@ -4167,7 +3948,7 @@ object SongPlayer {
         setNowPlayingMeta(song?.title.orEmpty(), song?.singer.orEmpty(), song?.coverUri.orEmpty(), song?.album.orEmpty())
         val item = buildMediaItem(url, null, identity)
         currentSource = "YouTube"
-        currentQuality = resolveYtQuality(query)
+        currentQuality = "High (128 kbps)"
         nativeIdentityByPlayer[p] = identity
         resolvedNativeRequest = token to item.mediaId
         markPlayerLocality(p, isLocal = isLocalUriString(url))
@@ -4187,48 +3968,101 @@ object SongPlayer {
     private fun handleResolvedStreamError(owner: ExoPlayer, error: PlaybackException) {
         val item = owner.currentMediaItem ?: return
         val token = currentRequestToken
-        if (resolvedNativeRequest != (token to item.mediaId) || userPausedRequestToken == token) return
+        if (resolvedNativeRequest != (token to item.mediaId)) return
         val query = currentRequest
         val context = appCtx ?: return
         val position = runCatching { owner.currentPosition }.getOrDefault(0L)
         if (position > 1_500L) setRestorePoint(query, position)
-        val networkErr = PlaybackRecoveryPolicy.isNetworkPlaybackException(error)
+        if (userPausedRequestToken == token) {
+            // A stream that breaks off while the song is paused is opened again by Play, from the same
+            // position; the player itself loads nothing more after an error.
+            holdingFailedTrack = true
+            return
+        }
+        val networkErr = PlaybackRecoveryPolicy.isNetworkPlaybackException(error) || PlaybackRecoveryPolicy.isServerFailure(error)
         if (NetworkNotice.isOffline(context) || networkErr) {
             if (networkErr) lastFailureWasNetwork = true
             failTerminally(context, query, networkFailure = true)
             return
         }
         val url = item.localConfiguration?.uri?.toString() ?: return
-        val expired = generateSequence(error.cause) { it.cause }
-            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-            .firstOrNull()?.responseCode in setOf(401, 403, 404, 410)
-        if (expired && streamCache.remove(query, url)) {
-            sourceCache.remove(query)
-            qualityCache.remove(query)
-        }
-        if (!expired || refreshedStreamToken == token) {
+        val expired = PlaybackRecoveryPolicy.isRefusedAddress(error)
+        if (expired) addresses.forget(query, url)
+        // An address that is refused right after it was renewed is not asked for again. One that
+        // served the song for a while can expire once more, for example during a second long pause.
+        val now = SystemClock.elapsedRealtime()
+        val justRenewed = refreshedStreamToken == token && now - streamRefreshedAtMs < RENEWED_ADDRESS_MS
+        if (!expired || justRenewed) {
             failTerminally(context, query, networkFailure = NetworkNotice.isPoorOrOffline(context))
             return
         }
         refreshedStreamToken = token
+        streamRefreshedAtMs = now
         resolvedNativeRequest = null
         if (position > 0L) setRestorePoint(query, position)
         Log.w(TAG, "Refreshing rejected playback URL for $query")
         watchStart(context, query, token, fallbackAttempt = true)
         scope.launch(Dispatchers.Main) {
             try {
-                val refreshed = resolveStreamUrl(query, context, true)
+                // The addresses of some libraries expire; only their extension can name a new one.
+                if (com.music.spotui.library.ServerLibrary.isServer(query)) {
+                    if (owner === player) playServerSong(context, owner, query, songForQuery(query), token)
+                    return@launch
+                }
+                val refreshed = addresses.resolve(query, context, true)
                 if (owner === player) startResolvedStream(owner, query, songForQuery(query), token, refreshed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Refreshing playback URL failed for $query", e)
-                val netErr = PlaybackRecoveryPolicy.isNetworkThrowable(e) || NetworkNotice.isPoorOrOffline(context)
+                val netErr = PlaybackRecoveryPolicy.isNetworkThrowable(e) || PlaybackRecoveryPolicy.isServerFailure(e) ||
+                    NetworkNotice.isPoorOrOffline(context)
                 if (isCurrentPlaybackRequest(query, token) && userPausedRequestToken != token) {
                     failTerminally(context, query, networkFailure = netErr)
                 }
             }
         }
+    }
+
+    /** Whether the song that failed last was silent then because another app used the sound. */
+    private var failedWithoutSound = false
+
+    /** Whether [player] is silent because another app, such as a call, uses the sound for a while. */
+    private fun lostSound(player: Player?): Boolean =
+        player?.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+
+    /**
+     * Keeps a stream that failed while the song was silent from starting the music again by
+     * itself. After another app took the sound for good, whatever is opened next stays paused.
+     * During a phone call the song is held at its position and goes on after the call; true is
+     * returned then.
+     */
+    private fun heldForOtherSound(owner: ExoPlayer): Boolean {
+        val token = currentRequestToken
+        if (refusedSound?.get() === owner && !owner.playWhenReady) userPausedRequestToken = token
+        if (userPausedRequestToken == token) return false
+        val context = appCtx ?: return false
+        if (!PhoneCall.holdsNow(context, lostSound(owner))) return false
+        val query = currentRequest
+        Log.i(TAG, "stream of $query failed during a phone call; the song goes on afterwards")
+        val position = runCatching { owner.currentPosition }.getOrDefault(0L)
+        if (position > 1_500L) setRestorePoint(query, position)
+        failTerminally(context, query, allowQueueAdvance = false, networkFailure = true)
+        return true
+    }
+
+    /**
+     * Ends the request when a file of the listener's own library is gone or cannot be read. No
+     * other source has it, so the queue moves on at once.
+     */
+    private fun handleOwnFileError(owner: ExoPlayer, error: PlaybackException): Boolean {
+        val query = currentRequest
+        if (!PlaybackTransitionGuard.isLocalFile(query) || nativeIdentityByPlayer[owner]?.query != query) return false
+        val context = appCtx ?: return false
+        Log.w(TAG, "own file $query did not play (${error.errorCodeName})")
+        notices.missingFile = query.takeIf { error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND }
+        failTerminally(context, query)
+        return true
     }
 
     private fun retryWithConfiguredFallback(song: String, appContext: Context, requestToken: Long) {
@@ -4243,7 +4077,7 @@ object SongPlayer {
             playSong(song, appContext)
             return
         }
-        if (!PluginRoutes.streamRouted()) {
+        if (!PluginRoutes.streamRouted(song)) {
             failTerminally(appContext, song)
             return
         }
@@ -4289,8 +4123,10 @@ object SongPlayer {
         connectionWaitState.value = ConnectionWait.NONE
         val reachedPosition = retryPositionFor(query)
         val userPaused = userPausedRequestToken == token
+        failedWithoutSound = lostSound(player)
         startWatchdog?.cancel()
         pluginResolveJob?.cancel()
+        PluginRoutes.host()?.dispatcher?.startGivenUp()
         holdingFailedTrack = true
         awaitingStart = false
         nativeBuffering = false
@@ -4302,18 +4138,21 @@ object SongPlayer {
         ProtectedSpotify.selection()
         pauseInternally(player)
         stopVisualizerCaptureIfIdle(appContext)
-        val offline = NetworkNotice.isOffline(appContext)
-        val poorOrOffline = offline || NetworkNotice.isPoorOrOffline(appContext)
-        val isNetworkCause = offline || networkFailure || lastFailureWasNetwork
-        val blockedByProvider = !offline && PlaybackStart.isRateLimitOrLicenseFailure(appContext, query)
+        // The connection plays no part in whether one of the listener's own files plays.
+        val isLocalFile = PlaybackTransitionGuard.isLocalFile(query)
+        val offline = !isLocalFile && NetworkNotice.isOffline(appContext)
+        val poorOrOffline = offline || (!isLocalFile && NetworkNotice.isPoorOrOffline(appContext))
+        val blockedByProvider = !isLocalFile && !offline && PlaybackStart.isRateLimitOrLicenseFailure(appContext, query)
+        // A limit on the requests ends by itself, and servers that failed work again later: neither
+        // says anything about the song, unlike a refused license.
+        val providerReturns = blockedByProvider && (PlaybackStart.isHttpRateLimited() || DirectFailureCause.mayPlayLater(query))
+        val isNetworkCause = !isLocalFile &&
+            (offline || networkFailure || lastFailureWasNetwork || serverFailedFor == query || providerReturns)
         if (blockedByProvider) {
             val msg = "Stopping on current track after rate-limit or license refusal for $query (skip cascade prevented)"
             Log.w(TAG, msg)
             PlaybackStart.recordDiagnostic(appContext, msg)
         }
-        val isLocalFile = query.startsWith("content://") ||
-            query.startsWith("file://") ||
-            query.startsWith(".file")
         // In Offline mode no connection will come, so the song is not held waiting for one. An
         // automatic start moves on to the next song with a copy on the phone; a song the listener
         // chose stays selected and paused, and the notice says it is not saved.
@@ -4326,7 +4165,8 @@ object SongPlayer {
         if (!manualOffline && PlaybackRecoveryPolicy.shouldHoldAndRecover(
                 userPaused = userPaused,
                 isLocalFile = isLocalFile,
-                blockedByProvider = blockedByProvider,
+                // A tap during such a limit has its own wait below, which names the limit.
+                blockedByProvider = blockedByProvider && waitForRateLimitToken == token,
                 offlineOrPoorNetwork = offline,
                 networkOrTimeoutFailure = isNetworkCause,
             )
@@ -4346,6 +4186,10 @@ object SongPlayer {
         val pinnedChoice = listenerChosenRequest == query &&
             songForQuery(query)?.let { PluginRoutes.pinFor(appContext, it) !is PluginRoutes.Pin.None } == true
         if (pinnedChoice) Log.i(TAG, "staying on $query: the source chosen for it could not play it")
+        // A song of a library extension and a file of the phone have no other source. When the listener
+        // started one and the queue moves on, the reason is shown, for example that its extension is
+        // turned off or that the file is gone.
+        val startedOwnSong = userStartedRequest == query && (isLocalFile || com.music.spotui.library.ServerLibrary.isServer(query))
         if (PlaybackRecoveryPolicy.shouldSkipTrackAfterFailure(
                 allowQueueAdvance = allowQueueAdvance && !userPaused && !radio && !pinnedChoice,
                 offlineOrPoorNetwork = poorOrOffline,
@@ -4354,11 +4198,11 @@ object SongPlayer {
                 recoveringSelectedTrack = networkRecoveryActive,
             ) && skipPastFailure(appContext, query)
         ) {
+            if (startedOwnSong && notices.isAppForeground()) notices.showCouldNotPlay(appContext, query, "")
             return
         }
         cancelNetworkRecovery()
-        boundState?.updatePlayingState(false)
-        nativePlayingChanged?.invoke(false)
+        showStopped()
         if (blockedByProvider && waitForRateLimitToken == token) {
             waitForRateLimitToken = -1L
             val waitingToken = currentRequestToken
@@ -4367,10 +4211,10 @@ object SongPlayer {
             Log.i(TAG, "Waiting ${delayMs}ms for Direct cooldown on the selected track")
             if (PlaybackStart.isHttpRateLimited()) {
                 val title = songForQuery(query)?.title.orEmpty()
-                if (isAppForeground()) {
+                if (notices.isAppForeground()) {
                     PlaybackStart.notifyDirectRateLimited(true, false, true)
                 } else {
-                    postRateLimitNotification(appContext, title, PlaybackStart.backoffRemainingSeconds(), waitingToRetry = true)
+                    notices.postRateLimit(appContext, title, PlaybackStart.backoffRemainingSeconds(), waitingToRetry = true)
                 }
             }
             rateLimitRetryJob = scope.launch(Dispatchers.Main) {
@@ -4391,7 +4235,7 @@ object SongPlayer {
             }
             return
         }
-        showCouldNotPlay(appContext, query, songForQuery(query)?.title.orEmpty(), offline)
+        notices.showCouldNotPlay(appContext, query, songForQuery(query)?.title.orEmpty(), offline)
     }
 
     /**
@@ -4412,11 +4256,13 @@ object SongPlayer {
     }
 
     /**
-     * Keeps the selected track and its position through connection loss. On validated networks,
-     * automatic retries are bounded until the user retries or Android validates a new connection.
+     * Keeps the selected track and its position while the connection is lost or servers fail. With
+     * a connection, the song is asked for again after growing waits, at once when the listener
+     * presses Play or Android validates a new connection, and only by those two after some hours.
      * [resumePositionMs] (see [retryPositionFor]) becomes the request's restore point and held
      * start target; a seek during the wait replaces the target, and the retry starts from
-     * whatever target is held then.
+     * whatever target is held then. The retry waits for the end of a phone call that took the
+     * sound from the song ([failedWithoutSound]) or began since.
      */
     private fun beginNetworkRecovery(
         appContext: Context,
@@ -4424,6 +4270,7 @@ object SongPlayer {
         waitingToken: Long,
         resumePositionMs: Long,
     ) {
+        val callTookSound = failedWithoutSound || !PhoneCall.holdsNow(appContext, lostSound = true)
         val effectivePos = if (resumePositionMs > 1_500L) resumePositionMs else 0L
         setRestorePoint(query, effectivePos)
         restorePoint.holdStart(query, effectivePos)
@@ -4431,12 +4278,12 @@ object SongPlayer {
         holdingFailedTrack = true
         awaitingStart = false
         boundState?.updatePreparingState(false)
-        boundState?.updatePlayingState(false)
-        nativePlayingChanged?.invoke(false)
+        showStopped()
         networkRecoveryJob?.cancel()
         networkRecoveryJob = scope.launch(Dispatchers.Main) {
             val network = NetworkNoticeStore.state
             NetworkNotice.refreshConnectivity()
+            var leaves = false
             while (true) {
                 val snapshot = network.value
                 if (snapshot.offline) {
@@ -4447,12 +4294,23 @@ object SongPlayer {
                     networkRecoveryAttempt = 0
                     break
                 }
-                val delayMs = PlaybackRecoveryPolicy.recoveryDelayMs(networkRecoveryAttempt)
+                if (networkRecoveryAttempt == PlaybackRecoveryPolicy.RETRIES_BEFORE_LEAVING && mayLeaveSong(appContext, query)) {
+                    leaves = true
+                    networkRecoveryAttempt++
+                    break
+                }
+                val delayMs = PlaybackRecoveryPolicy.recoveryDelayMs(networkRecoveryAttempt)?.let { wait ->
+                    // Direct is asked again as soon as its own rest ends.
+                    PlaybackStart.backoffRemainingMs().takeIf { it in 1L until wait }?.plus(250L) ?: wait
+                }
                 val change = if (delayMs == null) {
                     connectionWaitState.value = ConnectionWait.RETRY_AVAILABLE
                     network.first { it.offline || it.connectivityGeneration != snapshot.connectivityGeneration }
                 } else {
-                    connectionWaitState.value = ConnectionWait.RETRYING
+                    // During a long wait the play button retries; during a short one it cancels.
+                    val long = PlaybackRecoveryPolicy.offersPlay(delayMs)
+                    connectionWaitState.value = if (long) ConnectionWait.RETRY_AVAILABLE else ConnectionWait.RETRYING
+                    if (long && !NetworkNotice.isPoorOrOffline(appContext)) notices.showOutage()
                     withTimeoutOrNull(delayMs) {
                         network.first { it.offline || it.connectivityGeneration != snapshot.connectivityGeneration }
                     }
@@ -4461,18 +4319,39 @@ object SongPlayer {
                 networkRecoveryAttempt = if (change == null) networkRecoveryAttempt + 1 else 0
                 break
             }
+            PhoneCall.awaitEnd(appContext, callTookSound)
             networkRecoveryJob = null
             if (!isCurrentPlaybackRequest(query, waitingToken) || userPausedRequestToken == waitingToken) {
                 return@launch
             }
+            if (leaves && skipPastFailure(appContext, query, marks = false)) return@launch
             Log.i(TAG, "Retrying '$query' after a connection interruption at ${restorePoint.startTarget(query)} ms")
             pluginFailedProviders.remove(query)
+            // On another connection every source is asked in its place again.
+            if (networkRecoveryAttempt == 0) PluginRoutes.host()?.dispatcher?.forgetGivenUpStarts()
             pinGaveWay = null
             pluginStreamReopened = null
+            serverFailedFor = null
+            spotifyFailedFor = null
+            OrpheonRuntime.retryNow()
             markNextPlayOrigin("network-recovery")
+            // The outgoing sound of a version switch goes on until this start plays.
+            blendStartPending = blendHolder != null
             playSong(query, appContext)
+            blendStartPending = false
         }
     }
+
+    /**
+     * Whether the queue may go on without [query], which waits for a failing server. The server of an
+     * extension can fail for one song alone, so a song that never started and that only extensions
+     * were asked for is left after some retries. The next song is held when it fails as well, so an
+     * outage moves the queue by one song at most. A song the listener chose always waits.
+     */
+    private fun mayLeaveSong(appContext: Context, query: String): Boolean =
+        serverFailedFor == query && spotifyFailedFor != query && !PlaybackStart.isInBackoff() &&
+            listenerChosenRequest != query && consecutiveFailureSkips == 0 &&
+            restorePoint.startTarget(query) <= 0L && !NetworkNotice.isPoorOrOffline(appContext)
 
     /**
      * Applies the "Skip unavailable tracks" rule to a request for [query] that names an unavailable row of
@@ -4488,7 +4367,7 @@ object SongPlayer {
         if (!skip) return false
         val state = boundState ?: return false
         val queue = state.queue.value
-        val index = queue.indexOfFirst { it.url == query }
+        val index = state.rowOf(query)
         if (index < 0) return false
         // A track the user chose plays unless it cannot start at all. An earlier failed start, which
         // can come from a temporary condition, is forgotten instead of moving the tap to another song.
@@ -4506,7 +4385,7 @@ object SongPlayer {
                 pause()
                 boundState?.updatePlayingState(false)
                 nativePlayingChanged?.invoke(false)
-                showCouldNotPlay(appContext, query, queue[index].title)
+                notices.showCouldNotPlay(appContext, query, queue[index].title)
             }
             return true
         }
@@ -4515,190 +4394,6 @@ object SongPlayer {
         state.updateSongState(next.coverUri, next.title, next.singer, true, next.id, target, next.album)
         playSong(next.url, appContext)
         return true
-    }
-
-    /**
-     * Tells the user that [title] could not be played. The foreground app shows an in-app message.
-     * In the background, the failure is posted as a silent notification. Must run on the main thread.
-     */
-    private fun showCouldNotPlay(appContext: Context, query: String, title: String, offline: Boolean = false) {
-        if (com.music.spotui.net.DataMode.offlineNow() && !com.music.spotui.library.ServerLibrary.isServer(query)) {
-            // Offline mode is the listener's choice: the song simply has no copy on the phone.
-            if (isAppForeground()) {
-                com.music.spotui.update.AppNotice.show(
-                    if (title.isBlank()) {
-                        com.music.spotui.stream.Lang.t("This song isn't saved for offline")
-                    } else {
-                        com.music.spotui.stream.Lang.t("{} isn't saved for offline").replace("{}", title)
-                    },
-                    com.music.spotui.update.AppNoticeKind.INFO,
-                )
-            }
-            return
-        }
-        if (com.music.spotui.library.ServerLibrary.isServer(query)) {
-            // A server song names the extension's reason, for example a refused sign-in.
-            val reason = lastServerFailure?.takeIf { it.first == query }?.second?.ifBlank { null }
-            lastServerFailure = null
-            if (isAppForeground()) {
-                com.music.spotui.update.AppNotice.show(
-                    reason ?: com.music.spotui.stream.Lang.t(
-                        if (offline) "Your server can't be reached without a connection" else "Your server did not play this song",
-                    ),
-                    com.music.spotui.update.AppNoticeKind.WARNING,
-                    com.music.spotui.update.AppNotice.LONG_MS,
-                )
-            } else {
-                postCouldNotPlayNotification(appContext, title)
-            }
-            return
-        }
-        if (com.music.spotui.radio.RadioDirectory.isRadio(query)) {
-            // A station that did not start leaves the recently played list and names the cause.
-            com.music.spotui.radio.RadioDirectory.forget(appContext, query)
-            if (isAppForeground()) {
-                com.music.spotui.update.AppNotice.show(
-                    com.music.spotui.stream.Lang.t(
-                        if (offline) "Live radio needs an internet connection" else "This station isn't available right now",
-                    ),
-                    com.music.spotui.update.AppNoticeKind.WARNING,
-                    com.music.spotui.update.AppNotice.LONG_MS,
-                )
-            } else {
-                postCouldNotPlayNotification(appContext, title)
-            }
-            return
-        }
-        // Optional providers decline independently. Offer sign-in only for the source pinned to this track.
-        val pinnedSong = songForQuery(query)
-        // A chosen source that already gave way to the automatic order is not offered again.
-        val pin = pinnedSong?.let { activePin(appContext, query, it) } ?: PluginRoutes.Pin.None
-        val pinnedProvider = pin as? PluginRoutes.Pin.Host
-        val signIn = com.music.spotui.extensions.ExtensionEvents.lastSignInNeeded.value
-            ?.takeIf { !offline && it.trackKey == query && it.extensionId == pinnedProvider?.providerId }
-            ?.takeIf { !com.music.spotui.plugins.SpotishitPlugins.signInWouldNotHelp(appContext, it.extensionId) }
-        val directRateLimited = !offline && PlaybackStart.isHttpRateLimited()
-        // A pinned source's own reason, for example "Lossless FLAC has no stream for this song".
-        val pinnedReason = lastPinnedFailure?.takeIf { it.first == query && pinnedProvider != null }?.second
-        lastPinnedFailure = null
-        if (isAppForeground()) {
-            if (signIn == null && pin !is PluginRoutes.Pin.None && pinnedSong != null && !directRateLimited && !offline) {
-                // The song has a source chosen under This song and that source did not play it.
-                // The button removes the choice and starts the song with the automatic order.
-                // The reason can be the source's own text, so it is shown in the app's language.
-                com.music.spotui.update.NoticeTranslator.show(
-                    appContext,
-                    pinnedReason ?: com.music.spotui.stream.Lang.t("The source chosen for this song couldn't play it"),
-                    com.music.spotui.update.AppNoticeKind.WARNING,
-                    // Longer than other warnings, so there is time to reach the button.
-                    PINNED_FAILURE_NOTICE_MS,
-                    com.music.spotui.stream.Lang.t("Use automatic"),
-                ) {
-                    PluginRoutes.clearPin(appContext, pinnedSong)
-                    pluginFailedProviders.remove(query)
-                    play()
-                }
-                return
-            }
-            if (signIn != null) {
-                com.music.spotui.extensions.ExtensionEvents.emit(
-                    com.music.spotui.extensions.ExtensionEvent.PlaybackSignInPrompt(
-                        extensionId = signIn.extensionId,
-                        extensionName = signIn.extensionName,
-                    ),
-                )
-            } else if (directRateLimited) {
-                PlaybackStart.notifyDirectRateLimited(false, false, true)
-            } else if (!offline && com.music.spotui.stream.DirectDeviceVerdict.unavailable(appContext) &&
-                !PluginRoutes.streamRouted()
-            ) {
-                // Direct is declined on this device and nothing else can stream, so every song
-                // would fail the same way. The message says so and points to the extensions.
-                com.music.spotui.extensions.ExtensionEvents.emit(com.music.spotui.extensions.ExtensionEvent.NoSourceOnDevice)
-            } else {
-                com.music.spotui.extensions.ExtensionEvents.emit(com.music.spotui.extensions.ExtensionEvent.PlaybackUnavailable)
-            }
-        } else if (directRateLimited) {
-            postRateLimitNotification(appContext, title, PlaybackStart.backoffRemainingSeconds(), waitingToRetry = false)
-        } else {
-            postCouldNotPlayNotification(appContext, title)
-        }
-    }
-
-    /** Returns true when the app has a visible activity. A playing foreground service alone does not count. */
-    private fun isAppForeground(): Boolean {
-        val info = ActivityManager.RunningAppProcessInfo()
-        ActivityManager.getMyMemoryState(info)
-        return info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
-            info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
-    }
-
-    /**
-     * Posts a silent notification informing the user that Direct playback failed or is waiting
-     * because the provider returned an HTTP 429 rate-limit response.
-     */
-    private fun postRateLimitNotification(
-        appContext: Context,
-        title: String,
-        retryAfterSeconds: Int,
-        waitingToRetry: Boolean,
-    ) {
-        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(PLAYBACK_ERROR_CHANNEL) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    PLAYBACK_ERROR_CHANNEL,
-                    Lang.view("Playback problems"),
-                    NotificationManager.IMPORTANCE_LOW,
-                ),
-            )
-        }
-        val waitText = when {
-            retryAfterSeconds <= 0 -> null
-            retryAfterSeconds < 60 -> "${retryAfterSeconds}s"
-            retryAfterSeconds % 60 == 0 -> "${retryAfterSeconds / 60}m"
-            else -> "${retryAfterSeconds / 60}m ${retryAfterSeconds % 60}s"
-        }
-        val detail = when {
-            waitingToRetry && waitText != null -> "Retrying in $waitText"
-            waitingToRetry -> "Waiting to retry"
-            waitText != null -> "Try again in $waitText or switch to another extension"
-            else -> "Try again shortly or switch to another extension"
-        }
-        val content = if (title.isNotBlank()) "$title — $detail" else detail
-        val notification = NotificationCompat.Builder(appContext, PLAYBACK_ERROR_CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
-            .setContentTitle(Lang.view("Direct playback rate-limited"))
-            .setContentText(content)
-            .setAutoCancel(true)
-            .setSilent(true)
-            .build()
-        manager.notify(PLAYBACK_ERROR_NOTIFICATION_ID, notification)
-    }
-
-    /**
-     * Posts the "Couldn't play this track" notice. The notification uses a fixed id, so a later failure
-     * replaces an earlier one instead of stacking. Without the notification permission the system drops it.
-     */
-    private fun postCouldNotPlayNotification(appContext: Context, title: String) {
-        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(PLAYBACK_ERROR_CHANNEL) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    PLAYBACK_ERROR_CHANNEL,
-                    Lang.view("Playback problems"),
-                    NotificationManager.IMPORTANCE_LOW,
-                ),
-            )
-        }
-        val notification = NotificationCompat.Builder(appContext, PLAYBACK_ERROR_CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
-            .setContentTitle(Lang.view("Couldn't play this track"))
-            .setContentText(title.ifBlank { "Spotishit" })
-            .setAutoCancel(true)
-            .setSilent(true)
-            .build()
-        manager.notify(PLAYBACK_ERROR_NOTIFICATION_ID, notification)
     }
 
     /**
@@ -4711,29 +4406,22 @@ object SongPlayer {
     private fun moveToSavedSong(appContext: Context, failedQuery: String): Boolean {
         val state = boundState ?: return false
         val queue = state.queue.value
-        val from = queue.indexOfFirst { it.url == failedQuery }
+        val from = state.rowOf(failedQuery)
         if (from < 0) return false
         PlaybackTransitionGuard.refresh(appContext)
         val next = PlaybackTransitionGuard.adjacent(
             queue, queue[from].id, from, true, true, setOf(queue[from].id), wrap = state.repeatList,
         ) ?: return false
         // A copy that is listed but does not play would otherwise send playback round the list.
+        settleFailureRun()
         if (consecutiveFailureSkips >= MAX_CONSECUTIVE_FAILURE_SKIPS) {
             consecutiveFailureSkips = 0
             return false
         }
         consecutiveFailureSkips += 1
         Log.i(TAG, "Offline mode: ${queue[from].title} has no copy on the phone; playing ${next.song.title}")
-        if (isAppForeground()) {
-            val skipped = queue[from].title
-            com.music.spotui.update.AppNotice.show(
-                if (skipped.isBlank()) {
-                    com.music.spotui.stream.Lang.t("This song isn't saved for offline")
-                } else {
-                    com.music.spotui.stream.Lang.t("{} isn't saved for offline").replace("{}", skipped)
-                },
-                com.music.spotui.update.AppNoticeKind.INFO,
-            )
+        if (notices.isAppForeground()) {
+            com.music.spotui.update.AppNotice.show(com.music.spotui.stream.Lang.t("Not saved for offline"))
         }
         state.updateSongState(
             next.song.coverUri,
@@ -4757,18 +4445,25 @@ object SongPlayer {
      * Moves the queue to the next playable row after a request that could not start, and plays
      * it. A row is passed over when it is blank, unavailable or has already failed during this run,
      * when the "Skip unavailable tracks" switch is on. Returns false when there is no queue entry
-     * for [failedQuery] or when no such row is left, so the caller stops.
+     * for [failedQuery] or when no such row is left, so the caller stops. The song counts as one that
+     * cannot be played unless [marks] is false.
+     *
+     * After the last row the list ends as after a song that played to its end (see [ListEnd]), unless
+     * Repeat list is on. A last song that the listener chose, or that only waits for a server, stays.
      */
-    private fun skipPastFailure(appContext: Context, failedQuery: String): Boolean {
+    private fun skipPastFailure(appContext: Context, failedQuery: String, marks: Boolean = true): Boolean {
         val skip = PlaybackTransitionGuard.refresh(appContext)
         val state = boundState ?: return false
         val queue = state.queue.value
         val failed = queue.firstOrNull { it.url == failedQuery } ?: return false
-        failedQueueIds.add(failed.id)
-        PlaybackTransitionGuard.noteFailed(failed.id)
+        if (marks) {
+            failedQueueIds.add(failed.id)
+            PlaybackTransitionGuard.noteFailed(failed.id)
+        }
         val selection = PlaybackTransitionGuard.afterFailure(queue, failed.id, state.songIndex.value, failedQueueIds, skip)
             ?: return false
         if (selection.song.id in failedQueueIds) return false
+        settleFailureRun()
         if (consecutiveFailureSkips >= MAX_CONSECUTIVE_FAILURE_SKIPS) {
             val msg = "Stopping after ${consecutiveFailureSkips + 1} songs in a row could not start; " +
                 "not skipping further (last: $failedQuery)"
@@ -4777,7 +4472,15 @@ object SongPlayer {
             consecutiveFailureSkips = 0
             return false
         }
+        val listEnds = !state.repeatList && selection.index <= state.rowOf(failedQuery)
+        if (listEnds && (!marks || listenerChosenRequest == failedQuery)) return false
         consecutiveFailureSkips += 1
+        if (listEnds) {
+            Log.i(TAG, "The last song of the list could not start; the list ends")
+            cancelNetworkRecovery()
+            state.updatePreparingState(false)
+            return ListEnd.reachedEnd(state, appContext, automatic = true)
+        }
         Log.i(TAG, "Skipping a request that could not start; moving to the next playable row")
         state.updateSongState(
             selection.song.coverUri,
@@ -4797,7 +4500,7 @@ object SongPlayer {
         return true
     }
 
-    private fun buildMediaItem(streamUrl: String, mimeType: String?, identity: NativePlaybackIdentity? = null): MediaItem {
+    fun buildMediaItem(streamUrl: String, mimeType: String?, identity: NativePlaybackIdentity? = null): MediaItem {
         val trimmedCover = metaCover.trim()
         val artworkUri = when {
             trimmedCover.isEmpty() -> null
@@ -4825,6 +4528,55 @@ object SongPlayer {
     /** The player that plays the current song on this phone, for Stats for nerds; null when none is built. */
     fun activeExoPlayer(): ExoPlayer? = player
 
+    /** The player that fades in during a transition between two songs; null outside of one. */
+    fun standbyExoPlayer(): ExoPlayer? = secondaryPlayer
+
+    /** The transition processor and the visualizer of the current song and of the one that fades in. */
+    fun activeFilter(): CrossfadeFilterAudioProcessor? = currentPlayerFilter
+    fun standbyFilter(): CrossfadeFilterAudioProcessor? = secondaryPlayerFilter
+    fun activeVisualizer(): BeatVisualizerAudioProcessor? = currentPlayerVisualizer
+    fun standbyVisualizer(): BeatVisualizerAudioProcessor? = secondaryPlayerVisualizer
+
+    /** Marks [standby] as the player that fades in: from here on a blend between two songs runs. */
+    fun beginBlend(standby: NativePlayerBundle) {
+        isCrossfading = true
+        secondaryPlayer = standby.player
+        secondaryPlayerFilter = standby.filter
+        secondaryPlayerVisualizer = standby.visualizer
+    }
+
+    /** Records that [target] plays the song [songId], requested as [query], and returns that identity. */
+    fun identify(target: ExoPlayer, query: String, songId: Int): NativePlaybackIdentity =
+        newNativePlaybackIdentity(query, songId).also { nativeIdentityByPlayer[target] = it }
+
+    /**
+     * Drops the song recorded for [target], before that player is released. A blend into it that failed
+     * to start ends too; as long as one counts as running, the end of the current song starts nothing.
+     */
+    fun forgetIdentity(target: ExoPlayer) {
+        nativeIdentityByPlayer.remove(target)
+        if (target === secondaryPlayer) cancelCrossfade()
+    }
+
+    /** [StreamAddresses.resolve] for a preparation thread; throws when nothing resolves within 12 seconds. */
+    fun resolveStreamUrlBlocking(query: String, context: Context): String =
+        BlockingCalls.await(12_000L) { addresses.resolve(query, context) }
+
+    /**
+     * Whether the active output holds the song [songId]: the item of the Spotify page while it
+     * owns playback, otherwise the item of this phone's own player. Null before a player exists.
+     */
+    fun outputHoldsSong(songId: Int): Boolean? {
+        val song = songForQuery(currentRequest)
+        if (webPlaybackActive()) {
+            val observed = SpotifyWebPlayer.currentItemId
+            if (!SPOTIFY_ID.matches(observed)) return false
+            return if (song == null) observed.hashCode() == songId else observed == song.spotifyTrackId
+        }
+        val identity = nativeIdentityByPlayer[player ?: return null] ?: return song?.id == songId
+        return identity.query == currentRequest && identity.songId == songId
+    }
+
     fun webPlaybackActive(): Boolean {
         if (ProtectedOwnership.nativeOwns()) return false
         return SpotifyWebPlayer.ownsPlayback || SpotifyWebPlayer.isAudible
@@ -4832,106 +4584,11 @@ object SongPlayer {
 
     private fun buildAudioAttributes(): AudioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
-        .setContentType(C.CONTENT_TYPE_MUSIC)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
         .build()
 
-    /** Compressed audio queued in an offloaded audio track; see [RenderersFactoryShim.buildAudioSink]. */
-    private const val OFFLOAD_BUFFER_DURATION_US = 15_000_000
-
-    /** Offload buffer length, in playing time, when the stream reports its bitrate. */
-    private const val OFFLOAD_BUFFER_PLAYING_US = 8_000_000L
-
-    /**
-     * Sizes offloaded audio tracks by the stream's own bitrate.
-     *
-     * Media3 sizes an offload buffer from the codec's highest possible bitrate, so a 15 s
-     * setting holds 40 s or more of a typical 256 kbit/s AAC stream. The renderer lets the
-     * playback thread sleep only while that buffer is full, and the player keeps 15 s of
-     * streamed audio (10 s for local files) ahead of the playback position, so a buffer larger
-     * than that could not stay full and the thread stayed awake for long stretches of every
-     * song. With a known bitrate the buffer holds [OFFLOAD_BUFFER_PLAYING_US] of audio, which
-     * the player can always keep full. Other output modes, and streams with no bitrate, use
-     * the Media3 sizing.
-     */
-    private class OffloadBufferSizeProvider : androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider(
-        androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
-            .setOffloadBufferDurationUs(OFFLOAD_BUFFER_DURATION_US),
-    ) {
-        override fun get1xBufferSizeInBytes(
-            minBufferSizeInBytes: Int,
-            encoding: Int,
-            outputMode: Int,
-            pcmFrameSize: Int,
-            sampleRate: Int,
-            bitrate: Int,
-        ): Int {
-            val standard = super.get1xBufferSizeInBytes(
-                minBufferSizeInBytes, encoding, outputMode, pcmFrameSize, sampleRate, bitrate,
-            )
-            if (outputMode != DefaultAudioSink.OUTPUT_MODE_OFFLOAD || bitrate <= 0) return standard
-            val sized = OFFLOAD_BUFFER_PLAYING_US * bitrate / 8L / 1_000_000L
-            if (sized <= 0L) return standard
-            return minOf(standard.toLong(), sized).toInt()
-        }
-    }
-
-    private class RenderersFactoryShim(
-        context: Context,
-        val filter: CrossfadeFilterAudioProcessor,
-        val visualizer: BeatVisualizerAudioProcessor,
-    ) : DefaultRenderersFactory(context) {
-        override fun buildAudioRenderers(
-            context: Context,
-            outAudioChannelCount: Int,
-            mediaCodecSelector: MediaCodecSelector,
-            enableAudioTrackPlaybackParams: Boolean,
-            audioSink: AudioSink,
-            eventHandler: Handler,
-            eventListener: AudioRendererEventListener,
-            out: ArrayList<androidx.media3.exoplayer.Renderer>,
-        ) {
-            super.buildAudioRenderers(
-                context,
-                outAudioChannelCount,
-                mediaCodecSelector,
-                enableAudioTrackPlaybackParams,
-                audioSink,
-                eventHandler,
-                eventListener,
-                out,
-            )
-            PlaybackFfmpeg.add(out, eventHandler, eventListener, audioSink)
-        }
-
-        override fun buildAudioSink(
-            context: Context,
-            enableFloatAudio: Boolean,
-            enableAudioTrackPlaybackParams: Boolean,
-        ): AudioSink {
-            val sink = DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(enableFloatAudio)
-                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioOffloadSupportProvider(DefaultAudioOffloadSupportProvider(context))
-                // Media3 queues up to 50 s of compressed audio in an offloaded track. Once a song
-                // has been written to the end, the playback thread checks every 10 ms until the
-                // track has played out, so that final stretch kept a core busy for up to 50 s per
-                // song. A shorter buffer still lets the processor sleep for seconds between
-                // refills; see OffloadBufferSizeProvider.
-                .setAudioTrackBufferSizeProvider(OffloadBufferSizeProvider())
-                .setAudioProcessorChain(SoundFx.chain(filter, visualizer))
-                .build()
-            // Bit-perfect USB output asks for a matching mixer before each output opens, while it
-            // is on; otherwise the wrapper only passes every call on.
-            return com.music.spotui.audio.BitPerfect.wrap(context, sink)
-        }
-
-        override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
-            return ProtectedCodec.adapterFactory(super.getCodecAdapterFactory()) as MediaCodecAdapter.Factory
-        }
-    }
-
-    private val playerIsLocalSource = java.util.WeakHashMap<ExoPlayer, Boolean>()
-    private val playerIsDirect = java.util.WeakHashMap<ExoPlayer, Boolean>()
+    /** Chooses for each player between the audio chip and decoded sound. */
+    private val offload = PlayerOffload(scope)
 
     private fun isLocalUriString(pathOrUrl: String?): Boolean {
         if (pathOrUrl.isNullOrBlank()) return false
@@ -4942,177 +4599,39 @@ object SongPlayer {
 
     /** Records whether [target] reads from local storage/cache and updates its wake lock mode. */
     @JvmStatic
-    fun markPlayerLocality(target: ExoPlayer?, isLocal: Boolean) {
-        if (target == null) return
-        synchronized(playerIsLocalSource) {
-            playerIsLocalSource[target] = isLocal
-        }
-        val active = target === player || target === secondaryPlayer
-        val wakeMode = AudioOffloadPolicy.recommendedWakeMode(isActivePlayer = active, isLocalSource = isLocal)
-        runCatching { target.setWakeMode(wakeMode) }
-    }
+    fun markPlayerLocality(target: ExoPlayer?, isLocal: Boolean) = offload.markLocality(target, isLocal)
 
-    private fun isCrossfadeDjActiveOrConfigured(): Boolean {
-        if (isCrossfading) return true
-        val ctx = appCtx ?: return false
-        return transitionsShapeSound(ctx)
-    }
-
-    /**
-     * True when blends are on (Crossfade or Automix) and the chosen transition style changes the
-     * sound of the songs (filters, echo, tape stop). Each player's transition processor then stays
-     * in its audio chain, and hardware offload stays off, so the effect can be applied when the
-     * blend starts.
-     */
-    private fun transitionsShapeSound(ctx: Context): Boolean {
-        val blends = getCrossfadeMs(ctx) > 0 || com.music.spotui.automix.Automix.metering
-        return blends && (isCrossfadeDjMode(ctx) || com.music.spotui.automix.Transitions.shapesSound())
-    }
-
-    /**
-     * Re-evaluates hardware audio offload eligibility for the active player after sound settings,
-     * DJ mode, or screen visibility changes.
-     */
+    /** Whether a player has the saved file at [path] open, so that it must not be written over. Any thread. */
     @JvmStatic
-    fun refreshAudioOffload() {
-        val ctx = appCtx ?: return
-        val active = player ?: return
-        applyAudioOffloadForPlayer(ctx, active)
-    }
+    fun isReadingFile(path: String): Boolean = offload.isReadingFile(path)
 
-    /**
-     * Updates [target]'s ExoPlayer [TrackSelectionParameters.AudioOffloadPreferences] based on
-     * whether any active audio processor, Direct capture, speed/pitch adjustment, or live
-     * visualizer currently requires decoded PCM samples.
-     */
+    /** Decides about the audio chip again after sound settings, DJ mode or the visible screen changed. */
     @JvmStatic
-    fun applyAudioOffloadForPlayer(context: Context, target: ExoPlayer?) {
-        applyAudioOffload(context, target, promoting = false)
-    }
+    fun refreshAudioOffload() = offload.refresh()
 
-    /**
-     * The standby player that takes over at a track boundary (no overlap) and whose offload
-     * choice was made before it started; see [prepareBoundaryOffload]. Main thread.
-     */
-    private var boundaryOffloadPlayer: ExoPlayer? = null
-
-    /**
-     * The player that stays on decoded audio until its next track because it was asked to seek
-     * while hardware offload was allowed; see [holdOffloadForSeek]. Main thread.
-     */
-    private var seekOffloadHold: ExoPlayer? = null
-
-    /**
-     * Moves the active player to decoded audio before a seek while hardware offload is allowed,
-     * and keeps it there until its next track starts ([releaseSeekOffloadHold]).
-     *
-     * A seek releases the offloaded audio track and opens a new one on the same offload stream
-     * straight away. On the Pixel 7a the platform does not always reset that stream's position
-     * in between: the new track then reports the old track's position (AudioTrack logs "startup
-     * glitch detected"), and the player stays in BUFFERING, with the audio already loaded, until
-     * the next track. Decoded audio is mixed by the platform and does not reuse the offload
-     * stream. The rest of the song is decoded in software; the next track is evaluated again.
-     * Call it on the player's application thread, before the seek.
-     */
+    /** Decides whether [target] may play through the audio chip (see [PlayerOffload.applyTo]). */
     @JvmStatic
-    fun holdOffloadForSeek() {
-        val p = player ?: return
-        val context = appCtx ?: return
-        if (Looper.myLooper() != p.applicationLooper) return
-        val mode = runCatching { p.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode }.getOrNull()
-        if (mode == null || mode == androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED) return
-        seekOffloadHold = p
-        applyAudioOffload(context, p, promoting = false)
-    }
+    fun applyAudioOffloadForPlayer(context: Context, target: ExoPlayer?) =
+        offload.applyTo(context, target, promoting = false)
+
+    /** Moves the active player to decoded sound before a seek (see [PlayerOffload.holdForSeek]). */
+    @JvmStatic
+    fun holdOffloadForSeek() = offload.holdForSeek()
+
+    /** Continues the current song with decoded audio after [OffloadCheck] found it silent. Main thread. */
+    internal fun replaceSilentOffload() = offload.replaceSilent()
+
+    /** Lets the audio chip sleep while a song is paused (see [PlayerOffload.renewPaused]). */
+    internal fun renewPausedOffload() = offload.renewPaused()
 
     /** Ends the decoded-audio hold of [target] when a new track starts on it or it is released. */
     @JvmStatic
-    fun releaseSeekOffloadHold(target: ExoPlayer?) {
-        if (target != null && seekOffloadHold === target) seekOffloadHold = null
-    }
+    fun releaseDecodedHold(target: ExoPlayer?) = offload.releaseHold(target)
 
-    /**
-     * Chooses hardware audio offload for a prepared standby player that is about to replace the
-     * active player at a track boundary, while the standby is still paused. The track selection
-     * change then resets its audio renderer before the first sample is heard; made after the start,
-     * the same change would interrupt the song that has just begun. The outgoing player has
-     * already played to the end of its track at this point. Without this, every song that starts
-     * from a prepared standby was decoded in software for its whole length.
-     */
+    /** Chooses for a standby that is about to take over at a track boundary (see [PlayerOffload.prepareBoundary]). */
     @JvmStatic
-    fun prepareBoundaryOffload(context: Context, target: ExoPlayer?) {
-        if (target == null) return
-        boundaryOffloadPlayer = target
-        applyAudioOffload(context, target, promoting = true)
-    }
-
-    /**
-     * Applies the offload choice for [target]. [promoting] is true for a standby that is replacing
-     * the active player at a track boundary: it is then treated as the active player, and the
-     * handoff itself does not count as a crossfade.
-     */
-    private fun applyAudioOffload(context: Context, target: ExoPlayer?, promoting: Boolean) {
-        if (target == null) return
-        // Only the active player may use hardware offload. The platform keeps one offloaded
-        // stream per output, so a standby player that opened its own offloaded track would
-        // invalidate the active one; each side then recreates its track and the other loses its
-        // queued audio, which is heard as skips, stalls and position jumps. A standby is
-        // re-evaluated when it is promoted (see finalizeCrossfade).
-        val standby = !promoting && player != null && target !== player
-        val directOwned = synchronized(playerIsDirect) { playerIsDirect[target] == true } ||
-            PlaybackStart.isDirectCodecScoped() ||
-            PlaybackStart.isDirectOwnedBy(target)
-        val soundFxActive = SoundFx.isProcessingActive(context, target)
-        val params = runCatching { target.playbackParameters }.getOrNull()
-        val speedOrPitchChanged = params != null &&
-            (kotlin.math.abs(params.speed - 1f) > 0.001f || kotlin.math.abs(params.pitch - 1f) > 0.001f)
-        val crossfadeActive = (isCrossfading && !promoting) ||
-            (target === player && currentPlayerFilter?.enabled == true) ||
-            (target === secondaryPlayer && secondaryPlayerFilter?.enabled == true) ||
-            transitionsShapeSound(context)
-        val djEnabled = com.music.spotui.dj.DjAudio.isEnabled()
-        val liveVisualizer = com.music.spotui.lyrics.SpicyPerformance.analyze() && (
-            com.music.spotui.audio.PlaybackVisualizer.INSTANCE.isActiveObserver() ||
-                com.music.spotui.play.PlayingBars.isActiveObserver()
-            )
-        val seekHold = seekOffloadHold === target
-        // A music video's sound stays decoded: its picture is held to this player's position, and
-        // offloaded playback reports the position in steps of a quarter of a second.
-        val videoSound = target === videoAudioPlayer
-        val enableOffload = !standby && !seekHold && !videoSound && AudioOffloadPolicy.shouldEnableOffload(
-            directOwned = directOwned,
-            soundFxActive = soundFxActive,
-            speedOrPitchChanged = speedOrPitchChanged,
-            crossfadeActive = crossfadeActive,
-            djAudioEnabled = djEnabled,
-            liveVisualizerActive = liveVisualizer,
-        )
-        val desired = AudioOffloadPolicy.buildPreferences(enableOffload)
-        val applyBlock = Runnable {
-            runCatching {
-                val current = target.trackSelectionParameters.audioOffloadPreferences
-                if (current != desired) {
-                    Log.i(
-                        "SpotishitAudio",
-                        "audio offload allowed=$enableOffload player=${System.identityHashCode(target)} " +
-                            "standby=$standby promoting=$promoting seekHold=$seekHold video=$videoSound direct=$directOwned fx=$soundFxActive " +
-                            "speed=$speedOrPitchChanged crossfade=$crossfadeActive dj=$djEnabled " +
-                            "visualizer=$liveVisualizer",
-                    )
-                    target.trackSelectionParameters = target.trackSelectionParameters
-                        .buildUpon()
-                        .setAudioOffloadPreferences(desired)
-                        .build()
-                }
-            }
-        }
-        val looper = target.applicationLooper
-        if (looper == Looper.myLooper()) {
-            applyBlock.run()
-        } else {
-            Handler(looper).post(applyBlock)
-        }
-    }
+    fun prepareBoundaryOffload(context: Context, target: ExoPlayer?) =
+        offload.prepareBoundary(context, target)
 
     @Volatile
     private var playAlongsideWatched = false
@@ -5139,17 +4658,19 @@ object SongPlayer {
     }
 
     fun createPlayerWithFilter(context: Context, handleAudioFocus: Boolean): NativePlayerBundle {
-        val crossfadeFilter = CrossfadeFilterAudioProcessor { isCrossfadeDjActiveOrConfigured() }
+        val crossfadeFilter = CrossfadeFilterAudioProcessor { offload.isCrossfadeDjActiveOrConfigured() }
         val beatVisualizer = BeatVisualizerAudioProcessor(1f)
-        val renderers = RenderersFactoryShim(context, crossfadeFilter, beatVisualizer)
+        val outputDelay = OutputDelay()
+        val trackSelector = DefaultTrackSelector(context)
+        val renderers = PlaybackRenderers(context, trackSelector, crossfadeFilter, beatVisualizer, outputDelay)
         ProtectedCodec.configure(renderers)
         val directScoped = PlaybackStart.isDirectCodecScoped()
-        val builder = ExoPlayer.Builder(context)
-        ResourceMedia.buffers(builder, false)
+        val builder = ExoPlayer.Builder(context).setTrackSelector(trackSelector)
+        ResourceMedia.buffers(builder, outputDelay)
         ProtectedBuffering.configure(builder)
         val upstreamFactory = cacheDataSourceFactory(context)
         val wrapped = ProviderBridge.current().wrapMediaSource(upstreamFactory) ?: upstreamFactory
-        val mediaSourceFactory = DefaultMediaSourceFactory(wrapped)
+        val mediaSourceFactory = DefaultMediaSourceFactory(com.music.spotui.cache.SavedFileDataSource.Factory(context, wrapped))
         builder.setMediaSourceFactory(mediaSourceFactory)
         builder.setRenderersFactory(renderers)
         // Audio focus follows the "Play alongside other audio" setting; pausing when headphones
@@ -5160,11 +4681,10 @@ object SongPlayer {
         // Standby players hold no wake lock until promoted; active players default to local wake
         // mode and upgrade to network wake mode only while streaming uncached remote media.
         builder.setWakeMode(
-            AudioOffloadPolicy.recommendedWakeMode(isActivePlayer = handleAudioFocus, isLocalSource = true),
+            AudioOffloadPolicy.recommendedWakeMode(isActivePlayer = handleAudioFocus, isLocalSource = true, isLoading = false),
         )
         val built = builder.build()
-        synchronized(playerIsDirect) { playerIsDirect[built] = directScoped }
-        synchronized(playerIsLocalSource) { playerIsLocalSource[built] = true }
+        offload.created(built, directScoped)
         built.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
             override fun onOffloadedPlayback(isOffloadedPlayback: Boolean) {
                 Log.i("SpotishitAudio", "audio offload active=$isOffloadedPlayback player=${System.identityHashCode(built)}")
@@ -5211,6 +4731,7 @@ object SongPlayer {
      */
     private class NativeEndListener(private val owner: ExoPlayer) : Player.Listener {
         private var stallWatch: Job? = null
+        private var playsWhenReady = owner.playWhenReady
 
         private fun watchRebuffer() {
             if (stallWatch?.isActive == true || awaitingStart) return
@@ -5222,6 +4743,8 @@ object SongPlayer {
             val token = currentRequestToken
             stallWatch = scope.launch(Dispatchers.Main) {
                 val started = SystemClock.elapsedRealtime()
+                val growth = BufferGrowth(started)
+                growth.sinceGrowth(started, owner.bufferedPosition)
                 val key = activePluginCacheKey
                 if (key != null && withContext(Dispatchers.IO) {
                         com.music.spotui.cache.PlaybackCache.isFullyCached(context, key)
@@ -5233,8 +4756,14 @@ object SongPlayer {
                     withTimeoutOrNull(3_500L) { network.first { it.offline } } != null
                 if (!lostInternet) {
                     if (!isStillBuffering(identity, token)) return@launch
+                    noteSlowSource(context, identity.query, SystemClock.elapsedRealtime() - started)
                     NetworkNotice.recordSlowFirstBytes("playback-buffer", SystemClock.elapsedRealtime() - started)
-                    withTimeoutOrNull(7_000L) { network.first { it.offline } }
+                    // A slow stream that still brings audio is waited for; opening it again would lose that audio.
+                    while (isStillBuffering(identity, token)) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (BufferGrowth.rebufferFailed(now - started, growth.sinceGrowth(now, owner.bufferedPosition))) break
+                        if (withTimeoutOrNull(500L) { network.first { it.offline } } != null) break
+                    }
                 }
                 if (isStillBuffering(identity, token)) {
                     failTerminally(context, identity.query, allowQueueAdvance = false, networkFailure = true)
@@ -5242,12 +4771,37 @@ object SongPlayer {
             }
         }
 
+        /** Notes that the source of [query] kept its song waiting for [ms] ([DriveSongs]). */
+        private fun noteSlowSource(context: Context, query: String, ms: Long) {
+            val song = songForQuery(query) ?: return
+            val provider = servingProviderId(query) ?: return
+            com.music.spotui.drive.DriveSongs.waited(context, song.spotifyTrackId, provider, ms)
+        }
+
         private fun isStillBuffering(identity: NativePlaybackIdentity, token: Long): Boolean =
             player === owner && nativeIdentityByPlayer[owner] === identity &&
                 isCurrentPlaybackRequest(identity.query, token) && owner.playWhenReady &&
                 owner.playbackState == Player.STATE_BUFFERING
 
+        /**
+         * Chooses hardware offload for the item the player just received, before its audio starts.
+         * The choice made for the item before would otherwise stay until a later event, and
+         * changing it then resets the audio output in the middle of the song.
+         */
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem != null) appCtx?.let { applyAudioOffloadForPlayer(it, owner) }
+        }
+
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // The player also reports a new reason for a pause that lasts: one that lost the sound
+            // to another app is paused once more for the next song, which is not the listener's pause.
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                refusedSound = java.lang.ref.WeakReference(owner)
+            } else if (refusedSound?.get() === owner) {
+                refusedSound = null
+            }
+            if (playWhenReady == playsWhenReady) return
+            playsWhenReady = playWhenReady
             if (!playWhenReady) stallWatch?.cancel()
             if (player === owner && playWhenReady) selfPausePending = false
             if (player === owner && !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
@@ -5277,7 +4831,8 @@ object SongPlayer {
             }
             // An episode copy that plays counts as started; a later start uses it again.
             if (isPlaying && episodeCopyAttempt?.first == currentRequest) episodeCopyAttempt = null
-            nativePlayingChanged?.invoke(isPlaying)
+            if (isPlaying) offerNextAgain()
+            if (isPlaying) nativePlayingChanged?.invoke(true) else showStopped()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -5288,6 +4843,8 @@ object SongPlayer {
                 NetworkNotice.recordTimeout("exoplayer")
             }
             if (handleMusicVideoError(owner, error)) return
+            if (handleOwnFileError(owner, error)) return
+            if (heldForOtherSound(owner)) return
             val lanToken = phoneLanStreamToken
             val lanQuery = phoneLanStreamQuery?.takeIf { lanToken == currentRequestToken }
             if (lanQuery != null) {
@@ -5304,7 +4861,7 @@ object SongPlayer {
                 if (reached > 1_500L) setRestorePoint(lanQuery, reached)
                 Log.w(TAG, "paired phone stream failed (${error.errorCodeName}) at $reached ms; falling back to TV providers")
                 val song = songForQuery(lanQuery)
-                if (song != null && PluginRoutes.streamRouted()) {
+                if (song != null && PluginRoutes.streamRouted(lanQuery)) {
                     playThroughPluginChain(appContext, lanQuery, song, lanToken, PluginRoutes.pinFor(appContext, song))
                 } else {
                     retryWithConfiguredFallback(lanQuery, appContext, lanToken)
@@ -5327,7 +4884,12 @@ object SongPlayer {
             val sourceFailure = PlaybackRecoveryPolicy.isSourceStreamFailure(error)
             val networkErr = !sourceFailure && PlaybackRecoveryPolicy.isNetworkPlaybackException(error)
             val poorOrOffline = NetworkNotice.isPoorOrOffline(appContext)
-            if ((networkErr || sourceFailure || NetworkNotice.isOffline(appContext)) && poorOrOffline) {
+            // An extension's stream that is read once, front to back, keeps only its latest part. A
+            // seek to before that part is served by a new stream from the same provider, which has
+            // not failed. When the new stream cannot reach the position either, it has.
+            val rewind = PlaybackRecoveryPolicy.isRewindPastStream(error.errorCode) &&
+                pluginStreamRewound != (query to providerId) && !NetworkNotice.isOffline(appContext)
+            if (!rewind && (networkErr || sourceFailure || NetworkNotice.isOffline(appContext)) && poorOrOffline) {
                 // On a poor or missing connection every source would stall the same way, so the
                 // song waits for the connection and resumes at the same moment.
                 lastFailureWasNetwork = true
@@ -5338,25 +4900,37 @@ object SongPlayer {
                 failTerminally(appContext, query, allowQueueAdvance = false, networkFailure = true)
                 return
             }
-            activePluginCacheKey?.let { key ->
-                for ((route, stream) in recentPluginUrls.snapshot()) {
-                    if (pluginMediaKey(route.first, route.second, route.third, stream) == key) recentPluginUrls.remove(route)
-                }
+            val playedKey = activePluginCacheKey
+            playedKey?.let { key ->
+                extensionStreams.forgetAddresses(key)
                 setActiveCacheKey(null)
                 if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED) {
-                    removeWrongCopy(appContext, key)
+                    extensionStreams.removeWrongCopy(appContext, key)
                 }
             }
-            // A transfer cut on a working connection is opened once more at the same moment; a
-            // second cut, or any other failure, moves the song to the next source.
-            if (networkErr && pluginStreamReopened != (query to providerId)) {
-                pluginStreamReopened = query to providerId
-                Log.w(TAG, "plugin stream from $providerId was interrupted (${error.errorCodeName}) at $reached ms; opening it again")
+            if (rewind) {
+                pluginStreamRewound = query to providerId
+                Log.i(TAG, "plugin stream from $providerId does not reach back to $reached ms; opening it again from there")
                 playThroughPluginChain(appContext, query, song, token, PluginRoutes.pinFor(appContext, song))
                 return
             }
+            // A transfer cut on a working connection, or an address the server no longer accepts
+            // (it ended, or it was kept from another network), is opened once more at the same
+            // moment; a second cut, or any other failure, moves the song to the next source. For a
+            // refused address the source is told to ask for a new one instead of the one it keeps.
+            val refused = PlaybackRecoveryPolicy.isRefusedAddress(error)
+            if ((networkErr || refused) && pluginStreamReopened != (query to providerId)) {
+                pluginStreamReopened = query to providerId
+                Log.w(TAG, "plugin stream from $providerId was interrupted (${error.errorCodeName}) at $reached ms; opening it again")
+                playThroughPluginChain(
+                    appContext, query, song, token, PluginRoutes.pinFor(appContext, song),
+                    renewFrom = providerId.takeIf { refused },
+                )
+                return
+            }
+            if (networkErr || PlaybackRecoveryPolicy.isServerFailure(error)) serverFailedFor = query
             Log.w(TAG, "plugin stream from $providerId failed (${error.errorCodeName}) at $reached ms; trying the next provider")
-            pluginFailedProviders.getOrPut(query) { mutableSetOf() }.add(providerId)
+            leaveStream(appContext, query, providerId, playedKey)
             val chosen = (PluginRoutes.pinFor(appContext, song) as? PluginRoutes.Pin.Host)?.providerId
             if (chosen == providerId) pinGaveWay = query to providerId
             playThroughPluginChain(appContext, query, song, token, PluginRoutes.pinFor(appContext, song))
@@ -5375,6 +4949,7 @@ object SongPlayer {
                     }
                     Player.STATE_READY -> {
                         nativeBuffering = false
+                        pluginStreamRewound = null
                         if (!awaitingStart && !networkRecoveryActive) boundState?.updatePreparingState(false)
                         updateKnownDuration(owner)
                         verifyPluginStreamLength(owner)
@@ -5393,7 +4968,6 @@ object SongPlayer {
             if (owner.mediaItemCount == 0) return
             val identity = nativeIdentityByPlayer[owner] ?: return
             if (identity.query != currentRequest) return
-            if (recoverUnexpectedlyShortLocalPlayback(owner, identity)) return
             PlaybackStart.onDirectTrackEnded(appCtx, identity.query, owner)
             nativePlaybackEnded?.invoke(identity)
         }
@@ -5424,7 +4998,6 @@ object SongPlayer {
     fun ensureCreated(context: Context) {
         val appContext = context.applicationContext
         ensurePlayer(appContext)
-        latestSeekTarget
         if (ProtectedSpotify.hasPendingSeek()) {
             // A Direct attempt limits a seek to the track length, which is 0 until it is known, so
             // a target requested earlier (the restore point, or a seek while the song started) is
@@ -5444,64 +5017,6 @@ object SongPlayer {
             player?.pause()
         }
     }
-
-    /**
-     * Resolves the play URL for a query string. Uses a local file, the in-memory stream cache,
-     * the captured playback cache, a downloaded file, and finally the YouTube player for an
-     * explicit YouTube link. Suspends on IO; throws when nothing resolves.
-     */
-    private suspend fun resolveStreamUrl(query: String, context: Context, forPlayback: Boolean = false): String {
-        val appContext = context.applicationContext
-        val song = songForQuery(query)
-        val quality = context.let { getQuality(it) }
-
-        // Local / downloaded / cache fast path
-        if (appContext != null) {
-            val localPath = query.takeIf { it.startsWith("file://") }?.removePrefix("file://")
-                ?: query.takeIf { it.startsWith(".file") }?.removePrefix(".file")
-            if (localPath != null && File(localPath).exists()) {
-                return localPath
-            }
-        }
-
-        // A podcast episode's address comes from the catalog, asked again after a rejected file.
-        if (query.startsWith("episode:")) {
-            return com.music.spotui.podcast.Podcasts.audioUrl(
-                appContext ?: context,
-                query.removePrefix("episode:").substringBefore('?'),
-                refresh = true,
-            )?.first ?: throw IllegalStateException("No audio file for $query")
-        }
-
-        val cachedUrl = streamCache[query]
-        if (cachedUrl != null) return cachedUrl
-
-        // Spotify-captured cache file
-        if (appContext != null && song != null) {
-            spotifyCachedPlaybackPath(appContext, song)?.let { return it }
-        }
-        val downloadedPath = appContext?.let { downloadedPathForQuery(it, query) }
-        if (downloadedPath != null && File(downloadedPath).exists()) {
-            return downloadedPath
-        }
-
-        // An explicit YouTube link resolves through the YouTube player.
-        val videoId = song?.url?.let { videoIdFromYouTubeLink(it) } ?: videoIdFromYouTubeLink(query)
-        if (videoId != null) {
-            val audioQuality = (quality as? StreamQuality)?.audioQuality ?: null
-            val playback = resolveYtPlayback(query, audioQuality ?: AudioQuality.AUTO, context)
-            if (playback != null) {
-                streamCache[query] = playback.streamUrl
-                if (!forPlayback) cacheIntro(playback.streamUrl, appContext ?: context)
-                sourceCache[query] = "yt"
-                return playback.streamUrl
-            }
-        }
-
-        throw IllegalStateException("Could not resolve a stream for $query")
-    }
-
-    private fun getQuality(context: Context): StreamQuality = currentStreamingQuality(context)
 
     /**
      * The shared playback cache. Its size limit and eviction order come from
@@ -5543,43 +5058,7 @@ object SongPlayer {
             .setCache(cache)
             .setUpstreamDataSourceFactory(DefaultDataSource.Factory(context, trackedFactory))
             .setCacheWriteDataSinkFactory(com.music.spotui.cache.PlaybackCache.sinkFactory(cache))
-            .setFlags(2)
-    }
-
-    private fun cacheIntro(url: String, appContext: Context) {
-        if (url.startsWith("http", ignoreCase = true) && isPreloadEnabled(appContext)) {
-            runCatching {
-                val dataSource = cacheDataSourceFactory(appContext).createDataSource()
-                val spec = DataSpec.Builder()
-                    .setUri(Uri.parse(url))
-                    .setLength(PRELOAD_BYTES)
-                    .build()
-                CacheWriter(dataSource, spec, null, null).cache()
-            }.onFailure { error ->
-                Log.d(TAG, "intro preload skipped: ${error.message}")
-            }
-        }
-    }
-
-    private suspend fun resolveYtPlayback(query: String, audioQuality: AudioQuality, context: Context): YTPlayerUtils.PlaybackData? {
-        // Sets up the YouTube client on first use and starts its visitor data request alongside the search.
-        com.music.spotui.net.YouTubeSession.prepare()
-        val song = songForQuery(query)
-        var videoId = song?.url?.let { videoIdFromYouTubeLink(it) } ?: videoIdFromYouTubeLink(query)
-        if (videoId == null && song != null && song.title.isNotBlank()) {
-            val searchText = searchTextForPlayback(song)
-            val candidates = withTimeoutOrNull(6_000L) {
-                resolveVideoCandidates(searchText, com.metrolist.innertube.YouTube.SearchFilter.FILTER_SONG)
-            }.orEmpty()
-            val best = candidates
-                .map { ytmusicTransferScore(it, song.title, song.durationMs) }
-                .maxByOrNull { it.score }
-            videoId = best?.candidate?.id ?: candidates.firstOrNull()?.id
-        }
-        val targetVideoId = videoId ?: return null
-        val connectivityManager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        val result = YTPlayerUtils.playerResponseForPlayback(targetVideoId, null, audioQuality, connectivityManager)
-        return result.getOrNull()
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
     fun onSpotifyWebTrackEnded(kind: String, id: String) {
@@ -5601,77 +5080,47 @@ object SongPlayer {
      */
     private fun stopVisualizerCaptureIfIdle(@Suppress("UNUSED_PARAMETER") appContext: Context) = Unit
 
-    // Downloading state shared with the download flow. Row states live in DownloadRows, which
-    // tokens each request so a late completion cannot clear a newer one.
-    private val downloadRows = DownloadRows()
-    var onDownloadsChanged: (() -> Unit)? = null
-        internal set
+    /** The downloads that screens and the playlist download start. */
+    private val downloads = SongDownloads(scope, lengthOf = { query ->
+        player?.let { updateKnownDuration(it) }
+        songByQuery[query]?.durationMs ?: 0
+    })
 
-    private val downloadingSongs = ConcurrentHashMap<String, SongsModel>()
-    private val downloadProgressMap = ConcurrentHashMap<String, Int>()
+    var onDownloadsChanged: (() -> Unit)?
+        get() = downloads.onChanged
+        internal set(value) { downloads.onChanged = value }
 
-    fun downloadProgress(query: String): Int = downloadProgressMap[query] ?: -1
+    fun downloadProgress(query: String): Int = downloads.progress(query)
 
-    internal fun updateDownloadProgress(query: String, bytesWritten: Long, totalBytes: Long) {
-        if (totalBytes <= 0) return
-        val percent = ((bytesWritten.toDouble() / totalBytes) * 100).toInt().coerceIn(0, 100)
-        if (downloadProgressMap.computeIfPresent(query) { _, _ -> percent } != null) {
-            com.music.spotui.downloads.DownloadActivity.progress(query, percent / 100f)
-        }
-    }
+    internal fun updateDownloadProgress(query: String, bytesWritten: Long, totalBytes: Long) =
+        downloads.updateProgress(query, bytesWritten, totalBytes)
 
-    fun isDownloading(query: String): Boolean {
-        reapDownloads()
-        return downloadRows.isDownloading(query)
-    }
+    /** Takes in what the download of [query] does now (see [SongDownloads.step]). */
+    internal fun downloadStep(query: String, step: com.music.spotui.plugin.host.dispatch.DownloadStep) = downloads.step(query, step)
 
-    /**
-     * Whether a download of [query] is running or waiting in the playlist download queue, so a
-     * second request for it would be refused. Main thread only.
-     */
-    fun isDownloadPending(query: String): Boolean =
-        isDownloading(query) || batchDownloadQueue.any { it.url == query }
+    fun isDownloading(query: String): Boolean = downloads.isDownloading(query)
+
+    /** Whether a download of [query] runs or waits, so a second request would be refused. Main thread only. */
+    fun isDownloadPending(query: String): Boolean = downloads.isPending(query)
+
+    /** Whether [query] was asked for by itself and not as one of a playlist or album. */
+    internal fun downloadsAlone(query: String): Boolean = downloads.isAlone(query)
 
     /** The short reason a row failed, or null when its last request did not fail. */
-    fun downloadFailure(query: String): String? = downloadRows.message(query)
+    fun downloadFailure(query: String): String? = downloads.failure(query)
 
-    fun downloadingSnapshot(): List<Pair<SongsModel, Int>> {
-        reapDownloads()
-        return downloadingSongs.entries.map { (query, song) -> song to (downloadProgressMap[query] ?: 0) }
-    }
+    fun downloadingSnapshot(): List<Pair<SongsModel, Int>> = downloads.snapshot()
 
-    /**
-     * Moves rows that have been downloading for longer than the row limit to failed and removes
-     * them from the downloading list. A request that finishes later is ignored by the row.
-     */
-    private fun reapDownloads() {
-        val expired = downloadRows.expire(System.currentTimeMillis(), DownloadRules.rowLimitMs())
-        if (expired.isEmpty()) return
-        expired.forEach { query ->
-            downloadingSongs.remove(query)
-            downloadProgressMap.remove(query)
-            com.music.spotui.downloads.DownloadActivity.finished(query, false)
-        }
-        onDownloadsChanged?.invoke()
-    }
+    /** The progress [downloadingSnapshot] gives an episode whose download waits for a connection. */
+    const val WAITING = -1
 
+    /** Ends the row of [query], whose download the listener called off, without a result. */
+    internal fun downloadCalledOff(query: String) = downloads.calledOff(query)
 
-
-    @Volatile
-    var lastDownloadError: String? = null
-
-    /**
-     * Completes the request that holds [token]. The row is cleared only when the request is still the
-     * current one; a late completion for an expired or replaced request changes nothing.
-     */
-    private fun finishDownloadRow(query: String, token: Long, saved: Boolean) {
-        val message = if (saved) null else (lastDownloadError ?: "Download failed. Try again.")
-        if (!downloadRows.finish(query, token, saved, message)) return
-        downloadingSongs.remove(query)
-        downloadProgressMap.remove(query)
-        com.music.spotui.downloads.DownloadActivity.finished(query, saved)
-        onDownloadsChanged?.invoke()
-    }
+    /** Why the last download failed; the source that failed sets it. */
+    var lastDownloadError: String?
+        get() = downloads.lastError
+        set(value) { downloads.lastError = value }
 
     private fun maybePrepareNextRouteForLocalPlayback() {
         val state = boundState ?: return
@@ -5692,167 +5141,59 @@ object SongPlayer {
         }
     }
 
+    /** Offers the next song again after the app was left paused, which ended its preparation. */
+    private fun offerNextAgain() {
+        if (!com.music.spotui.stream.ProviderBridge.current().nextOfferEnded()) return
+        val context = appCtx ?: return
+        val state = boundState ?: return
+        PlaybackStart.next(context, state.queue.value, state.songId.value, true)
+    }
+
     fun autoCacheNextTrack(context: Context, queue: List<SongsModel>, currentSongId: Int) {
         // Shipped behaviour: warm the start of the next queued tracks (Direct and the other
         // native sources) so they begin playing immediately, before the optional download. The
         // caller runs this once the Spotify web player plays the current song.
         PlaybackStart.next(context, queue, currentSongId, true)
-        if (!isAutoDownloadAfterPlayEnabled(context)) return
+        if (!isAutoDownloadAfterPlayEnabled(context) || DataMode.saverNow(context)) return
         val index = queue.indexOfFirst { it.id == currentSongId }.takeIf { it >= 0 } ?: return
         val next = queue.getOrNull(index + 1) ?: return
-        if (!isDownloaded(context, next)) {
+        if (!isDownloaded(context, next) && !EpisodeDownloads.isEpisode(next.url)) {
             downloadSong(next, context) { }
         }
     }
 
     fun autoDownloadAfterPlayback(song: SongsModel, appContext: Context, onComplete: (Boolean) -> Unit = {}) {
         val ctx = appContext.applicationContext
-        val enabled = isAutoDownloadAfterPlayEnabled(ctx)
+        // The setting saves songs; an episode is downloaded only when the listener asks for it.
+        val enabled = isAutoDownloadAfterPlayEnabled(ctx) && !EpisodeDownloads.isEpisode(song.url)
         val downloaded = isDownloaded(ctx, song)
         Log.d(TAG, "autoDownloadAfterPlayback id=${song.id} '${song.title}' enabled=$enabled downloaded=$downloaded")
-        if (!enabled) return
-        if (downloaded) return
+        if (!enabled || downloaded || DataMode.saverNow(ctx)) return
         downloadSong(song, ctx, true, onComplete)
     }
 
-    /**
-     * Downloads one song. The request goes through [DownloadRequest.start], which tries a completed
-     * local copy, the built-in Direct save for the track being played, and then the download plugins
-     * in the Downloads order. [onComplete] is called once with the result, on the main thread.
-     * A song that is already saved reports success at once, and a song that is already downloading
-     * reports failure without starting a second request.
-     */
-    fun downloadSong(song: SongsModel, context: Context, showFailureToast: Boolean = true, onComplete: (Boolean) -> Unit) {
-        val appContext = context.applicationContext
-        val query = song.url
-        if (query.isBlank()) {
-            lastDownloadError = "No playable source for this track"
-            onComplete(false)
-            return
-        }
-        reapDownloads()
-        val token = downloadRows.begin(query, System.currentTimeMillis())
-        if (token == 0L) {
-            onComplete(false)
-            return
-        }
-        lastDownloadError = null
-        downloadingSongs[query] = song
-        downloadProgressMap[query] = 0
-        com.music.spotui.downloads.DownloadActivity.running(query)
-        onDownloadsChanged?.invoke()
-        val finish: (Boolean) -> Unit = { ok ->
-            finishDownloadRow(query, token, ok)
-            onComplete(ok)
-        }
-        scope.launch(Dispatchers.Main) {
-            // A download again keeps the saved file until the new one replaces it, so a saved
-            // song is not treated as done.
-            val again = PluginRoutes.isRedownload(query) && PluginRoutes.downloadRouted()
-            val saved = !again && withContext(Dispatchers.IO) { isDownloaded(appContext, song) }
-            if (saved) {
-                finish(true)
-                return@launch
-            }
-            player?.let { updateKnownDuration(it) }
-            val knownDuration = songByQuery[query]?.durationMs ?: 0
-            val resolved = if (song.durationMs <= 0 && knownDuration > 0) song.copy(durationMs = knownDuration) else song
-            // With download sources installed, a complete Direct playback copy is saved at Direct's
-            // place in the Downloads order, after the sources ahead of it (such as a lossless one).
-            val reused = !PluginRoutes.downloadRouted() && withContext(Dispatchers.IO) {
-                com.music.spotui.stream.DownloadReuse.start(appContext, resolved, finish)
-            }
-            if (!reused && !DownloadRequest.start(appContext, resolved, finish)) finish(false)
-        }
-    }
+    /** Downloads one song and reports the result once, on the main thread (see [SongDownloads.start]). */
+    fun downloadSong(song: SongsModel, context: Context, showFailureToast: Boolean = true, onComplete: (Boolean) -> Unit) =
+        downloads.start(song, context, onComplete)
 
-    /**
-     * Asks for a lossless copy of [song], which is saved in a lossy format (see
-     * [com.music.spotui.stream.PluginProviderBridge.upgrade]). The row shows the download while it
-     * runs and ends as saved either way, because the song keeps its file when no lossless copy is
-     * found. [onComplete] is called once on the main thread with true when the song now has a
-     * lossless file, and with a note for the row when a source needs its sign-in renewed.
-     */
-    fun upgradeSong(song: SongsModel, context: Context, onComplete: (Boolean, String?) -> Unit) {
-        val appContext = context.applicationContext
-        val query = song.url
-        val bridge = com.music.spotui.stream.ProviderBridge.current() as? com.music.spotui.stream.PluginProviderBridge
-        if (query.isBlank() || bridge == null) {
-            onComplete(false, null)
-            return
-        }
-        reapDownloads()
-        val token = downloadRows.begin(query, System.currentTimeMillis())
-        if (token == 0L) {
-            onComplete(false, null)
-            return
-        }
-        lastDownloadError = null
-        downloadingSongs[query] = song
-        downloadProgressMap[query] = 0
-        com.music.spotui.downloads.DownloadActivity.running(query)
-        onDownloadsChanged?.invoke()
-        val started = bridge.upgrade(appContext, song) { upgraded, note ->
-            finishDownloadRow(query, token, true)
-            onComplete(upgraded, note)
-        }
-        if (!started) {
-            finishDownloadRow(query, token, true)
-            onComplete(false, null)
-        }
-    }
+    /** Waits for the [result] of the download of [query] (see [SongDownloads.await]). */
+    internal suspend fun awaitDownload(query: String, result: Deferred<Boolean>): Boolean = downloads.await(query, result)
 
-    private var batchDownloadJob: Job? = null
-    private val batchDownloadQueue = ArrayDeque<SongsModel>()
+    /** Asks for a lossless copy of a song saved in a lossy format (see [SongDownloads.upgrade]). */
+    fun upgradeSong(song: SongsModel, context: Context, onComplete: (Boolean, String?) -> Unit) =
+        downloads.upgrade(song, context, onComplete)
 
     /** Queues a playlist or album and keeps a small number of downloads moving independently. */
-    fun downloadBatch(songs: List<*>, context: Context) {
-        val appContext = context.applicationContext
-        scope.launch(Dispatchers.Main) {
-            val queued = batchDownloadQueue.mapTo(HashSet()) { it.url }
-            songs.filterIsInstance<SongsModel>().filterTo(batchDownloadQueue) {
-                it.url.isNotBlank() && queued.add(it.url) && !isDownloading(it.url)
-            }
-            if (batchDownloadJob?.isActive == true || batchDownloadQueue.isEmpty()) return@launch
-            batchDownloadJob = scope.launch(Dispatchers.Main) {
-                withContext(Dispatchers.IO) {
-                    com.music.spotui.stream.DownloadRecognition.snapshot(appContext, true)
-                }
-                while (batchDownloadQueue.isNotEmpty()) {
-                    coroutineScope {
-                        repeat(3) {
-                            launch {
-                                while (true) {
-                                    val song = batchDownloadQueue.removeFirstOrNull() ?: break
-                                    val done = CompletableDeferred<Boolean>()
-                                    downloadSong(song, appContext) { done.complete(it) }
-                                    withTimeoutOrNull(DownloadRules.rowLimitMs()) { done.await() }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    fun downloadBatch(songs: List<*>, context: Context) = downloads.startAll(songs, context)
 
-    /**
-     * Stops the downloads of the songs with addresses [urls]: songs waiting in the playlist
-     * download queue are taken out of it, and plugin downloads in progress are ended as not saved.
-     * Main thread only.
-     */
-    fun cancelDownloads(urls: Collection<String>) {
-        if (urls.isEmpty()) return
-        val wanted = urls.toHashSet()
-        batchDownloadQueue.removeAll { it.url in wanted }
-        (ProviderBridge.current() as? com.music.spotui.stream.PluginProviderBridge)?.cancelDownloads(wanted)
-    }
+    /** Stops the downloads of the songs with addresses [urls], waiting ones included. Main thread only. */
+    fun cancelDownloads(urls: Collection<String>) = downloads.cancel(urls)
 
     fun prefetch(query: String, context: Context) {
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val resolved = resolveStreamUrl(query, context, false)
-                cacheIntro(resolved, context)
+                val resolved = addresses.resolve(query, context, false)
+                addresses.cacheIntro(resolved, context)
             }
         }
     }
@@ -5866,17 +5207,23 @@ object SongPlayer {
         if (songs.isEmpty()) return
         registerScreenList(songs)
         if (contextId != null) {
-            com.music.spotui.cache.PredictiveCache.onContextOpened(context, contextId, songs)
+            PredictiveCache.onContextOpened(context, contextId, songs)
         } else {
-            com.music.spotui.cache.PredictiveCache.onVisible(context, songs.take(count.coerceAtLeast(1)))
+            PredictiveCache.onVisible(context, songs.take(count.coerceAtLeast(1)))
         }
         PlaybackStart.visible(songs, context, count)
     }
 
     // ---- Position watch + route prefetch ----
 
-    private val positionState = MutableStateFlow(0L)
-    val positionMs: StateFlow<Long> = positionState.asStateFlow()
+    private val positionState = MutableSharedFlow<Long>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        .apply { tryEmit(0L) }
+
+    /**
+     * Emits when a player takes over and after each seek, also when the position is the same as
+     * the last time. Seek bars read the position again on each value.
+     */
+    val positionMs: SharedFlow<Long> = positionState.asSharedFlow()
 
     /**
      * The playback query and position to resume from after a restart, or null when no local
@@ -5942,7 +5289,7 @@ object SongPlayer {
      */
     private val positionRunnable = Runnable {
         routePrefetchTick()
-        positionState.value = playablePosition()
+        positionState.tryEmit(playablePosition())
     }
 
     private fun startPositionWatch() {
@@ -5957,7 +5304,8 @@ object SongPlayer {
 
     // ---- Crossfade ----
 
-    private fun finalizeCrossfade() {
+    /** Ends a blend that ran to its end: the song that faded in becomes the current one. */
+    fun finalizeCrossfade() {
         val sec = secondaryPlayer
         val old = player
         if (sec == null || old == null) {
@@ -5967,6 +5315,12 @@ object SongPlayer {
         }
         scope.launch(Dispatchers.Main.immediate) {
             val outgoingQuery = nativeIdentityByPlayer[old]?.query ?: currentRequest
+            // Without a blend both songs were reported when the next one was requested.
+            if (nativeIdentityByPlayer[old]?.query == currentRequest) {
+                runCatching { noteHeard(outgoingQuery, old.currentPosition, old.duration) }
+                nativeIdentityByPlayer[sec]?.query?.let(::songForQuery)?.let(PredictiveCache::onBlendedIn)
+                appCtx?.let(CopyPlays::songBegan)
+            }
             val outgoingDirect = PlaybackStart.detachOutgoingDirectForCrossfade(
                 old, outgoingQuery, currentPlayerFilter, currentPlayerVisualizer,
             )
@@ -5994,19 +5348,17 @@ object SongPlayer {
                 secondaryPlayerVisualizer = null
                 sec.setAudioAttributes(buildAudioAttributes(), PlayAlongside.focus(true))
                 sec.setHandleAudioBecomingNoisy(true)
-                val promotedLocal = synchronized(playerIsLocalSource) { playerIsLocalSource[sec] ?: true }
-                markPlayerLocality(sec, promotedLocal)
+                markPlayerLocality(sec, offload.isLocal(sec))
                 // A boundary handoff already chose offload before the standby started; evaluating
                 // it again as a crossfade here would switch the playing song back to decoded audio.
-                val boundary = boundaryOffloadPlayer === sec
-                boundaryOffloadPlayer = null
-                applyAudioOffload(appContext, sec, promoting = boundary)
+                val boundary = offload.takeBoundary(sec)
+                offload.applyTo(appContext, sec, promoting = boundary)
                 val outgoingIdentity = nativeIdentityByPlayer.remove(old)
                 val finishedQuery = outgoingIdentity?.query ?: outgoingQuery
                 if (!PlaybackStart.finishOrParkCrossfadedDirect(appContext, outgoingDirect, finishedQuery)) {
                     PlaybackStart.DirectPcmTap.onTrackStopping(old, appContext, finishedQuery)
                     PlaybackStart.forgetPlayer(old)
-                    releaseSeekOffloadHold(old)
+                    releaseDecodedHold(old)
                     old.stop()
                     old.release()
                 }
@@ -6016,7 +5368,7 @@ object SongPlayer {
                     // (or was parked without offload), the song is checked again as the only
                     // active player, which lets it use hardware offload for the rest of its length.
                     isCrossfading = false
-                    applyAudioOffload(appContext, sec, promoting = false)
+                    offload.applyTo(appContext, sec, promoting = false)
                 }
                 val identity = nativeIdentityByPlayer[sec]
                 if (identity != null) currentRequest = identity.query
@@ -6025,10 +5377,27 @@ object SongPlayer {
             } finally {
                 isCrossfading = false
             }
+            reportStateOfPromoted(sec)
         }
     }
 
-    private fun cancelCrossfade() {
+    /**
+     * Acts on the end or the failure of a song that [promoted] met while it was still fading in.
+     * The player's listener passes over both until its song is the current one, and the queue
+     * would stop there.
+     */
+    private fun reportStateOfPromoted(promoted: ExoPlayer) {
+        if (player !== promoted) return
+        val error = promoted.playerError
+        if (error != null) {
+            NativeEndListener(promoted).onPlayerError(error)
+        } else if (promoted.playbackState == Player.STATE_ENDED) {
+            NativeEndListener(promoted).onPlaybackStateChanged(Player.STATE_ENDED)
+        }
+    }
+
+    /** Ends a blend early: the song that was fading out keeps playing and the other one is released. */
+    fun cancelCrossfade() {
         val wasCrossfading = isCrossfading || secondaryPlayer != null
         crossfadeJob?.cancel()
         crossfadeJob = null
@@ -6041,7 +5410,7 @@ object SongPlayer {
         secondaryPlayer = null
         secondaryPlayerFilter = null
         secondaryPlayerVisualizer = null
-        boundaryOffloadPlayer = null
+        offload.clearBoundary()
         if (wasCrossfading) {
             // The fade had lowered the outgoing player and, in DJ mode, low-passed it. That player
             // stays in use after a cancel (the next song is loaded into it), so its full volume,
@@ -6056,12 +5425,6 @@ object SongPlayer {
         }
         isCrossfading = false
     }
-
-    // ---- Mini helpers for shipped API parity ----
-
-    private val latestSeekTarget: Long = 0L
-
-
 
     /**
      * Opens the current song's extension stream again at the moment it stopped when the player
@@ -6091,10 +5454,9 @@ object SongPlayer {
         val providerId = pluginServingProvider[query] ?: return false
         pluginStreamQuery = null
         if (positionMs > 1_500L) setRestorePoint(query, positionMs)
-        activePluginCacheKey?.let { key ->
-            for ((route, stream) in recentPluginUrls.snapshot()) {
-                if (pluginMediaKey(route.first, route.second, route.third, stream) == key) recentPluginUrls.remove(route)
-            }
+        val playedKey = activePluginCacheKey
+        playedKey?.let { key ->
+            extensionStreams.forgetAddresses(key)
             setActiveCacheKey(null)
         }
         val length = declaredMs ?: catalogueMs
@@ -6103,90 +5465,13 @@ object SongPlayer {
             Log.w(TAG, "plugin stream from $providerId ended early at $positionMs of $length ms; opening it again")
         } else {
             Log.w(TAG, "plugin stream from $providerId ended early again at $positionMs of $length ms; trying the next provider")
-            pluginFailedProviders.getOrPut(query) { mutableSetOf() }.add(providerId)
+            leaveStream(appContext, query, providerId, playedKey)
             val chosen = (PluginRoutes.pinFor(appContext, song) as? PluginRoutes.Pin.Host)?.providerId
             if (chosen == providerId) pinGaveWay = query to providerId
         }
         playThroughPluginChain(appContext, query, song, token, PluginRoutes.pinFor(appContext, song))
         return true
     }
-
-    private fun recoverUnexpectedlyShortLocalPlayback(player: ExoPlayer, identity: NativePlaybackIdentity): Boolean {
-        val expectedMs = (durationRegistry[identity.query] ?: return false).toLong()
-        val positionMs = player.currentPosition.coerceAtLeast(0L)
-        val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme
-        if (scheme != "file") return false
-        val remainingMs = expectedMs - positionMs
-        if (remainingMs < 10_000L || remainingMs > 30_000L) return false
-        player.seekTo(0L)
-        player.play()
-        return true
-    }
-
-    // YT matching (ported from shipped YouTube search scoring)
-    // ------------------------------------------------------------------
-
-    private fun normalizedForMatch(text: String): String {
-        val deStyled = text.lowercase()
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        return try {
-            Normalizer.normalize(deStyled, Normalizer.Form.NFKD)
-        } catch (ignored: Exception) {
-            deStyled
-        }
-    }
-
-    private fun bigramSimilarity(a: String, b: String): Double {
-        if (a.isEmpty() || b.isEmpty()) return 0.0
-        val la = a.windowed(2, 1, false).toSet()
-        val lb = b.windowed(2, 1, false).toSet()
-        val intersection = (la intersect lb).size
-        val union = (la union lb).size
-        return if (union == 0) 0.0 else intersection.toDouble() / union.toDouble()
-    }
-
-    private fun ytmusicTransferScore(candidate: com.metrolist.innertube.models.SongItem, expected: String, expectedDurationMs: Int): CandidateScore {
-        val titleSimilarity = bigramSimilarity(normalizedForMatch(expected), normalizedForMatch(candidate.title))
-        val durationMillis = (candidate.duration ?: 0) * 1000L
-        val durationScore = if (expectedDurationMs > 0 && durationMillis > 0) {
-            val diff = kotlin.math.abs(durationMillis - expectedDurationMs.toLong()).toDouble()
-            1.0 - (diff / maxOf(expectedDurationMs.toDouble(), 1.0))
-        } else 0.0
-        val overall = (titleSimilarity * 0.8 + durationScore * 0.2).coerceIn(0.0, 1.0)
-        val score = maxOf(overall * (if (candidate.isVideoSong) 1.0 else 2.0) - 0.0, 0.0)
-        return CandidateScore(candidate, score, titleSimilarity, titleSimilarity, titleSimilarity, titleSimilarity, durationScore, 0)
-    }
-
-    data class CandidateScore(
-        val candidate: com.metrolist.innertube.models.SongItem,
-        val score: Double,
-        val titleScore: Double,
-        val bigram: Double,
-        val soft: Double,
-        val hard: Double,
-        val dur: Double,
-        val ordinal: Int,
-    )
-
-    private suspend fun resolveVideoCandidates(searchText: String, filter: com.metrolist.innertube.YouTube.SearchFilter): List<com.metrolist.innertube.models.SongItem> {
-        val result = com.metrolist.innertube.YouTube.search(searchText, filter)
-        return result.getOrNull()?.items?.filterIsInstance<com.metrolist.innertube.models.SongItem>() ?: emptyList()
-    }
-
-}
-
-internal fun canonicalPluginTrackKey(query: String, song: SongsModel? = null): String {
-    val songId = song?.spotifyTrackId?.trim().orEmpty()
-    if (songId.length == 22) return "spotify:track:$songId"
-    if (query.startsWith("spotify:track:")) {
-        val base = query.substringBefore('|')
-        val id = base.removePrefix("spotify:track:")
-        if (id.length == 22) return "spotify:track:$id"
-        return base
-    }
-    return query
 }
 
 /**

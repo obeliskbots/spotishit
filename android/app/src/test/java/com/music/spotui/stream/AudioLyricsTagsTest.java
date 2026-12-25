@@ -118,4 +118,54 @@ public class AudioLyricsTagsTest {
         assertEquals(lyrics, read[0]);
         assertNull(read[1]);
     }
+
+    /** The step reports a damaged file by an exception of this kind and leaves the file as it is. */
+    private void assertDamaged(String extension, byte[] bytes, String message) throws IOException {
+        File input = write("damaged" + extension, bytes);
+        File output = new File(folder.getRoot(), "damaged-out" + extension);
+        try {
+            AudioLyricsTags.write(input, output, extension, "[00:01.00]line\n", null);
+            fail("a damaged file must not be rewritten");
+        } catch (IOException expected) {
+            assertEquals(message, expected.getMessage());
+        }
+    }
+
+    private static byte[] bytes(int... values) {
+        byte[] result = new byte[values.length];
+        for (int i = 0; i < values.length; i++) {
+            result[i] = (byte) values[i];
+        }
+        return result;
+    }
+
+    @Test
+    public void aChunkTableThatEndsTooEarlyIsReported() throws IOException {
+        for (String table : new String[] {"stco", "co64"}) {
+            // The table names five places and holds one of them, or not even their number.
+            byte[] one = bytes(0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 1, 0);
+            for (byte[] payload : new byte[][] {one, new byte[4]}) {
+                byte[] tables = box("minf", box("stbl", box(table, payload)));
+                byte[] movie = box("moov", box("trak", box("mdia", tables)));
+                assertDamaged(".m4a", concat(ftyp(), movie, box("mdat", new byte[16])), "Invalid MP4 box " + table);
+            }
+        }
+    }
+
+    /** Sizes near the largest number, which passed the comparison with the end of the file. */
+    @Test
+    public void hugeSizesAreReported() throws IOException {
+        byte[] size = bytes(0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF);
+        byte[] media = concat(bytes(0, 0, 0, 1), "mdat".getBytes(StandardCharsets.ISO_8859_1), size);
+        assertDamaged(".m4a", concat(ftyp(), box("moov", box("mvhd", new byte[100])), media), "Invalid MP4 layout at mdat");
+        assertDamaged(".m4a", concat(ftyp(), box("moov", media)), "Invalid MP4 box mdat");
+
+        byte[] comment = concat(bytes(0x84, 0, 0, 8), bytes(0xFF, 0xFF, 0xFF, 0x7F), new byte[4]);
+        byte[] flac = concat("fLaC".getBytes(StandardCharsets.ISO_8859_1), new byte[4], comment);
+        assertDamaged(".flac", flac, "Invalid Vorbis comment");
+
+        byte[] frame = concat("TIT2".getBytes(StandardCharsets.ISO_8859_1), bytes(0x7F, 0xFF, 0xFF, 0xFF, 0, 0));
+        byte[] tag = concat("ID3".getBytes(StandardCharsets.ISO_8859_1), bytes(3, 0, 0, 0, 0, 0, 10), frame);
+        assertDamaged(".mp3", tag, "Invalid ID3 frame");
+    }
 }

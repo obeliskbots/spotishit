@@ -30,7 +30,7 @@ import java.nio.ByteBuffer;
 import java.util.List;
 
 /** FFmpeg audio decoder. */
-/* package */ final class FfmpegAudioDecoder
+public final class FfmpegAudioDecoder
     extends SimpleDecoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, FfmpegDecoderException> {
 
   private static final int INITIAL_OUTPUT_BUFFER_SIZE_16BIT = 65535;
@@ -117,7 +117,13 @@ import java.util.List;
     ByteBuffer outputData = outputBuffer.init(inputBuffer.timeUs, outputBufferSize);
     int result =
         ffmpegDecode(
-            nativeContext, inputData, inputSize, outputBuffer, outputData, outputBufferSize);
+            nativeContext,
+            inputData,
+            inputSize,
+            inputBuffer.isLastSample(),
+            outputBuffer,
+            outputData,
+            outputBufferSize);
     if (result == AUDIO_DECODER_ERROR_OTHER) {
       return new FfmpegDecoderException("Error decoding (see logcat).");
     } else if (result == AUDIO_DECODER_ERROR_INVALID_DATA) {
@@ -306,6 +312,7 @@ import java.util.List;
       long context,
       ByteBuffer inputData,
       int inputSize,
+      boolean lastPacket,
       SimpleDecoderOutputBuffer decoderOutputBuffer,
       ByteBuffer outputData,
       int outputSize);

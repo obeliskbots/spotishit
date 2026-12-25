@@ -145,7 +145,7 @@ object ConnectStateProto {
     ): ProtoWriter {
         val snapshot = active.snapshot
         val playing = snapshot.state == ConnectPlaybackState.PLAYING
-        val trackUri = TrackUri.toTrackUri(active.trackId) ?: "${TrackUri.TRACK_PREFIX}${active.trackId}"
+        val trackUri = TrackUri.itemUri(active.trackId) ?: "${TrackUri.TRACK_PREFIX}${active.trackId}"
         val contextUri = active.contextUri.ifBlank { trackUri }
         val repeatContext = snapshot.repeatMode == ConnectRepeatMode.CONTEXT
         val repeatTrack = snapshot.repeatMode == ConnectRepeatMode.TRACK
@@ -162,7 +162,8 @@ object ConnectStateProto {
             .varint(10, snapshot.positionMs.coerceAtLeast(0L))
             .varint(11, snapshot.durationMs.coerceAtLeast(0L))
             .bool(12, true)
-            .bool(13, !playing)
+            // A song that is still loading is on its way to playing, not paused.
+            .bool(13, !playing && snapshot.state != ConnectPlaybackState.BUFFERING)
             .bool(14, snapshot.state == ConnectPlaybackState.BUFFERING)
             .message(
                 16,
@@ -177,23 +178,20 @@ object ConnectStateProto {
         if (queue.isNotEmpty()) {
             val prevStart = (index - 5).coerceAtLeast(0)
             for (i in prevStart until index) {
-                val id = TrackUri.extractTrackId(queue[i]) ?: TrackUri.extractTrackId("${TrackUri.TRACK_PREFIX}${queue[i]}")
-                if (id != null) {
-                    state.message(19, providedTrack("${TrackUri.TRACK_PREFIX}$id"))
-                }
+                queueUri(queue[i])?.let { state.message(19, providedTrack(it)) }
             }
             val nextEnd = (index + 11).coerceAtMost(queue.size)
             for (i in (index + 1) until nextEnd) {
-                val id = TrackUri.extractTrackId(queue[i]) ?: TrackUri.extractTrackId("${TrackUri.TRACK_PREFIX}${queue[i]}")
-                if (id != null) {
-                    state.message(20, providedTrack("${TrackUri.TRACK_PREFIX}$id"))
-                }
+                queueUri(queue[i])?.let { state.message(20, providedTrack(it)) }
             }
         }
 
         state.string(23, sessionId).string(24, "0").varint(25, 0)
         return state
     }
+
+    /** The URI of a queue row given as a URI or as an item id; null for a row Spotify does not know. */
+    private fun queueUri(row: String): String? = TrackUri.itemUri(TrackUri.itemId(row) ?: row)
 
     private fun providedTrack(uri: String): ProtoWriter =
         ProtoWriter().string(1, uri).string(6, "context")
@@ -202,6 +200,8 @@ object ConnectStateProto {
         contextUri.startsWith("spotify:playlist:") -> "playlist"
         contextUri.startsWith("spotify:album:") -> "album"
         contextUri.startsWith("spotify:artist:") -> "artist"
+        contextUri.startsWith("spotify:show:") -> "show"
+        contextUri.startsWith("spotify:episode:") -> "episode"
         contextUri.contains(":collection") -> "your_library"
         else -> "track"
     }

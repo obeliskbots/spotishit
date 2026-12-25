@@ -14,7 +14,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -72,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.music.spotui.AppProcess
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.onboarding.BrandMuted
 import com.music.spotui.ui.onboarding.BrandNight
@@ -107,6 +107,11 @@ class AccountSignInActivity : ComponentActivity() {
     private lateinit var ticket: String
     private var number = 1
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Lang.layOut(this, base)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -126,8 +131,7 @@ class AccountSignInActivity : ComponentActivity() {
         clearSession { ready = true }
     }
 
-    private fun isAccountProcess(): Boolean =
-        Build.VERSION.SDK_INT < 28 || android.app.Application.getProcessName().endsWith(PROCESS_SUFFIX)
+    private fun isAccountProcess(): Boolean = isAccountProcess(AppProcess.name)
 
     private fun clearSession(then: () -> Unit) {
         runCatching { WebStorage.getInstance().deleteAllData() }
@@ -207,7 +211,7 @@ class AccountSignInActivity : ComponentActivity() {
                     onSession = ::save,
                     title = "Add an account",
                     subtitle = "Use the email address linked to your Spotify account.",
-                    badge = Lang.t("Extra account {}").replace("{}", number.toString()),
+                    badge = Lang.format("Extra account {}", number),
                     signUpLabel = "Need one? Make a free account",
                     onClose = ::close,
                     allowGoogleSignIn = false,
@@ -274,7 +278,7 @@ class AccountSignInActivity : ComponentActivity() {
                 if (!done.name.isNullOrBlank()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        done.name,
+                        Lang.name(done.name),
                         color = BrandMuted,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -289,7 +293,7 @@ class AccountSignInActivity : ComponentActivity() {
                     text = if (done.count == 1) {
                         Lang.t("1 extra account taking turns")
                     } else {
-                        Lang.t("{} extra accounts taking turns").replace("{}", done.count.toString())
+                        Lang.format("{} extra accounts taking turns", done.count)
                     },
                     lit = true,
                     modifier = Modifier.riseIn(190),
@@ -299,8 +303,7 @@ class AccountSignInActivity : ComponentActivity() {
                     text = if (unlockedSpread) {
                         Lang.t("Prefetching unlocked")
                     } else {
-                        Lang.t("Add {} more to unlock prefetching")
-                            .replace("{}", (SpotifyAccountPool.SPREAD_MIN_ADDED - done.count).coerceAtLeast(1).toString())
+                        Lang.format("Add {} more to unlock prefetching", (SpotifyAccountPool.SPREAD_MIN_ADDED - done.count).coerceAtLeast(1))
                     },
                     lit = unlockedSpread,
                     locked = !unlockedSpread,

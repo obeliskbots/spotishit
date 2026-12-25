@@ -11,6 +11,7 @@
 
 package com.music.spotui.lockscreen
 
+import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.app.WallpaperManager
 import android.content.BroadcastReceiver
@@ -28,20 +29,18 @@ import android.graphics.Paint
 import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
-import androidx.core.content.res.ResourcesCompat
-import com.music.spotui.R
-import com.music.spotui.lyrics.LockGlowShader
+import com.music.spotui.lyrics.SpicyCanvasShader
+import com.music.spotui.lyrics.SpicyBackdrop
+import com.music.spotui.ui.theme.AppFonts
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
@@ -57,8 +56,9 @@ import org.json.JSONObject
  * it shows the user's own picture remembered by [LockGlow]. The song and the play state come from
  * [LockGlowPublisher] in the main process.
  *
- * It runs in the `:lockglow` process and animates only while it is visible, the glow is showing
- * and Battery Saver is off; otherwise it draws a frame only when something changes.
+ * It runs in the `:lockglow` process and draws only while it is visible. The backdrop drifts at the
+ * frame rate of the lyrics screen, a changing line is drawn at [FRAME_MS], and when visuals hold
+ * still (battery saving or a warm phone) a frame is drawn only when the words change.
  */
 class LockGlowWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = GlowEngine()
@@ -86,6 +86,7 @@ class LockGlowWallpaperService : WallpaperService() {
         private var atMs = 0L
         private var speed = 1f
         private var stateAtMs = 0L
+        private var askedAtMs = 0L
         private var stoppedAtMs = 0L
         private var keyguardLocked = true
 
@@ -107,9 +108,13 @@ class LockGlowWallpaperService : WallpaperService() {
         private var node: RenderNode? = null
         private var hardwareFailed = false
 
-        private var lyricsMoving = false
+        /** Milliseconds until the text changes by itself: 0 while it is moving, [LockGlowLyrics.RESTS] when it does not. */
+        private var textRestMs = LockGlowLyrics.RESTS
         private var style = LockGlowLyrics.Style()
         private var dim = 30
+        private var saving = false
+        private var still = false
+        private var stillReadAt = -STILL_READ_MS
         private var offsetMs = 0L
         private var appOffsetMs = 0L
         private val dimPaint = Paint()
@@ -117,21 +122,23 @@ class LockGlowWallpaperService : WallpaperService() {
         private val pictureBitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         private val glowPaint = Paint(Paint.FILTER_BITMAP_FLAG)
         private val shadePaint = Paint()
-        private val bold: Typeface = runCatching { ResourcesCompat.getFont(this@LockGlowWallpaperService, R.font.montserrat_extrabold) }.getOrNull() ?: Typeface.DEFAULT_BOLD
-        private val lyrics = LockGlowLyrics(density, bold)
+        private var shadeHeight = 0
+        private val lyrics = LockGlowLyrics(density, AppFonts.montserrat(this@LockGlowWallpaperService, 800))
 
         private val frame = Runnable { draw() }
 
         /**
-         * While the wallpaper shows the lock screen and music plays, the position is asked for again
-         * every few seconds, so the lyrics stay with the audio after buffering or a change of speed.
-         * The home screen shows no lyrics, so there the state arrives only with the publisher's own
-         * updates (at least every 30 seconds while playing), which keeps it current.
+         * While the wallpaper shows the lock screen and music plays, the state is asked for again
+         * from time to time. The publisher reports every change by itself; asking keeps the words
+         * with the audio over a long song and shows when the main process has ended.
          */
         private val sync = object : Runnable {
             override fun run() {
                 if (!visible) return
-                if (playing && onLockScreen()) pull()
+                if (playing && onLockScreen()) {
+                    pull()
+                    requestFrame()
+                }
                 handler.postDelayed(this, LockGlowPublisher.VISIBLE_SYNC_MS)
             }
         }
@@ -173,6 +180,8 @@ class LockGlowWallpaperService : WallpaperService() {
             pull()
         }
 
+        // There is a node from Android 10 on only.
+        @SuppressLint("NewApi")
         override fun onDestroy() {
             handler.removeCallbacks(frame)
             handler.removeCallbacks(sync)
@@ -212,8 +221,12 @@ class LockGlowWallpaperService : WallpaperService() {
             draw()
         }
 
-        /** Asks the main process for the current state; ignored when it is not running. */
+        /**
+         * Asks the main process for the current state; nothing answers when it is not running.
+         * [askedAtMs] keeps the time of the first question that is still unanswered.
+         */
         private fun pull() {
+            if (stateAtMs >= askedAtMs) askedAtMs = SystemClock.elapsedRealtime()
             runCatching { sendBroadcast(Intent(LockGlow.ACTION_PULL).setPackage(packageName)) }
         }
 
@@ -248,13 +261,15 @@ class LockGlowWallpaperService : WallpaperService() {
                     glow = value(LockGlow.Setting.GLOW),
                 )
                 dim = value(LockGlow.Setting.DIM)
+                saving = config.optBoolean(LockGlow.KEY_SAVING, false)
+                stillReadAt = -STILL_READ_MS
                 offsetMs = value(LockGlow.Setting.OFFSET).toLong()
                 appOffsetMs = config.optInt("appOffset", 0).coerceIn(-2000, 2000).toLong()
             }
             val loaded = runCatching { readTrack(File(folder, LockGlow.TRACK_FILE)) }.getOrNull()
             if (loaded != null) {
                 track = loaded
-                    if (loaded.coverReady && loaded.cover != coverShown) {
+                if (loaded.coverReady && loaded.cover != coverShown) {
                     val blurred = runCatching { blur(File(folder, LockGlow.COVER_FILE)) }.getOrNull()
                     if (blurred != null) {
                         blurPrevious = blurCurrent ?: blurred
@@ -324,9 +339,8 @@ class LockGlowWallpaperService : WallpaperService() {
             if (isPreview) return true
             val song = track ?: return false
             if (!enabled || song.title.isBlank() || blurCurrent == null || !onLockScreen()) return false
-            // A state that is not refreshed (the main process stopped) counts as stopped.
-            if (playing && now - stateAtMs > 75_000L) return false
-            if (playing) return true
+            // A question that stays unanswered means that the main process, and the music, stopped.
+            if (playing) return stateAtMs >= askedAtMs || now - askedAtMs < ANSWER_MS
             return stoppedAtMs > 0L && now - stoppedAtMs < PAUSE_GRACE_MS
         }
 
@@ -346,7 +360,7 @@ class LockGlowWallpaperService : WallpaperService() {
             lastFrameAt = uptime
             val target = if (wantsGlow(now)) 1f else 0f
             glow = if (target > glow) min(target, glow + dt / FADE_SECONDS) else max(target, glow - dt / FADE_SECONDS)
-            val motion = motionAllowed()
+            val motion = motionAllowed(now)
             val speedTarget = if (playing && motion) 0.65f else 0.1f
             shaderSpeed += (speedTarget - shaderSpeed) * (1f - kotlin.math.exp(-dt * 3f))
             shaderTime += dt * shaderSpeed
@@ -354,39 +368,48 @@ class LockGlowWallpaperService : WallpaperService() {
             var canvas: Canvas? = null
             try {
                 canvas = if (Build.VERSION.SDK_INT >= 26 && !hardwareFailed) {
-                    runCatching { holder.lockHardwareCanvas() }.getOrElse { hardwareFailed = true; holder.lockCanvas() }
+                    runCatching { holder.lockHardwareCanvas() }.getOrElse {
+                        hardwareFailed = true
+                        holder.lockCanvas()
+                    }
                 } else {
                     holder.lockCanvas()
                 }
                 if (canvas == null) return
                 if (glow < 1f || blurCurrent == null) drawPicture(canvas)
-                if (glow > 0f) drawGlow(canvas, glow, uptime, dt)
+                if (glow > 0f) drawGlow(canvas, glow, uptime, motion)
             } catch (error: Throwable) {
                 Log.w(TAG, "frame not drawn", error)
             } finally {
                 if (canvas != null) runCatching { holder.unlockCanvasAndPost(canvas) }
             }
 
-            val fading = glow != target
-            val lineMoving = lyricsMoving
-            val coverBlending = uptime - coverChangedAt < COVER_BLEND_MS
-            val animating = visible && glow > 0f && motion && (playing || coverBlending)
-            when {
-                !visible -> Unit
-                fading || lineMoving || animating -> handler.postDelayed(frame, FRAME_MS)
-                glow > 0f && !playing && stoppedAtMs > 0L -> {
-                    // Fade back to the picture when the pause grace period ends.
-                    handler.postDelayed(frame, max(FRAME_MS, PAUSE_GRACE_MS - (now - stoppedAtMs)))
-                }
-                // The sung words keep lighting up even when Battery Saver stops the backdrop's motion.
-                glow > 0f && track?.lyrics == true -> handler.postDelayed(frame, if (playing) 66L else 250L)
-            }
+            if (!visible) return
+            val wait = nextFrameIn(now, fading = glow != target, coverBlending = uptime - coverChangedAt < COVER_BLEND_MS, motion)
+            if (wait != LockGlowLyrics.RESTS) handler.postDelayed(frame, wait)
         }
 
-        private fun motionAllowed(): Boolean = runCatching {
-            !(getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode &&
-                !com.music.spotui.cache.ThermalGuard.still(this@LockGlowWallpaperService)
-        }.getOrDefault(true)
+        /** Milliseconds until the picture changes by itself, or [LockGlowLyrics.RESTS] when it does not. */
+        private fun nextFrameIn(now: Long, fading: Boolean, coverBlending: Boolean, motion: Boolean): Long = when {
+            fading -> FRAME_MS
+            glow <= 0f -> LockGlowLyrics.RESTS
+            coverBlending || textRestMs == 0L -> FRAME_MS
+            // Fade back to the picture when the pause grace period ends.
+            !playing -> if (stoppedAtMs > 0L) max(FRAME_MS, PAUSE_GRACE_MS - (now - stoppedAtMs)) else LockGlowLyrics.RESTS
+            motion -> min(DRIFT_FRAME_MS, max(FRAME_MS, textRestMs))
+            textRestMs == LockGlowLyrics.RESTS -> LockGlowLyrics.RESTS
+            // The sung words keep lighting up while the backdrop holds still.
+            else -> max(FRAME_MS, (textRestMs / speed).toLong())
+        }
+
+        /** Whether the backdrop drifts now. The system is asked at most every [STILL_READ_MS]. */
+        private fun motionAllowed(now: Long): Boolean {
+            if (now - stillReadAt >= STILL_READ_MS) {
+                stillReadAt = now
+                still = saving || !SpicyBackdrop.motion(this@LockGlowWallpaperService)
+            }
+            return !still
+        }
 
         private fun drawPicture(canvas: Canvas) {
             val image = currentPicture()
@@ -406,27 +429,36 @@ class LockGlowWallpaperService : WallpaperService() {
             }
         }
 
-        private fun drawGlow(canvas: Canvas, alpha: Float, uptime: Long, dt: Float) {
+        private fun drawGlow(canvas: Canvas, alpha: Float, uptime: Long, motion: Boolean) {
             val drawn = blurCurrent != null && Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated && drawShader(canvas, alpha, uptime)
             if (!drawn) drawSoftGlow(canvas, alpha)
-            shadePaint.shader = LinearGradient(
-                0f, 0f, 0f, height.toFloat(),
-                intArrayOf(0x40000000, 0x00000000, 0x30000000, 0x99000000.toInt()),
-                floatArrayOf(0f, 0.3f, 0.6f, 1f),
-                Shader.TileMode.CLAMP,
-            )
+            if (shadeHeight != height) {
+                shadeHeight = height
+                shadePaint.shader = LinearGradient(
+                    0f, 0f, 0f, height.toFloat(),
+                    intArrayOf(0x40000000, 0x00000000, 0x30000000, 0x99000000.toInt()),
+                    floatArrayOf(0f, 0.3f, 0.6f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
             shadePaint.alpha = (alpha * 255).toInt()
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shadePaint)
             if (dim > 0) {
                 dimPaint.color = Color.argb((alpha * dim * 2.55f).toInt().coerceIn(0, 255), 0, 0, 0)
                 canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
             }
-            drawText(canvas, alpha, uptime)
+            drawText(canvas, alpha, uptime, motion)
         }
+
+        /**
+         * Draws the living backdrop. The shader runs for a picture of 320 pixels on its longer side,
+         * as on the lyrics screen; the node keeps that picture in a layer of its own, which is then
+         * stretched over the screen. Without the layer the shader would run for every screen pixel.
+         */
 
         @RequiresApi(33)
         private fun drawShader(canvas: Canvas, alpha: Float, uptime: Long): Boolean = try {
-            val runtime = (shader as? RuntimeShader) ?: RuntimeShader(LockGlowShader.source()).also {
+            val runtime = (shader as? RuntimeShader) ?: RuntimeShader(SpicyCanvasShader.source()).also {
                 shader = it
                 setShaderImages(it)
             }
@@ -439,7 +471,10 @@ class LockGlowWallpaperService : WallpaperService() {
             runtime.setFloatUniform("u_time", shaderTime)
             runtime.setFloatUniform("u_blend", min(1f, (uptime - coverChangedAt) / COVER_BLEND_MS.toFloat()))
             glowPaint.shader = runtime
-            val target = node ?: RenderNode("LockGlow").also { node = it }
+            val target = node ?: RenderNode("LockGlow").also {
+                it.setUseCompositingLayer(true, null)
+                node = it
+            }
             target.setPosition(0, 0, renderWidth, renderHeight)
             target.alpha = alpha
             val recording = target.beginRecording()
@@ -489,22 +524,26 @@ class LockGlowWallpaperService : WallpaperService() {
             glowPaint.alpha = 255
         }
 
-        private fun drawText(canvas: Canvas, alpha: Float, uptime: Long) {
+        private fun drawText(canvas: Canvas, alpha: Float, uptime: Long, motion: Boolean) {
             val song = track
             lyrics.resize(width, height)
             lyrics.style(style)
+            textRestMs = LockGlowLyrics.RESTS
             if (song == null) {
                 // The wallpaper preview before any song has played shows where the lyrics go.
                 if (isPreview) lyrics.drawTitle(canvas, alpha, "Your lyrics appear here", "Spotishit", accent)
-                lyricsMoving = false
                 return
             }
             if (song.lyrics) {
                 lyrics.setLines(song.key, song.lines)
-                lyricsMoving = lyrics.draw(canvas, alpha, lyricTime(), uptime, accent)
+                val at = lyricTime()
+                textRestMs = when {
+                    lyrics.draw(canvas, alpha, at, uptime, accent, motion) -> 0L
+                    playing -> lyrics.restAfter(at)
+                    else -> LockGlowLyrics.RESTS
+                }
                 return
             }
-            lyricsMoving = false
             lyrics.drawTitle(canvas, alpha, song.title, song.artist, accent)
         }
 
@@ -522,6 +561,15 @@ class LockGlowWallpaperService : WallpaperService() {
     private companion object {
         const val TAG = "LockGlow"
         const val FRAME_MS = 33L
+
+        /** Between two frames in which only the backdrop drifts, as on the lyrics screen. */
+        const val DRIFT_FRAME_MS = 50L
+
+        /** How long the answer to "should visuals hold still" is reused. */
+        const val STILL_READ_MS = 2_000L
+
+        /** How long the main process has to answer before its music counts as stopped. */
+        const val ANSWER_MS = 3_000L
         const val FADE_SECONDS = 0.6f
         const val COVER_BLEND_MS = 700L
 

@@ -33,7 +33,7 @@ Shipped libraries (lib/arm64-v8a and lib/armeabi-v7a in the APK):
       A placeholder that keeps the library name FFmpegKit loads. It contains no FFmpeg code
       (android/tools/ffmpeg/scripts/swscale_stub.c) and is offered under LGPL-2.1 or later.
 
-  libc++_shared.so
+  libc++_shared.so (in the library package only; the APK leaves it out, because no library uses it)
       libc++ from the Android NDK r30: libc++-LICENSE.txt (Apache License 2.0 with LLVM
       Exceptions; earlier libc++ code under the University of Illinois/NCSA and MIT licences).
 

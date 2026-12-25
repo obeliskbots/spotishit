@@ -9,7 +9,12 @@
   the project root. Spotishit is not affiliated with, endorsed by, or
   sponsored by any music streaming service.
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- The plugin API is published for Android 10 and later, but it calls nothing newer than
+         Android 8 without asking for the version first. -->
+    <uses-sdk tools:overrideLibrary="com.music.spotui.plugin.api" />
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 

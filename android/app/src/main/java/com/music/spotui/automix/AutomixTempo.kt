@@ -75,7 +75,10 @@ object AutomixTempo {
             val bpm = HOPS_PER_MINUTE / lag
             val octaves = ln(bpm / 120.0) / ln(2.0)
             val score = corr[lag] * exp(-0.5 * octaves * octaves)
-            if (score > bestScore) { bestScore = score; best = lag }
+            if (score > bestScore) {
+                bestScore = score
+                best = lag
+            }
         }
         if (best < 0) return null
         val a = corr[best - 1]
@@ -119,7 +122,10 @@ object AutomixTempo {
                 }
                 position += period
             }
-            if (score > bestScore) { bestScore = score; bestPhase = offset }
+            if (score > bestScore) {
+                bestScore = score
+                bestPhase = offset
+            }
         }
         // novelty() starts one step after [from] because it compares each step with the one before.
         return if (bestPhase < 0) -1 else bestPhase + (if (from < 1) 1 - from else 0)

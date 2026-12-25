@@ -79,17 +79,18 @@ class PlaylistEditLogicTest {
     @Test fun addersOnlyForPlaylistsWithSeveralPeople() {
         val anna = AddedBy("Anna", "", "spotify:user:anna")
         val bo = AddedBy("Bo", "", "spotify:user:bo")
-        val solo = PlaylistEditLogic.addersByTrack(listOf("spotify:track:a" to anna, "spotify:track:b" to anna))
+        val solo = PlaylistEditLogic.addersByItem(listOf("spotify:track:a" to anna, "spotify:track:b" to anna))
         assertTrue(solo.isEmpty())
-        val shared = PlaylistEditLogic.addersByTrack(
+        val shared = PlaylistEditLogic.addersByItem(
             listOf(
                 "spotify:track:a" to anna,
                 "spotify:episode:e" to bo,
                 "spotify:track:b" to bo,
                 "spotify:track:a" to bo,
+                "spotify:local:::Demo:81" to anna,
             ),
         )
-        assertEquals(mapOf("a" to anna, "b" to bo), shared)
+        assertEquals(mapOf("a" to anna, "spotify:episode:e" to bo, "b" to bo, "spotify:local:::Demo:81" to anna), shared)
     }
 
     @Test fun inviteTextNamesThePlaylist() {

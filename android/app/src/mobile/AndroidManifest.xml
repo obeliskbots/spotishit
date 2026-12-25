@@ -9,9 +9,11 @@
   the project root. Spotishit is not affiliated with, endorsed by, or
   sponsored by any music streaming service.
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <application>
+    <!-- A search by voice reaches the media session, which answers it; no activity takes it. -->
+    <application tools:ignore="MissingIntentFilterForMediaSearch">
         <!--
           Spotishit for Wear OS: commands, requests and audio channels from the watch app. Only
           apps with this package name and signing key on a paired watch can reach it.
@@ -28,5 +30,16 @@
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/spotishit" />
             </intent-filter>
         </service>
+
+        <!--
+          Parts of the Google sign-in library for its earlier interface. Google Drive is connected
+          through the authorization sheet of Google Play services, which does not use them.
+        -->
+        <activity
+            android:name="com.google.android.gms.auth.api.signin.internal.SignInHubActivity"
+            tools:node="remove" />
+        <service
+            android:name="com.google.android.gms.auth.api.signin.RevocationBoundService"
+            tools:node="remove" />
     </application>
 </manifest>

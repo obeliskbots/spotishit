@@ -41,7 +41,10 @@ object FlacReader {
         override fun hashCode(): Int = ((sampleRate * 31 + channels) * 31 + bitsPerSample) * 31 + totalSamples.hashCode()
     }
 
-    /** One decoded frame: [samples] holds one array per channel, each [blockSize] long. */
+    /**
+     * One decoded frame: [samples] holds one array per channel, each [blockSize] long. The arrays are
+     * used again for the next frame, so whoever receives a frame copies what is needed later.
+     */
     class Frame(
         val offset: Int,
         val length: Int,
@@ -88,13 +91,14 @@ object FlacReader {
         var pos = from.coerceAtLeast(0)
         val end = until.coerceAtMost(data.size)
         val reader = BitReader(data, end)
+        val blocks = Blocks()
         while (pos + 6 < end) {
             if (data[pos] != 0xFF.toByte() || (data[pos + 1].toInt() and 0xFE) != 0xF8) {
                 pos++
                 continue
             }
             val frame = try {
-                decodeFrame(reader, pos, end, info)
+                decodeFrame(reader, pos, end, info, blocks)
             } catch (_: Corrupt) {
                 null
             } catch (_: ArrayIndexOutOfBoundsException) {
@@ -109,11 +113,83 @@ object FlacReader {
         }
     }
 
+    /**
+     * Streams FLAC frames from [readNext] using a bounded sliding buffer so multi-megabyte files
+     * do not need to be loaded into a single array. While more input remains, decoding pauses at
+     * [TAIL_RESERVE] bytes before the end of the buffer so every frame up to the maximum FLAC block
+     * size is seen whole, producing the same frames as [decode] over the entire byte array.
+     */
+    fun decodeChunked(
+        info: StreamInfo?,
+        bufferBytes: Int = CHUNK_BYTES,
+        tailReserveBytes: Int = TAIL_RESERVE,
+        readNext: (ByteArray, Int, Int) -> Int,
+        sink: (Frame) -> Boolean,
+    ) {
+        val reserve = tailReserveBytes.coerceAtLeast(16 * 1024)
+        val cap = bufferBytes.coerceAtLeast(reserve + 16 * 1024)
+        val buf = ByteArray(cap)
+        val blocks = Blocks()
+        var filled = 0
+        var eof = false
+        while (true) {
+            while (!eof && filled < buf.size) {
+                val n = readNext(buf, filled, buf.size - filled)
+                if (n <= 0) {
+                    eof = true
+                } else {
+                    filled += n
+                }
+            }
+            val limit = if (eof) filled else (filled - reserve).coerceAtLeast(0)
+            val reader = BitReader(buf, filled)
+            var pos = 0
+            while (pos + 6 < filled && (eof || pos < limit)) {
+                if (buf[pos] != 0xFF.toByte() || (buf[pos + 1].toInt() and 0xFE) != 0xF8) {
+                    pos++
+                    continue
+                }
+                val frame = try {
+                    decodeFrame(reader, pos, filled, info, blocks)
+                } catch (_: Corrupt) {
+                    null
+                } catch (_: ArrayIndexOutOfBoundsException) {
+                    null
+                }
+                if (frame == null) {
+                    pos++
+                    continue
+                }
+                if (!sink(frame)) return
+                pos += frame.length
+            }
+            if (eof) return
+            val remaining = filled - pos
+            if (remaining > 0 && pos > 0) {
+                System.arraycopy(buf, pos, buf, 0, remaining)
+            }
+            filled = remaining
+        }
+    }
+
+    private const val CHUNK_BYTES = 1024 * 1024
+    private const val TAIL_RESERVE = 512 * 1024
+
     private class Corrupt : Exception() {
         override fun fillInStackTrace(): Throwable = this
     }
 
-    private fun decodeFrame(r: BitReader, start: Int, end: Int, info: StreamInfo?): Frame? {
+    /** The sample arrays of the frames of one stream. Nearly all of its frames have the same size and share them. */
+    private class Blocks {
+        private var arrays = emptyArray<IntArray>()
+
+        fun of(channels: Int, blockSize: Int): Array<IntArray> {
+            if (arrays.size != channels || arrays[0].size != blockSize) arrays = Array(channels) { IntArray(blockSize) }
+            return arrays
+        }
+    }
+
+    private fun decodeFrame(r: BitReader, start: Int, end: Int, info: StreamInfo?, blocks: Blocks): Frame? {
         r.seek(start)
         r.bits(16)
         val bsCode = r.bits(4)
@@ -179,7 +255,7 @@ object FlacReader {
             if (info.bitsPerSample > 0 && bps != info.bitsPerSample) return null
         }
         if (blockSize > 65_536 || sampleRate <= 0) return null
-        val samples = Array(channels) { IntArray(blockSize) }
+        val samples = blocks.of(channels, blockSize)
         var minWasted = Int.MAX_VALUE
         for (ch in 0 until channels) {
             val side = (channelCode == 8 && ch == 1) || (channelCode == 9 && ch == 0) || (channelCode == 10 && ch == 1)

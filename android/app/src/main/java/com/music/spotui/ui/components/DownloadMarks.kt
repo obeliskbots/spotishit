@@ -14,12 +14,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -32,6 +27,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -41,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -49,7 +46,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,8 +53,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.downloads.DownloadActivity
+import com.music.spotui.downloads.DownloadBoard
+import com.music.spotui.drive.DriveDownloads
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.drive.driveGlyph
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.ZiroAccent
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import kotlin.math.hypot
@@ -75,9 +75,6 @@ import kotlinx.coroutines.launch
 /** Amber used for failed downloads; distinct from the accent so a failure reads as a warning. */
 private val FailedAmber = Color(0xFFFFB86B)
 
-/** Green of a saved track, as used by the track rows before. */
-private val SavedGreen = Color(0xFF1DB954)
-
 private enum class ListPhase { IDLE, RUNNING, DONE, ERROR }
 
 /**
@@ -86,7 +83,8 @@ private enum class ListPhase { IDLE, RUNNING, DONE, ERROR }
  * arrow drops in a loop; a saved list shows the done mark, and a list download that ended with
  * failures shows the error mark until it is retried. [downloaded] is the screen's own check of
  * the saved files. [onClick] opens the download panel. [ringAlpha] is the strength of the idle
- * ring relative to the arrow.
+ * ring relative to the arrow. [inDrive] makes it the button for Google Drive, which has the outline
+ * of Drive's mark in place of the arrow and of the done mark.
  */
 @Composable
 fun ListDownloadButton(
@@ -99,8 +97,9 @@ fun ListDownloadButton(
     idleTint: Color = ZiroTextSecondary,
     accent: Color = ZiroRed,
     ringAlpha: Float = 0.55f,
+    inDrive: Boolean = false,
 ) {
-    val batch = DownloadActivity.batch.value
+    val batch = (if (inDrive) DriveDownloads.board else DownloadActivity).batch.value
     val urls = remember(songs) { songs.mapNotNullTo(HashSet(songs.size)) { song -> song.url.takeIf { it.isNotBlank() } } }
     val mine = remember(batch?.urls, urls) { batch != null && covers(batch.urls, urls) }
     val phase = when {
@@ -121,7 +120,7 @@ fun ListDownloadButton(
     )
     val seen = rememberSeen()
     val description = when (phase) {
-        ListPhase.RUNNING -> Lang.t("Downloading") + " ${(fraction * 100).toInt()}%"
+        ListPhase.RUNNING -> Lang.format("Downloading… {}%", (fraction * 100).toInt())
         ListPhase.DONE -> Lang.t("Downloaded")
         ListPhase.ERROR -> Lang.t("Some downloads failed")
         ListPhase.IDLE -> contentDescription
@@ -150,14 +149,84 @@ fun ListDownloadButton(
                 ListPhase.IDLE -> Canvas(Modifier.size(size)) {
                     val stroke = strokeFor(this.size.minDimension)
                     ring(tint.copy(alpha = ringAlpha * tint.alpha), stroke)
-                    arrow(tint, center, this.size.minDimension * 0.34f, stroke)
+                    if (inDrive) driveOutline(tint) else arrow(tint, center, this.size.minDimension * 0.34f, stroke)
                 }
-                ListPhase.RUNNING -> RunningRing(size, fraction, tint, dropArrow = true)
-                ListPhase.DONE -> DoneMark(size, tint, animateIn = remember { seen.value })
+                ListPhase.RUNNING -> RunningRing(size, fraction, tint, dropArrow = !inDrive, inDrive = inDrive)
+                ListPhase.DONE -> if (inDrive) Canvas(Modifier.size(size)) {
+                    ring(tint, strokeFor(this.size.minDimension))
+                    driveOutline(tint)
+                } else DoneMark(size, tint, animateIn = remember { seen.value })
                 ListPhase.ERROR -> Canvas(Modifier.size(size)) {
                     val stroke = strokeFor(this.size.minDimension)
                     ring(tint, stroke)
                     alert(tint, center, this.size.minDimension * 0.4f, stroke)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The download button of one song or episode: an arrow in a faint ring, a filling ring while the
+ * file is saved, the faint ring with a paler arrow while it waits for a connection, the done mark
+ * when it is on the phone ([saved]) and the error mark after a failure. [onClick] receives whether
+ * the download is under way (running or waiting).
+ */
+@Composable
+internal fun SongDownloadButton(
+    url: String,
+    saved: Boolean,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    touch: Dp = 44.dp,
+    onClick: (underWay: Boolean) -> Unit,
+) {
+    val row = DownloadActivity.row(url).value
+    val mark = when (row?.phase) {
+        DownloadBoard.Phase.QUEUED -> RowMark.QUEUED
+        DownloadBoard.Phase.RUNNING -> RowMark.RUNNING
+        DownloadBoard.Phase.DONE -> RowMark.SAVED
+        DownloadBoard.Phase.FAILED -> if (saved) RowMark.SAVED else RowMark.FAILED
+        null -> if (saved) RowMark.SAVED else null
+    }
+    val seen = rememberSeen()
+    val accent = ZiroRed
+    val idle = ZiroTextSecondary
+    val description = when (mark) {
+        RowMark.QUEUED -> Lang.t("Waiting to download")
+        RowMark.RUNNING -> row?.progress?.takeIf { it >= 0f }?.let { Lang.format("Downloading… {}%", (it * 100).toInt()) } ?: Lang.t("Downloading")
+        RowMark.SAVED -> Lang.t("Downloaded")
+        RowMark.FAILED -> Lang.t("Download failed")
+        null -> Lang.t("Download")
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(touch)
+            .clip(CircleShape)
+            .semantics { contentDescription = description }
+            .clickable(role = Role.Button) { onClick(mark == RowMark.QUEUED || mark == RowMark.RUNNING) },
+    ) {
+        AnimatedContent(
+            targetState = mark,
+            transitionSpec = {
+                (fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.7f)).togetherWith(fadeOut(tween(120)))
+            },
+            label = "song download",
+        ) { shown ->
+            when (shown) {
+                null, RowMark.QUEUED -> Canvas(Modifier.size(size)) {
+                    val strength = if (shown == null) 1f else 0.55f
+                    val stroke = strokeFor(this.size.minDimension)
+                    ring(idle.copy(alpha = idle.alpha * strength), stroke)
+                    arrow(idle.copy(alpha = idle.alpha * strength), center, this.size.minDimension * 0.34f, stroke)
+                }
+                RowMark.RUNNING -> RunningRing(size, row?.progress ?: -1f, accent, dropArrow = false)
+                RowMark.SAVED -> DoneMark(size, accent, animateIn = remember { seen.value })
+                RowMark.FAILED -> Canvas(Modifier.size(size)) {
+                    val stroke = strokeFor(this.size.minDimension)
+                    ring(FailedAmber, stroke)
+                    alert(FailedAmber, center, this.size.minDimension * 0.4f, stroke)
                 }
             }
         }
@@ -170,7 +239,8 @@ private enum class RowMark { QUEUED, RUNNING, SAVED, FAILED }
  * The download mark on a track row: a faint ring while the song waits in the download panel's
  * queue, a filling ring while it is saved (spinning while its size is not known yet), a check
  * that pops in when it finishes, and an amber mark when it failed. A song saved earlier shows
- * the check when [isDownloaded] is true. Nothing is drawn for other songs.
+ * the check when [isDownloaded] is true. Nothing is drawn for other songs. [board] says how far
+ * each song is.
  */
 @Composable
 fun TrackDownloadMark(
@@ -178,13 +248,14 @@ fun TrackDownloadMark(
     isDownloaded: Boolean,
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
+    board: DownloadBoard = DownloadActivity,
 ) {
-    val row = DownloadActivity.row(url).value
+    val row = board.row(url).value
     val mark = when (row?.phase) {
-        DownloadActivity.Phase.QUEUED -> RowMark.QUEUED
-        DownloadActivity.Phase.RUNNING -> RowMark.RUNNING
-        DownloadActivity.Phase.DONE -> RowMark.SAVED
-        DownloadActivity.Phase.FAILED -> if (isDownloaded) RowMark.SAVED else RowMark.FAILED
+        DownloadBoard.Phase.QUEUED -> RowMark.QUEUED
+        DownloadBoard.Phase.RUNNING -> RowMark.RUNNING
+        DownloadBoard.Phase.DONE -> RowMark.SAVED
+        DownloadBoard.Phase.FAILED -> if (isDownloaded) RowMark.SAVED else RowMark.FAILED
         null -> if (isDownloaded) RowMark.SAVED else null
     } ?: return
     val seen = rememberSeen()
@@ -231,50 +302,29 @@ fun TrackDownloadMark(
 
 /**
  * A ring that fills to [progress] (0 to 1) around an arrow. Below 0 the size is not known and a
- * short arc turns instead. With [dropArrow] the arrow moves down and fades in a loop.
+ * short arc turns instead. With [dropArrow] the arrow moves down and fades in a loop. On the way to
+ * Google Drive ([inDrive]) its mark takes the place of the arrow.
  */
 @Composable
-private fun RunningRing(size: Dp, progress: Float, color: Color, dropArrow: Boolean) {
+private fun RunningRing(size: Dp, progress: Float, color: Color, dropArrow: Boolean, inDrive: Boolean = false) {
     val known = progress >= 0f
     val shown = animateFloatAsState(
         if (known) progress.coerceIn(0.02f, 1f) else 0.02f,
         tween(300),
         label = "download progress",
     )
-    val animateLoop = rememberAnimationsActive() && (!known || dropArrow)
-    val turnState: androidx.compose.runtime.State<Float>?
-    val dropState: androidx.compose.runtime.State<Float>?
-    if (animateLoop) {
-        val loop = rememberInfiniteTransition(label = "download loop")
-        turnState = if (!known) {
-            loop.animateFloat(
-                0f, 360f,
-                infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
-                label = "download turn",
-            )
-        } else null
-        dropState = if (dropArrow) {
-            loop.animateFloat(
-                0f, 1f,
-                infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Restart),
-                label = "download drop",
-            )
-        } else null
-    } else {
-        turnState = null
-        dropState = null
-    }
-    Canvas(Modifier.size(size).graphicsLayer()) {
+    val clock = rememberStepClock(!known || dropArrow)
+    Canvas(Modifier.size(size).redrawnAlone()) {
         val side = this.size.minDimension
         val stroke = strokeFor(side)
         ring(color.copy(alpha = 0.22f * color.alpha), stroke)
         if (known) {
             arc(color, -90f, 360f * shown.value, stroke)
         } else {
-            rotate(turnState?.value ?: 0f) { arc(color, -90f, 80f, stroke) }
+            rotate(360f * (clock?.turn(1100) ?: 0f)) { arc(color, -90f, 80f, stroke) }
         }
-        if (dropArrow && dropState != null) {
-            val drop = dropState.value
+        if (dropArrow && clock != null) {
+            val drop = FastOutSlowInEasing.transform(clock.turn(1300))
             val travel = side * 0.07f
             val alpha = when {
                 drop < 0.15f -> drop / 0.15f
@@ -283,6 +333,8 @@ private fun RunningRing(size: Dp, progress: Float, color: Color, dropArrow: Bool
             }
             val y = center.y - travel + drop * travel * 2f
             arrow(color.copy(alpha = color.alpha * alpha), Offset(center.x, y), side * 0.32f, stroke)
+        } else if (inDrive) {
+            driveOutline(color)
         } else {
             arrow(color, center, side * 0.36f, stroke)
         }
@@ -308,7 +360,7 @@ private fun DoneMark(size: Dp, color: Color, animateIn: Boolean) {
     }
 }
 
-/** The green check of a saved track; it pops in and draws its tick when [animateIn] is true. */
+/** The check of a saved track in the accent colour; it pops in and draws its tick when [animateIn] is true. */
 @Composable
 private fun SavedCheck(size: Dp, animateIn: Boolean) {
     val pop = remember { Animatable(if (animateIn) 0.3f else 1f) }
@@ -320,10 +372,11 @@ private fun SavedCheck(size: Dp, animateIn: Boolean) {
         }
     }
     val cut = AppBackground
+    val accent = ZiroAccent
     Canvas(Modifier.size(size)) {
         val side = this.size.minDimension
         scale(pop.value) {
-            drawCircle(SavedGreen, radius = side * 0.44f, center = center)
+            drawCircle(accent, radius = side * 0.44f, center = center)
             tick(cut, center + Offset(0f, side * 0.02f), side * 0.5f, max(side * 0.11f, 1.4.dp.toPx()), drawn.value)
         }
     }
@@ -343,6 +396,12 @@ private fun covers(batch: Set<String>, screen: Set<String>): Boolean {
     var inside = 0
     for (url in screen) if (url in batch) inside++
     return inside > 0 && inside * 10 >= screen.size * 9
+}
+
+/** The outline of Google Drive's mark in the middle of a ring, a little finer than the ring. */
+private fun DrawScope.driveOutline(color: Color) {
+    val side = size.minDimension
+    driveGlyph(Offset(center.x, center.y - side * 0.02f), side * 0.44f, color, strokeFor(side) * 0.8f)
 }
 
 private fun DrawScope.strokeFor(side: Float): Float = max(1.5.dp.toPx(), side * 0.065f)

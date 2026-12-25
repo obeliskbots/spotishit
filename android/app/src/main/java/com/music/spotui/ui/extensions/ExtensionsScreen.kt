@@ -96,7 +96,7 @@ internal fun StoreDialogHost(
 
     dialogs.removeTarget?.let { target ->
         StoreAlert(
-            title = langFormat("Remove {}?", target.name),
+            title = Lang.format("Remove {}?", target.name),
             text = Lang.t("This deletes its settings, sign-in and cached data."),
             confirm = Lang.t("Remove"),
             destructive = true,
@@ -142,7 +142,7 @@ internal fun StoreDialogHost(
                                 val result = withContext(Dispatchers.IO) { OrpheonRuntime.installFromAddress(context, address) }
                                 result.fold(
                                     onSuccess = { AppNotice.success("${it.manifest.name} installed") },
-                                    onFailure = { AppNotice.error(it.message ?: "Could not install extension") },
+                                    onFailure = { AppNotice.error(it.message ?: "Couldn't install it") },
                                 )
                             }
                         }
@@ -174,7 +174,7 @@ internal fun StoreDialogHost(
     dialogs.hostAccountInstall?.let { target ->
         StoreAlert(
             title = Lang.t("Allow Spotify account access?"),
-            text = langFormat(
+            text = Lang.format(
                 "Installing {} will automatically turn on \"Allow extensions account credentials\" in Extensions > Installed, giving extensions that declare it read-only access to your active Spotify session without another login.",
                 target.name,
             ),
@@ -183,7 +183,7 @@ internal fun StoreDialogHost(
                 dialogs.hostAccountInstall = null
                 scope.launch {
                     store.setAllowHostAccounts(true)
-                    installWithNotice(context, store, target)
+                    installWithOffer(context, store, target)
                 }
             },
             onDismiss = { dialogs.hostAccountInstall = null },

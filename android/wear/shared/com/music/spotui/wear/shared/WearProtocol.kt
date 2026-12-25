@@ -46,8 +46,12 @@ object WearProtocol {
         /** Phone wall clock (ms) at which [POSITION_MS] was read. */
         const val POSITION_AT = "positionAt"
         const val PLAYING = "playing"
+        /** How fast the position moves while playing; missing from phones that do not report it. */
+        const val SPEED = "speed"
         const val LOADING = "loading"
         const val LIKED = "liked"
+        /** False for a song that cannot be liked; missing from phones that do not report it. */
+        const val SAVABLE = "savable"
         const val SHUFFLE = "shuffle"
         /** 0 off, 1 list, 2 once, 3 track. */
         const val REPEAT = "repeat"
@@ -97,10 +101,18 @@ object WearProtocol {
         const val WATCH_ENDED = "watch:ended:"
         /** `watch:skip:<row>`: the watch could not play that row; the phone moves past it. */
         const val WATCH_SKIP = "watch:skip:"
+        /** The watch played the song of "Repeat once" again; the phone switches that mode off. */
+        const val WATCH_REPEATED = "watch:repeated"
         /** `watch:state:<playing 0|1>:<ms>`: the watch's own play state while it is the speaker. */
         const val WATCH_STATE = "watch:state:"
         /** Sent when the watch app opens, so the phone publishes a fresh state. */
         const val HELLO = "hello"
+        /**
+         * `hello:<stamp>`: the same from a watch app that names the state it holds ([Now.STAMP]) and
+         * counts the position with [Now.SPEED] and not while [Now.LOADING]. The phone publishes only
+         * when it has something newer.
+         */
+        const val HELLO_HOLDING = "hello:"
     }
 
     /** Request kinds. */

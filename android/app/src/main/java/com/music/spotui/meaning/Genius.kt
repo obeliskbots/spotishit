@@ -135,7 +135,8 @@ object Genius {
         for (i in 0 until referents.length()) {
             val referent = referents.optJSONObject(i) ?: continue
             if (referent.optBoolean("is_description")) continue
-            val fragment = referent.optString("fragment").trim()
+            // Lines after the first often begin with a space.
+            val fragment = referent.optString("fragment").lines().joinToString("\n") { it.trim() }.trim()
             val annotation = referent.optJSONArray("annotations")?.optJSONObject(0) ?: continue
             val state = annotation.optString("state")
             if (state == "rejected" || annotation.optBoolean("deleted")) continue

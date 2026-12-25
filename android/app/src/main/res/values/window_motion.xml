@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<resources>
+    <!-- Shorter forms of Android's window animations, for phones that play them at full length
+         (ui/motion/WindowMotion.kt). -->
+    <style name="QuickDialogMotion">
+        <item name="android:windowEnterAnimation">@anim/quick_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/quick_dialog_exit</item>
+    </style>
+
+    <style name="QuickZoomMotion">
+        <item name="android:windowEnterAnimation">@anim/quick_zoom_enter</item>
+        <item name="android:windowExitAnimation">@anim/quick_zoom_exit</item>
+    </style>
+
+    <!-- Laid over the theme of an activity: dialogs without a theme of their own, those of Compose
+         among them, open with the shorter animation. -->
+    <style name="QuickDialogs">
+        <item name="android:dialogTheme">@style/QuickDialogTheme</item>
+    </style>
+
+    <style name="QuickDialogTheme" parent="@android:style/ThemeOverlay.Material.Dialog">
+        <item name="android:windowAnimationStyle">@style/QuickDialogMotion</item>
+    </style>
+</resources>

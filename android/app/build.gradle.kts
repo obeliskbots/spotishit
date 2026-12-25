@@ -11,6 +11,7 @@
 
 import java.io.StringReader
 import java.util.Properties
+import java.util.zip.GZIPOutputStream
 
 plugins {
     id("com.android.application")
@@ -19,9 +20,33 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
     id("com.google.dagger.hilt.android")
-    // Adds the framework hooks that the shipped build carries inside four library classes.
+    // Adds the framework hooks that the shipped build carries inside three library classes.
     id("spotishit.library-hooks")
+    // Generates the R8 keep rules for the members that app code looks up by name.
+    id("spotishit.lookup-rules")
+    // Divides the code into two dex files of about the same size.
+    id("spotishit.dex-split")
+    // Packages the string tables of assets/lang with their shared keys stored once.
+    id("spotishit.language-tables")
+    // Packages the fonts to choose from and the bundled extensions as XZ.
+    id("spotishit.packed-assets")
+    // Translates the texts that Android shows itself, such as the names of the widgets.
+    id("spotishit.language-resources")
 }
+
+languageResources {
+    english.from(
+        "src/main/res/values/label_strings.xml",
+        "src/main/res/values/library_strings.xml",
+        "src/main/res/values/lock_glow_strings.xml",
+        "src/main/res/values/widget_strings.xml",
+    )
+}
+
+// Stores the dex files compressed, which makes the APK about 10 MB smaller. The extension processes
+// cannot read the copy that the system keeps for the app and share one that the app unpacks for them
+// (AppCodeCopy in plugin-host).
+val compressDex = providers.gradleProperty("spotishit.compressDex").orNull.toBoolean()
 
 val spicyLyricsClientKey = providers.environmentVariable("SPOTISHIT_SPICY_LYRICS_CLIENT_KEY")
     .orElse("").get().trim()
@@ -54,7 +79,7 @@ android {
         // Shipped identity: the release installs over com.music.spotishit and keeps its data.
         // The code namespace above stays com.music.spotui.
         applicationId = "com.music.spotishit"
-        minSdk = 29
+        minSdk = 26
         targetSdk = 34
         versionCode = 15
         // The release number, as shown in Settings and in the names of the published APKs.
@@ -76,14 +101,14 @@ android {
     // Filipino.
     androidResources {
         localeFilters += listOf(
-            "en", "en-rAU", "en-rCA", "en-rGB", "en-rIN",
+            "en",
             "es", "es-rUS", "pt", "pt-rBR", "fr", "fr-rCA", "de", "it", "nl", "pl", "sv", "tr",
             "ru", "uk", "ar", "hi", "in", "tl", "vi", "th", "ja", "ko",
             "zh-rCN", "zh-rTW", "zh-rHK",
         )
-        // Fonts are stored uncompressed, so the system maps them from the APK instead of
-        // decompressing each one into the app's native heap (about 0.4 MB per font file).
-        noCompress += "ttf"
+        // The app reads these folders in the form that the language-tables and packed-assets plugins
+        // generate.
+        ignoreAssetsPatterns += listOf("<dir>lang", "<dir>extensions")
     }
 
     flavorDimensions += "form"
@@ -108,7 +133,7 @@ android {
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
-            // APK Signature Scheme v3, as in the phone test build.
+            // APK Signature Scheme v3 beside v2, which Android 8 reads, as in the phone test build.
             enableV3Signing = true
         }
     }
@@ -149,8 +174,13 @@ android {
     }
     // Lint's release check (lintVital) adds more than a minute to every release build; the full
     // lint report is run on demand with :app:lintMobileRelease.
+    // What it leaves out and why is in lint.xml; there is no baseline file.
     lint {
         checkReleaseBuilds = false
+        lintConfig = file("lint.xml")
+        // For the tests lint finds no source folder of their own and reads the whole module folder
+        // instead, build outputs included, which takes more than twenty minutes.
+        ignoreTestSources = true
     }
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
@@ -183,15 +213,31 @@ android {
         // (android:extractNativeLibs="true").
         jniLibs {
             useLegacyPackaging = true
+            // Part of the FFmpeg library package, but no native library uses a symbol of it
+            // (tools/ffmpeg/README.md).
+            excludes += "**/libc++_shared.so"
+        }
+        dex {
+            useLegacyPackaging = compressDex
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "DebugProbesKt.bin"
+            // Descriptions of the Kotlin built-in types, which only kotlin-reflect reads.
+            excludes += "/kotlin/**/*.kotlin_builtins"
+            excludes += "/kotlin/*.kotlin_builtins"
+            // Script errors are reported in English, as in every other JavaScript engine.
+            excludes += "/org/mozilla/javascript/resources/Messages_*.properties"
             excludes += "kotlin-tooling-metadata.json"
             excludes += "google/protobuf/*.proto"
             excludes += "core/*.proto.bin"
             excludes += "play-services-*.properties"
-            excludes += "META-INF/services/javax.script.ScriptEngineFactory"
+            excludes += "/META-INF/services/javax.script.ScriptEngineFactory"
+            // Read by GraalVM, by Java 9 and later, and by Android Studio, but not on a device.
+            excludes += "/META-INF/{native-image,versions}/**"
+            excludes += "/META-INF/*.version"
+            // The same Apache licence text stands in META-INF/androidx/annotation.
+            excludes += "/META-INF/androidx/{collection,lifecycle}/**/LICENSE.txt"
         }
     }
 }
@@ -294,6 +340,9 @@ val bundleDjVoice = providers.gradleProperty("spotishit.bundleDjVoice")
     .map { it.toBoolean() }
     .getOrElse(false)
 
+// The build writes the language tables with the classes that read them in the app.
+android.sourceSets.getByName("main").java.srcDir(rootProject.file("build-logic/shared"))
+
 // The messages the phone and the watch app exchange are defined once, in the watch project.
 android.sourceSets.getByName("mobile").java.srcDir(rootProject.file("wear/shared"))
 
@@ -318,6 +367,8 @@ dependencies {
     add("mobileImplementation", "com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
     // Spotishit for Wear OS: the Data Layer link to the watch app (phone build only).
     add("mobileImplementation", "com.google.android.gms:play-services-wearable:19.0.0")
+    // Google's sign-in sheet for the Drive connection (phone build only, see drive/GoogleGrant).
+    add("mobileImplementation", "com.google.android.gms:play-services-auth:22.0.0")
 
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
@@ -329,11 +380,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     // Spotify metadata + YouTube streaming, ported from Meld (replaces Firebase data layer)
     implementation(project(":spotify"))
-    implementation(libs.ktor.client.core) // Ktor client core shared with :spotify for the Spotify HTTP layer.
     implementation(project(":innertube"))
     // Plugin host and published plugin API used by the standalone Plugins screens.
     implementation(project(":plugin-host"))
-    implementation("com.music.spotui:spotishit-plugin-api:1.6.0")
+    implementation("com.music.spotui:spotishit-plugin-api:1.6.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     // View tests that need the Android framework run under Robolectric (the version :plugin-host uses).
@@ -369,15 +419,13 @@ dependencies {
     // behind Media3's libffmpegJNI.so. FFmpegKit 6.0 LTS Java classes with an audio-only
     // FFmpeg 6.0 build for arm64-v8a and armeabi-v7a, kept in libs/maven so a fresh clone
     // builds offline. Build scripts, component list and licence notes: tools/ffmpeg/.
-    implementation("com.music.spotui:ffmpeg-kit-audio-min:6.0-2.LTS-min.1")
+    implementation("com.music.spotui:ffmpeg-kit-audio-min:6.0-2.LTS-min.3")
 
     //exoplayer
     implementation("androidx.media3:media3-exoplayer:1.10.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.10.1")
     compileOnly("org.checkerframework:checker-qual:3.43.0")
     implementation("androidx.media3:media3-exoplayer-dash:1.10.1")
-    // PlayerView for the Spotify Canvas looping video on the now-playing screen.
-    implementation("androidx.media3:media3-ui:1.10.1")
     // media session + system media notification (lock screen / notification center)
     implementation("androidx.media3:media3-session:1.10.1")
     // Car App Library: the Android Auto screens (tabs, player, queue and lyrics) drawn with
@@ -391,6 +439,8 @@ dependencies {
 
     // Rhino 1.8.1 runs Orpheon JavaScript extensions in the same engine the API documents.
     implementation("org.mozilla:rhino:1.8.1")
+    // Unpacks the fonts to choose from and the bundled extensions (PackedAssets.kt in build-logic).
+    implementation("org.tukaani:xz:1.13")
 
     // Pure-Java QR code encoder/decoder for Spotishit TV pairing and mobile companion scanning.
     implementation("com.google.zxing:core:3.5.3")
@@ -410,8 +460,8 @@ configurations.all {
     }
 }
 
-// Signs an assembled release APK with the update key. The Direct component now compiles from the
-// app's own sources, so this only aligns and signs the APK that Gradle produced.
+// Signs an assembled release APK with the update key. The script also compresses the entries of the
+// APK more tightly than the Android Gradle plugin does, which takes about 25 seconds, and aligns it.
 val directAbis = listOf("arm64-v8a", "armeabi-v7a")
 val directFlavors = listOf("mobile", "tv")
 val workspace = rootProject.projectDir.parentFile
@@ -424,12 +474,18 @@ fun registerSignedRelease(
     signedApk: File,
     phoneTest: Boolean = false,
 ): TaskProvider<Exec> {
+    // The Android Gradle plugin writes the baseline profile next to the APK as well, once for each
+    // format: folder 0 is for Android 12 and later.
+    val profile = apk.resolveSibling("baselineProfiles/0/${apk.nameWithoutExtension}.dm")
     val sign = tasks.register("signReleaseApk-$name", Exec::class) {
         dependsOn(packageTask)
         workingDir = workspace
         commandLine(
             "python", "android/tools/direct/inject.py", apk.absolutePath,
             "--output", signedApk.absolutePath,
+            "--build-tools", android.sdkDirectory.resolve("build-tools/${android.buildToolsVersion}").path,
+            "--java", File(System.getProperty("java.home"), "bin/java").path,
+            "--profile", profile.path,
         )
         // The update key exists only on the maintainer's machine (tools/ is not published). With
         // it, every signed APK installs over the official release; without it, a fork's APKs are
@@ -440,7 +496,7 @@ fun registerSignedRelease(
         if (phoneTest) {
             inputs.file(workspace.resolve("tools/signing/spotishit-update.keystore"))
         }
-        inputs.file(apk)
+        inputs.files(apk, profile)
         inputs.file(rootProject.file("tools/direct/inject.py"))
         outputs.file(signedApk)
     }
@@ -458,6 +514,36 @@ val verifyDirectApksByFlavor = directFlavors.associateWith { flavor ->
         )
     }
 }
+
+/** Stores the mapping file of one R8 build, compressed, next to the APKs of that build. */
+abstract class StoreMapping : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val mapping: RegularFileProperty
+
+    @get:OutputFile
+    abstract val target: RegularFileProperty
+
+    @TaskAction
+    fun store() {
+        mapping.get().asFile.inputStream().use { input ->
+            GZIPOutputStream(target.get().asFile.outputStream()).use(input::copyTo)
+        }
+    }
+}
+
+// A stack trace of a release build is readable only with the mapping file of the same build
+// (docs/r8-reflection-audit.md), so the file is kept with the APK under a matching name.
+fun registerMapping(name: String, flavor: String, file: File): TaskProvider<StoreMapping> =
+    tasks.register<StoreMapping>("storeMapping-$name") {
+        dependsOn("minify${flavor.replaceFirstChar { it.uppercaseChar() }}ReleaseWithR8")
+        mapping.set(layout.buildDirectory.file("outputs/mapping/${flavor}Release/mapping.txt"))
+        target.set(file)
+    }
+
+val phoneTestMapping = registerMapping(
+    "phone-test", "mobile", workspace.resolve("out-share/spotishit-phone-test-arm64-mapping.txt.gz"),
+)
 
 val phoneVerification = registerSignedRelease(
     "phone-test", "packageMobileRelease",
@@ -480,8 +566,8 @@ val phoneTestDexMetadata = tasks.register("phoneTestDexMetadata", Exec::class) {
 }
 
 tasks.register("phoneTest") {
-    dependsOn(phoneVerification, phoneTestDexMetadata)
-    description = "Builds the R8 release ARM64 phone APK, signed with the update key, and its .dm. Unit tests run separately (testLocal)."
+    dependsOn(phoneVerification, phoneTestDexMetadata, phoneTestMapping)
+    description = "Builds the R8 release ARM64 phone APK, signed with the update key, its .dm and its mapping file. Unit tests run separately (testLocal)."
     group = "verification"
 }
 
@@ -537,10 +623,16 @@ tasks.register("assembleWithDirect") {
 // Collects the four signed release APKs (phone and TV, 64-bit and 32-bit ARM) under
 // out-share/public with the names used on the download page:
 // spotishit-<release>-<phone|tv>-<arm64|armv7>.apk, where <release> is assets/spotishit-release.
+// The mapping file of the phone APKs and the one of the TV APKs are stored with them.
+val publicMappings = listOf("phone" to "mobile", "tv" to "tv").map { (form, flavor) ->
+    val release = file("src/main/assets/spotishit-release").readText().trim()
+    registerMapping(form, flavor, workspace.resolve("out-share/public/spotishit-$release-$form-mapping.txt.gz"))
+}
 tasks.register<Copy>("publicRelease") {
     dependsOn("testMobileReleaseUnitTest", "testTvReleaseUnitTest")
     dependsOn(assembleMobileWithDirect, assembleTvWithDirect)
     val release = file("src/main/assets/spotishit-release").readText().trim()
+    dependsOn(publicMappings)
     val apkDirectory = layout.buildDirectory.dir("outputs/apk").get().asFile
     from(apkDirectory) {
         include("mobile/release/*-release-direct.apk", "tv/release/*-release-direct.apk")

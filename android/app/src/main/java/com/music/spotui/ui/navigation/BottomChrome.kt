@@ -12,23 +12,35 @@
 package com.music.spotui.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
  * Holds the measured height of the bottom chrome: the mini player and the tab
- * bar together. The navigation shell reports the height after each layout pass
- * and reports zero while the bar is hidden. Scrolling screens read it through
+ * bar together. The navigation shell reports the height after each layout pass.
+ * While the bar is hidden the last height stays, so a list that was scrolled to
+ * its end keeps its place when the bar returns. Scrolling screens read it through
  * [LocalBottomChrome] so their last rows can be scrolled above the bar.
  */
 class BottomChromeState {
-    /** Current measured height, or zero when no bottom bar is shown. */
+    /** The last measured height, or zero before the bar was shown. */
     var height: Dp by mutableStateOf(0.dp)
         private set
+
+    /**
+     * Height of the bar that the current page draws itself at its bottom edge while the app's own
+     * bars are hidden, or zero when it has none; see [asPageBar].
+     */
+    var pageBar: Dp by mutableStateOf(0.dp)
+        internal set
 
     /** Records a new measured [value]. */
     fun report(value: Dp) {
@@ -41,6 +53,15 @@ class BottomChromeState {
  * instance; the default is an empty state that reports zero.
  */
 val LocalBottomChrome = compositionLocalOf { BottomChromeState() }
+
+/** Marks a page's own bottom bar, so the app's messages appear just above it. */
+@Composable
+internal fun Modifier.asPageBar(): Modifier {
+    val chrome = LocalBottomChrome.current
+    val density = LocalDensity.current
+    DisposableEffect(chrome) { onDispose { chrome.pageBar = 0.dp } }
+    return onSizeChanged { size -> chrome.pageBar = with(density) { size.height.toDp() } }
+}
 
 /**
  * Bottom space a scrolling screen adds after its content so the last item can

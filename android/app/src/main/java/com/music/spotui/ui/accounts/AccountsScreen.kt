@@ -11,11 +11,6 @@
 package com.music.spotui.ui.accounts
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -97,6 +92,10 @@ import androidx.compose.ui.unit.sp
 import com.music.spotui.accounts.SpotifyAccountPool
 import com.music.spotui.stream.Lang
 import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.ui.components.redrawnAlone
+import com.music.spotui.ui.components.rememberStepClock
+import com.music.spotui.ui.components.sway
+import com.music.spotui.ui.components.turn
 import com.music.spotui.ui.onboarding.BrandFaint
 import com.music.spotui.ui.onboarding.BrandMuted
 import com.music.spotui.ui.onboarding.BrandNight
@@ -393,28 +392,8 @@ fun AccountsScreen(
  */
 @Composable
 private fun OrbitHero(modifier: Modifier = Modifier) {
-    val active = com.music.spotui.ui.components.rememberAnimationsActive()
-    val turnState: androidx.compose.runtime.State<Float>?
-    val bobState: androidx.compose.runtime.State<Float>?
-    if (active) {
-        val transition = rememberInfiniteTransition(label = "orbit")
-        turnState = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing), RepeatMode.Restart),
-            label = "orbit-turn",
-        )
-        bobState = transition.animateFloat(
-            initialValue = -1f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(2_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "orbit-bob",
-        )
-    } else {
-        turnState = null
-        bobState = null
-    }
-    Box(modifier = modifier.size(220.dp), contentAlignment = Alignment.Center) {
+    val clock = rememberStepClock()
+    Box(modifier = modifier.size(220.dp).redrawnAlone(room = 12.dp), contentAlignment = Alignment.Center) {
         // The ring the bubbles travel on.
         Canvas(Modifier.size(176.dp)) {
             drawCircle(
@@ -428,8 +407,8 @@ private fun OrbitHero(modifier: Modifier = Modifier) {
         for (i in 0 until 3) {
             Box(
                 modifier = Modifier.graphicsLayer {
-                    val angle = turnState?.value ?: 0f
-                    val bob = bobState?.value ?: 0f
+                    val angle = 360f * (clock?.turn(18_000) ?: 0f)
+                    val bob = 2f * (clock?.sway(2_400) ?: 0.5f) - 1f
                     val radians = Math.toRadians((angle + i * 120f).toDouble())
                     val depth = ((kotlin.math.sin(radians) + 1.0) / 2.0).toFloat()
                     val r = radius.toPx()
@@ -537,7 +516,7 @@ private fun RotationPill(count: Int, modifier: Modifier = Modifier) {
         Icon(Icons.Filled.Refresh, null, tint = BrandRedHot, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(7.dp))
         Text(
-            if (count == 1) Lang.t("1 account in rotation") else Lang.t("{} accounts in rotation").replace("{}", count.toString()),
+            if (count == 1) Lang.t("1 account in rotation") else Lang.format("{} accounts in rotation", count),
             color = Color.White,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
@@ -834,11 +813,11 @@ private fun AddedAccountCard(
                     account.direct && account.inUseBy > 0 -> Lang.t("Direct and extensions")
                     account.direct -> Lang.t("Plays Direct")
                     account.inUseBy == 1 -> Lang.t("Used by 1 extension")
-                    account.inUseBy > 1 -> Lang.t("Used by {} extensions").replace("{}", account.inUseBy.toString())
+                    account.inUseBy > 1 -> Lang.format("Used by {} extensions", account.inUseBy)
                     else -> Lang.t("Waiting its turn")
                 }
                 RoleLine(
-                    Lang.t("Extra {}").replace("{}", number.toString()),
+                    Lang.format("Extra {}", number),
                     detail,
                     roleColor = lerp(avatarColor(account.id), Color.White, 0.35f),
                 )
@@ -862,9 +841,9 @@ private fun AddedAccountCard(
 private fun resting(remainingMs: Long): String {
     val seconds = (remainingMs + 999L) / 1000L
     return when {
-        seconds >= 3600L -> Lang.t("Resting {} h").replace("{}", ((seconds + 1799L) / 3600L).toString())
-        seconds >= 60L -> Lang.t("Resting {} min").replace("{}", ((seconds + 59L) / 60L).toString())
-        else -> Lang.t("Resting {} s").replace("{}", seconds.toString())
+        seconds >= 3600L -> Lang.format("Resting {} h", (seconds + 1799L) / 3600L)
+        seconds >= 60L -> Lang.format("Resting {} min", (seconds + 59L) / 60L)
+        else -> Lang.format("Resting {} s", seconds)
     }
 }
 
@@ -982,7 +961,7 @@ private fun SwitchCard(
                             if (lockedNeeds == 1) {
                                 Lang.t("Add 1 more account to unlock")
                             } else {
-                                Lang.t("Add {} more accounts to unlock").replace("{}", lockedNeeds.toString())
+                                Lang.format("Add {} more accounts to unlock", lockedNeeds)
                             }
                         } else {
                             caption
@@ -1061,27 +1040,7 @@ private fun PrefetchCard(
     val needed = SpotifyAccountPool.SPREAD_MIN_ADDED
     val locked = added < needed
     val shape = RoundedCornerShape(26.dp)
-    val animateCard = (locked || checked) && com.music.spotui.ui.components.rememberAnimationsActive()
-    val shimmerState: androidx.compose.runtime.State<Float>?
-    val pulseState: androidx.compose.runtime.State<Float>?
-    if (animateCard) {
-        val transition = rememberInfiniteTransition(label = "prefetch")
-        shimmerState = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(3_200, easing = LinearEasing), RepeatMode.Restart),
-            label = "prefetch-shimmer",
-        )
-        pulseState = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "prefetch-pulse",
-        )
-    } else {
-        shimmerState = null
-        pulseState = null
-    }
+    val clock = rememberStepClock(locked || checked)
     val lit by animateFloatAsState(if (locked || checked) 1f else 0.45f, tween(320), label = "prefetch-lit")
     val interaction = remember { MutableInteractionSource() }
     Column(
@@ -1100,7 +1059,7 @@ private fun PrefetchCard(
             )
             .drawBehind {
                 // A light travels around the border while the card is lit.
-                val sweep = shimmerState?.value
+                val sweep = clock?.turn(3_200)
                 if (sweep != null) {
                     val head = (sweep + 0.14f).coerceAtMost(1f)
                     drawRoundRect(
@@ -1132,7 +1091,7 @@ private fun PrefetchCard(
                     Modifier
                         .size(56.dp)
                         .graphicsLayer {
-                            val s = 0.8f + 0.2f * (pulseState?.value ?: 0.5f)
+                            val s = 0.8f + 0.2f * (clock?.sway(1_400) ?: 0.5f)
                             scaleX = s
                             scaleY = s
                         }
@@ -1187,7 +1146,7 @@ private fun PrefetchCard(
             Spacer(Modifier.height(10.dp))
             Text(
                 if (checked) {
-                    Lang.t("On · {} accounts share the work").replace("{}", rotating.toString())
+                    Lang.format("On · {} accounts share the work", rotating)
                 } else {
                     Lang.t("Unlocked · tap to turn on")
                 },
@@ -1213,7 +1172,7 @@ private fun PrefetchCard(
                                     next -> drawRect(
                                         Brush.horizontalGradient(
                                             listOf(
-                                                BrandRedHot.copy(alpha = 0.18f + 0.22f * (pulseState?.value ?: 0.5f)),
+                                                BrandRedHot.copy(alpha = 0.18f + 0.22f * (clock?.sway(1_400) ?: 0.5f)),
                                                 Color.White.copy(alpha = 0.1f),
                                             ),
                                         ),
@@ -1229,9 +1188,7 @@ private fun PrefetchCard(
                 Icon(Icons.Filled.Lock, null, tint = BrandMuted, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    Lang.t("{} of {} extra accounts added")
-                        .replaceFirst("{}", added.toString())
-                        .replaceFirst("{}", needed.toString()),
+                    Lang.format("{} of {} extra accounts added", added, needed),
                     color = BrandMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1240,7 +1197,7 @@ private fun PrefetchCard(
             Spacer(Modifier.height(16.dp))
             val more = needed - added
             GlowButton(
-                text = if (more == 1) Lang.t("Add 1 more to unlock") else Lang.t("Add {} more to unlock").replace("{}", more.toString()),
+                text = if (more == 1) Lang.t("Add 1 more to unlock") else Lang.format("Add {} more to unlock", more),
                 onClick = onAdd,
                 leading = { Icon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(20.dp)) },
             )
@@ -1256,7 +1213,7 @@ private fun PrefetchCard(
 private fun RecommendSheet(visible: Boolean, needs: Int, onAdd: () -> Unit, onDone: () -> Unit, onDismiss: () -> Unit) {
     AccountPromptSheet(
         visible = visible,
-        title = if (needs == 1) Lang.t("Add one more account") else Lang.t("Add {} more accounts").replace("{}", needs.toString()),
+        title = if (needs == 1) Lang.t("Add one more account") else Lang.format("Add {} more accounts", needs),
         subtitle = Lang.t("It unlocks instant starts."),
         primaryLabel = Lang.t("Add another account"),
         secondaryLabel = Lang.t("Done for now"),
@@ -1341,7 +1298,7 @@ private fun RemoveSheet(
                 Avatar(name = target.label, imageUrl = target.imageUrl, seed = target.id, size = 64.dp)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    Lang.t("Remove {}?").replace("{}", target.label),
+                    Lang.format("Remove {}?", target.label),
                     color = Color.White,
                     fontFamily = AppTitle,
                     fontWeight = FontWeight.Black,

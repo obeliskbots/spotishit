@@ -117,12 +117,6 @@ object JsonCodec {
         return sb.toString()
     }
 
-    fun quote(raw: String): String {
-        val sb = StringBuilder(raw.length + 2)
-        appendQuoted(raw, sb)
-        return sb.toString()
-    }
-
     fun obj(vararg pairs: Pair<String, Any?>): JsonValue.Obj {
         val map = LinkedHashMap<String, JsonValue>(pairs.size)
         for ((k, v) in pairs) {
@@ -218,10 +212,10 @@ object JsonCodec {
         fun eof(): Boolean = pos >= text.length
 
         fun skipWhitespace() {
-            while (pos < text.length && text[pos] in charArrayOf(' ', '\t', '\r', '\n')) {
-                pos++
-            }
+            while (pos < text.length && isWhitespace(text[pos])) pos++
         }
+
+        private fun isWhitespace(ch: Char): Boolean = ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'
 
         fun readValue(): JsonValue {
             skipWhitespace()

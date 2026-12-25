@@ -25,7 +25,9 @@ enum class StreamQuality(
     val lossless: Boolean,
 ) {
     LOW("Low", "Data saver — smallest size", AudioQuality.LOW, false),
-    NORMAL("Normal", "Balanced for the network", AudioQuality.AUTO, false),
+
+    /** What "Data saver" on the quality pages of Wi-Fi and mobile data is stored as. The same as [LOW]. */
+    NORMAL("Normal", "Balanced for the network", AudioQuality.LOW, false),
     HIGH("High", "Best compressed quality", AudioQuality.HIGH, false),
     LOSSLESS("Lossless", "FLAC when available, else High", AudioQuality.HIGH, true),
 }
@@ -45,6 +47,7 @@ private const val KEY_SPOTIFY_PLAYBACK_CACHE = "spotify_playback_cache_enabled"
 private const val KEY_AUTO_DOWNLOAD_AFTER_PLAY = "auto_download_after_play_enabled"
 private const val KEY_LIBRARY_GRID = "library_grid_view"
 private const val KEY_LIBRARY_SORT = "library_sort_order"
+private const val KEY_PODCAST_SORT = "podcast_sort_order"
 private const val KEY_LIBRARY_CUSTOM_ORDER = "library_custom_order"
 private const val KEY_LIBRARY_PLAYLIST_FILTER = "library_playlist_filter_active"
 
@@ -81,6 +84,12 @@ fun getLibrarySortOrder(c: Context): String = prefs(c).getString(KEY_LIBRARY_SOR
 
 fun setLibrarySortOrder(c: Context, value: String) =
     prefs(c).edit().putString(KEY_LIBRARY_SORT, value).apply()
+
+/** Order of the podcasts in the Library; `RECENTS` until the user picks another one. */
+fun getPodcastSortOrder(c: Context): String = prefs(c).getString(KEY_PODCAST_SORT, "RECENTS") ?: "RECENTS"
+
+fun setPodcastSortOrder(c: Context, value: String) =
+    prefs(c).edit().putString(KEY_PODCAST_SORT, value).apply()
 
 /** Stable item keys in the listener's saved custom Library order. */
 fun getLibraryCustomOrder(c: Context): List<String> =
@@ -128,12 +137,11 @@ fun isCrossfadeDjMode(c: Context): Boolean = prefs(c).getBoolean(KEY_CROSSFADE_D
 /**
  * The quality to use on the active network: the cellular setting on a metered connection
  * (mobile data or a metered hotspot), the Wi-Fi setting otherwise. With Spotishit's Data saver
- * on, a metered connection uses the Data saver quality whatever the cellular setting says.
+ * on, a metered connection uses the sources' smallest version whatever the cellular setting says.
  */
 fun currentStreamingQuality(c: Context): StreamQuality {
     // Read every second during playback; the metered state is kept until the network changes.
     if (!com.music.spotui.net.MeteredNetwork.isMetered(c)) return getWifiQuality(c)
-    val chosen = getCellularQuality(c)
-    val saver = com.music.spotui.net.DataMode.mode() == com.music.spotui.net.DataMode.SAVER
-    return if (saver && chosen.ordinal > StreamQuality.NORMAL.ordinal) StreamQuality.NORMAL else chosen
+    val saver = com.music.spotui.net.DataMode.saverNow(c)
+    return if (saver) StreamQuality.LOW else getCellularQuality(c)
 }

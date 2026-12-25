@@ -39,17 +39,20 @@ import java.io.ByteArrayInputStream
  * the account's stored `sp_dc` cookie, never shown, and kept at an inaudible volume by the page
  * script in `assets/playcount/page.js`. All calls are made on the main thread.
  *
- * While "Leave out advertisements" is on ([leaveOutAds]), the page declines requests to the
+ * Nothing of the page is ever seen, so its script keeps the Web Player from building its interface,
+ * and the page does without the files that only the interface needs ([PageAdFilter]).
+ *
+ * While "Leave out advertisements" is on ([leaveOutAds]), the page also declines requests to the
  * tracker and advertising hosts that [PageAdFilter] names, the page script changes each
  * track-playback reply so a song leads to the next song rather than to an advertisement item, and
  * an advertisement item the player starts anyway is ended quickly, muted, so the page reaches the
  * real track.
  */
-class PlayCountPage(
+internal class PlayCountPage(
     private val context: Context,
     private val deviceName: String,
     private val listener: Listener,
-) {
+) : MirrorPage {
     /** Events from the page, delivered on the main thread. */
     interface Listener {
         fun onPageReady()
@@ -57,6 +60,9 @@ class PlayCountPage(
         fun onPageState(state: PageState)
         fun onPageCommand(dealerText: String)
         fun onPageGone(reason: String, signedOut: Boolean)
+
+        /** Spotify refused the page the licence of a song (see [PlayCountRules.licenceRefused]). */
+        fun onPageRefused()
         fun onPageLog(line: String)
     }
 
@@ -71,6 +77,8 @@ class PlayCountPage(
         val durationMs: Long,
         /** Whether the page is Spotify Connect's active device; null when not known yet. */
         val active: Boolean?,
+        /** The page player's shuffle and repeat; null when not known. */
+        val options: PageOptions? = null,
     ) {
         /** Where the page stands at wall-clock time [nowMs] while it plays at [rate]. */
         fun positionAt(nowMs: Long, rate: Float = 1f): Long =
@@ -93,10 +101,10 @@ class PlayCountPage(
         private set
 
     /** The page script answered "ready": its player can take commands. */
-    var ready: Boolean = false
+    override var ready: Boolean = false
         private set
 
-    val loaded: Boolean get() = view != null
+    override val loaded: Boolean get() = view != null
 
     /** Loads the Web Player with [spDc] (and [spKey]) as the account's session. */
     @SuppressLint("SetJavaScriptEnabled")
@@ -170,9 +178,13 @@ class PlayCountPage(
         }
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (!this@PlayCountPage.leaveOutAds) return null
                 val url = request.url?.toString() ?: return null
-                if (!filter.declines(url, SystemClock.elapsedRealtime())) return null
+                if (PageAdFilter.isStyle(url)) {
+                    // The site's files come from another host, so the reply names who may read it.
+                    val headers = mapOf("Access-Control-Allow-Origin" to "*")
+                    return WebResourceResponse("text/css", "utf-8", 200, "OK", headers, ByteArrayInputStream(ByteArray(0)))
+                }
+                if (!filter.declines(url, SystemClock.elapsedRealtime(), this@PlayCountPage.leaveOutAds)) return null
                 declined++
                 val host = request.url.host.orEmpty()
                 main.post {
@@ -180,6 +192,10 @@ class PlayCountPage(
                 }
                 // Answered like a request the network refused, with an empty body.
                 return WebResourceResponse("text/plain", "utf-8", 403, "Declined", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if (PlayCountRules.licenceRefused(request.url?.toString().orEmpty(), errorResponse.statusCode)) listener.onPageRefused()
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -210,7 +226,7 @@ class PlayCountPage(
     }
 
     /** Sends [command] (with [args]) to the page player. Ignored until the page is ready. */
-    fun run(command: String, args: Map<String, Any?> = emptyMap()) {
+    override fun run(command: String, args: Map<String, Any?>) {
         val web = view ?: return
         if (!ready) return
         val json = JSONObject(args).put("cmd", command).toString()
@@ -218,13 +234,13 @@ class PlayCountPage(
     }
 
     /** Turns "Leave out advertisements" on or off for the loaded page. */
-    fun setLeaveOutAds(on: Boolean) {
+    override fun setLeaveOutAds(on: Boolean) {
         leaveOutAds = on
         run("adMode", mapOf("on" to on))
     }
 
     /** Closes the page and frees its memory. Its device leaves Spotify Connect with it. */
-    fun destroy() {
+    override fun destroy() {
         val web = view ?: return
         view = null
         ready = false
@@ -265,6 +281,7 @@ class PlayCountPage(
                         timestampMs = message.optLong("timestamp", System.currentTimeMillis()),
                         durationMs = message.optLong("durationMs"),
                         active = if (message.isNull("active") || !message.has("active")) null else message.optBoolean("active"),
+                        options = if (!message.has("shuffle")) null else PageOptions(message.optBoolean("shuffle"), message.optInt("repeat")),
                     ),
                 )
             }
@@ -311,7 +328,7 @@ class PlayCountPage(
         /** The rule list of [PageAdFilter], read once from the app's assets. */
         private fun rules(context: Context): PageAdFilter.Rules = cachedRules ?: runCatching {
             context.assets.open(FILTER_ASSET).bufferedReader().use { PageAdFilter.parse(it.readText()) }
-        }.getOrElse { PageAdFilter.Rules(emptyList(), emptyList()) }.also { cachedRules = it }
+        }.getOrElse { PageAdFilter.Rules(emptyList(), emptyList(), emptyList()) }.also { cachedRules = it }
 
         /** Whether this WebView offers what the page needs (document-start scripts and messages). */
         @JvmStatic

@@ -12,7 +12,6 @@
 package com.music.spotui.stream;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -99,6 +98,8 @@ public final class PlaybackAccounts {
         try { builder.getClass().getMethod("contextId", String.class).invoke(builder, browserContext()); }
         catch (Throwable error) { throw new IllegalStateException("Playback browser isolation unavailable", error); }
     }
+    /** The activity last reported by [foreground], or null when none is left. */
+    static Activity foregroundActivity() { return foreground.get(); }
     public static void foreground(Activity activity) {
         if (PlaybackProfile.secondaryProcess()) { return; }
         install(activity); foreground = new WeakReference<>(activity); primaryAvailable();
@@ -220,11 +221,10 @@ public final class PlaybackAccounts {
         status.setPadding(0, PlaybackSetupUi.dp(context, 16), 0, 0);
         box.addView(status);
         Button login = PlaybackSettingsUi.button(context, "Add playback account", true, () -> open(context)); PlaybackSettingsUi.place(context, box, login, 20);
-        Button remove = PlaybackSettingsUi.button(context, "Use primary for playback", false, () -> {
-            AlertDialog dialog = PlaybackSetupUi.prompt(context, "Use your primary account?",
-                    "Audio, downloads and licenses will use your primary account again. Your library stays connected.",
-                    "Use primary account", () -> disconnect(context), "Keep playback account", null); dialog.show();
-        }); PlaybackSettingsUi.place(context, box, remove, 0);
+        Button remove = PlaybackSettingsUi.button(context, "Use primary for playback", false, () ->
+                SoundSettings.confirm(context, "Use your primary account?",
+                        "Audio, downloads and licenses will use your primary account again. Your library stays connected.",
+                        "Use primary account", () -> disconnect(context))); PlaybackSettingsUi.place(context, box, remove, 0);
         Handler updates = new Handler(Looper.getMainLooper());
         Runnable refresh = new Runnable() {
             public void run() {

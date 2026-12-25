@@ -21,6 +21,7 @@ import com.music.spotui.lyrics.SpicyData
 import com.music.spotui.replay.compat.LyricLine
 import com.music.spotui.replay.compat.Song
 import com.music.spotui.replay.compat.durationMillis
+import com.music.spotui.stream.DownloadFolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -49,22 +50,23 @@ object BestParts {
     /** Starts already worked out this run, so reopening the story doesn't ask twice. */
     private val starts = ConcurrentHashMap<String, BestPartStart>()
 
-    /** Audio found on this phone for a track, or "" when there is none. */
+    /** Audio found on this phone for a track. */
     private val clipFiles = ConcurrentHashMap<String, String>()
 
     /** What is already known about [videoId], without asking anything. */
     fun known(videoId: String): BestPartStart? = starts[videoId]
 
     /** A file or content address this track's clip can play from, if one was found. */
-    fun clipSource(videoId: String): String? = clipFiles[videoId]?.takeIf { it.isNotEmpty() }
+    fun clipSource(videoId: String): String? = clipFiles[videoId]
 
     /**
      * Where [song]'s best part starts. Also looks for audio of [song] on this phone, so the
      * clip is ready when its slide opens. Always returns: at worst with the fallback start.
      */
     suspend fun startFor(context: Context, song: Song): BestPartStart {
+        // A song without audio is looked for again: it may have been downloaded since.
         if (!clipFiles.containsKey(song.videoId)) {
-            clipFiles[song.videoId] = withContext(Dispatchers.IO) { findAudio(context, song) }.orEmpty()
+            withContext(Dispatchers.IO) { findAudio(context, song) }?.let { clipFiles[song.videoId] = it }
         }
         starts[song.videoId]?.let { return it }
         val durationMs = song.durationMillis()
@@ -78,7 +80,7 @@ object BestParts {
         song.localUri?.let { return@runCatching it }
         val id = song.videoId
         getIndexedDownloadEntries(context).firstOrNull { it.first.spotifyTrackId == id }
-            ?.second?.takeIf { File(it).isFile }?.let { return@runCatching it }
+            ?.second?.takeIf { DownloadFolder.present(context, it) }?.let { return@runCatching it }
         getSpotifyCachedPath(context, id)?.takeIf { File(it).isFile }
     }.getOrNull()
 

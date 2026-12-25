@@ -16,24 +16,29 @@ import android.os.Looper
 import com.music.spotui.BuildConfig
 import com.music.spotui.accounts.SpotifyAccountPool
 import com.music.spotui.cache.BackgroundBudget
+import com.music.spotui.cache.PlaybackCache
+import com.music.spotui.cache.PreparedSongs
 import com.music.spotui.connect.SharedPreferencesConnectStorage
 import com.music.spotui.connect.auth.ClientTokenClient
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.extensions.ExtensionEvent
 import com.music.spotui.extensions.ExtensionEvents
+import com.music.spotui.net.DataMode
 import com.music.spotui.orpheon.OrpheonRuntime
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.host.HostTimeoutConfig
 import com.music.spotui.plugin.host.PluginHost
 import com.music.spotui.plugin.host.dispatch.DispatcherEvent
 import com.music.spotui.plugin.host.media.HostIntroCache
+import com.music.spotui.plugin.host.registry.ProviderDefaults
 import com.music.spotui.stream.DirectProvider
 import com.music.spotui.stream.PlaybackAccounts
 import com.music.spotui.stream.PlaybackDownloadAuth
 import com.music.spotui.stream.PluginProviderBridge
 import com.music.spotui.stream.PluginRoutes
 import com.music.spotui.stream.ProviderBridge
+import com.music.spotui.youtube.BuiltInYouTube
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +82,28 @@ object SpotishitPlugins {
     private const val BOUND_EXTENSION_LIMIT = 3
     private const val LOW_END_BOUND_EXTENSION_LIMIT = 2
 
+    /**
+     * With Data saver or battery saving on, the time a source has before the next one is asked for
+     * the same song as well. Each of them fetches the song, so the next one only helps when the
+     * first one hangs.
+     */
+    private const val SAVER_HEDGE_MS = 6_000L
+
+    /** The same time on a weak connection, whose bandwidth the sources share. */
+    private const val WEAK_CONNECTION_HEDGE_MS = 8_000L
+
+    /**
+     * The time a source has before a tap asks the next one as well (see
+     * PluginDispatcher.hedgeDelayOverride), or null for the host's usual one. Without a connection
+     * the sources are asked one after another.
+     */
+    internal fun hedgeDelayMs(offline: Boolean, weakConnection: Boolean, saving: Boolean): Long? = when {
+        offline -> 0L
+        weakConnection -> WEAK_CONNECTION_HEDGE_MS
+        saving -> SAVER_HEDGE_MS
+        else -> null
+    }
+
     /** Most lookups one tap keeps in progress at once (see PluginDispatcher.maxParallelLookups). */
     private const val PARALLEL_LOOKUP_LIMIT = 2
 
@@ -99,7 +126,8 @@ object SpotishitPlugins {
     /**
      * The idle window for an extension, or null for the host's full window. [sourceAtMs] is when
      * it last supplied a stream for playback ([com.music.spotui.plugin.host.dispatch.PluginDispatcher.lastPlaybackSourceAtMs]),
-     * [hiddenPauseMs] how long playback has been paused while Spotishit is hidden (0 when it is
+     * [copySinceMs] when the playing song began, if it plays from a copy ([CopyPlays]), so that only an
+     * extension which prepared the next song meanwhile still serves playback, [hiddenPauseMs] how long playback has been paused while Spotishit is hidden (0 when it is
      * not paused or not hidden), and [playing] whether the player plays now.
      */
     internal fun idleWindowMs(
@@ -109,8 +137,10 @@ object SpotishitPlugins {
         hiddenPauseMs: Long,
         playing: Boolean,
         saving: Boolean,
+        copySinceMs: Long? = null,
     ): Long? {
-        val servingPlayback = sourceAtMs != null && nowMs - sourceAtMs < BACKGROUND_SERVING_WINDOW_MS
+        val servingPlayback = sourceAtMs != null && nowMs - sourceAtMs < BACKGROUND_SERVING_WINDOW_MS &&
+            (copySinceMs == null || sourceAtMs >= copySinceMs)
         val longPause = hiddenPauseMs >= PAUSED_IDLE_AFTER_MS || (!shown && hiddenPauseMs == 0L && !playing)
         return when {
             servingPlayback && !longPause -> null
@@ -120,12 +150,25 @@ object SpotishitPlugins {
     }
 
     /**
-     * Re-applies the extension idle windows after the app was shown or hidden or the screen
-     * turned on or off. Safe to call from any thread and before the host has started.
+     * Re-applies the extension idle windows after the app was shown or hidden, the screen turned
+     * on or off, or a song began to play from a copy. Safe to call from any thread and before the host has started.
      */
     @JvmStatic
-    fun visibilityChanged() {
+    fun refreshIdleWindows() {
         runCatching { started?.bindingManager?.refreshIdleUnbind() }
+    }
+
+    /**
+     * Forgets which songs the extensions that work with the listener's Spotify accounts could not
+     * play, because an account was added or changed. Safe to call before the host has started.
+     */
+    fun accountsChanged() {
+        val host = started ?: return
+        for (plugin in host.catalog.plugins.value) {
+            if (plugin.hostAccounts.any { it.equals("spotify", ignoreCase = true) }) {
+                host.dispatcher.forgetTrackMisses(plugin.pluginId)
+            }
+        }
     }
 
     @Volatile
@@ -259,6 +302,7 @@ object SpotishitPlugins {
             metadataResolver = { track -> PluginRoutes.resolveIdentity(track) },
             hostLocaleProvider = { Locale.getDefault().toLanguageTag() },
             hostAppVersionProvider = { BuildConfig.VERSION_NAME },
+            appDataSaver = { DataMode.mode() == DataMode.SAVER },
         )
         created.dispatcher.prefetchAllowedForPlugin = { plugin, _ ->
             val suppressed = com.music.spotui.stream.PlaybackStart.shouldSuppressPluginPrefetch(
@@ -273,6 +317,9 @@ object SpotishitPlugins {
                 (!saving && BackgroundBudget.mayStartExternalForPrefetch(application) &&
                     !hasEarlierCacheSource(application, plugin.pluginId)))
         }
+        created.dispatcher.keepsOpenings = { pluginId -> pluginId == ProviderDefaults.NOTEBURNER_ID }
+        created.dispatcher.preparedSongRoom = { pluginId -> PreparedSongs.room(application, pluginId) }
+        created.dispatcher.opensFromCache = { pluginId, track -> PlaybackCache.holdsOpening(application, pluginId, track) }
         // A prefetch offer starts at most the first extension that would serve it; the ones after
         // it receive offers only while a tap has already started them.
         created.dispatcher.prefetchStartsFallbacks = false
@@ -295,17 +342,18 @@ object SpotishitPlugins {
                 null
             }
         }
-        // On a weak connection (the "Shitty connection" notice) the next extension is not asked in
-        // parallel: it would share the little bandwidth there is with the extension that is
-        // already working, so each one waits its turn instead. When only the extensions are slow
-        // (the "Slow extension" notice) the connection has room, and asking the next one early is
-        // what makes the start faster, so the normal hedge stays on.
+        // On a weak connection (the "Shitty connection" notice) the next extension is asked late:
+        // it shares the little bandwidth there is with the extension that is already working. When
+        // only the extensions are slow (the "Slow extension" notice) the connection has room, and
+        // asking the next one early is what makes the start faster, so the normal hedge stays on.
+        // The battery saving modes and Data saver also leave a song to one source while it is quick.
         created.dispatcher.hedgeDelayOverride = {
             val network = com.music.spotui.update.NetworkNoticeStore.state.value
-            val weakConnection = network.state == com.music.spotui.update.NetworkState.LIMITED && !network.slowSourceOnly
-            // The battery saving modes ask one source at a time as well, so only one extension
-            // works on a song at once (this also turns off asking lossless sources together).
-            if (network.offline || weakConnection || com.music.spotui.power.PowerMode.saving(application)) 0L else null
+            hedgeDelayMs(
+                offline = network.offline,
+                weakConnection = network.state == com.music.spotui.update.NetworkState.LIMITED && !network.slowSourceOnly,
+                saving = com.music.spotui.power.PowerMode.saving(application) || DataMode.saverNow(application),
+            )
         }
         // Spotify can refuse a licence on one account and grant it on another, so a tap that one
         // account refused is asked again on the listener's other accounts before the next source.
@@ -339,6 +387,7 @@ object SpotishitPlugins {
                 hiddenPauseMs = com.music.spotui.lyrics.BackgroundMemory.hiddenPauseMs(),
                 playing = com.music.spotui.di.SongPlayer.currentState()?.playingState?.value != false,
                 saving = com.music.spotui.power.PowerMode.saving(application),
+                copySinceMs = CopyPlays.sinceMs,
             )
         }
         // "Wait for slow extensions" (Downloads settings) gives each extension longer per download.
@@ -355,6 +404,7 @@ object SpotishitPlugins {
         OrpheonRuntime.initialize(application, created, introCache)
         created.loadApprovedDangerousPlugins()
         val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        BuiltInYouTube.install(application, created.catalog, created.registry, hostScope)
         // No extension process is started at launch. The first extension in the order is started
         // when a list of songs is shown (its prefetch offer) or when a song is played, which is
         // when it is needed, so a launch that plays nothing starts no extension process.

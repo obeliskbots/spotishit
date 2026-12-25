@@ -14,6 +14,10 @@ package com.music.spotui.play;
 import android.content.Context;
 import android.os.SystemClock;
 import android.util.Log;
+import com.metrolist.spotify.SpotifyHashProvider;
+import com.music.spotui.AppContext;
+import com.music.spotui.stream.Lang;
+import com.music.spotui.threads.Workers;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -28,12 +32,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadFactory;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-final class SearchApi {
+public final class SearchApi {
     static final int QUERY = 0;
     static final int TRACK = 1;
     static final int ARTIST = 2;
@@ -50,17 +53,10 @@ final class SearchApi {
     private static final String TAG = "SearchApi";
     private static final String GQL = "https://api-partner.spotify.com/pathfinder/v2/query";
     private static final String SUGGEST_HASH = "f244254b94c0e824d458ac216e0f8406a73f2f69a9ff52831a2f78fa774ff6ce";
-    private static final String DESKTOP_HASH = "4801118d4a100f756e833d33984436a3899cff359c532f8fd3aaf174b60b3b49";
     private static final String AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
     private static final long FRESH_MS = 180000;
 
-    static final ExecutorService POOL = Executors.newFixedThreadPool(3, new ThreadFactory() {
-        public Thread newThread(Runnable r) {
-            Thread t = new Thread(r, "NbPlay-searchapi");
-            t.setDaemon(true);
-            return t;
-        }
-    });
+    static final ExecutorService POOL = Workers.pool("NbPlay-searchapi", 3);
 
     private static final Map<String, Result> SUGGEST = new LinkedHashMap<String, Result>(64, 0.75f, true) {
         protected boolean removeEldestEntry(Map.Entry<String, Result> eldest) {
@@ -95,12 +91,12 @@ final class SearchApi {
 
         String subtitle(boolean typed) {
             if (type == TRACK) {
-                return typed ? "Song • " + artists : artists;
+                return typed ? "Song • " + Lang.name(artists) : Lang.name(artists);
             }
             if (detail.length() == 0) {
                 return kind;
             }
-            return kind.length() == 0 ? detail : kind + " • " + detail;
+            return kind.length() == 0 ? Lang.name(detail) : kind + " • " + Lang.name(detail);
         }
     }
 
@@ -129,18 +125,27 @@ final class SearchApi {
         }
     }
 
+    /**
+     * The accents of Latin, Greek and Cyrillic letters and the vowel points of Hebrew and Arabic,
+     * which listeners leave out. The marks of other scripts are vowels (Hindi, Thai) or make another
+     * letter (Japanese), so without them two words would be the same search.
+     */
+    private static final Pattern ACCENTS =
+            Pattern.compile("[\\u0300-\\u036F\\u0591-\\u05C7\\u0610-\\u061A\\u064B-\\u065F\\u0670]+");
+    private static final Pattern SPACES = Pattern.compile("\\s+");
+
     static String norm(String text) {
         if (text == null) {
             return "";
         }
-        String s = Normalizer.normalize(text, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        String s = ACCENTS.matcher(Normalizer.normalize(text, Normalizer.Form.NFD)).replaceAll("");
         s = s.replace('’', '\'').replace('‘', '\'').toLowerCase(Locale.ROOT);
-        return s.replaceAll("\\s+", " ").trim();
+        return SPACES.matcher(s).replaceAll(" ").trim();
     }
 
     static Result cachedSuggest(String key) {
-        Object local = com.music.spotui.stream.PlaybackOfflineSearch.cached(key, false);
-        if (local instanceof Result) return (Result) local;
+        Result local = OfflineSearch.suggest(key);
+        if (local != null) return local;
         synchronized (SUGGEST) {
             return SUGGEST.get(key);
         }
@@ -151,8 +156,8 @@ final class SearchApi {
     }
 
     static Page cachedFull(String key) {
-        Object local = com.music.spotui.stream.PlaybackOfflineSearch.cached(key, true);
-        if (local instanceof Page) return (Page) local;
+        Page local = OfflineSearch.page(key);
+        if (local != null) return local;
         synchronized (FULL) {
             Page p = FULL.get(key);
             if (p != null && SystemClock.elapsedRealtime() - p.at > FRESH_MS * 2) {
@@ -174,17 +179,17 @@ final class SearchApi {
         return null;
     }
 
-    static String token() {
+    public static String token() {
         com.music.spotui.data.api.SpotifyTokenProvider provider = com.music.spotui.data.api.SpotifyTokenProvider.INSTANCE;
         String cached = provider.currentReadToken();
         if (cached != null && cached.length() > 0) {
             return cached;
         }
-        Context app = Refl.app();
+        Context app = AppContext.get();
         if (app != null) {
-            Object value = Refl.suspendN(provider, "ensureReadToken", new Object[] {app}, 12000);
-            if (value instanceof String && ((String) value).length() > 0) {
-                return (String) value;
+            String fresh = provider.readTokenBlocking(app);
+            if (fresh != null && fresh.length() > 0) {
+                return fresh;
             }
         }
         String fallback = provider.currentReadToken();
@@ -325,7 +330,7 @@ final class SearchApi {
             }
         }
         if (suggestBroken) {
-            Page page = full(raw, 10);
+            Page page = read(raw, 10);
             Set<String> seen = new HashSet<String>();
             for (Hit hit : page.top) {
                 if (seen.add(hit.uri)) {
@@ -345,11 +350,18 @@ final class SearchApi {
         return result;
     }
 
+    /** Asks for the results of [raw], [limit] of each kind, and keeps them for the results page. */
     static Page full(String raw, int limit) throws Exception {
+        Page page = read(raw, limit);
+        synchronized (FULL) {
+            FULL.put(page.query, page);
+        }
+        return page;
+    }
+
+    private static Page read(String raw, int limit) throws Exception {
         String key = norm(raw);
-        Object provider = Refl.staticField("com.metrolist.spotify.SpotifyHashProvider", "INSTANCE");
-        Object known = provider == null ? null : Refl.call(provider, "getHash", "searchDesktop");
-        String hash = known instanceof String && ((String) known).length() == 64 ? (String) known : DESKTOP_HASH;
+        String hash = SpotifyHashProvider.INSTANCE.getHash("searchDesktop");
         JSONObject vars = new JSONObject();
         vars.put("searchTerm", raw.trim());
         vars.put("offset", 0);
@@ -384,9 +396,6 @@ final class SearchApi {
             }
         }
         page.at = SystemClock.elapsedRealtime();
-        synchronized (FULL) {
-            FULL.put(key, page);
-        }
         return page;
     }
 

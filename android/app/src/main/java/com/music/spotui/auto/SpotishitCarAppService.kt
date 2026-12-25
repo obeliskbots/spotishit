@@ -14,10 +14,12 @@ package com.music.spotui.auto
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.car.app.CarAppService
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.SessionInfo
+import androidx.car.app.annotations.ExperimentalCarApi
 import androidx.car.app.validation.HostValidator
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -56,6 +58,7 @@ class SpotishitCarAppService : CarAppService() {
     }
 
     /** The car may draw these screens in the listener's colours rather than its own theme. */
+    @OptIn(ExperimentalCarApi::class)
     override fun getCarAppThemeSource(): Int = THEME_SOURCE_APP
 
     override fun onCreateSession(sessionInfo: SessionInfo): Session = SpotishitCarSession()

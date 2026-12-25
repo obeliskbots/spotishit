@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -126,11 +127,14 @@ public final class LyricsTiming {
         }
     }
 
+    private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
+    private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
+
     static String normalize(String value) {
         if (value == null) return "";
-        String text = Normalizer.normalize(value, Normalizer.Form.NFKD).replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT);
-        text = text.replaceAll("[\\(\\)\\[\\]]", " ").replace('’', '\'').replace("'", "");
-        return text.replaceAll("[^\\p{L}\\p{N}]+", " ").trim().replaceAll("\\s+", " ");
+        String text = ACCENTS.matcher(Normalizer.normalize(value, Normalizer.Form.NFKD)).replaceAll("").toLowerCase(Locale.ROOT);
+        text = text.replace("’", "").replace("'", "");
+        return NON_WORD.matcher(text).replaceAll(" ").trim();
     }
 
     private static List<Line> lines(JSONObject data) {
@@ -317,7 +321,7 @@ public final class LyricsTiming {
     public static JSONObject transformed(JSONObject data, double slope, double interceptMs) {
         if (data == null) return null;
         try {
-            JSONObject copy = new JSONObject(data.toString());
+            JSONObject copy = LyricsJson.copy(data);
             if (slope == 1 && Math.round(interceptMs) == 0) return copy;
             JSONArray lines = copy.optJSONArray("lines");
             if (lines == null || "Static".equals(copy.optString("mode"))) return copy;

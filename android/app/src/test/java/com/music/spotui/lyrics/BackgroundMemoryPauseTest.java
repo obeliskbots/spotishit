@@ -156,12 +156,9 @@ public class BackgroundMemoryPauseTest {
     public void aTouchDuringThePurgeHoldsTheCodeReleaseForTheNextQuietInterval() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         staticField("application").set(null, app);
-        Method allowed = BackgroundMemory.class.getDeclaredMethod("releaseCodeWhilePlaying");
-        allowed.setAccessible(true);
-        assumeTrue((Boolean) allowed.invoke(null));
+        assumeTrue(!com.music.spotui.BuildConfig.IS_TV);
         ((AtomicBoolean) staticField("RUNNING").get(null)).set(false);
         staticField("idlePurged").setBoolean(null, false);
-        staticField("startupCodeReleased").setBoolean(null, false);
         AtomicBoolean quiet = new AtomicBoolean(true);
         java.util.concurrent.atomic.AtomicInteger purges = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger releases = new java.util.concurrent.atomic.AtomicInteger();
@@ -173,32 +170,69 @@ public class BackgroundMemoryPauseTest {
                 return 0;
             }
 
-            @Override public long dropClean() {
+            @Override public long dropClean(int files) {
+                assertEquals("the file with the classes too", NativeMemory.ALL_FILES_AND_CLASSES, files);
                 releases.incrementAndGet();
                 return 0L;
             }
         };
         try {
-            assertEquals(0, onWorker(() -> BackgroundMemory.purgeAfterIdleCollection(quiet::get)));
+            assertFalse(onWorker(() -> BackgroundMemory.releaseWhileShown(quiet::get)));
             assertEquals(1, purges.get());
             assertEquals(0, releases.get());
-            assertTrue(BackgroundMemory.idleWorkPending());
 
             // At the next quiet interval only the release runs; the purge is not repeated.
             quiet.set(true);
-            assertEquals(-1, onWorker(() -> BackgroundMemory.purgeAfterIdleCollection(quiet::get)));
+            assertTrue(onWorker(() -> BackgroundMemory.releaseWhileShown(quiet::get)));
             assertEquals(1, purges.get());
             assertEquals(1, releases.get());
-            assertFalse(BackgroundMemory.idleWorkPending());
+
+            // A later screen starts again with the purge.
+            assertFalse(onWorker(() -> BackgroundMemory.releaseWhileShown(quiet::get)));
+            assertEquals(2, purges.get());
         } finally {
             BackgroundMemory.idleNativeForTest = null;
             ((AtomicBoolean) staticField("RUNNING").get(null)).set(true);
         }
     }
 
+    @Test
+    public void aSongWithoutATrackIdHasItsCodePagesReleasedAgain() throws Exception {
+        staticField("application").set(null, RuntimeEnvironment.getApplication());
+        assumeTrue(!com.music.spotui.BuildConfig.IS_TV);
+        ((AtomicBoolean) staticField("RUNNING").get(null)).set(false);
+        HiddenPagesTest.FakeMemory memory = new HiddenPagesTest.FakeMemory();
+        HiddenPages before = HiddenPages.instance;
+        HiddenPages.instance = new HiddenPages(memory);
+        Field awaitingStart = com.music.spotui.di.SongPlayer.class.getDeclaredField("awaitingStart");
+        awaitingStart.setAccessible(true);
+        try {
+            HiddenPages.instance.compress();
+            wantsToPlay = true;
+            memory.code += HiddenPages.WORTH_KIB;
+            BackgroundMemory.track("");
+            Thread.sleep(100L);
+            assertEquals("The first look waits", 0, memory.releases);
+
+            memory.now += HiddenPages.RELEASE_EVERY_MS;
+            awaitingStart.setBoolean(null, true);
+            BackgroundMemory.track("");
+            Thread.sleep(100L);
+            assertEquals("Nothing while a song starts", 0, memory.releases);
+
+            awaitingStart.setBoolean(null, false);
+            BackgroundMemory.track("");
+            for (int i = 0; i < 200 && memory.releases == 0; i++) Thread.sleep(10L);
+            assertEquals("Then at the next check", 1, memory.releases);
+        } finally {
+            awaitingStart.setBoolean(null, false);
+            HiddenPages.instance = before;
+        }
+    }
+
     /** Runs [task] on a worker thread while the main looper answers its posts. */
-    private static int onWorker(java.util.concurrent.Callable<Integer> task) throws Exception {
-        java.util.concurrent.FutureTask<Integer> future = new java.util.concurrent.FutureTask<>(task);
+    private static boolean onWorker(java.util.concurrent.Callable<Boolean> task) throws Exception {
+        java.util.concurrent.FutureTask<Boolean> future = new java.util.concurrent.FutureTask<>(task);
         new Thread(future).start();
         long end = System.currentTimeMillis() + 5_000L;
         while (!future.isDone() && System.currentTimeMillis() < end) {

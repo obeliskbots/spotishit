@@ -96,6 +96,30 @@ class OrpheonEngineLifecycleTest {
     }
 
     @Test
+    fun savedValuesAreReplacedByACompleteFile() {
+        val pkg = writePackage(
+            """
+            myspoti.provide('audio-source', function (input) {
+              myspoti.storage.set(input.title, 'saved');
+              return null;
+            });
+            """,
+        )
+        val main = engine(pkg)
+        assertTrue(main.ensureLoadedBlocking(5_000L))
+        main.callHook("audio-source", mapOf("title" to "first"), 5_000L)
+        val file = File(app.filesDir, "orpheon-data/${pkg.manifest.id}/storage.json")
+        val before = file.readText()
+
+        // A second name for the stored file shows whether it is written over in place, which would
+        // leave a cut-off file when the process ends or the storage runs full during the write.
+        val sameFile = Files.createLink(folder.toPath().resolve("storage-link.json"), file.toPath())
+        main.callHook("audio-source", mapOf("title" to "second"), 5_000L)
+        assertTrue(file.readText().contains("second"))
+        assertEquals(before, sameFile.toFile().readText())
+    }
+
+    @Test
     fun onlineEventReachesTheMainInstanceOnceAfterAStartupRequest() {
         val pkg = writePackage(
             """

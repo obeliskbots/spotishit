@@ -30,17 +30,26 @@ enum class QualityTier(val label: String) {
     /** Lossy audio at a bitrate where it is hard to tell apart from the original. */
     HIGH("High quality"),
 
-    /** Anything else; the badge then names only the source. */
+    /** Lossy audio below that, for example the 128 kbps some sources have of a song. */
+    NORMAL("Normal quality"),
+
+    /** The bitrate is unknown or very low; the badge then names only the source. */
     NONE(""),
 }
 
 /** Turns what the player decodes, and the lossless check's result, into a [QualityTier]. */
 object QualityBadges {
-    /** Lossy codecs at or above this bitrate are [QualityTier.HIGH], in kbps. */
-    const val HIGH_KBPS = 256
+    /**
+     * Lossy codecs at or above this bitrate are [QualityTier.HIGH], in kbps. A file encoded at
+     * 256 kbps with a variable bitrate reports an average a little below that.
+     */
+    const val HIGH_KBPS = 240
 
     /** Opus reaches the same quality at a lower bitrate, in kbps. */
     const val HIGH_OPUS_KBPS = 160
+
+    /** Lossy audio from this bitrate up to the limits above is [QualityTier.NORMAL], in kbps. */
+    const val NORMAL_KBPS = 96
 
     /**
      * A lossless file made from a lossy one is [QualityTier.HIGH] when the lossy encoder's cut-off
@@ -57,10 +66,22 @@ object QualityBadges {
      * that lossy file ([QualityTier.HIGH] when its cut-off reaches [HIGH_CUTOFF_HZ], otherwise
      * none), and a high-resolution file without high-resolution content counts as
      * [QualityTier.LOSSLESS].
+     *
+     * [lossyStream] states that the source delivers lossy audio (see [isLossyStream]). Such audio
+     * can reach the player decoded, as PCM or FLAC, and is then never a lossless tier.
      */
-    fun tier(sample: String?, bits: Int, rate: Int, kbps: Int, fallback: String?, verdict: LosslessVerdict?): QualityTier {
+    fun tier(
+        sample: String?,
+        bits: Int,
+        rate: Int,
+        kbps: Int,
+        fallback: String?,
+        verdict: LosslessVerdict?,
+        lossyStream: Boolean = false,
+    ): QualityTier {
         val base = if (sample.isNullOrBlank()) fromText(fallback) else fromFormat(sample.lowercase(Locale.ROOT), bits, rate, kbps, fallback)
         if (base != QualityTier.HI_RES && base != QualityTier.LOSSLESS) return base
+        if (lossyStream) return QualityTier.NONE
         return when (verdict?.kind) {
             LosslessVerdict.Kind.LOSSY_SOURCE ->
                 if ((verdict.cutoffHz ?: 0) >= HIGH_CUTOFF_HZ) QualityTier.HIGH else QualityTier.NONE
@@ -69,6 +90,19 @@ object QualityBadges {
             else -> base
         }
     }
+
+    /**
+     * True when what plays from [source] was decoded from a lossy stream, whatever its container:
+     * the built-in Direct source, whose replay copies are PCM files until they are compressed,
+     * [replayCopy] (the playback cache's copy of the current song), and a download that was
+     * [savedFromLossy].
+     */
+    fun isLossyStream(source: String, replayCopy: Boolean, savedFromLossy: Boolean): Boolean =
+        source == DIRECT || (source == DOWNLOADED && (replayCopy || savedFromLossy))
+
+    /** The source name of the built-in Direct provider and of a song played from its download. */
+    private const val DIRECT = "Direct"
+    private const val DOWNLOADED = "Downloaded"
 
     /**
      * The lossless check's mark beside [tier]: [QualityMark.VERIFIED] when the check confirmed a
@@ -90,13 +124,18 @@ object QualityBadges {
             else -> QualityTier.LOSSLESS
         }
         "audio/eac3-joc" -> QualityTier.ATMOS
-        "audio/opus" -> if (kbps >= HIGH_OPUS_KBPS) QualityTier.HIGH else QualityTier.NONE
-        else -> when {
-            kbps >= HIGH_KBPS -> QualityTier.HIGH
-            kbps > 0 -> QualityTier.NONE
-            // A lossy format without a bitrate: the source's own words decide, never more than High.
-            else -> fromText(fallback).takeIf { it == QualityTier.HIGH } ?: QualityTier.NONE
+        // A lossy format without a bitrate: the source's own words decide, never more than High.
+        else -> if (kbps > 0) {
+            fromBitrate(kbps, if (sample == "audio/opus") HIGH_OPUS_KBPS else HIGH_KBPS)
+        } else {
+            fromText(fallback).takeIf { it == QualityTier.HIGH || it == QualityTier.NORMAL } ?: QualityTier.NONE
         }
+    }
+
+    private fun fromBitrate(kbps: Int, high: Int = HIGH_KBPS): QualityTier = when {
+        kbps >= high -> QualityTier.HIGH
+        kbps >= NORMAL_KBPS -> QualityTier.NORMAL
+        else -> QualityTier.NONE
     }
 
     /** Reads a source's quality text, for example "FLAC 16-bit", "Hi-Res" or "320 kbps". */
@@ -108,8 +147,10 @@ object QualityBadges {
             "hi-res" in t || "hires" in t || "24-bit" in t || "24 bit" in t || "24bit" in t -> QualityTier.HI_RES
             "lossless" in t || "flac" in t || "alac" in t || "wav" in t -> QualityTier.LOSSLESS
             "very high" in t || "320" in t -> QualityTier.HIGH
-            else -> Regex("(\\d{2,4})\\s*kbps").find(t)?.groupValues?.get(1)?.toIntOrNull()
-                ?.takeIf { it >= HIGH_KBPS }?.let { QualityTier.HIGH } ?: QualityTier.NONE
+            else -> KBPS.find(t)?.groupValues?.get(1)?.toIntOrNull()
+                ?.let(::fromBitrate) ?: QualityTier.NONE
         }
     }
+
+    private val KBPS = Regex("(\\d{2,4})\\s*kbps")
 }

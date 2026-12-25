@@ -11,6 +11,7 @@
 
 package com.music.spotui.ui
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
@@ -67,6 +68,7 @@ object StartedScreens : Application.ActivityLifecycleCallbacks {
         hidePending = false
     }
 
+    @SuppressLint("ResourceType")
     private fun counts(activity: Activity): Boolean {
         if (activity is MainActivity || activity.isFinishing) return false
         // The attribute array must be in ascending order: windowIsFloating, then windowIsTranslucent.

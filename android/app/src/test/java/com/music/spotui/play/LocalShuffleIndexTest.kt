@@ -12,19 +12,13 @@
 package com.music.spotui.play
 
 import android.app.Application
-import androidx.compose.runtime.mutableStateOf
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.CurrentSongState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-
-/** The selected index that [LocalShuffle] reads by reflection, as `CurrentSongState` holds it. */
-class ShuffleIndexTestState(index: Int) {
-    private val songIndex = mutableStateOf(index)
-    fun getSongIndex() = songIndex
-}
 
 /**
  * Checks that the shuffle tracker keeps the selected position of a song that appears more than
@@ -44,18 +38,21 @@ class LocalShuffleIndexTest {
         durationMs = 180_000,
     )
 
+    /** A player state whose selected row is [index]. */
+    private fun selected(index: Int) = CurrentSongState().apply { selectIndex(index) }
+
     @Test
     fun secondCopyOfASongStaysSelected() {
         val a = song(1)
-        val list: List<Any> = listOf(a, song(2), a, song(3))
-        assertEquals(2, LocalShuffle.indexFor(ShuffleIndexTestState(2), list, 1))
+        val list: List<SongsModel> = listOf(a, song(2), a, song(3))
+        assertEquals(2, LocalShuffle.indexFor(selected(2), list, 1))
     }
 
     @Test
     fun indexThatNamesAnotherSongFallsBackToTheFirstCopy() {
         val a = song(1)
-        val list: List<Any> = listOf(song(2), a, song(3), a)
-        assertEquals(1, LocalShuffle.indexFor(ShuffleIndexTestState(0), list, 1))
-        assertEquals(1, LocalShuffle.indexFor(ShuffleIndexTestState(9), list, 1))
+        val list: List<SongsModel> = listOf(song(2), a, song(3), a)
+        assertEquals(1, LocalShuffle.indexFor(selected(0), list, 1))
+        assertEquals(1, LocalShuffle.indexFor(selected(9), list, 1))
     }
 }

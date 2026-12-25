@@ -10,12 +10,19 @@
  */
 package com.music.spotui.downloads
 
+import android.app.Application
 import com.music.spotui.data.entity.SongsModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class KeptDownloadsTest {
 
     private fun song(id: Int, url: String = "q$id") = SongsModel(id, "Song $id", "", "", "", url)
@@ -32,6 +39,18 @@ class KeptDownloadsTest {
         val songs = (1..10).map { song(it) }
         assertEquals(listOf(1, 2, 3), KeptDownloads.missing(songs, emptySet(), 3).map { it.id })
         assertTrue(KeptDownloads.missing(songs, emptySet(), 0).isEmpty())
+    }
+
+    /** A song came back with the next pass over its kept playlist after the listener had removed it. */
+    @Test
+    fun aRemovedSongStaysAwayUntilItIsDownloadedAgain() {
+        val context = RuntimeEnvironment.getApplication()
+        val songs = (1..3).map { song(it) }
+        fun next() = KeptDownloads.toDownload(context, songs, setOf(1), 10).map { it.id }
+        KeptDownloads.removed(context, "q2")
+        assertEquals(listOf(3), next())
+        KeptDownloads.wanted(context, "q2")
+        assertEquals(listOf(2, 3), next())
     }
 
     @Test

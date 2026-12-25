@@ -12,42 +12,6 @@
 package com.music.spotui.stream
 
 import android.content.Context
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.downloads.DownloadDeletion
@@ -56,26 +20,34 @@ import com.music.spotui.plugin.api.v1.AudioMetadata
 import com.music.spotui.plugin.host.PluginHostError
 import com.music.spotui.plugin.host.PluginHostResult
 import com.music.spotui.plugin.host.registry.ProviderDefaults
-import com.music.spotui.ui.components.AppModalBottomSheet
-import com.music.spotui.ui.theme.AppPalette
-import com.music.spotui.ui.theme.ZiroSurface
-import com.music.spotui.ui.theme.ZiroSurfaceRaised
-import com.music.spotui.ui.theme.ZiroTextPrimary
-import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.update.AppNotice
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * The sources one download asks. A source [chosen] for this download is the only one. Otherwise the
+ * source [kept] for the song is asked first, by itself, and the usual order follows when it has no
+ * file for it, so a song that was saved once is never harder to get than before.
+ */
+internal class DownloadTurn(private val chosen: String?, kept: String?) {
+    /** The single source to ask now, or null for the usual order. */
+    var only: String? = chosen ?: kept
+        private set
+
+    /** Goes on after a refusal. Returns false when no other source is left to ask. */
+    fun next(): Boolean {
+        if (chosen != null || only == null) return false
+        only = null
+        return true
+    }
+}
 
 /**
  * The sources of one song and what each of them returns for it. The song menu opens this as
  * "Sources and quality": every playback and download source is asked for the song as a pinned
  * background request, without playing the result, and the answer is listed with the format,
  * quality and time it took, or the reason the source had no stream. A song can then be pinned
- * to one source before it plays, or downloaded again from one source.
+ * to one source before it plays, or downloaded again from one source, which then stays the first
+ * one asked for later downloads of the song.
  */
 object SongSources {
 
@@ -84,14 +56,11 @@ object SongSources {
         /** The request is running. */
         object Checking : State()
 
-        /**
-         * The source returned a stream; [format] describes it, [ms] is the time the answer took and
-         * [short] is true when a lossless request got a compressed stream.
-         */
-        data class Found(val format: String, val ms: Long, val short: Boolean = false) : State()
+        /** The source returned a stream; [format] describes it and [ms] is the time the answer took. */
+        data class Found(val format: String, val ms: Long) : State()
 
         /** The source had no stream; [reason] is its own message or the host's. */
-        data class Missing(val reason: String, val ms: Long) : State()
+        data class Missing(val reason: String) : State()
 
         /** The source was not asked, for the reason in [note]. */
         data class NotChecked(val note: String) : State()
@@ -112,6 +81,9 @@ object SongSources {
     /** Longest reason shown in a row. */
     private const val MAX_REASON = 140
 
+    /** The status number a server answered with, as extensions name it: "Search failed with HTTP 404", "catalogue answered 503". */
+    private val SERVER_STATUS = Regex("\\b(?:HTTP|answered) [1-5]\\d\\d\\b")
+
     /** Sources asked at the same time, so a long list does not start every extension at once. */
     internal const val PARALLEL = 3
 
@@ -124,9 +96,13 @@ object SongSources {
         return if (PluginRoutes.isLosslessTier(download)) download else PluginRoutes.playbackTier(context)
     }
 
-    /** The playback sources in Playback order, then download-only sources in Downloads order. */
+    /**
+     * The playback sources in Playback order, then download-only sources in Downloads order. A
+     * source that the order of [tier] leaves out, for example one with compressed files at
+     * Lossless, can still be chosen for one song.
+     */
     fun rows(context: Context, tier: String): List<Row> {
-        val downloads = PluginRoutes.downloadSourceIds(tier)
+        val downloads = (PluginRoutes.downloadSourceIds(tier) + PluginRoutes.savingSourceIds()).distinct()
         val rows = LinkedHashMap<String, Row>()
         for (row in PluginRoutes.sourceRows(context, tier)) {
             rows[row.providerId] = Row(row.providerId, TuneUi.sourceName(row), row.kind, row.providerId in downloads)
@@ -135,14 +111,6 @@ object SongSources {
             if (id !in rows) rows[id] = Row(id, DownloadSources.nameOf(id), kind = null, canDownload = true)
         }
         return rows.values.toList()
-    }
-
-    /** Text for a tier, for the sheet's header. */
-    fun tierLabel(tier: String): String = when {
-        tier.equals(com.music.spotui.plugin.api.PluginContract.Quality.HIRES, ignoreCase = true) -> "Hi-Res"
-        PluginRoutes.isLosslessTier(tier) -> "Lossless"
-        tier.equals(com.music.spotui.plugin.api.PluginContract.Quality.DATA_SAVER, ignoreCase = true) -> "Data saver"
-        else -> "High"
     }
 
     /** The format of [audio], for example "FLAC 24-bit · 96 kHz", with the source's own quality word. */
@@ -165,16 +133,25 @@ object SongSources {
         val label = audio.qualityLabel?.trim()?.takeIf {
             it.isNotEmpty() && !it.endsWith(format, ignoreCase = true) && !format.contains(it, ignoreCase = true)
         }
-        return format + (label?.let { " · $it" } ?: "")
+        // A label that begins with the format says it in more detail ("ALAC 24-bit · 44.1 kHz").
+        if (label != null && label.startsWith(format, ignoreCase = true)) return label
+        val name = DownloadSources.nameOf(providerId)
+        val news = label?.split(" · ").orEmpty().filterNot { it.equals(name, ignoreCase = true) || format.contains(it, ignoreCase = true) }
+        return (listOf(format) + news).joinToString(" · ")
     }
+
+    /** Whether [reason] tells no more than the status number of a server. */
+    fun namesServerStatus(reason: String): Boolean = SERVER_STATUS.containsMatchIn(reason)
 
     /**
      * A reason short enough for one row: markup from an error page is removed, white space is
-     * collapsed and the text is cut at [MAX_REASON] characters.
+     * collapsed and the text is cut at [MAX_REASON] characters. A status number of a server means
+     * nothing to a listener and stays in the log.
      */
     fun tidy(reason: String): String {
         val text = reason.replace(Regex("<[^>]*>?"), " ").replace(Regex("\\s+"), " ").trim().trimEnd(':').trim()
         if (text.isEmpty()) return "No reason given"
+        if (namesServerStatus(text)) return "Not available"
         return if (text.length <= MAX_REASON) text else text.take(MAX_REASON - 1).trimEnd() + "…"
     }
 
@@ -183,11 +160,10 @@ object SongSources {
      * may not take over playback for the request, and any stream descriptors returned are closed.
      */
     suspend fun check(context: Context, song: SongsModel, row: Row, tier: String): State {
-        if (row.kind == null) return State.NotChecked("Download only. It can't be checked without downloading.")
-        if (row.providerId == ProviderDefaults.DIRECT_ID) {
-            return State.NotChecked("Plays through the built-in player, so it can't be checked here.")
-        }
-        val host = PluginRoutes.host() ?: return State.NotChecked("Extensions are not available.")
+        if (row.kind == null) return State.NotChecked("Download only")
+        // Direct plays through the built-in player, which has no request that only asks.
+        if (row.providerId == ProviderDefaults.DIRECT_ID) return State.NotChecked("Not checked")
+        val host = PluginRoutes.host() ?: return State.NotChecked("Not checked")
         val track = PluginRoutes.descriptor(song, tier, pinned = true)
         val started = System.currentTimeMillis()
         val result = withTimeoutOrNull(CHECK_TIMEOUT_MS) {
@@ -199,10 +175,10 @@ object SongSources {
                     claimBuiltIn = { _, _ -> null },
                 )
             }
-        } ?: return State.Missing("No answer within ${CHECK_TIMEOUT_MS / 1000} s", System.currentTimeMillis() - started)
+        } ?: return State.Missing("No answer within ${CHECK_TIMEOUT_MS / 1000} s")
         val elapsed = System.currentTimeMillis() - started
         val answer = result.getOrElse { error ->
-            return State.Missing(tidy(error.message ?: error.javaClass.simpleName), elapsed)
+            return State.Missing(tidy(error.message ?: error.javaClass.simpleName))
         }
         return when (answer) {
             is PluginHostResult.Success -> {
@@ -210,16 +186,17 @@ object SongSources {
                 runCatching { stream?.streamFd?.close() }
                 runCatching { stream?.introPrefixFd?.close() }
                 if (answer.value.providerId != row.providerId) {
-                    State.Missing("Answered by ${DownloadSources.nameOf(answer.value.providerId)} instead", elapsed)
+                    State.Missing("Answered by ${DownloadSources.nameOf(answer.value.providerId)} instead")
                 } else {
-                    val audio = stream?.audio
-                    val short = PluginRoutes.isLosslessTier(tier) && audio != null && !audio.lossless
-                    State.Found(formatOf(row.providerId, audio), elapsed, short)
+                    State.Found(formatOf(row.providerId, stream?.audio), elapsed)
                 }
             }
-            is PluginHostResult.Failure -> State.Missing(tidy(reasonOf(answer.error, row.providerId)), elapsed)
+            is PluginHostResult.Failure -> State.Missing(reason(answer.error, row.providerId))
         }
     }
+
+    /** Why [providerId] had nothing, as [error] tells it, in a few words. */
+    internal fun reason(error: PluginHostError, providerId: String): String = tidy(reasonOf(error, providerId))
 
     /** The most specific message in [error] for [providerId]. */
     private fun reasonOf(error: PluginHostError, providerId: String): String {
@@ -240,6 +217,34 @@ object SongSources {
     /** The pin kind of [song], or an empty string for the automatic order. */
     fun pinnedKind(context: Context, song: SongsModel): String = Tune.pin(context, Tune.key(song)).orEmpty()
 
+    /** The source that later downloads of [song] ask first, or an empty string for the usual order. */
+    fun keptDownload(context: Context, song: SongsModel): String = Tune.downloadPin(context, Tune.key(song))
+
+    /** Keeps [providerId] as the first source for later downloads of [song]; null returns to the usual order. */
+    fun keepDownload(context: Context, song: SongsModel, providerId: String?) {
+        Tune.setDownloadPin(context, Tune.key(song), providerId)
+    }
+
+    /**
+     * Downloads [song] for the Sources sheet: from [providerId], which is then kept for later
+     * downloads of the song, or in the usual order when it is null ("Automatic"). The usual order
+     * ends a source kept before, and that happens first, because this download would ask the kept
+     * source otherwise. A source that did not save a file is not kept. [start] runs the download.
+     */
+    internal fun downloadFrom(
+        context: Context,
+        song: SongsModel,
+        providerId: String?,
+        start: (done: (Boolean) -> Unit) -> Unit = { done -> redownload(context, song, providerId, done) },
+        done: (Boolean) -> Unit,
+    ) {
+        if (providerId == null) keepDownload(context, song, null)
+        start { ok ->
+            if (ok && providerId != null) keepDownload(context, song, providerId)
+            done(ok)
+        }
+    }
+
     /**
      * Downloads [song] again, from [providerId] alone or in the usual Downloads order when it is
      * null. With download extensions the saved file stays until the new file is saved, which then
@@ -249,7 +254,7 @@ object SongSources {
      */
     fun redownload(context: Context, song: SongsModel, providerId: String?, done: (Boolean) -> Unit) {
         val app = context.applicationContext
-        if (PluginRoutes.downloadRouted()) {
+        if (PluginRoutes.downloadRouted(song.url)) {
             PluginRoutes.beginRedownload(song.url, providerId)
             SongPlayer.downloadSong(song, app) { ok ->
                 PluginRoutes.endRedownload(song.url)
@@ -265,197 +270,11 @@ object SongSources {
         // The remover asks for the system's approval when the file is in the shared music folder.
         DownloadDeletion.remove(context, { DownloadDeletion.targetsFor(app, listOf(song)) }) {
             if (com.music.spotui.data.preferences.isDownloaded(app, song)) {
-                AppNotice.error(Lang.t("Couldn't remove the saved file, so it wasn't downloaded again."))
+                AppNotice.error(Lang.t("Couldn't replace the download"))
                 done(false)
             } else {
                 start()
             }
         }
     }
-}
-
-/**
- * The sheet that lists every source of [song] with its answer (see [SongSources]). Each row
- * that can stream offers "Play from this", which pins the song to that source, and each row
- * that can download offers "Download from this". The footer offers "Back to automatic" for a
- * pinned song and "Download again" in the usual order.
- */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-fun SongSourcesSheet(song: SongsModel, context: Context, onDismiss: () -> Unit) {
-    val tier = remember { SongSources.tier(context) }
-    val rows = remember(song.url) { SongSources.rows(context, tier) }
-    val states = remember(song.url) { mutableStateMapOf<String, SongSources.State>() }
-    var pinned by remember(song.url) { mutableStateOf(SongSources.pinnedKind(context, song)) }
-    var busy by remember { mutableStateOf<String?>(null) }
-    var run by remember { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
-    val saved = remember(song.url, busy) { DownloadSources.get(context, song.url) }
-    val downloaded = remember(song.url, busy) { com.music.spotui.data.preferences.isDownloaded(context, song) }
-
-    LaunchedEffect(song.url, run) {
-        rows.forEach { states[it.providerId] = SongSources.State.Checking }
-        val gate = Semaphore(SongSources.PARALLEL)
-        rows.forEach { row ->
-            launch {
-                val state = gate.withPermit {
-                    withContext(Dispatchers.IO) { SongSources.check(context, song, row, tier) }
-                }
-                states[row.providerId] = state
-            }
-        }
-    }
-
-    fun download(providerId: String?, label: String) {
-        if (busy != null) return
-        busy = providerId ?: ""
-        AppNotice.show(Lang.t("Downloading from") + " " + label)
-        SongSources.redownload(context, song, providerId) { ok ->
-            busy = null
-            if (ok) {
-                AppNotice.success(Lang.t("Downloaded from") + " " + label)
-            } else {
-                AppNotice.error(SongPlayer.lastDownloadError ?: Lang.t("The download didn't finish."))
-            }
-        }
-    }
-
-    AppModalBottomSheet(onDismissRequest = onDismiss, containerColor = ZiroSurface) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-            Column(modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp)) {
-                Text(Lang.t("Sources and quality"), color = ZiroTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.padding(2.dp))
-                Text(
-                    "${song.title} · ${song.singer}",
-                    color = ZiroTextSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.padding(2.dp))
-                Text(
-                    Lang.t("Each source was asked for") + " " + Lang.t(SongSources.tierLabel(tier)) + ". " +
-                        Lang.t("Nothing plays while it checks."),
-                    color = ZiroTextSecondary,
-                    fontSize = 12.sp,
-                )
-                if (saved != null && downloaded) {
-                    Spacer(Modifier.padding(4.dp))
-                    Text(
-                        Lang.t("Saved file") + ": " + saved.label,
-                        color = if (saved.checkWarning) Color(0xFFFFB74D) else ZiroTextPrimary,
-                        fontSize = 13.sp,
-                    )
-                }
-            }
-            HorizontalDivider(color = ZiroSurfaceRaised)
-            if (rows.isEmpty()) {
-                Text(
-                    Lang.t("No sources are installed and switched on."),
-                    color = ZiroTextSecondary,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(20.dp),
-                )
-            }
-            rows.forEach { row ->
-                SourceRowView(
-                    row = row,
-                    state = states[row.providerId] ?: SongSources.State.Checking,
-                    pinned = row.kind != null && row.kind == pinned,
-                    downloading = busy == row.providerId,
-                    downloadEnabled = busy == null,
-                    onPlay = row.kind?.let { kind ->
-                        {
-                            SongSources.pin(context, song, kind)
-                            pinned = kind
-                            AppNotice.show(Lang.t("Plays from") + " " + row.name + " " + Lang.t("the next time this song starts"))
-                        }
-                    },
-                    onDownload = if (row.canDownload) ({ download(row.providerId, row.name) }) else null,
-                )
-                HorizontalDivider(color = ZiroSurfaceRaised)
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth().padding(20.dp, 14.dp),
-            ) {
-                FooterPill(Lang.t("Check again"), enabled = states.values.none { it is SongSources.State.Checking }) { run++ }
-                if (pinned.isNotEmpty()) {
-                    FooterPill(Lang.t("Back to automatic")) {
-                        SongSources.pin(context, song, "")
-                        pinned = ""
-                        AppNotice.show(Lang.t("This song uses the usual source order again"))
-                    }
-                }
-                if (PluginRoutes.downloadRouted()) {
-                    FooterPill(
-                        if (downloaded) Lang.t("Download again") else Lang.t("Download"),
-                        enabled = busy == null,
-                    ) { download(null, Lang.t("the usual order")) }
-                }
-            }
-            Spacer(Modifier.padding(6.dp))
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SourceRowView(
-    row: SongSources.Row,
-    state: SongSources.State,
-    pinned: Boolean,
-    downloading: Boolean,
-    downloadEnabled: Boolean,
-    onPlay: (() -> Unit)?,
-    onDownload: (() -> Unit)?,
-) {
-    val (dot, line) = when (state) {
-        SongSources.State.Checking -> ZiroTextSecondary to Lang.t("Checking…")
-        // Amber marks a compressed stream sent for a lossless request.
-        is SongSources.State.Found -> (if (state.short) Color(0xFFFFB74D) else Color(0xFF1ED760)) to
-            "${state.format} · ${state.ms} ms"
-        is SongSources.State.Missing -> Color(0xFFE57373) to "${state.reason} · ${state.ms} ms"
-        is SongSources.State.NotChecked -> ZiroTextSecondary.copy(alpha = 0.5f) to Lang.t(state.note)
-    }
-    Column(modifier = Modifier.fillMaxWidth().padding(20.dp, 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.foundation.layout.Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-            Spacer(Modifier.width(10.dp))
-            Text(row.name, color = ZiroTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (pinned) Text(Lang.t("Chosen"), color = AppPalette, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Text(line, color = ZiroTextSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 18.dp, top = 2.dp))
-        if (onPlay != null || onDownload != null) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(start = 18.dp, top = 8.dp),
-            ) {
-                if (onPlay != null) FooterPill(Lang.t(if (pinned) "Playing from this" else "Play from this"), enabled = !pinned, onClick = onPlay)
-                if (onDownload != null) {
-                    FooterPill(
-                        Lang.t(if (downloading) "Downloading…" else "Download from this"),
-                        enabled = downloadEnabled,
-                        onClick = onDownload,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FooterPill(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Text(
-        text = label,
-        color = if (enabled) ZiroTextPrimary else ZiroTextSecondary.copy(alpha = 0.5f),
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(ZiroSurfaceRaised)
-            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-    )
 }

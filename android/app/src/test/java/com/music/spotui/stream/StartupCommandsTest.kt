@@ -84,7 +84,7 @@ class StartupCommandsTest {
         restore(state)
 
         Controls.run(context, "next")
-        assertEquals(listOf("advance forward=true title=Restored song"), service.calls)
+        assertEquals(listOf("skip forward=true title=Restored song"), service.calls)
     }
 
     /**
@@ -143,13 +143,17 @@ class StartupCommandsTest {
     }
 
     /** Stands in for the playback service's Next and Previous (see Tune.step). */
-    class FakeService(private val state: CurrentSongState) {
+    class FakeService(private val state: CurrentSongState) : PlaybackCommands {
         val calls = ArrayList<String>()
 
-        @Suppress("unused", "UNUSED_PARAMETER")
-        fun advance(forward: Boolean, expectedCurrentSongId: Int?, useSpotifyShuffleTransport: Boolean) {
-            calls += "advance forward=$forward title=${state.title.value}"
+        override fun skip(forward: Boolean) {
+            calls += "skip forward=$forward title=${state.title.value}"
         }
+
+        override fun previousSong() = Unit
+        override fun handleSystemLike() = Unit
+        override fun handleSystemShuffle(smart: Boolean) = Unit
+        override fun refreshSystemMediaButtons() = Unit
     }
 
     private fun reset() {

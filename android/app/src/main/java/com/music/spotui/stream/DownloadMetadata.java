@@ -18,6 +18,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
 import android.util.Log;
+import com.music.spotui.AppUse;
+import com.music.spotui.data.entity.SongsModel;
+import com.music.spotui.data.preferences.DownloadCacheKt;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.File;
@@ -25,6 +28,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import kotlin.Pair;
+import kotlin.Unit;
 
 /** Framework component for download metadata. */
 public final class DownloadMetadata {
@@ -37,6 +42,11 @@ public final class DownloadMetadata {
         enum Status {
             /** Tags were written, or the file already carried them. */
             TAGGED,
+            /**
+             * Tags were written, but the catalog did not answer with the track number, the disc, the
+             * album artist and the date. A later start asks again.
+             */
+            PARTLY,
             /** Nothing could be added (no duration, no artwork source or no tag provider); the original is kept. */
             KEPT,
             /** FFmpeg did not finish within its time limit; the original is kept. */
@@ -64,13 +74,14 @@ public final class DownloadMetadata {
     public static synchronized void install(Context context) {
         if (installed) return;
         installed = true;
-        Log.i("SpotishitRepair", "saved music repair scheduled");
-        try {
+        AppUse.INSTANCE.whenUsed(() -> {
+            Log.i("SpotishitRepair", "saved music repair scheduled");
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 Thread worker = new Thread(() -> repair(context.getApplicationContext()), "Spotishit-download-tags");
                 worker.setDaemon(true); worker.start();
             }, 2500L);
-        } catch (Throwable ignored) { }
+            return Unit.INSTANCE;
+        });
     }
 
     private static String stamp(File file) { return "1:" + file.length() + ":" + file.lastModified(); }
@@ -103,17 +114,14 @@ public final class DownloadMetadata {
         }
     }
 
-    /** Saved tracks paired with the file that holds each one, read from the download index. */
-    private static List<Object[]> savedEntries(Context context) {
-        List<Object[]> result = new ArrayList<>();
+    /** Every saved track with the path of its file; empty when the list cannot be read. */
+    static List<Pair<SongsModel, String>> savedEntries(Context context) {
         try {
-            Object entries = PlaybackReflect.stat("com.music.spotui.data.preferences.DownloadCacheKt", "getDownloadedEntries", context);
-            for (Object entry : (Iterable<?>) entries) {
-                Object song = PlaybackReflect.call(entry, "getFirst");
-                result.add(new Object[]{song, new File(String.valueOf(PlaybackReflect.call(entry, "getSecond")))});
-            }
-        } catch (Throwable error) { Log.w("SpotishitRepair", "saved music list unavailable " + error.getClass().getSimpleName()); }
-        return result;
+            return DownloadCacheKt.getDownloadedEntries(context);
+        } catch (RuntimeException error) {
+            Log.w("SpotishitRepair", "saved music list unavailable " + error.getClass().getSimpleName());
+            return java.util.Collections.emptyList();
+        }
     }
 
     /**
@@ -127,23 +135,24 @@ public final class DownloadMetadata {
         Log.i("SpotishitRepair", "saved music repair pass started");
         try { MusicFolder.recoverRetags(context); }
         catch (Throwable error) { Log.w("SpotishitRepair", "retag recovery deferred " + error.getClass().getSimpleName()); }
-        List<Object[]> saved = savedEntries(context);
+        List<Pair<SongsModel, String>> saved = savedEntries(context);
         Log.i("SpotishitRepair", "saved music repair pass entries=" + saved.size());
-        for (Object[] entry : saved) {
-            File file = (File) entry[1];
+        for (Pair<SongsModel, String> entry : saved) {
+            if (DownloadFolder.isDocument(entry.getSecond())) { continue; }
+            File file = new File(entry.getSecond());
             try {
                 if (RepairRules.originalName(file.getName()) == null) { continue; }
                 String key = "dup:" + file.getCanonicalPath();
                 if (!mark(context, key).isEmpty()) { continue; }
                 record(context, key, "started");
-                String outcome = MusicFolder.resolveDuplicate(context, entry[0], file);
+                String outcome = MusicFolder.resolveDuplicate(context, entry.getFirst(), file);
                 record(context, key, outcome);
                 Log.i("SpotishitRepair", "saved music duplicate check: " + outcome + " name=" + file.getName());
             } catch (Throwable error) { Log.w("SpotishitRepair", "duplicate check deferred " + error.getClass().getSimpleName()); }
         }
-        for (Object[] entry : savedEntries(context)) {
+        for (Pair<SongsModel, String> entry : savedEntries(context)) {
             try {
-                File file = (File) entry[1];
+                File file = new File(entry.getSecond());
                 if (!file.isFile()) { continue; }
                 File canonical = file.getCanonicalFile();
                 String key = "repair:" + canonical.getPath();
@@ -158,8 +167,10 @@ public final class DownloadMetadata {
                         MusicFolder.registeredUri(context, canonical) != null, false, tagged(context, canonical));
                 switch (action) {
                     case RETAG: {
+                        // A file that is being played is left for the pass of the next start.
+                        if (com.music.spotui.di.SongPlayer.isReadingFile(canonical.getPath())) { break; }
                         record(context, key, "started");
-                        String outcome = MusicFolder.retag(context, entry[0], canonical);
+                        String outcome = MusicFolder.retag(context, entry.getFirst(), canonical);
                         record(context, key, outcome);
                         if (RepairRules.TIMED_OUT.equals(outcome)) {
                             record(context, tryKey, String.valueOf(timeouts + 1));
@@ -193,7 +204,7 @@ public final class DownloadMetadata {
         if (value != null && !value.isEmpty()) { args.add("-metadata"); args.add(quoted(name + "=" + value)); }
     }
 
-    static String command(Object song, File source, File cover, File output, String picture) throws Exception {
+    static String command(SongsModel song, File source, File cover, File output, String picture) throws Exception {
         return command(song, source, cover, output, picture, null);
     }
 
@@ -204,7 +215,7 @@ public final class DownloadMetadata {
      * (TRCK/TPOS/TPE2/TDRC in MP3, trkn/disk/aART/day in M4A, TRACKNUMBER and the like in FLAC and
      * Ogg).
      */
-    static String command(Object song, File source, File cover, File output, String picture,
+    static String command(SongsModel song, File source, File cover, File output, String picture,
             DownloadTrackInfo.Info release) throws Exception {
         String extension = MusicFolder.extension(output);
         boolean vorbis = ".ogg".equals(extension) || ".opus".equals(extension);
@@ -214,17 +225,17 @@ public final class DownloadMetadata {
         java.util.Collections.addAll(args, "-map", "0:a:0", "-map_metadata", "0", "-c:a", ".flac".equals(extension) && !".flac".equals(MusicFolder.extension(source)) ? "flac" : "copy");
         if (cover != null && !vorbis) java.util.Collections.addAll(args, "-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic", "-metadata:s:v", "title=\"Album cover\"", "-metadata:s:v", "comment=\"Cover (front)\"");
         if (cover == null) java.util.Collections.addAll(args, "-map", "0:v?", "-c:v", "copy");
-        tag(args, "title", DownloadReuse.text(song, "getTitle"));
-        tag(args, "artist", DownloadReuse.text(song, "getSinger"));
-        tag(args, "album", DownloadReuse.text(song, "getAlbum"));
-        String id = DownloadReuse.text(song, "getSpotifyTrackId");
+        tag(args, "title", song.getTitle());
+        tag(args, "artist", song.getSinger());
+        tag(args, "album", song.getAlbum());
+        String id = song.getSpotifyTrackId();
         if (id.matches("[A-Za-z0-9]{22}")) {
             tag(args, "SPOTIFY_TRACK_ID", id);
             tag(args, "URL", "https://open.spotify.com/track/" + id);
             tag(args, "SOURCE_URI", "spotify:track:" + id);
-            tag(args, "comment", "https://open.spotify.com/track/" + id + " | Duration ms: " + DownloadReuse.text(song, "getDurationMs"));
+            tag(args, "comment", "https://open.spotify.com/track/" + id + " | Duration ms: " + song.getDurationMs());
         }
-        tag(args, "TLEN", DownloadReuse.text(song, "getDurationMs"));
+        tag(args, "TLEN", String.valueOf(song.getDurationMs()));
         if (release != null) {
             if (release.trackNumber != null) {
                 tag(args, "track", release.trackTotal != null ? release.trackNumber + "/" + release.trackTotal : String.valueOf(release.trackNumber));
@@ -233,8 +244,7 @@ public final class DownloadMetadata {
             tag(args, "album_artist", release.albumArtist);
             tag(args, "date", release.releaseDate);
         }
-        try { tag(args, "ITUNESADVISORY", Boolean.TRUE.equals(DownloadReuse.call(song, "getExplicit")) ? "1" : "2"); }
-        catch (Exception ignored) { }
+        tag(args, "ITUNESADVISORY", song.getExplicit() ? "1" : "2");
         if (picture != null) tag(args, "METADATA_BLOCK_PICTURE", picture);
         if (".mp3".equals(extension)) java.util.Collections.addAll(args, "-id3v2_version", "3", "-write_id3v1", "0");
         if (".m4a".equals(extension) || ".mp4".equals(extension)) java.util.Collections.addAll(args, "-movflags", "+faststart");
@@ -242,9 +252,9 @@ public final class DownloadMetadata {
         return String.join(" ", args);
     }
 
-    private static File cover(Context context, Object song) throws Exception {
+    private static File cover(Context context, SongsModel song) throws Exception {
         PlaybackArtwork.install(context);
-        String url = DownloadReuse.text(song, "getCoverUri");
+        String url = song.getCoverUri();
         if (url.isEmpty()) return null;
         PlaybackArtwork.pin(url, true);
         return PlaybackArtwork.existingArtwork(url);
@@ -280,7 +290,7 @@ public final class DownloadMetadata {
      * tells the caller why: a time-limit hit is {@link Prepared.Status#TIMED_OUT}, so the repair pass
      * can retry the file later; any other failure is {@link Prepared.Status#FAILED}.
      */
-    public static Prepared prepare(Context context, Object song, File source, File hint) {
+    public static Prepared prepare(Context context, SongsModel song, File source, File hint) {
         File output = null;
         try {
             if (tagged(context, source)) return new Prepared(source, Prepared.Status.TAGGED);
@@ -294,12 +304,12 @@ public final class DownloadMetadata {
             File artwork = cover(context, song);
             boolean missingCover = false;
             MediaMetadataRetriever reader = new MediaMetadataRetriever();
-            try { reader.setDataSource(source.getAbsolutePath()); missingCover = artwork == null && reader.getEmbeddedPicture() == null && !DownloadReuse.text(song, "getCoverUri").isEmpty(); }
+            try { reader.setDataSource(source.getAbsolutePath()); missingCover = artwork == null && reader.getEmbeddedPicture() == null && !song.getCoverUri().isEmpty(); }
             finally { reader.release(); }
             if (missingCover) { Log.w("SpotishitTags", "cover unavailable; original audio retained for retry"); return kept(source); }
             output = File.createTempFile("spotishit-tags-", extension, context.getCacheDir());
             String block = artwork != null && (extension.equals(".ogg") || extension.equals(".opus")) ? picture(artwork) : null;
-            DownloadTrackInfo.Info release = DownloadTrackInfo.lookup(DownloadReuse.text(song, "getSpotifyTrackId"));
+            DownloadTrackInfo.Info release = DownloadTrackInfo.lookup(song.getSpotifyTrackId());
             String command = command(song, source, artwork, output, block, release);
             Object tagged = NbStream.legacy("runFfmpeg", new Class[]{String.class}, command);
             if (tagged == null) {
@@ -320,7 +330,8 @@ public final class DownloadMetadata {
                 finally { check.release(); }
             }
             Log.i("SpotishitTags", "embedded artwork and known track metadata format=" + extension);
-            return new Prepared(output, Prepared.Status.TAGGED);
+            boolean complete = release != null || !DownloadTrackInfo.isCatalogId(song.getSpotifyTrackId());
+            return new Prepared(output, complete ? Prepared.Status.TAGGED : Prepared.Status.PARTLY);
         } catch (Throwable error) {
             if (output != null) output.delete();
             Log.w("SpotishitTags", "metadata repair deferred; original audio retained " + error.getClass().getSimpleName());

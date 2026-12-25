@@ -10,6 +10,7 @@
  */
 package com.music.spotui.radio
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,8 +47,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -73,14 +71,19 @@ import com.music.spotui.R
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.RadioStation
 import com.music.spotui.stream.Lang
-import com.music.spotui.stream.LookUi
+import com.music.spotui.ui.components.choice
+import com.music.spotui.ui.components.themedBackground
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.bottomChromeInset
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.AppSans
+import com.music.spotui.ui.theme.PageGrey
+import com.music.spotui.ui.theme.ZiroTextPrimary
+import com.music.spotui.ui.window.acrossPage
+import com.music.spotui.ui.window.pagePadding
 
 private val Accent = Color(0xFFE5484D)
-private val Muted = Color(0xFFB3B3B3)
-private val Field = Color(0x1FFFFFFF)
+private val Field: Color get() = ZiroTextPrimary.copy(alpha = 0.12f)
 
 /**
  * The Radio page: live stations from radio extensions, with search, genres and the stations
@@ -97,7 +100,7 @@ fun RadioScreen(navController: NavController) {
     val recent by vm.recent.collectAsState()
     val sources by vm.sources.collectAsState()
     val source by vm.source.collectAsState()
-    var query by remember { mutableStateOf("") }
+    val query = vm.query
     // The search text, a chosen extension and search or genre results are held in memory only,
     // so the hidden main screen is kept while any of them is showing.
     com.music.spotui.ui.HiddenUiRelease.KeepWhile(
@@ -115,30 +118,26 @@ fun RadioScreen(navController: NavController) {
     fun isCurrent(from: String, station: RadioStation): Boolean =
         RadioDirectory.queryOf(from, station.id).hashCode() and 0x7fffffff == currentId
 
+    BackHandler(enabled = results != null, onBack = vm::closeResults)
+
     Surface(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
-            contentPadding = PaddingValues(bottom = bottomChromeInset()),
-            modifier = LookUi.bgd(
-                Modifier.fillMaxSize(),
-                Color(AppBackground.toArgb()).value.toLong(),
-                null,
-                2,
-                null,
-            ).statusBarsPadding(),
+            contentPadding = pagePadding(bottom = bottomChromeInset()),
+            modifier = Modifier.fillMaxSize().themedBackground(AppBackground).statusBarsPadding(),
         ) {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(16.dp, 16.dp, 16.dp, 8.dp),
+                    modifier = Modifier.acrossPage().fillMaxWidth().padding(16.dp, 16.dp, 16.dp, 8.dp),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = Lang.t("Back"),
-                        tint = Color.White,
+                        tint = ZiroTextPrimary,
                         modifier = Modifier.size(26.dp).clip(CircleShape).clickable { navController.navigateUp() },
                     )
                     Spacer(Modifier.width(16.dp))
-                    Text(Lang.t("Live radio"), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text(Lang.t("Live radio"), color = ZiroTextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
             }
             if (sources.size > 1) {
@@ -156,10 +155,7 @@ fun RadioScreen(navController: NavController) {
             }
             if (page !is RadioViewModel.Page.NoSource) {
                 item {
-                    SearchField(query) {
-                        query = it
-                        vm.search(it)
-                    }
+                    SearchField(query, vm::search)
                 }
             }
             val shown = results
@@ -170,8 +166,8 @@ fun RadioScreen(navController: NavController) {
                         modifier = Modifier.fillMaxWidth().padding(16.dp, 12.dp, 8.dp, 4.dp),
                     ) {
                         Text(
-                            shown.title,
-                            color = Color.White,
+                            Lang.name(shown.title),
+                            color = ZiroTextPrimary,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -181,17 +177,14 @@ fun RadioScreen(navController: NavController) {
                         Icon(
                             Icons.Filled.Close,
                             contentDescription = Lang.t("Close"),
-                            tint = Muted,
-                            modifier = Modifier.size(40.dp).clip(CircleShape).clickable {
-                                query = ""
-                                vm.closeResults()
-                            }.padding(8.dp),
+                            tint = PageGrey,
+                            modifier = Modifier.size(40.dp).clip(CircleShape).clickable(onClick = vm::closeResults).padding(8.dp),
                         )
                     }
                 }
                 when {
                     shown.loading && shown.stations.isEmpty() -> item { Spinner() }
-                    shown.failed -> item { Message(Lang.t("Couldn't search stations"), Lang.t("Try again")) { vm.search(shown.title) } }
+                    shown.failed -> item { Message(Lang.t("Couldn't search stations"), Lang.t("Try again"), vm::retryResults) }
                     shown.stations.isEmpty() -> item { Message(Lang.t("No stations found"), null, null) }
                     // Station lists come from extensions and may repeat an entry; lazy lists refuse
                     // a repeated key, so each list shows one row per key.
@@ -212,7 +205,8 @@ fun RadioScreen(navController: NavController) {
                         item {
                             SectionTitle(Lang.t("Recently played"), action = Lang.t("Clear")) { vm.clearRecent(context) }
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                modifier = Modifier.acrossPage(),
+                                contentPadding = pagePadding(side = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 items(recent.distinctBy { it.pluginId + "/" + it.station.id }, key = { "p:" + it.pluginId + "/" + it.station.id }) { item ->
@@ -233,7 +227,8 @@ fun RadioScreen(navController: NavController) {
                                 Tags(section.tags) { vm.openTag(it) }
                             } else {
                                 LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    modifier = Modifier.acrossPage(),
+                                    contentPadding = pagePadding(side = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     items(section.stations.distinctBy { it.id }, key = { it.id }) { station ->
@@ -245,8 +240,8 @@ fun RadioScreen(navController: NavController) {
                     }
                     item {
                         Text(
-                            Lang.t("Stations stream from their own servers. Listings come from {}.").replace("{}", source?.name.orEmpty()),
-                            color = Muted,
+                            Lang.format("Stations stream from their own servers. Listings come from {}.", source?.name.orEmpty()),
+                            color = PageGrey,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(16.dp, 24.dp, 16.dp, 8.dp),
                         )
@@ -268,15 +263,15 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
             .background(Field)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Icon(Icons.Filled.Search, contentDescription = null, tint = Muted, modifier = Modifier.size(20.dp))
+        Icon(Icons.Filled.Search, contentDescription = null, tint = PageGrey, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) Text(Lang.t("Search stations"), color = Muted, fontSize = 15.sp)
+            if (value.isEmpty()) Text(Lang.t("Search stations"), color = PageGrey, fontSize = 15.sp)
             BasicTextField(
                 value = value,
                 onValueChange = onChange,
                 singleLine = true,
-                textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                textStyle = TextStyle(color = ZiroTextPrimary, fontFamily = AppSans, fontSize = 15.sp),
                 cursorBrush = SolidColor(Accent),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -285,7 +280,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
             Icon(
                 Icons.Filled.Close,
                 contentDescription = Lang.t("Clear search"),
-                tint = Muted,
+                tint = PageGrey,
                 modifier = Modifier.size(20.dp).clip(CircleShape).clickable { onChange("") },
             )
         }
@@ -298,9 +293,9 @@ private fun SectionTitle(title: String, action: String? = null, onAction: (() ->
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(16.dp, 20.dp, 16.dp, 10.dp),
     ) {
-        Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text(title, color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         if (action != null && onAction != null) {
-            Text(action, color = Muted, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onAction).padding(8.dp, 4.dp))
+            Text(action, color = PageGrey, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onAction).padding(8.dp, 4.dp))
         }
     }
 }
@@ -321,12 +316,13 @@ private fun Tags(tags: List<String>, onTag: (String) -> Unit) {
 private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     Text(
         text,
-        color = if (selected) Color.Black else Color.White,
+        color = if (selected) AppBackground else ZiroTextPrimary,
         fontSize = 14.sp,
         fontWeight = FontWeight.Medium,
         modifier = Modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) Color.White else Field)
+            .background(if (selected) ZiroTextPrimary else Field)
+            .choice(selected)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     )
@@ -339,14 +335,14 @@ private fun StationTile(station: RadioStation, current: Boolean, playing: Boolea
         Artwork(station, current && playing, Modifier.size(128.dp))
         Spacer(Modifier.height(8.dp))
         Text(
-            station.name,
-            color = if (current) Accent else Color.White,
+            Lang.name(station.name),
+            color = if (current) Accent else ZiroTextPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(RadioDirectory.subtitle(station), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(RadioDirectory.subtitle(station), color = PageGrey, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -361,19 +357,19 @@ private fun StationRow(station: RadioStation, current: Boolean, playing: Boolean
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                station.name,
-                color = if (current) Accent else Color.White,
+                Lang.name(station.name),
+                color = if (current) Accent else ZiroTextPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(RadioDirectory.subtitle(station), color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(RadioDirectory.subtitle(station), color = PageGrey, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val quality = RadioDirectory.qualityLabel(station).removePrefix("Live").removePrefix(" · ")
         if (quality.isNotEmpty()) {
             Spacer(Modifier.width(8.dp))
-            Text(quality, color = Muted, fontSize = 11.sp)
+            Text(quality, color = PageGrey, fontSize = 11.sp)
         }
     }
 }
@@ -436,12 +432,12 @@ private fun Message(text: String, action: String?, onAction: (() -> Unit)? = nul
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth().padding(32.dp),
     ) {
-        Text(text, color = Muted, fontSize = 15.sp, textAlign = TextAlign.Center)
+        Text(text, color = PageGrey, fontSize = 15.sp, textAlign = TextAlign.Center)
         if (action != null && onAction != null) {
             Spacer(Modifier.height(14.dp))
             Text(
                 action,
-                color = Color.White,
+                color = ZiroTextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -467,21 +463,21 @@ private fun Empty(onOpen: () -> Unit) {
             Icon(painterResource(R.drawable.radio_live), contentDescription = null, tint = Accent, modifier = Modifier.size(36.dp))
         }
         Spacer(Modifier.height(18.dp))
-        Text(Lang.t("Live radio comes from extensions"), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(Lang.t("Live radio comes from extensions"), color = ZiroTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
         Text(
             Lang.t("Install a radio extension in Settings, Extensions to browse stations here."),
-            color = Muted,
+            color = PageGrey,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(18.dp))
         Text(
             Lang.t("Open Extensions"),
-            color = Color.Black,
+            color = AppBackground,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(Color.White).clickable(onClick = onOpen).padding(horizontal = 20.dp, vertical = 10.dp),
+            modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(ZiroTextPrimary).clickable(onClick = onOpen).padding(horizontal = 20.dp, vertical = 10.dp),
         )
     }
 }

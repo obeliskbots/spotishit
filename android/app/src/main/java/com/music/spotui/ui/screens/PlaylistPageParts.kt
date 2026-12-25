@@ -20,7 +20,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,15 +33,20 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.Orientation
@@ -66,21 +73,14 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -91,12 +91,15 @@ import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
+import com.metrolist.spotify.SpotifyTags.Filter
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.di.CoverPaletteColors
 import com.music.spotui.di.SpotifyShuffleMode
+import com.music.spotui.playlistedit.onAccent
 import com.music.spotui.stream.Lang
 import com.music.spotui.ui.components.AppModalBottomSheet
 import com.music.spotui.ui.components.ListDownloadButton
+import com.music.spotui.ui.drive.DriveList
+import com.music.spotui.ui.components.PreviewCard
 import com.music.spotui.ui.components.SpotifyShuffleModeMenu
 import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroRed
@@ -104,6 +107,7 @@ import com.music.spotui.ui.theme.ZiroSurface
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.insidePage
 import java.util.Locale
 
 /*
@@ -142,26 +146,14 @@ fun spotifyDurationText(songs: List<SongsModel>): String {
 }
 
 /**
- * The colour of the page's filled pills (the active Select chip and the selection actions): the
- * cover's main colour held to a middle brightness and a moderate saturation, so white text on it
- * stays readable whatever the cover.
- */
-internal fun playlistPillColor(palette: CoverPaletteColors): Color {
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(palette.primary.toArgb(), hsv)
-    hsv[1] = hsv[1].coerceIn(0.35f, 0.72f)
-    hsv[2] = hsv[2].coerceIn(0.42f, 0.56f)
-    return Color(android.graphics.Color.HSVToColor(hsv))
-}
-
-/**
  * The owner line under the title: the owner's picture (with the round add-collaborator control
- * before it when the listener may invite), then the owner's name. A playlist made by the service
- * shows the app's mark and "Made for you". The whole line opens the People sheet.
+ * before it when the listener may invite), then the owner's name. A playlist the service made for the
+ * listener shows the app's mark and "Made for you". The whole line opens the People sheet. An [ownerName] of
+ * null is not known yet: the line keeps its place for it.
  */
 @Composable
 internal fun PlaylistOwnerLine(
-    ownerName: String,
+    ownerName: String?,
     ownerImage: String,
     madeForYou: Boolean,
     canInvite: Boolean,
@@ -180,7 +172,9 @@ internal fun PlaylistOwnerLine(
             ),
     ) {
         if (madeForYou) {
-            SpotuiCircularLogo(Modifier.size(OWNER_AVATAR))
+            SpotuiCircularLogo(OWNER_AVATAR)
+        } else if (ownerName == null) {
+            Box(Modifier.size(OWNER_AVATAR).clip(CircleShape).background(ZiroTextPrimary.copy(alpha = 0.16f)))
         } else {
             val overlap = 1.5.dp
             Box(Modifier.width(if (canInvite) OWNER_AVATAR * 2 - overlap else OWNER_AVATAR).height(OWNER_AVATAR)) {
@@ -203,14 +197,8 @@ internal fun PlaylistOwnerLine(
                 )
             }
         }
-        val name = when {
-            madeForYou -> Lang.t("Made for you")
-            others == 1 -> Lang.t("{} and 1 other").replace("{}", ownerName.ifBlank { "Spotishit" })
-            others > 1 -> Lang.t("{} and {} others").replaceFirst("{}", ownerName.ifBlank { "Spotishit" }).replaceFirst("{}", others.toString())
-            else -> ownerName.ifBlank { "Spotishit" }
-        }
         Text(
-            text = name,
+            text = Lang.name(ownerText(ownerName, madeForYou, others)),
             modifier = Modifier.padding(start = 9.dp),
             color = ZiroTextPrimary,
             fontSize = 13.sp,
@@ -219,6 +207,15 @@ internal fun PlaylistOwnerLine(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+/** Whose playlist it is, in the words of the owner line; a space while [ownerName] is not known. */
+internal fun ownerText(ownerName: String?, madeForYou: Boolean, others: Int): String = when {
+    madeForYou -> Lang.t("Made for you")
+    ownerName == null -> " "
+    others == 1 -> Lang.format("{} and 1 other", ownerName.ifBlank { "Spotishit" })
+    others > 1 -> Lang.format("{} and {} others", ownerName.ifBlank { "Spotishit" }, others)
+    else -> ownerName.ifBlank { "Spotishit" }
 }
 
 /** A round profile picture, or the first letter of [name] on the accent colour when there is none. */
@@ -252,11 +249,11 @@ internal fun OwnerPicture(image: String, name: String, size: Dp, modifier: Modif
 /** What the small mark before the playlist's length says about who can open it. */
 internal enum class PlaylistReach { PUBLIC, PRIVATE, SHARED, NONE }
 
-/** The line under the owner: a globe, lock or people mark for the listener's own playlists, then the length. */
+/** The line under the owner: a globe, lock or people mark for the listener's own playlists, then the length. A [text] of null is not known yet: the line keeps its place for it. */
 @Composable
-internal fun PlaylistMetaLine(reach: PlaylistReach, text: String, modifier: Modifier = Modifier) {
-    if (text.isBlank() && reach == PlaylistReach.NONE) return
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.height(18.dp)) {
+internal fun PlaylistMetaLine(reach: PlaylistReach, text: String?, modifier: Modifier = Modifier) {
+    if (text != null && text.isBlank() && reach == PlaylistReach.NONE) return
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.heightIn(min = 18.dp)) {
         val mark = when (reach) {
             PlaylistReach.PUBLIC -> PlaylistGlyphs.PublicMark
             PlaylistReach.PRIVATE -> PlaylistGlyphs.Lock
@@ -276,12 +273,24 @@ internal fun PlaylistMetaLine(reach: PlaylistReach, text: String, modifier: Modi
                 modifier = Modifier.offset(y = 2.5.dp).size(15.dp),
             )
             // The lock and globe leave a little of their box empty, so they get a little more room.
-            if (text.isNotBlank()) Spacer(Modifier.width(if (reach == PlaylistReach.SHARED) 7.dp else 8.dp))
+            if (text == null || text.isNotBlank()) Spacer(Modifier.width(if (reach == PlaylistReach.SHARED) 7.dp else 8.dp))
         }
-        if (text.isNotBlank()) {
-            Text(text, color = ZiroTextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (text == null || text.isNotBlank()) {
+            Text(text ?: " ", color = ZiroTextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+/** What the previews card of a list shows: the [cover] of its first song with a preview, and the list's own colour. */
+internal data class PreviewLook(val cover: String, val tint: Color)
+
+/** The [PreviewLook] of a list of [songs], or null when none of them can have a preview. */
+@Composable
+internal fun rememberPreviewLook(songs: List<SongsModel>, tint: Color): PreviewLook? {
+    val cover = remember(songs) {
+        songs.firstOrNull { it.spotifyTrackId.length == 22 && it.coverUri.isNotBlank() }?.coverUri
+    }
+    return remember(cover, tint) { cover?.let { PreviewLook(it, tint) } }
 }
 
 /**
@@ -289,7 +298,8 @@ internal fun PlaylistMetaLine(reach: PlaylistReach, text: String, modifier: Modi
  * and the round play control on the right. The play control hands over to the top bar through
  * [collapse] as the list scrolls. Without [showShare] the share control is left out, as on
  * Liked Songs; without [showDownload] the download control is left out too, as on the lists of
- * songs already kept on the phone.
+ * songs already kept on the phone. [drive] adds the same control for Google Drive to its right.
+ * [leading] comes before them, for a control only some lists have.
  */
 @Composable
 internal fun PlaylistControlRow(
@@ -304,44 +314,26 @@ internal fun PlaylistControlRow(
     collapse: PlaylistCollapse?,
     modifier: Modifier = Modifier,
     downloadDescription: String = "Download playlist",
-    previewCover: String? = null,
-    onPreview: (() -> Unit)? = null,
+    preview: PreviewLook? = null,
+    onPreview: () -> Unit = {},
     showShare: Boolean = true,
     showDownload: Boolean = true,
+    drive: DriveList? = null,
+    leading: (@Composable () -> Unit)? = null,
 ) {
-    val preview = onPreview != null && previewCover != null
     Row(
         verticalAlignment = Alignment.CenterVertically,
         // The first mark lines up with the text above it, 16 dp from the edge: the previews
         // thumbnail, or else the download ring's glyph.
-        modifier = modifier.fillMaxWidth().height(PLAY_CONTROL).padding(start = if (preview) 16.dp else 6.dp, end = 20.dp),
+        modifier = modifier.fillMaxWidth().height(PLAY_CONTROL).padding(start = if (preview != null) 16.dp else 6.dp, end = 20.dp),
     ) {
-        if (preview) {
-            PreviewStack(cover = previewCover.orEmpty(), onClick = onPreview!!)
-            Spacer(Modifier.width(10.dp))
+        if (preview != null) {
+            PreviewCard(cover = preview.cover, tint = preview.tint, onClick = onPreview)
+            Spacer(Modifier.width(12.dp))
         }
-        if (showDownload) Box(
-            Modifier
-                .size(44.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDownload,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            ListDownloadButton(
-                songs = songs,
-                downloaded = downloaded,
-                onClick = onDownload,
-                contentDescription = downloadDescription,
-                // A 28 dp mark draws a 22 dp ring at full strength, the size of the official app's.
-                size = 28.dp,
-                idleTint = ZiroTextSecondary,
-                accent = ZiroRed,
-                ringAlpha = 1f,
-            )
-        }
+        leading?.invoke()
+        if (showDownload) ListControl(songs, downloaded, downloadDescription, onDownload)
+        if (drive != null) ListControl(songs, drive.held, "Download to Drive", drive.onClick, inDrive = true)
         if (showShare) {
             Spacer(Modifier.width(4.dp))
             PressableIcon(PlaylistGlyphs.Share, Lang.t("Share"), size = 27.dp, onClick = onShare)
@@ -366,72 +358,33 @@ internal fun PlaylistControlRow(
     }
 }
 
-/**
- * The previews thumbnail of the control row, drawn like the official app's: [cover] (the first
- * song's) on a 28 by 40 dp card with a light border, and a second card tilted 6 degrees behind it
- * that shows on the right. [onClick] opens the playlist's previews.
- */
+/** The download control of a list, or the one for Google Drive with [inDrive], in a 44 dp touch area. */
 @Composable
-internal fun PreviewStack(cover: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.92f else 1f, tween(90), label = "preview press")
-    val description = Lang.t("Previews")
+private fun ListControl(
+    songs: List<SongsModel>, downloaded: Boolean, description: String, onClick: () -> Unit, inDrive: Boolean = false,
+) {
     Box(
-        modifier
-            .size(width = 36.dp, height = 40.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .semantics {
-                contentDescription = description
-                role = Role.Button
-            }
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .drawBehind {
-                // The card behind shows only to the right of the front card, past a thin gap.
-                val front = 28.dp.toPx()
-                val gap = 1.6.dp.toPx()
-                val w = 24.dp.toPx()
-                val h = 30.dp.toPx()
-                val left = 31.8.dp.toPx() - w
-                val top = 3.7.dp.toPx()
-                clipRect(left = front + gap) {
-                    rotate(6f, pivot = Offset(left + w / 2f, top + h / 2f)) {
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                listOf(Color.White.copy(alpha = 0.66f), Color.White.copy(alpha = 0.46f)),
-                                startY = top,
-                                endY = top + h,
-                            ),
-                            topLeft = Offset(left, top),
-                            size = Size(w, h),
-                            cornerRadius = CornerRadius(3.dp.toPx()),
-                        )
-                    }
-                }
-            },
+        Modifier
+            .size(44.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier
-                .size(width = 28.dp, height = 40.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(Color.White.copy(alpha = 0.8f))
-                .padding(1.8.dp)
-                .clip(RoundedCornerShape(1.5.dp))
-                .background(Color.Black),
-        ) {
-            if (cover.isNotBlank()) {
-                GlideImage(
-                    model = cover,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+        ListDownloadButton(
+            songs = songs,
+            downloaded = downloaded,
+            onClick = onClick,
+            contentDescription = description,
+            // A 28 dp mark draws a 22 dp ring at full strength, the size of the official app's.
+            size = 28.dp,
+            idleTint = ZiroTextSecondary,
+            accent = ZiroRed,
+            ringAlpha = 1f,
+            inDrive = inDrive,
+        )
     }
 }
 
@@ -463,22 +416,25 @@ internal fun PressableIcon(icon: ImageVector, description: String, size: Dp, tin
     }
 }
 
-/** One chip of the tool row: its label, its mark, whether it is switched on, and its action. */
+/**
+ * One chip of the tool row: its label, its mark, whether it is switched on, and its action. A chip
+ * that names a choice made with it, such as a genre, is [picked] and shown in a light colour.
+ */
 internal data class PlaylistTool(
     val label: String,
     val icon: ImageVector,
     val on: Boolean = false,
+    val picked: Boolean = false,
     val onClick: () -> Unit,
 )
 
 /**
  * The tool chips under the control row (Add, Edit, Name & details, Sort, Select), small grey
- * pills that scroll sideways. A chip that is switched on fills with [onColor].
+ * pills that scroll sideways. A chip that is switched on fills with the accent.
  */
 @Composable
 internal fun PlaylistToolChips(
     tools: List<PlaylistTool>,
-    onColor: Color,
     modifier: Modifier = Modifier,
     scroll: ScrollState = rememberScrollState(),
 ) {
@@ -491,7 +447,7 @@ internal fun PlaylistToolChips(
             .horizontalScroll(scroll)
             .padding(horizontal = 16.dp),
     ) {
-        tools.forEach { tool -> ToolChip(tool, onColor) }
+        tools.forEach { tool -> ToolChip(tool) }
     }
 }
 
@@ -505,7 +461,6 @@ internal fun PlaylistToolChips(
 internal fun PinnedToolChips(
     collapse: PlaylistCollapse,
     tools: List<PlaylistTool>,
-    onColor: Color,
     scroll: ScrollState,
 ) {
     val pinned by remember(collapse) { derivedStateOf { collapse.toolsPinned() } }
@@ -518,16 +473,17 @@ internal fun PinnedToolChips(
             .scrollable(collapse.listState, Orientation.Vertical, reverseDirection = true)
             .padding(vertical = TOOLS_GAP),
     ) {
-        PlaylistToolChips(tools, onColor, scroll = scroll)
+        PlaylistToolChips(tools, Modifier.insidePage(), scroll)
     }
 }
 
 @Composable
-private fun ToolChip(tool: PlaylistTool, onColor: Color) {
+private fun ToolChip(tool: PlaylistTool) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(90), label = "chip press")
-    val fill by animateColorAsState(if (tool.on) onColor else ZiroSurfaceRaised, tween(120), label = "chip fill")
+    val fill by animateColorAsState(if (tool.picked) PickedFill else if (tool.on) ZiroRed else ZiroSurfaceRaised, tween(120), label = "chip fill")
+    val ink = if (tool.picked) Color.Black else if (tool.on) onAccent() else ZiroTextPrimary
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -535,18 +491,21 @@ private fun ToolChip(tool: PlaylistTool, onColor: Color) {
                 scaleX = scale
                 scaleY = scale
             }
-            .height(CHIP_HEIGHT)
+            .heightIn(min = CHIP_HEIGHT)
             .clip(RoundedCornerShape(50))
             .background(fill)
             .semantics { role = Role.Button }
             .clickable(interactionSource = source, indication = null, onClick = tool.onClick)
             .padding(start = 11.dp, end = 14.dp),
     ) {
-        Icon(tool.icon, contentDescription = null, tint = if (tool.on) Color.White else ZiroTextPrimary, modifier = Modifier.size(18.dp))
+        Icon(tool.icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text(tool.label, color = if (tool.on) Color.White else ZiroTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(tool.label, color = ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
+
+/** The light fill of a chip or pill that names the current choice. */
+private val PickedFill = Color(0xFFE8F7FF)
 
 /** The square check box of a row in Select mode: an outline, or filled with the accent and a check. */
 @Composable
@@ -568,12 +527,11 @@ internal fun SelectionBox(checked: Boolean, modifier: Modifier = Modifier) {
 /**
  * The actions of Select mode, floating above the mini player once a song is checked: a round
  * close control, then Add to playlist, Add to queue and, for playlists the listener may change,
- * Remove, as pills in the playlist's colour.
+ * Remove, as pills in the accent colour, so that they stand out from the rows behind them.
  */
 @Composable
 internal fun PlaylistSelectionBar(
     visible: Boolean,
-    color: Color,
     canRemove: Boolean,
     onClose: () -> Unit,
     onAddToPlaylist: () -> Unit,
@@ -594,43 +552,91 @@ internal fun PlaylistSelectionBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
+                .insidePage()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(color)
-                    .semantics {
-                        contentDescription = Lang.t("Close")
-                        role = Role.Button
-                    }
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-            }
-            SelectionPill(Lang.t("Add to playlist"), color, onAddToPlaylist)
-            SelectionPill(Lang.t("Add to queue"), color, onAddToQueue)
-            if (canRemove) SelectionPill(Lang.t("Remove"), color, onRemove)
+            FloatingClose(onClose)
+            FloatingPill(Lang.t("Add to playlist"), onClick = onAddToPlaylist)
+            FloatingPill(Lang.t("Add to queue"), onClick = onAddToQueue)
+            if (canRemove) FloatingPill(Lang.t("Remove"), onClick = onRemove)
         }
     }
 }
 
+/**
+ * The genres and moods Liked Songs can be filtered by, floating above the mini player: a round
+ * close control, then a pill for each of [filters]. Tapping a pill chooses it, tapping the [chosen]
+ * one again lists all songs; closing keeps the choice. The bar opens with the chosen genre first.
+ */
 @Composable
-private fun SelectionPill(label: String, color: Color, onClick: () -> Unit) {
+internal fun GenreFilterBar(
+    visible: Boolean,
+    filters: List<Filter>,
+    chosen: Filter?,
+    onChoose: (Filter?) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(140)) + slideInHorizontally(tween(200, easing = PageEase)) { it / 3 },
+        exit = fadeOut(tween(110)) + slideOutHorizontally(tween(150)) { it / 3 },
+        modifier = modifier,
+    ) {
+        LazyRow(
+            modifier = Modifier.insidePage(),
+            // The first entry is the close control.
+            state = rememberLazyListState(initialFirstVisibleItemIndex = filters.indexOf(chosen) + 1),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            item { FloatingClose(onClose) }
+            items(filters) { filter ->
+                val picked = filter == chosen
+                FloatingPill(filter.title, picked) { onChoose(filter.takeUnless { picked }) }
+            }
+        }
+    }
+}
+
+/** The round control that closes a bar floating above the mini player. */
+@Composable
+private fun FloatingClose(onClose: () -> Unit) {
     Box(
         Modifier
-            .height(32.dp)
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(ZiroRed)
+            .semantics {
+                contentDescription = Lang.t("Close")
+                role = Role.Button
+            }
+            .clickable(onClick = onClose),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Filled.Close, contentDescription = null, tint = onAccent(), modifier = Modifier.size(18.dp))
+    }
+}
+
+/** One entry of a bar floating above the mini player; the current choice is [picked] and shown in a light colour. */
+@Composable
+private fun FloatingPill(label: String, picked: Boolean = false, onClick: () -> Unit) {
+    val fill by animateColorAsState(if (picked) PickedFill else ZiroRed, tween(120), label = "pill fill")
+    Box(
+        Modifier
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(50))
-            .background(color)
-            .semantics { role = Role.Button }
+            .background(fill)
+            .semantics {
+                role = Role.Button
+                selected = picked
+            }
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(label, color = if (picked) Color.Black else onAccent(), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -682,8 +688,8 @@ internal fun PlaylistPeopleSheet(
                 ) {
                     OwnerPicture(person.image, person.name, 48.dp)
                     Column(Modifier.padding(start = 14.dp)) {
-                        Text(person.name.ifBlank { "Spotishit" }, color = ZiroTextPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val count = if (person.songs == 1) Lang.t("1 song") else Lang.t("{} songs").replace("{}", person.songs.toString())
+                        Text(Lang.name(person.name.ifBlank { "Spotishit" }), color = ZiroTextPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val count = if (person.songs == 1) Lang.t("1 song") else Lang.format("{} songs", person.songs)
                         Text(
                             if (person.owner) Lang.t("Owner") + " • " + count else count,
                             color = ZiroTextSecondary,

@@ -18,11 +18,9 @@ import android.os.IBinder
 import android.os.RemoteException
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.api.v1.ISpotishitPlugin
+import com.music.spotui.plugin.host.singleWorker
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 
 /**
  * Handle to an established service connection that can be cleanly unbound and
@@ -33,6 +31,12 @@ interface ServiceBindingHandle {
     fun linkToDeath(recipient: IBinder.DeathRecipient)
     fun unlinkToDeath(recipient: IBinder.DeathRecipient)
     fun unbind()
+
+    /**
+     * Tells the process behind the connection that it had no call for a while, so that it can give
+     * back memory it holds without using. The connection and everything in the process stay ready.
+     */
+    fun rest() = Unit
 }
 
 /**
@@ -109,9 +113,7 @@ internal class ConnectionRelease(private val unbind: () -> Unit) {
 
     private companion object {
         /** One thread for releases that cancellations ask for; it ends when idle. */
-        val unbinder = ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
-            Thread(task, "ServiceUnbind").apply { isDaemon = true }
-        }.apply { allowCoreThreadTimeOut(true) }
+        val unbinder = singleWorker("ServiceUnbind")
     }
 }
 

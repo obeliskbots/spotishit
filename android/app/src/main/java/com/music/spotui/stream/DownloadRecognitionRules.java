@@ -32,7 +32,6 @@ public final class DownloadRecognitionRules {
     /** Maximum allowed duration difference when matching by title + primary artist + duration. */
     public static final long DURATION_TOLERANCE_MS = 3_000L;
 
-    private static final Pattern SPOTIFY_ID = Pattern.compile("[A-Za-z0-9]{22}");
     private static final Pattern SPOTIFY_URI = Pattern.compile("spotify:track:([A-Za-z0-9]{22})");
     private static final Pattern SPOTIFY_URL = Pattern.compile("open\\.spotify\\.com/(?:intl-[a-z-]+/)?track/([A-Za-z0-9]{22})");
     private static final Pattern ISRC_CLEAN = Pattern.compile("[A-Z0-9]{12}");
@@ -257,7 +256,8 @@ public final class DownloadRecognitionRules {
     public static String extractSpotifyTrackId(String raw) {
         if (raw == null) return "";
         String trimmed = raw.trim();
-        if (SPOTIFY_ID.matcher(trimmed).matches()) return trimmed;
+        if (isSpotifyId(trimmed)) return trimmed;
+        if (trimmed.length() < SPOTIFY_ID_LENGTH) return "";
         Matcher uri = SPOTIFY_URI.matcher(trimmed);
         if (uri.find()) return uri.group(1);
         Matcher url = SPOTIFY_URL.matcher(trimmed);
@@ -265,9 +265,21 @@ public final class DownloadRecognitionRules {
         return "";
     }
 
+    private static final int SPOTIFY_ID_LENGTH = 22;
+
+    private static boolean isSpotifyId(String text) {
+        if (text.length() != SPOTIFY_ID_LENGTH) return false;
+        for (int i = 0; i < SPOTIFY_ID_LENGTH; i++) if (!isAsciiLetterOrDigit(text.charAt(i))) return false;
+        return true;
+    }
+
+    private static boolean isAsciiLetterOrDigit(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    }
+
     /** Normalizes an ISRC to 12 uppercase alphanumeric characters, or empty when invalid. */
     public static String normalizeIsrc(String raw) {
-        if (raw == null) return "";
+        if (raw == null || raw.isEmpty()) return "";
         String cleaned = raw.trim().replace("-", "").replace(" ", "").toUpperCase(Locale.ROOT);
         return ISRC_CLEAN.matcher(cleaned).matches() ? cleaned : "";
     }
@@ -275,7 +287,8 @@ public final class DownloadRecognitionRules {
     /** Normalizes a track title by stripping feat., edition/remaster tags, punctuation, and case. */
     public static String normalizeTitle(String title) {
         if (title == null) return "";
-        String text = DIACRITICS.matcher(Normalizer.normalize(title, Normalizer.Form.NFKD)).replaceAll("");
+        String text = withoutDiacritics(title);
+        if (!mayCarryTag(text)) return normalizePlain(text);
         String previous;
         do {
             previous = text;
@@ -287,6 +300,34 @@ public final class DownloadRecognitionRules {
             text = text.trim();
         } while (!text.equals(previous));
         return normalizePlain(text);
+    }
+
+    /**
+     * Whether [title] holds anything the patterns of {@link #normalizeTitle} could remove: a bracket, a
+     * dash or a word for a featured artist. Most titles hold none, and lists of thousands of songs are
+     * compared with the saved files.
+     */
+    private static boolean mayCarryTag(String title) {
+        for (int i = 0; i < title.length(); i++) {
+            switch (title.charAt(i)) {
+                case '(': case '[': case '-': case '\u2013': case '\u2014':
+                    return true;
+                case 'f': case 'F':
+                    if (title.regionMatches(true, i, "feat", 0, 4) || title.regionMatches(true, i, "ft.", 0, 3)) return true;
+                    break;
+                default:
+            }
+        }
+        return false;
+    }
+
+    private static String withoutDiacritics(String text) {
+        return isAscii(text) ? text : DIACRITICS.matcher(Normalizer.normalize(text, Normalizer.Form.NFKD)).replaceAll("");
+    }
+
+    private static boolean isAscii(String text) {
+        for (int i = 0; i < text.length(); i++) if (text.charAt(i) >= 0x80) return false;
+        return true;
     }
 
     /** Extracts and normalizes the primary artist name from an artist string. */
@@ -304,12 +345,32 @@ public final class DownloadRecognitionRules {
     /** Lowercases, folds diacritics, strips apostrophes, and collapses punctuation into spaces. */
     public static String normalizePlain(String value) {
         if (value == null) return "";
-        String text = DIACRITICS.matcher(Normalizer.normalize(value, Normalizer.Form.NFKD)).replaceAll("")
+        if (isAscii(value)) return normalizeAscii(value);
+        String text = withoutDiacritics(value)
                 .toLowerCase(Locale.ROOT)
                 .replace("'", "")
                 .replace("\u2019", "")
                 .replace("&", " and ");
         return PUNCTUATION.matcher(text).replaceAll(" ").trim();
+    }
+
+    /** What {@link #normalizePlain} makes of plain ASCII text, in one pass over its characters. */
+    private static String normalizeAscii(String text) {
+        StringBuilder result = new StringBuilder(text.length() + 4);
+        boolean gap = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\'') continue;
+            if (c != '&' && !isAsciiLetterOrDigit(c)) {
+                gap = true;
+                continue;
+            }
+            if ((gap || c == '&') && result.length() > 0) result.append(' ');
+            gap = c == '&';
+            if (c == '&') result.append("and");
+            else result.append(c >= 'A' && c <= 'Z' ? (char) (c + 32) : c);
+        }
+        return result.toString();
     }
 
     /** Whether two artist strings share the same primary artist (or exact full normalized name). */
@@ -449,6 +510,11 @@ public final class DownloadRecognitionRules {
                     if (bracket.matches()) add("legacy:", bracket.group(2), candidate);
                 }
             }
+        }
+
+        /** Whether there is no saved file at all, so that no track can match. */
+        public boolean isEmpty() {
+            return candidates.isEmpty();
         }
 
         private void add(String kind, String key, AudioCandidate candidate) {

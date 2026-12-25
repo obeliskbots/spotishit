@@ -62,8 +62,12 @@ data class NowState(
     /** The watch's clock time at which [positionMs] was current. */
     val positionAtMs: Long = 0L,
     val playing: Boolean = false,
+    /** How fast the position moves while playing: other than 1 for an episode played faster or slower. */
+    val speed: Float = 1f,
     val loading: Boolean = false,
     val liked: Boolean = false,
+    /** False for a song that cannot be liked, such as a podcast episode; it has no heart. */
+    val savable: Boolean = true,
     val shuffle: Boolean = false,
     val repeat: Int = 0,
     val speaker: String = "phone",
@@ -78,13 +82,23 @@ data class NowState(
     /** True when the watch plays the sound. */
     val onWatch: Boolean get() = speaker == "watch"
 
+    /** True while the position moves on the phone: a song that is still loading stands. */
+    val moving: Boolean get() = playing && !loading
+
     /** The position now, counting the time since the phone read it while playing. */
     fun positionNow(nowMs: Long = System.currentTimeMillis()): Long {
-        if (!playing || positionAtMs <= 0L) return positionMs
-        val moved = positionMs + (nowMs - positionAtMs)
+        if (!moving || positionAtMs <= 0L) return positionMs
+        val moved = positionMs + ((nowMs - positionAtMs) * speed).toLong()
         return if (durationMs > 0L) moved.coerceIn(0L, durationMs) else moved.coerceAtLeast(0L)
     }
 }
+
+/**
+ * Whether a state with [stamp], the phone's clock when it was published, replaces the one of [held].
+ * Two states cross on their way by moments only; one that is much older comes from a phone whose
+ * clock was set back.
+ */
+internal fun supersedes(stamp: Long, held: Long): Boolean = stamp >= held || held - stamp > 60_000L
 
 /**
  * The watch's connection to the Spotishit phone app over the Wear OS Data Layer.
@@ -97,6 +111,7 @@ data class NowState(
 object PhoneLink {
     private const val TAG = "SpotishitWear"
     private const val REQUEST_TIMEOUT_MS = 30_000L
+    private const val FIRST_READ_MS = 3_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val nextId = AtomicLong(System.currentTimeMillis())
@@ -112,31 +127,22 @@ object PhoneLink {
     private val _phoneReachable = MutableStateFlow(true)
     val phoneReachable: StateFlow<Boolean> = _phoneReachable
 
+    /** Completed when the state the phone published last has been read, or could not be. */
+    private val firstRead = CompletableDeferred<Unit>()
+
     @Volatile private var started = false
     @Volatile private var phoneNode: String? = null
     @Volatile private var coverKey = ""
 
-    /** Reads the last published state and looks for the phone. Safe to call more than once. */
+    /** Reads the last published state and follows whether the phone is in reach. Safe to call more than once. */
     fun start(context: Context) {
-        val app = context.applicationContext
-        if (started) {
-            refreshPhone(app)
-            return
-        }
+        if (started) return
         started = true
+        val app = context.applicationContext
         scope.launch {
-            runCatching {
-                val items = Wearable.getDataClient(app).getDataItems(
-                    Uri.Builder().scheme("wear").path(WearProtocol.NOW_PATH).build(),
-                ).await()
-                try {
-                    items.forEach { onData(app, it) }
-                } finally {
-                    items.release()
-                }
-            }.onFailure { Log.w(TAG, "Could not read the last state: ${it.javaClass.simpleName}") }
+            readLast(app)
+            firstRead.complete(Unit)
         }
-        refreshPhone(app)
         Wearable.getCapabilityClient(app).addListener({ info ->
             val node = info.nodes.firstOrNull { it.isNearby } ?: info.nodes.firstOrNull()
             phoneNode = node?.id
@@ -144,14 +150,39 @@ object PhoneLink {
         }, WearProtocol.PHONE_CAPABILITY)
     }
 
-    /** Looks up the phone again and asks it for a fresh state. */
+    /** The phone's state once it has been read, for a caller in a process that has just started. */
+    suspend fun firstState(context: Context): NowState {
+        start(context)
+        withTimeoutOrNull(FIRST_READ_MS) { firstRead.await() }
+        return now.value
+    }
+
+    private suspend fun readLast(app: Context) {
+        runCatching {
+            val items = Wearable.getDataClient(app).getDataItems(
+                Uri.Builder().scheme("wear").path(WearProtocol.NOW_PATH).build(),
+            ).await()
+            try {
+                items.forEach { onData(app, it) }
+            } finally {
+                items.release()
+            }
+        }.onFailure { Log.w(TAG, "Could not read the last state: ${it.javaClass.simpleName}") }
+    }
+
+    /** Looks up the phone again and asks it for a state newer than the one the watch holds. */
     fun refreshPhone(context: Context) {
         val app = context.applicationContext
         scope.launch {
-            val node = findPhone(app)
-            _phoneReachable.value = node != null
-            if (node != null) send(app, WearProtocol.COMMAND_PATH, WearProtocol.Command.HELLO)
+            if (!firstState(app).known) readLast(app)
+            if (findAgain(app)) send(app, WearProtocol.COMMAND_PATH, WearProtocol.Command.HELLO_HOLDING + now.value.stamp)
         }
+    }
+
+    /** Looks the phone up anew, for one that may have gone out of reach or been replaced, and tells whether it is there. */
+    suspend fun findAgain(context: Context): Boolean {
+        phoneNode = null
+        return (findPhone(context.applicationContext) != null).also { _phoneReachable.value = it }
     }
 
     private suspend fun findPhone(context: Context): String? {
@@ -173,11 +204,7 @@ object PhoneLink {
     fun command(context: Context, text: String) {
         val app = context.applicationContext
         scope.launch {
-            if (!send(app, WearProtocol.COMMAND_PATH, text)) {
-                // The phone may have been replaced or restarted: look it up once more.
-                phoneNode = null
-                send(app, WearProtocol.COMMAND_PATH, text)
-            }
+            if (!send(app, WearProtocol.COMMAND_PATH, text) && findAgain(app)) send(app, WearProtocol.COMMAND_PATH, text)
         }
     }
 
@@ -192,10 +219,8 @@ object PhoneLink {
         val reply = CompletableDeferred<JSONObject>()
         waiting[id] = reply
         try {
-            if (!send(app, WearProtocol.REQUEST_PATH, body.toString())) {
-                phoneNode = null
-                if (!send(app, WearProtocol.REQUEST_PATH, body.toString())) return null
-            }
+            val text = body.toString()
+            if (!send(app, WearProtocol.REQUEST_PATH, text) && !(findAgain(app) && send(app, WearProtocol.REQUEST_PATH, text))) return null
             return withTimeoutOrNull(timeoutMs) { reply.await() }
         } finally {
             waiting.remove(id)
@@ -225,7 +250,7 @@ object PhoneLink {
         if (item.uri.path != WearProtocol.NOW_PATH) return
         val map = DataMapItem.fromDataItem(item).dataMap
         val state = parse(map)
-        if (state.stamp < _now.value.stamp) return
+        if (!supersedes(state.stamp, _now.value.stamp)) return
         _now.value = state
         val asset = map.getAsset(WearProtocol.Now.COVER)
         if (state.coverKey != coverKey) {
@@ -234,7 +259,14 @@ object PhoneLink {
                 _cover.value = null
             } else {
                 val app = context.applicationContext
-                scope.launch { _cover.value = loadCover(app, asset) }
+                scope.launch {
+                    val picture = loadCover(app, asset)
+                    // Songs can change faster than their covers arrive: only the present one's is shown.
+                    if (coverKey != state.coverKey) return@launch
+                    _cover.value = picture
+                    // The next state of this song brings a cover that could not be read once more.
+                    if (picture == null) coverKey = ""
+                }
             }
         }
         SpotishitTile.changed(context)
@@ -247,7 +279,7 @@ object PhoneLink {
         }.getOrNull()
     }
 
-    private fun parse(map: DataMap): NowState {
+    internal fun parse(map: DataMap): NowState {
         val queue = ArrayList<QueueEntry>()
         runCatching {
             val rows = JSONArray(map.getString(WearProtocol.Now.QUEUE, "[]"))
@@ -275,8 +307,10 @@ object PhoneLink {
             positionMs = map.getLong(WearProtocol.Now.POSITION_MS),
             positionAtMs = if (positionAt > 0L) minOf(positionAt, System.currentTimeMillis()) else 0L,
             playing = map.getBoolean(WearProtocol.Now.PLAYING),
+            speed = map.getFloat(WearProtocol.Now.SPEED, 1f),
             loading = map.getBoolean(WearProtocol.Now.LOADING),
             liked = map.getBoolean(WearProtocol.Now.LIKED),
+            savable = map.getBoolean(WearProtocol.Now.SAVABLE, true),
             shuffle = map.getBoolean(WearProtocol.Now.SHUFFLE),
             repeat = map.getInt(WearProtocol.Now.REPEAT),
             speaker = map.getString(WearProtocol.Now.SPEAKER, "phone"),

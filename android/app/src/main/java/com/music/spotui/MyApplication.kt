@@ -13,15 +13,17 @@ package com.music.spotui
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
+import com.metrolist.http.HttpRequestBuilder
 import com.metrolist.music.utils.cipher.CipherDeobfuscator
 import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.SpotifyCanvas
 import com.metrolist.spotify.SpotifyHooks
-import com.metrolist.spotify.models.SpotifyPodcastSearchResult
 import com.music.spotui.cache.PredictiveCache
 import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.ProfileCache
-import com.music.spotui.play.SearchBoost
+import com.music.spotui.data.preferences.listeningHistoryStore
 import com.music.spotui.plugins.SpotishitPlugins
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.PlaybackAccounts
@@ -30,7 +32,6 @@ import com.music.spotui.update.NetworkNotice
 import com.music.spotui.update.NetworkNoticeStore
 import com.music.spotui.update.NetworkState
 import dagger.hilt.android.HiltAndroidApp
-import io.ktor.client.plugins.DefaultRequest.DefaultRequestBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,28 +67,33 @@ class MyApplication : Application() {
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
-        if (!android.os.Process.isIsolated()) {
+        // The JSON library keeps the buffers it wrote long texts in, by default up to 4 MB of them. A buffer
+        // for texts of ordinary length is kept; longer ones are made when such a text is written.
+        System.setProperty("kotlinx.serialization.json.pool.size", "65536")
+        if (!AppProcess.isIsolated) {
             PlaybackProfile.initialize()
             if (accountSignInProcess()) {
                 // The account sign-in page keeps its cookies apart from every other web view.
-                runCatching { android.webkit.WebView.setDataDirectorySuffix("spotishit_accounts") }
+                runCatching { AppProcess.separateWebData("spotishit_accounts") }
             }
         }
     }
 
+    override fun getDir(name: String?, mode: Int): java.io.File = super.getDir(AppProcess.folder(name), mode)
+
     private fun accountSignInProcess(): Boolean =
-        android.os.Build.VERSION.SDK_INT >= 28 &&
-            com.music.spotui.accounts.AccountSignInActivity.isAccountProcess(getProcessName())
+        com.music.spotui.accounts.AccountSignInActivity.isAccountProcess(AppProcess.name)
 
     override fun onCreate() {
         // The lock screen wallpaper process only draws; it needs none of the app's start-up work.
-        val wallpaperProcess = android.os.Build.VERSION.SDK_INT >= 28 &&
-            getProcessName().endsWith(":lockglow")
-        if (android.os.Process.isIsolated() || PlaybackProfile.secondaryProcess() || wallpaperProcess ||
+        val wallpaperProcess = AppProcess.name.endsWith(":lockglow")
+        if (AppProcess.isIsolated || PlaybackProfile.secondaryProcess() || wallpaperProcess ||
             accountSignInProcess()
         ) {
             super.onCreate()
             instance = this
+            // An isolated process has no access to the app's files.
+            if (!AppProcess.isIsolated) com.music.spotui.diag.DiagnosticLog.start(this, mainProcess = false)
             // The account sign-in process shows its brief messages in the same notice pill.
             if (accountSignInProcess()) {
                 com.music.spotui.ui.motion.QuickMotion.install(this)
@@ -100,16 +106,22 @@ class MyApplication : Application() {
         instance = this
         // Animations run at half their default length; set before any window or Compose view opens.
         com.music.spotui.ui.motion.QuickMotion.install(this)
+        leaveContentCapture()
         com.music.spotui.update.AppNotice.install(this)
+        com.music.spotui.ui.FocusRing.install(this)
         com.music.spotui.orpheon.OrpheonAuthHost.install(this)
+        // A backup restored from Google Drive takes its places before anything reads them.
+        com.music.spotui.drive.DriveRestore.finish(this)
         // Data mode first: with "Start offline" on, nothing below may reach the internet.
         com.music.spotui.net.DataMode.init(this)
         // The transition style decides whether each new player keeps its transition processor,
         // so it is read before the first player is built.
         com.music.spotui.automix.Transitions.refresh(this)
-        com.metrolist.innertube.InnerTube.networkAllowed = { !com.music.spotui.net.DataMode.offlineNow() }
+        com.metrolist.innertube.InnerTube.networkAllowed = com.music.spotui.net.SharedHttp::internetAllowed
+        com.music.spotui.net.YouTubeNetwork.install(this)
+        com.music.spotui.net.RadioUse.install()
         runCatching { NetworkNotice.initialize(this) }
-        com.music.spotui.diag.DiagnosticLog.start(this)
+        com.music.spotui.diag.DiagnosticLog.start(this, mainProcess = true)
         // Extension debug reports go to Android/data/<package>/files/extension-debug, which a
         // developer can read with adb pull; exits of extension processes are read from the system
         // record as soon as the host notices them.
@@ -136,31 +148,25 @@ class MyApplication : Application() {
         com.music.spotui.scrobble.Scrobbler.start(this)
         // Spotishit for Wear OS: publishes the playing song to a paired watch running the watch app.
         runCatching { com.music.spotui.wear.WearHook.start(this) }
-        // New releases from followed artists: a periodic job, checked about twice a day.
-        runCatching { com.music.spotui.releases.NewReleases.schedule(this) }
+        // New releases from followed artists: a periodic job, about every six hours with an account.
+        runCatching { com.music.spotui.releases.NewReleases.start(this) }
         // Like changes: stored first and sent by one worker, at once or when the phone is online again.
         runCatching { com.music.spotui.data.api.LikeQueue.start(this) }
         // Playlists kept downloaded: a periodic job that downloads their new songs.
         runCatching { com.music.spotui.downloads.KeptDownloadSync.schedule(this) }
+        // The work of the next night, for listeners with a bedtime.
+        runCatching { com.music.spotui.bedtime.BedtimeJobs.schedule(this) }
+        // Podcast episodes whose download was not finished: they go on once the app is in use.
+        AppUse.whenUsed { com.music.spotui.podcast.EpisodeDownloads.resume(this) }
         // Automatic settings backup to a file the listener chose: a daily job.
         runCatching { com.music.spotui.stream.AutoBackup.schedule(this) }
         // Thermal status: background caching and moving backgrounds ease off while the phone is hot.
         runCatching { com.music.spotui.cache.ThermalGuard.install(this) }
+        if (BuildConfig.IS_TV) AppUse.begin() else AppUse.watch(this)
         // Opens the playback cache and its listening history off the main thread, then schedules
         // the start-up pass of the predictive cache.
-        appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            // Offline mode keeps the image loader on its caches.
-            com.music.spotui.net.OfflineGlide.install(this@MyApplication)
-            runCatching { PredictiveCache.start(this@MyApplication) }
-            // A limited state caused only by slow extensions keeps caching on: the connection has
-            // room, and a cached copy is what spares the listener the next slow start.
-            NetworkNoticeStore.state.map { it.offline || (it.state == NetworkState.LIMITED && !it.slowSourceOnly) }
-                .distinctUntilChanged().collect { constrained ->
-                    if (constrained) PredictiveCache.cancelAll()
-                    else PredictiveCache.onForeground()
-                }
-        }
-        com.music.spotui.connect.ConnectManager.init(this)
+        AppUse.whenUsed { startPredictiveCache() }
+        AppUse.whenUsed { com.music.spotui.connect.ConnectManager.init(this) }
         if (com.music.spotui.tvsync.TvMode.isTv(this)) {
             com.music.spotui.tvsync.PhoneDownloadCatalog.hydrate(this)
             com.music.spotui.tvsync.TvPairingServer.ensureStarted(this)
@@ -185,19 +191,60 @@ class MyApplication : Application() {
 
         appScope.launch {
             try {
-                Api.hydrate(this@MyApplication)
+                HomeCache.hydrate(this@MyApplication)
                 ProfileCache.hydrate()
             } finally {
                 startupContentCacheReady = true
             }
-            // Home already refreshes the Home feed when it opens. On low-end phones the
-            // duplicate launch-time request competes with the first frame and cache hydration;
-            // albums and artists are only needed as fallbacks if the Home feed fails.
-            if (BuildConfig.IS_TV || !com.music.spotui.cache.BackgroundBudget.lowEndDevice(this@MyApplication)) {
-                val api = Api(this@MyApplication)
-                launch { runCatching { api.getHomeFeed().collect {} } }
-            }
+            AppUse.whenUsed(::loadHome)
         }
+    }
+
+    /**
+     * Keeps Compose from reporting the page to the system's content capture service, where a phone
+     * has one. For its report Compose walks everything on screen after each change and lays out
+     * every text again, about 5 % of the main thread's time while a playlist is scrolled. The
+     * service derives suggestions from texts; screen readers and autofill do not use it.
+     */
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    private fun leaveContentCapture() {
+        androidx.compose.ui.contentcapture.ContentCaptureManager.isEnabled = false
+    }
+
+    /** Opens the predictive cache and stops or resumes it with the connection. */
+    private fun startPredictiveCache() {
+        appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { PredictiveCache.start(this@MyApplication) }
+            // Read here, so the first song that starts does not read it on the main thread.
+            runCatching { listeningHistoryStore(this@MyApplication) }
+            // A limited state caused only by slow extensions keeps caching on: the connection has
+            // room, and a cached copy is what spares the listener the next slow start.
+            NetworkNoticeStore.state.map { it.offline || (it.state == NetworkState.LIMITED && !it.slowSourceOnly) }
+                .distinctUntilChanged().collect { constrained ->
+                    if (constrained) PredictiveCache.cancelAll()
+                    else PredictiveCache.onForeground()
+                }
+        }
+    }
+
+    private val homeAsked = java.util.concurrent.atomic.AtomicBoolean()
+
+    /**
+     * Loads the Home feed, once in each process: when the app is first in use, or for the daily
+     * redraw of the widgets, which show parts of it.
+     */
+    fun loadHome() {
+        // Home already refreshes the Home feed when it opens. On low-end phones the
+        // duplicate launch-time request competes with the first frame and cache hydration;
+        // albums and artists are only needed as fallbacks if the Home feed fails.
+        if (!BuildConfig.IS_TV && com.music.spotui.cache.BackgroundBudget.lowEndDevice(this)) return
+        if (!homeAsked.compareAndSet(false, true)) return
+        appScope.launch { runCatching { Api(this@MyApplication).getHomeFeed().collect {} } }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Lang.keepLocale()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -205,6 +252,8 @@ class MyApplication : Application() {
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             runCatching { com.music.spotui.stream.LookUi.trimMemory() }
         }
+        // The app was left: notifications may have been allowed or blocked meanwhile.
+        if (level == TRIM_MEMORY_UI_HIDDEN) com.music.spotui.releases.NewReleases.lookAgain(this)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             runCatching { com.music.spotui.ui.widget.WidgetArt.clearMemory() }
             runCatching { com.music.spotui.lyrics.SpicyArt.trim() }
@@ -221,17 +270,9 @@ class MyApplication : Application() {
      * account coordinator offer its optional setup.
      */
     private object HostSpotifyHooks : SpotifyHooks {
-        override fun configureCatalogRequest(request: DefaultRequestBuilder) {
-            Lang.headers(request)
+        override fun configureCatalogRequest(request: HttpRequestBuilder) {
+            request.header("Accept-Language", Lang.acceptLanguage())
         }
-
-        @Suppress("UNCHECKED_CAST")
-        override fun takePrefetchedPodcastSearch(
-            query: String,
-            limit: Int,
-        ): Result<SpotifyPodcastSearchResult>? =
-            SearchBoost.take(query, limit)
-                ?.firstOrNull() as? Result<SpotifyPodcastSearchResult>
 
         override suspend fun catalogQuery(
             operationName: String,
@@ -245,8 +286,9 @@ class MyApplication : Application() {
 
         override fun recordNetworkRequest(category: String, detail: String, statusCode: Int) {
             com.music.spotui.stream.PlaybackStart.auditNetworkRequest(category, detail, statusCode)
+            com.music.spotui.net.RadioUse.used()
         }
 
-        override fun networkAllowed(): Boolean = !com.music.spotui.net.DataMode.offlineNow()
+        override fun networkAllowed(): Boolean = com.music.spotui.net.SharedHttp.internetAllowed()
     }
 }

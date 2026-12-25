@@ -12,6 +12,7 @@
 package com.music.spotui.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -20,6 +21,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -30,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -38,7 +41,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,27 +54,24 @@ import com.music.spotui.audio.SpotifyBeatTimelineRepository
 import com.music.spotui.audio.TimelineVisualizerFrame
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.play.PlayingBars
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.theme.ZiroRed
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlinx.coroutines.isActive
-import androidx.compose.runtime.withFrameNanos
 
 /** A visualizer frame is considered live for this long after it was captured. */
 private const val NATIVE_FRAME_FRESH_NANOS = 180_000_000L
 
-/** Interval between bar updates while playing: about 40 per second. */
-private const val BAR_FRAME_INTERVAL_MS = 25L
+/** Without a live visualizer frame for this long, the song's beat timeline is used instead. */
+private const val SOUND_MISSING_NANOS = 2_000_000_000L
 
 /** Bar heights shown while a current track is paused. */
 private val RestingLevels = floatArrayOf(0.1f, 0.22f, 0.13f, 0.19f, 0.09f)
 
 /** One pass of the wave the bars run while the current track is still starting. */
 private const val STARTING_WAVE_MS = 900f
-
-/** Interval between bar updates while the track starts: about 30 per second. */
-private const val STARTING_FRAME_INTERVAL_MS = 33L
 
 /**
  * Bar heights at [elapsedMs] while the current track is starting: a low wave that travels from
@@ -90,8 +89,8 @@ internal fun startingBarLevels(elapsedMs: Long): FloatArray = FloatArray(5) { ba
  * While [isCurrent] is true the indicator is shown and the title uses
  * [playingColor]; otherwise only the title is shown in [inactiveColor]. The
  * indicator uses live playback measurements when they are fresh, the
- * provider beat timeline when one is available, and a deterministic synthetic
- * pattern otherwise. The title is a single line by default; a [maxLines]
+ * provider beat timeline when there are none, and a deterministic synthetic
+ * pattern until that is loaded. The title is a single line by default; a [maxLines]
  * value of zero selects that default, matching the shipped call convention.
  */
 @Composable
@@ -109,12 +108,22 @@ fun BeatReactiveTrackTitle(
     maxLines: Int = 1,
 ) {
     val activeColor = if (playingColor == Color.Unspecified) ZiroRed else playingColor
+    // Hardly any row of a list is ever the current one, so the indicator and its motion are built
+    // when the title first becomes current and are kept from then on.
+    val startsCurrent = remember { isCurrent }
+    val used = remember { booleanArrayOf(false) }
+    if (isCurrent) used[0] = true
+    val shownColor = if (isCurrent) activeColor else color
+    if (!used[0]) {
+        TitleText(text, modifier.fillMaxWidth(), shownColor, fontSize, fontWeight, maxLines)
+        return
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AnimatedVisibility(
-            visible = isCurrent,
+            visibleState = remember { MutableTransitionState(startsCurrent) }.apply { targetState = isCurrent },
             enter = fadeIn(tween(180)) +
                 expandHorizontally(tween(220), expandFrom = Alignment.Start),
             exit = fadeOut(tween(120)) +
@@ -130,18 +139,23 @@ fun BeatReactiveTrackTitle(
                 Spacer(modifier = Modifier.width(8.dp))
             }
         }
-        Text(
-            text = text,
-            modifier = Modifier.weight(1f),
-            color = if (isCurrent) activeColor else color,
-            fontSize = fontSize,
-            fontWeight = fontWeight,
-            overflow = TextOverflow.Ellipsis,
-            softWrap = false,
-            minLines = 1,
-            maxLines = if (maxLines == 0) 1 else maxLines,
-        )
+        TitleText(text, Modifier.weight(1f), shownColor, fontSize, fontWeight, maxLines)
     }
+}
+
+@Composable
+private fun TitleText(text: String, modifier: Modifier, color: Color, fontSize: TextUnit, fontWeight: FontWeight?, maxLines: Int) {
+    Text(
+        text = Lang.name(text),
+        modifier = modifier,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        overflow = TextOverflow.Ellipsis,
+        softWrap = false,
+        minLines = 1,
+        maxLines = if (maxLines == 0) 1 else maxLines,
+    )
 }
 
 /**
@@ -163,8 +177,12 @@ fun BeatReactivePlayingBars(
     val beatTimeline: MutableState<SpotifyBeatTimeline?> =
         remember(spotifyTrackId) { mutableStateOf(SpotifyBeatTimelineRepository.cached(spotifyTrackId)) }
 
-    LaunchedEffect(spotifyTrackId) {
-        if (beatTimeline.value == null) {
+    // The beat timeline is asked for only when the sound itself cannot be followed, for example
+    // while the song plays on another device.
+    var soundMissing by remember(songId) { mutableStateOf(false) }
+
+    LaunchedEffect(spotifyTrackId, soundMissing) {
+        if (soundMissing && beatTimeline.value == null) {
             beatTimeline.value = SpotifyBeatTimelineRepository.get(context, spotifyTrackId)
         }
     }
@@ -182,8 +200,7 @@ fun BeatReactivePlayingBars(
                         awaitVisible()
                         continue
                     }
-                    displayLevels.value = startingBarLevels((System.nanoTime() - start) / 1_000_000)
-                    kotlinx.coroutines.delay(STARTING_FRAME_INTERVAL_MS)
+                    awaitDecorStep { displayLevels.value = startingBarLevels((System.nanoTime() - start) / 1_000_000) }
                 }
             }
             displayLevels.value = RestingLevels.copyOf()
@@ -191,6 +208,7 @@ fun BeatReactivePlayingBars(
         }
 
         var previousFrameNanos = 0L
+        var lastLiveNanos = 0L
         var clockAnchorNanos = System.nanoTime()
         var clockAnchorPositionMs = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
         var lastRawPositionMs = clockAnchorPositionMs
@@ -202,7 +220,9 @@ fun BeatReactivePlayingBars(
                 awaitVisible()
                 continue
             }
-            withFrameNanos { frameNanos ->
+            // About 30 updates a second are enough for the bars, and they share those with whatever
+            // else moves on the screen.
+            awaitDecorStep { frameNanos ->
                 val deltaSeconds = if (previousFrameNanos == 0L) {
                     1f / 60f
                 } else {
@@ -214,6 +234,8 @@ fun BeatReactivePlayingBars(
                 val capturedAgo = frameNanos - liveFrame.capturedAtNanos
                 val live = liveFrame.capturedAtNanos >= clockAnchorNanos &&
                     capturedAgo in 0 until NATIVE_FRAME_FRESH_NANOS
+                if (live || lastLiveNanos == 0L) lastLiveNanos = frameNanos
+                soundMissing = frameNanos - lastLiveNanos > SOUND_MISSING_NANOS
 
                 val rawPositionMs = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
                 var anchoredPositionMs = clockAnchorPositionMs +
@@ -258,9 +280,6 @@ fun BeatReactivePlayingBars(
                     displayBeat.floatValue + (rawBeat - displayBeat.floatValue) * beatAmount
                 ).coerceIn(0f, 1f)
             }
-            // About 40 updates per second are enough for the bars; drawing them on every frame
-            // of a 120 Hz display keeps the screen and GPU at full rate while music plays.
-            kotlinx.coroutines.delay(BAR_FRAME_INTERVAL_MS)
         }
     }
 
@@ -275,7 +294,8 @@ fun BeatReactivePlayingBars(
     Canvas(
         modifier = modifier
             .size(24.dp, 22.dp)
-            .graphicsLayer()
+            // The glow around the bars reaches a little past their edges.
+            .redrawnAlone(room = 2.dp)
             .semantics {
                 contentDescription = if (isPlaying) {
                     "Audio reacting to playback"

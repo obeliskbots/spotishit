@@ -62,30 +62,59 @@ object LosslessAnalysis {
     }
 
     /**
-     * Checks the ALAC audio in the fragmented MP4 held in `bytes[from, length)`. [info] is the
-     * stream description when known; otherwise the init segment at the start of the bytes is
-     * read. The first [skipSeconds] of decoded audio are passed over and at most [maxSeconds] are
-     * measured, like [analyse] does for FLAC.
+     * Checks FLAC audio read incrementally from [readNext], keeping only a bounded window in
+     * memory while producing the same [Result] as [analyse] over the full byte stretch.
      */
-    fun analyseAlac(
-        bytes: ByteArray,
-        from: Int = 0,
-        length: Int = bytes.size - from,
-        skipSeconds: Double = 0.0,
-        maxSeconds: Double = 40.0,
-        info: FlacReader.StreamInfo? = null,
+    fun analyseChunked(
+        skipSeconds: Double,
+        maxSeconds: Double,
+        info: FlacReader.StreamInfo?,
+        readNext: (ByteArray, Int, Int) -> Int,
         cancelled: () -> Boolean = { false },
     ): Result {
-        val config = AlacReader.config(bytes, minOf(bytes.size, from + length))
-            ?: return Result(LosslessVerdict.unreadable(), null, info)
-        val stream = info ?: AlacReader.streamInfo(bytes, minOf(bytes.size, from + length))
         var accumulator: SpectrumCheck.Accumulator? = null
         var decoded = 0L
         var skip = 0L
         var limit = 0L
-        val until = minOf(bytes.size, from + length)
-        AlacReader.decode(bytes, from, until, config) { frame ->
-            if (cancelled()) return@decode false
+        FlacReader.decodeChunked(info, readNext = readNext) { frame ->
+            if (cancelled()) return@decodeChunked false
+            val acc = accumulator ?: SpectrumCheck.Accumulator(
+                sampleRate = frame.sampleRate,
+                channels = frame.samples.size,
+                bitsPerSample = frame.bitsPerSample,
+            ).also {
+                accumulator = it
+                skip = (skipSeconds * frame.sampleRate).toLong()
+                limit = skip + (maxSeconds * frame.sampleRate).toLong()
+            }
+            if (frame.sampleRate != acc.sampleRate || frame.samples.size != acc.channels) return@decodeChunked true
+            if (decoded >= skip) acc.add(frame.samples, frame.blockSize)
+            decoded += frame.blockSize
+            decoded < limit && !acc.full
+        }
+        val acc = accumulator ?: return Result(LosslessVerdict.unreadable(), null, info)
+        val report = acc.report()
+        return Result(LosslessVerdict.of(report), report, info)
+    }
+
+    /**
+     * Checks the ALAC audio of the MP4 in [file], whose stream description is [info] and whose
+     * configuration is [config]. The first [skipSeconds] of decoded audio are passed over and at
+     * most [maxSeconds] are measured, like [analyse] does for FLAC.
+     */
+    internal fun analyseAlac(
+        file: SlidingBytes,
+        config: AlacReader.Config?,
+        info: FlacReader.StreamInfo?,
+        skipSeconds: Double = 0.0,
+        maxSeconds: Double = 40.0,
+    ): Result {
+        if (config == null) return Result(LosslessVerdict.unreadable(), null, info)
+        var accumulator: SpectrumCheck.Accumulator? = null
+        var decoded = 0L
+        var skip = 0L
+        var limit = 0L
+        AlacReader.decode(file, config) { frame ->
             val acc = accumulator ?: SpectrumCheck.Accumulator(
                 sampleRate = frame.sampleRate,
                 channels = frame.samples.size,
@@ -100,8 +129,8 @@ object LosslessAnalysis {
             decoded += frame.blockSize
             decoded < limit && !acc.full
         }
-        val acc = accumulator ?: return Result(LosslessVerdict.unreadable(), null, stream)
+        val acc = accumulator ?: return Result(LosslessVerdict.unreadable(), null, info)
         val report = acc.report()
-        return Result(LosslessVerdict.of(report), report, stream)
+        return Result(LosslessVerdict.of(report), report, info)
     }
 }

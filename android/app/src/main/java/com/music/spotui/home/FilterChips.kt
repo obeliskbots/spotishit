@@ -35,7 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -80,6 +80,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -92,22 +93,25 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.cache.ThermalGuard
 import com.music.spotui.power.PowerMode
 import com.music.spotui.stream.Lang
-import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.ThemeStore
 import com.music.spotui.ui.components.FadingEdgeLength
 import com.music.spotui.ui.components.horizontalFadingEdges
+import com.music.spotui.ui.components.themedBackground
 import com.music.spotui.ui.screens.HomeFacet
-import com.music.spotui.ui.screens.HomeFacets
 import com.music.spotui.vibes.ChipStyle
 import kotlin.math.roundToInt
 
 /** The Wrapped chip gradient: lavender, periwinkle and a warm pale yellow. */
 internal val WrappedChipColors = listOf(Color(0xFFA99CFF), Color(0xFF8FB0FF), Color(0xFFF3D98C))
+
+/** The same gradient in deeper tones, for the Wrapped chip's name and outline on a light page. */
+private val WrappedChipDeep = listOf(Color(0xFF5B47D8), Color(0xFF2B63D6), Color(0xFF8F6200))
 
 /** The small pictures the Icons style draws beside each filter's name. */
 enum class ChipGlyph { ALL, MUSIC, PODCASTS, AUDIOBOOKS, WRAPPED }
@@ -123,10 +127,6 @@ data class FilterChipItem(val label: String, val glyph: ChipGlyph, val wrapped: 
 fun filterChipItems(facets: List<HomeFacet>): List<FilterChipItem> = facets.map { facet ->
     FilterChipItem(Lang.t(facet.label), ChipGlyph.valueOf(facet.name), wrapped = facet == HomeFacet.WRAPPED)
 }
-
-/** True while Home shows the Wrapped chip: in the year-end weeks, or while the account's feed has one. */
-fun wrappedChipShown(): Boolean =
-    com.music.spotui.wrapped.WrappedSeason.inSeason(java.time.LocalDate.now()) || HomeFacets.hasChip(HomeFacet.WRAPPED)
 
 /**
  * The colours the filter bar draws with: on Home the colours of the active theme, in the
@@ -144,6 +144,9 @@ data class ChipColors(
 ) {
     /** Text drawn on the accent colour: the background colour on a light accent, white on a dark one. */
     val onAccent: Color get() = if (accent.luminance() > 0.3f) background else Color.White
+
+    /** Whether the page is light, so thin shapes and names need deep colours. */
+    val light: Boolean get() = background.luminance() > 0.4f
 
     companion object {
         /** The colours of a ten-colour [palette] in the role order of ThemeStore.ROLES. */
@@ -165,7 +168,7 @@ data class ChipColors(
 /** Dark text for the light Wrapped gradient. */
 private val WrappedInk = Color(0xFF121212)
 
-private val PillShape = RoundedCornerShape(50)
+private val PillShape = CircleShape
 
 /** Space above and below the chips inside the bar, where glows and lines can spill. */
 private val BarGutter = 8.dp
@@ -244,6 +247,7 @@ fun FilterChipBar(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     // While the phone saves battery the press feedback, the Wrapped chip's light and the slide of
     // a cut-off chip into view are left out too.
     val quiet = remember { PowerMode.heatFloor(context) != ThermalGuard.NONE }
@@ -262,7 +266,10 @@ fun FilterChipBar(
         if (viewport == 0 || !enabled) return@LaunchedEffect
         val pad = with(density) { edgePadding.toPx() }
         val margin = with(density) { FadingEdgeLength.toPx() }
-        val goal = revealScroll(chip.left + pad, chip.right + pad, scroll.value, viewport, margin, scroll.maxValue)
+        // The scroll position counts from the first chip, which is on the right in a right-to-left layout.
+        val width = viewport + scroll.maxValue
+        val start = if (rtl) width - chip.right - pad else chip.left + pad
+        val goal = revealScroll(start, start + chip.width, scroll.value, viewport, margin, scroll.maxValue)
         if (goal != scroll.value) {
             if (quiet) scroll.scrollTo(goal) else scroll.animateScrollTo(goal, spring(dampingRatio = 0.9f, stiffness = 380f))
         }
@@ -399,8 +406,8 @@ private fun Modifier.chipClick(spec: ChipSpec, source: MutableInteractionSource,
 private fun Modifier.chipBox(start: Dp, end: Dp = start): Modifier =
     this.heightIn(min = 32.dp).padding(start = start, end = end, top = 6.dp, bottom = 6.dp)
 
-private fun wrappedBrush(left: Float, right: Float, alpha: Float = 1f): Brush = Brush.horizontalGradient(
-    if (alpha >= 1f) WrappedChipColors else WrappedChipColors.map { it.copy(alpha = it.alpha * alpha) },
+private fun wrappedBrush(left: Float, right: Float, alpha: Float = 1f, deep: Boolean = false): Brush = Brush.horizontalGradient(
+    (if (deep) WrappedChipDeep else WrappedChipColors).let { stops -> if (alpha >= 1f) stops else stops.map { it.copy(alpha = it.alpha * alpha) } },
     startX = left,
     endX = right,
 )
@@ -563,7 +570,8 @@ private fun ClassicChip(spec: ChipSpec, modifier: Modifier) {
     val ink = lerp(colors.text, colors.background, on)
     Box(
         contentAlignment = Alignment.Center,
-        modifier = LookUi.bgd(modifier.clip(PillShape), fill.value.toLong(), null, 2, null)
+        // The shape is named for the fill as well: glass and outlined chips draw their edge along it.
+        modifier = modifier.clip(PillShape).themedBackground(fill, PillShape)
             .chipClick(spec, source, LocalIndication.current)
             .chipBox(14.dp),
     ) {
@@ -581,12 +589,13 @@ private fun ClassicWrappedChip(spec: ChipSpec, modifier: Modifier) {
     val selected = spec.selected
     val source = remember { MutableInteractionSource() }
     val surface = spec.colors.surface
+    val deep = spec.colors.light
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .clip(PillShape)
             .drawBehind {
-                val brush = wrappedBrush(0f, size.width)
+                val brush = wrappedBrush(0f, size.width, deep = deep && !selected)
                 if (selected) {
                     drawRoundRect(brush, cornerRadius = CornerRadius(size.height / 2f))
                 } else {
@@ -608,7 +617,7 @@ private fun ClassicWrappedChip(spec: ChipSpec, modifier: Modifier) {
             .chipClick(spec, source, LocalIndication.current)
             .chipBox(14.dp),
     ) {
-        ChipLabel(spec.item.label, labelStyle(FontWeight.Bold)) { drawText(it, color = if (selected) WrappedInk else Color.White) }
+        ChipLabel(spec.item.label, labelStyle(FontWeight.Bold)) { drawText(it, color = if (selected) WrappedInk else if (deep) spec.colors.text else Color.White) }
     }
 }
 
@@ -630,7 +639,7 @@ private fun GlassChip(spec: ChipSpec, modifier: Modifier) {
             .pressScale(source, spec.quiet)
             .drawBehind {
                 drawRoundRect(colors.text.copy(alpha = 0.055f), cornerRadius = CornerRadius(size.height / 2f))
-                val rim = if (wrapped) wrappedBrush(0f, size.width, 0.8f) else Brush.verticalGradient(
+                val rim = if (wrapped) wrappedBrush(0f, size.width, 0.8f, deep = colors.light) else Brush.verticalGradient(
                     listOf(colors.text.copy(alpha = 0.2f), colors.text.copy(alpha = 0.04f)),
                 )
                 insideOutline(rim, 1.dp.toPx())
@@ -639,13 +648,13 @@ private fun GlassChip(spec: ChipSpec, modifier: Modifier) {
             .chipBox(15.dp),
     ) {
         ChipLabel(spec.item.label, labelStyle(FontWeight.SemiBold)) { layout ->
-            if (wrapped) drawText(layout, brush = wrappedBrush(0f, size.width)) else drawText(layout, color = colors.text.copy(alpha = 0.74f))
+            if (wrapped) drawText(layout, brush = wrappedBrush(0f, size.width, deep = colors.light)) else drawText(layout, color = colors.text.copy(alpha = 0.74f))
             val chip = bar.bounds[index] ?: return@ChipLabel
             if (!bar.placed) return@ChipLabel
             val lens = bar.marker().translate(-labelLeft(chip, size.width), -labelTop(chip, size.height))
             clip.reset()
             clip.addRoundRect(RoundRect(lens, CornerRadius(lens.height / 2f)))
-            clipPath(clip) { drawText(layout, color = if (wrapped) Color.White else colors.text) }
+            clipPath(clip) { drawText(layout, color = if (wrapped && !colors.light) Color.White else colors.text) }
         }
     }
 }
@@ -670,7 +679,7 @@ private fun SegmentChip(spec: ChipSpec, modifier: Modifier) {
             .chipBox(15.dp),
     ) {
         ChipLabel(spec.item.label, labelStyle(FontWeight.SemiBold)) { layout ->
-            if (wrapped) drawText(layout, brush = wrappedBrush(0f, size.width)) else drawText(layout, color = colors.text.copy(alpha = 0.72f))
+            if (wrapped) drawText(layout, brush = wrappedBrush(0f, size.width, deep = colors.light)) else drawText(layout, color = colors.text.copy(alpha = 0.72f))
             val chip = bar.bounds[index] ?: return@ChipLabel
             if (!bar.placed) return@ChipLabel
             val thumb = bar.marker().translate(-labelLeft(chip, size.width), -labelTop(chip, size.height))
@@ -699,7 +708,7 @@ private fun TabChip(spec: ChipSpec, modifier: Modifier) {
         ChipLabel(spec.item.label, labelStyle(FontWeight.SemiBold)) { layout ->
             val k = on.value
             if (wrapped) {
-                drawText(layout, brush = wrappedBrush(0f, size.width), alpha = 0.72f + 0.28f * k)
+                drawText(layout, brush = wrappedBrush(0f, size.width, deep = colors.light), alpha = 0.72f + 0.28f * k)
             } else {
                 drawText(layout, color = lerp(colors.muted, colors.text, k))
             }
@@ -737,6 +746,9 @@ private fun NeonChip(spec: ChipSpec, modifier: Modifier) {
     val wrapped = spec.item.wrapped
     val tube = if (wrapped) WrappedChipColors[0] else colors.accent
     val core = lerp(tube, Color.White, 0.45f)
+    // A tube only looks lit on something dark, so on a light page each chip brings its own plate.
+    val plate = Color.Black.copy(alpha = if (colors.light) 0.86f else 0.28f)
+    val name = if (colors.light) Color.White.copy(alpha = 0.8f) else colors.muted
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -744,7 +756,7 @@ private fun NeonChip(spec: ChipSpec, modifier: Modifier) {
             .drawBehind {
                 val g = glow.value
                 val r = CornerRadius(size.height / 2f)
-                drawRoundRect(Color.Black.copy(alpha = 0.28f), cornerRadius = r)
+                drawRoundRect(plate, cornerRadius = r)
                 if (g > 0f) drawRoundRect(tube.copy(alpha = 0.1f * g), cornerRadius = r)
                 val rest = if (wrapped) wrappedBrush(0f, size.width, 0.55f) else SolidColor(colors.text.copy(alpha = 0.16f))
                 insideOutline(rest, 1.dp.toPx(), alpha = 1f - g)
@@ -766,7 +778,7 @@ private fun NeonChip(spec: ChipSpec, modifier: Modifier) {
             if (wrapped) {
                 drawText(layout, brush = wrappedBrush(0f, size.width), alpha = 0.75f + 0.25f * g, shadow = shadow)
             } else {
-                drawText(layout, color = lerp(colors.muted, lerp(tube, Color.White, 0.3f), g), shadow = shadow)
+                drawText(layout, color = lerp(name, lerp(tube, Color.White, if (colors.light) 0.6f else 0.3f), g), shadow = shadow)
             }
         }
     }
@@ -945,7 +957,7 @@ private fun OutlineChip(spec: ChipSpec, modifier: Modifier) {
     }
     val source = remember { MutableInteractionSource() }
     val wrapped = spec.item.wrapped
-    val bright = lerp(colors.accent, Color.White, 0.3f)
+    val bright = if (colors.light) colors.accent else lerp(colors.accent, Color.White, 0.3f)
     val tickPath = remember { Path() }
     val tickPart = remember { Path() }
     val measure = remember { PathMeasure() }
@@ -979,11 +991,11 @@ private fun OutlineChip(spec: ChipSpec, modifier: Modifier) {
             measure.setPath(tickPath, false)
             tickPart.reset()
             measure.getSegment(0f, measure.length * p, tickPart, true)
-            val brush = if (wrapped) wrappedBrush(0f, s) else SolidColor(bright)
+            val brush = if (wrapped) wrappedBrush(0f, s, deep = colors.light) else SolidColor(bright)
             drawPath(tickPart, brush, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         ChipLabel(spec.item.label, labelStyle(FontWeight.SemiBold)) { layout ->
-            if (wrapped) drawText(layout, brush = wrappedBrush(0f, size.width)) else drawText(layout, color = lerp(colors.text, bright, on.value))
+            if (wrapped) drawText(layout, brush = wrappedBrush(0f, size.width, deep = colors.light)) else drawText(layout, color = lerp(colors.text, bright, on.value))
         }
     }
 }

@@ -28,6 +28,7 @@ import android.util.Log;
 import com.music.spotui.data.entity.SongsModel;
 import com.music.spotui.data.preferences.DownloadCacheKt;
 
+import com.music.spotui.threads.Workers;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -43,7 +44,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -67,11 +67,7 @@ public final class DownloadRecognition {
     // limits how late a file copied in from outside the app is noticed by a background check.
     private static final long STALE_SCAN_MS = 30_000L;
 
-    private static final ExecutorService SCAN_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "spotishit-download-scan");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService SCAN_EXECUTOR = Workers.single("spotishit-download-scan");
 
     private static final Object LOCK = new Object();
     private static final ConcurrentHashMap<String, CachedFileTags> TAG_CACHE = new ConcurrentHashMap<>();
@@ -163,12 +159,20 @@ public final class DownloadRecognition {
         ISRC_MEMORY_CACHE.put(id, cleanIsrc);
         if (context == null) return;
         try {
-            SharedPreferences prefs = context.getApplicationContext()
-                    .getSharedPreferences(ISRC_PREFS, Context.MODE_PRIVATE);
+            SharedPreferences prefs = isrcPrefs(context);
             if (!cleanIsrc.equals(prefs.getString(id, ""))) {
                 prefs.edit().putString(id, cleanIsrc).apply();
             }
         } catch (Throwable ignored) { }
+    }
+
+    private static volatile SharedPreferences isrcPrefs;
+
+    /** The stored ISRCs. The object is kept, because long lists ask once per song. */
+    private static SharedPreferences isrcPrefs(Context context) {
+        SharedPreferences prefs = isrcPrefs;
+        if (prefs == null) isrcPrefs = prefs = context.getApplicationContext().getSharedPreferences(ISRC_PREFS, Context.MODE_PRIVATE);
+        return prefs;
     }
 
     /** Returns any locally known ISRC for [spotifyTrackId] without making network calls. */
@@ -184,9 +188,7 @@ public final class DownloadRecognition {
         }
         if (context != null) {
             try {
-                String saved = context.getApplicationContext()
-                        .getSharedPreferences(ISRC_PREFS, Context.MODE_PRIVATE)
-                        .getString(id, "");
+                String saved = isrcPrefs(context).getString(id, "");
                 String norm = DownloadRecognitionRules.normalizeIsrc(saved);
                 if (!norm.isEmpty()) {
                     ISRC_MEMORY_CACHE.put(id, norm);
@@ -275,6 +277,10 @@ public final class DownloadRecognition {
         Set<String> gone = new HashSet<>();
         for (String path : paths) {
             if (path == null || path.isEmpty()) continue;
+            if (DownloadFolder.isDocument(path)) {
+                if (!DownloadFolder.present(context, path)) gone.add(path);
+                continue;
+            }
             File file = new File(path);
             if (file.exists()) continue;
             String canonical = safeCanonicalPath(file);
@@ -323,18 +329,20 @@ public final class DownloadRecognition {
      */
     public static DownloadRecognitionRules.MatchResult findMatchWithIsrc(
             Context context,
-            Object song,
+            SongsModel song,
             String explicitIsrc,
             boolean allowSyncScan) {
         if (context == null || song == null) return null;
-        DownloadRecognitionRules.TrackQuery query = toQuery(context, song, explicitIsrc);
-        return lookupIndex(context, allowSyncScan).find(query);
+        DownloadRecognitionRules.CandidateIndex index = lookupIndex(context, allowSyncScan);
+        // The query also stores a given ISRC, so without one there is nothing to do for an empty index.
+        if (index.isEmpty() && explicitIsrc == null) return null;
+        return index.find(toQuery(context, song, explicitIsrc));
     }
 
     /** Matches a track against a snapshot already acquired by a background library check. */
     public static boolean matches(Context context, SongsModel song,
             DownloadRecognitionRules.CandidateIndex index) {
-        return index.find(toQuery(context, song, null)) != null;
+        return !index.isEmpty() && index.find(toQuery(context, song, null)) != null;
     }
 
     /** Reuses the current lookup index and waits only for the initial scan or a permission change. */
@@ -349,6 +357,11 @@ public final class DownloadRecognition {
         return cachedIndex;
     }
 
+    /** Whether the saved files have been read, so that {@link #playbackPath} answers from memory. */
+    public static boolean isLoaded(Context context) {
+        return !needsScan(context);
+    }
+
     private static boolean needsScan(Context context) {
         return lastScanAtMs == 0L || lastScanAudioPermission !=
                 com.music.spotui.local.LocalLibraryStore.hasAudioPermission(context);
@@ -356,11 +369,16 @@ public final class DownloadRecognition {
 
     /** Resolves a playback request from the current library snapshot without refreshing it on each tap. */
     public static String playbackPath(Context context, SongsModel song, String query) {
+        DownloadRecognitionRules.CandidateIndex index = lookupIndex(context, true);
+        if (index.isEmpty()) return null;
         DownloadRecognitionRules.TrackQuery key = song == null
                 ? new DownloadRecognitionRules.TrackQuery(0, query, "", "", "", "", 0)
                 : toQuery(context, song, null);
-        DownloadRecognitionRules.MatchResult match = lookupIndex(context, true).find(key);
+        DownloadRecognitionRules.MatchResult match = index.find(key);
         if (match == null) return null;
+        if (DownloadFolder.isDocument(match.candidate.path)) {
+            return DownloadFolder.opens(context, match.candidate.path) ? match.candidate.path : null;
+        }
         File file = new File(match.candidate.path);
         return file.isFile() && file.length() > 0 && file.canRead() ? match.candidate.path : null;
     }
@@ -374,11 +392,15 @@ public final class DownloadRecognition {
 
         // Check DownloadIndex entry metadata first if present.
         try {
-            Object index = PlaybackReflect.stat("com.music.spotui.data.preferences.DownloadCacheKt", "index", context);
-            Object entry = PlaybackReflect.call(index, "get", cleanId);
-            if (entry != null) {
-                String path = String.valueOf(PlaybackReflect.call(entry, "getPath"));
-                File file = new File(path);
+            Pair<SongsModel, String> entry = DownloadCacheKt.indexedDownload(context, cleanId);
+            if (entry != null && DownloadFolder.isDocument(entry.getSecond())) {
+                for (DownloadRecognitionRules.AudioCandidate candidate : candidates) {
+                    if (candidate.path.equals(entry.getSecond())) {
+                        return new DownloadRecognitionRules.MatchResult(candidate, DownloadRecognitionRules.MatchKind.INDEX_URL);
+                    }
+                }
+            } else if (entry != null) {
+                File file = new File(entry.getSecond());
                 if (file.isFile() && file.length() > 0L) {
                     DownloadRecognitionRules.AudioCandidate byPath = candidateForFile(candidates, file);
                     if (byPath != null) {
@@ -407,11 +429,8 @@ public final class DownloadRecognition {
                             isAppPrivatePath(context, file));
                     return new DownloadRecognitionRules.MatchResult(adHoc, DownloadRecognitionRules.MatchKind.INDEX_URL);
                 }
-                Object savedSong = PlaybackReflect.call(entry, "getSong");
-                if (savedSong != null) {
-                    DownloadRecognitionRules.MatchResult byEntrySong = findMatchWithIsrc(context, savedSong, null, !onMain);
-                    if (byEntrySong != null) return byEntrySong;
-                }
+                DownloadRecognitionRules.MatchResult byEntrySong = findMatchWithIsrc(context, entry.getFirst(), null, !onMain);
+                if (byEntrySong != null) return byEntrySong;
             }
         } catch (Throwable ignored) { }
 
@@ -445,7 +464,7 @@ public final class DownloadRecognition {
     }
 
     /** Returns an existing readable path matching [song], or null when absent. */
-    public static String recognizedPath(Context context, Object song, String explicitIsrc, boolean allowSyncScan) {
+    public static String recognizedPath(Context context, SongsModel song, String explicitIsrc, boolean allowSyncScan) {
         DownloadRecognitionRules.MatchResult match = findMatchWithIsrc(context, song, explicitIsrc, allowSyncScan);
         return match == null ? null : match.candidate.path;
     }
@@ -481,6 +500,15 @@ public final class DownloadRecognition {
                 isAppPrivatePath(context, file));
     }
 
+    /** What is known about the saved song at [path], a file or the address of a song in a chosen folder, or null. */
+    static DownloadRecognitionRules.AudioCandidate candidateAt(Context context, String path) {
+        if (!DownloadFolder.isDocument(path)) return inspectFile(context, new File(path));
+        for (DownloadRecognitionRules.AudioCandidate candidate : cachedIndex.candidates) {
+            if (candidate.path.equals(path)) return candidate;
+        }
+        return null;
+    }
+
     /** Returns all current recognized audio files as [AudioCandidate] entries. */
     public static List<DownloadRecognitionRules.AudioCandidate> allRecognized(Context context) {
         boolean onMain = Looper.myLooper() == Looper.getMainLooper();
@@ -493,7 +521,9 @@ public final class DownloadRecognition {
         Context app = context.getApplicationContext();
         List<DownloadRecognitionRules.AudioCandidate> all = refresh(app);
         ensureMediaUrisForDuplicates(app, all);
-        all = refresh(app);
+        all = new ArrayList<>(refresh(app));
+        // Files in a chosen folder are not offered for removal here.
+        all.removeIf(candidate -> DownloadFolder.isDocument(candidate.path));
         return DownloadRecognitionRules.groupDuplicates(all);
     }
 
@@ -581,19 +611,12 @@ public final class DownloadRecognition {
         editor.apply();
 
         try {
-            List<?> entries = (List<?>) PlaybackReflect.stat(
-                    "com.music.spotui.data.preferences.DownloadCacheKt", "getDownloadedEntries", app);
-            if (entries != null) {
-                for (Object pair : entries) {
-                    Object songObj = PlaybackReflect.call(pair, "getFirst");
-                    String entryPath = String.valueOf(PlaybackReflect.call(pair, "getSecond"));
-                    String canonical = safeCanonicalPath(new File(entryPath));
-                    String replacement = replacementByRemovedPath.get(canonical);
-                    if (replacement != null && new File(replacement).isFile() && songObj instanceof SongsModel) {
-                        // Point the index entry at the copy the user kept, so the download stays
-                        // marked as saved after the duplicate is gone.
-                        DownloadCacheKt.addDownload(app, (SongsModel) songObj, replacement);
-                    }
+            for (Pair<SongsModel, String> entry : DownloadCacheKt.getDownloadedEntries(app)) {
+                String replacement = replacementByRemovedPath.get(safeCanonicalPath(new File(entry.getSecond())));
+                if (replacement != null && new File(replacement).isFile()) {
+                    // Point the index entry at the copy the user kept, so the download stays
+                    // marked as saved after the duplicate is gone.
+                    DownloadCacheKt.addDownload(app, entry.getFirst(), replacement);
                 }
             }
         } catch (Throwable t) {
@@ -633,6 +656,8 @@ public final class DownloadRecognition {
         for (Map.Entry<String, Pair<SongsModel, String>> entry : indexByPath.entrySet()) {
             String canonical = entry.getKey();
             if (byPath.containsKey(canonical)) continue;
+            // An episode's file is never the copy of a song.
+            if (com.music.spotui.podcast.EpisodeDownloads.isEpisode(entry.getValue().getFirst().getUrl())) continue;
             File file = new File(canonical);
             if (!file.isFile() || file.length() <= 0L) continue;
             DownloadRecognitionRules.AudioCandidate candidate = buildCandidate(
@@ -642,7 +667,9 @@ public final class DownloadRecognition {
             }
         }
 
-        return Collections.unmodifiableList(new ArrayList<>(byPath.values()));
+        List<DownloadRecognitionRules.AudioCandidate> found = new ArrayList<>(byPath.values());
+        found.addAll(DownloadFolder.candidates(context));
+        return Collections.unmodifiableList(found);
     }
 
     private static void collectDirectoryFiles(
@@ -831,13 +858,9 @@ public final class DownloadRecognition {
     private static Map<String, Pair<SongsModel, String>> loadIndexByPath(Context context) {
         Map<String, Pair<SongsModel, String>> map = new LinkedHashMap<>();
         try {
-            @SuppressWarnings("unchecked")
-            List<Pair<SongsModel, String>> entries = (List<Pair<SongsModel, String>>) PlaybackReflect.stat(
-                    "com.music.spotui.data.preferences.DownloadCacheKt", "getIndexedDownloadEntries", context);
-            if (entries == null) return map;
-            for (Pair<SongsModel, String> pair : entries) {
+            for (Pair<SongsModel, String> pair : DownloadCacheKt.getIndexedDownloadEntries(context)) {
                 String path = pair.getSecond();
-                if (path == null || path.isEmpty()) continue;
+                if (path.isEmpty() || DownloadFolder.isDocument(path)) continue;
                 map.put(safeCanonicalPath(new File(path)), pair);
             }
         } catch (Throwable ignored) { }
@@ -949,41 +972,11 @@ public final class DownloadRecognition {
 
     private static DownloadRecognitionRules.TrackQuery toQuery(
             Context context,
-            Object song,
+            SongsModel song,
             String explicitIsrc) {
-        int songId = 0;
-        String url = "";
-        String spotifyId = "";
-        String title = "";
-        String artist = "";
-        long durationMs = 0L;
-
-        if (song instanceof SongsModel) {
-            SongsModel model = (SongsModel) song;
-            songId = model.getId();
-            url = nullToEmpty(model.getUrl());
-            spotifyId = DownloadRecognitionRules.extractSpotifyTrackId(model.getSpotifyTrackId());
-            if (spotifyId.isEmpty()) {
-                spotifyId = DownloadRecognitionRules.extractSpotifyTrackId(url);
-            }
-            title = nullToEmpty(model.getTitle());
-            artist = nullToEmpty(model.getSinger());
-            durationMs = model.getDurationMs();
-        } else {
-            url = textOf(song, "getUrl");
-            spotifyId = DownloadRecognitionRules.extractSpotifyTrackId(textOf(song, "getSpotifyTrackId"));
-            if (spotifyId.isEmpty()) spotifyId = DownloadRecognitionRules.extractSpotifyTrackId(url);
-            title = textOf(song, "getTitle");
-            artist = textOf(song, "getSinger");
-            try {
-                Object dur = PlaybackReflect.call(song, "getDurationMs");
-                if (dur instanceof Number) durationMs = ((Number) dur).longValue();
-            } catch (Throwable ignored) { }
-            try {
-                Object id = PlaybackReflect.call(song, "getId");
-                if (id instanceof Number) songId = ((Number) id).intValue();
-            } catch (Throwable ignored) { }
-        }
+        String url = song.getUrl();
+        String spotifyId = DownloadRecognitionRules.extractSpotifyTrackId(song.getSpotifyTrackId());
+        if (spotifyId.isEmpty()) spotifyId = DownloadRecognitionRules.extractSpotifyTrackId(url);
 
         String resolvedIsrc = DownloadRecognitionRules.normalizeIsrc(explicitIsrc);
         if (resolvedIsrc.isEmpty() && !spotifyId.isEmpty()) {
@@ -993,7 +986,7 @@ public final class DownloadRecognition {
         }
 
         return new DownloadRecognitionRules.TrackQuery(
-                songId, url, spotifyId, resolvedIsrc, title, artist, durationMs);
+                song.getId(), url, spotifyId, resolvedIsrc, song.getTitle(), song.getSinger(), song.getDurationMs());
     }
 
     private static DownloadRecognitionRules.AudioCandidate candidateForFile(
@@ -1056,15 +1049,6 @@ public final class DownloadRecognition {
 
     private static String nullToEmpty(String value) {
         return value == null ? "" : value;
-    }
-
-    /** Reads one text getter from a song object of any shape, or "" when it is unavailable. */
-    private static String textOf(Object song, String getter) {
-        try {
-            return nullToEmpty(DownloadReuse.text(song, getter));
-        } catch (Throwable ignored) {
-            return "";
-        }
     }
 
     private static String cleanMediaText(String value) {

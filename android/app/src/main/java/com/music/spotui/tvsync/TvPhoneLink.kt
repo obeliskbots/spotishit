@@ -77,15 +77,9 @@ object TvPhoneLink {
             .put("sentAt", System.currentTimeMillis())
         val encrypted = TvSyncCrypto.encryptAesGcm(key, body.toString().toByteArray(StandardCharsets.UTF_8))
         val response = runCatching {
-            TvLanHttp.execute(
-                host = phone.phoneHost,
-                port = phone.phonePort,
-                method = "POST",
-                pathAndQuery = PATH,
-                headers = TvLanHttp.signedHeaders(phone.pairId, key, "POST", PATH, mapOf("Content-Type" to "application/octet-stream")),
-                body = encrypted,
-                connectTimeoutMs = 1_500,
-                readTimeoutMs = 3_000,
+            TvLanHttp.askPhone(
+                phone, key, "POST", PATH, connectTimeoutMs = 1_500, readTimeoutMs = 3_000,
+                extra = mapOf("Content-Type" to "application/octet-stream"), body = encrypted,
             )
         }.getOrNull()
         val ok = response?.isSuccessful == true

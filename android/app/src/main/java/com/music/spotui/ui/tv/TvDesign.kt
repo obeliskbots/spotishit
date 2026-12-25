@@ -19,7 +19,6 @@ import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroSurface
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
-import com.music.spotui.ui.theme.ZiroTextSecondary
 
 /**
  * Colour roles for the TV interface.
@@ -33,7 +32,6 @@ object TvColors {
     fun surface(): Color = ZiroSurface
     fun surfaceRaised(): Color = ZiroSurfaceRaised
     fun text(): Color = ZiroTextPrimary
-    fun textMuted(): Color = ZiroTextSecondary
     fun accent(): Color = AppPalette
 
     /** Readable content colour to draw on top of [accent]. */

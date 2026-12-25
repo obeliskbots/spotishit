@@ -56,12 +56,23 @@ public final class LyricsMoreSources {
     public static boolean isOn(Context c, int index) { return prefs(c).getBoolean(PREFIX + IDS[index], true); }
 
     /** Allows or stops the source at [index]. */
-    public static void setOn(Context c, int index, boolean on) { prefs(c).edit().putBoolean(PREFIX + IDS[index], on).apply(); }
+    public static void setOn(Context c, int index, boolean on) {
+        prefs(c).edit().putBoolean(PREFIX + IDS[index], on).apply();
+        LyricsSwitches.changed();
+    }
+
+    /** The id of the optional source that lyrics with the source name [label] came from, or null. */
+    static String sourceOf(String label) {
+        for (int i = 0; i < IDS.length; i++) if (label.startsWith(LABELS[i])) return IDS[i];
+        return null;
+    }
 
     static final String LYRICS_PLUS = "lyricsplus", BETTER_LYRICS = "betterlyrics", KUGOU = "kugou", NETEASE = "netease",
             PAXSENIX = "paxsenix", MEGALOBIZ = "megalobiz", BINILYRICS = "binilyrics";
     static final String[] IDS = {LYRICS_PLUS, BETTER_LYRICS, KUGOU, NETEASE, PAXSENIX, MEGALOBIZ, BINILYRICS};
     static final String[] NAMES = {"LyricsPlus", "BetterLyrics", "KuGou", "NetEase Cloud Music", "PaxSenix", "Megalobiz", "BiniLyrics (lrc.red)"};
+    /** What the source name written into the lyrics of each source begins with. */
+    static final String[] LABELS = {"LyricsPlus", "BetterLyrics", "KuGou", "NetEase", "PaxSenix", "Megalobiz", "lrc.red · another release"};
     static final String[] DETAILS = {
             "Word timing gathered from several catalogues, through volunteer servers",
             "Word timing for songs other listeners already looked up",
@@ -123,12 +134,14 @@ public final class LyricsMoreSources {
         if (last != null) order.add(last);
         for (String mirror : MIRRORS) if (!order.contains(mirror)) order.add(mirror);
         int tried = 0;
+        IOException failure = null;
         for (String mirror : order) {
             if (tried++ >= 2) break;
             String body;
             try {
                 body = LyricsProviders.http.get(mirror + query);
             } catch (IOException unavailable) {
+                failure = unavailable;
                 continue;
             }
             if (body == null) { lastMirror = mirror; return null; }
@@ -137,6 +150,7 @@ public final class LyricsMoreSources {
             lastMirror = mirror;
             return parseLyricsPlus(response, meta, isrc);
         }
+        if (failure != null) throw failure;
         return null;
     }
 
@@ -681,11 +695,5 @@ public final class LyricsMoreSources {
 
     private static String encode(String value) throws IOException {
         return URLEncoder.encode(value, "UTF-8").replace("+", "%20");
-    }
-
-    static String describe(Context c) {
-        int on = 0;
-        for (String id : IDS) if (prefs(c).getBoolean(PREFIX + id, true)) on++;
-        return on == IDS.length ? "All sources on" : on == 0 ? "Only the main sources" : on + " of " + IDS.length + " extra sources on";
     }
 }

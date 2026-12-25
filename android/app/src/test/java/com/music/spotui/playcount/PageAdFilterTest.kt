@@ -20,6 +20,8 @@ class PageAdFilterTest {
     private val list = """
         # comment
         ignored.example
+        [interface]
+        spotifycdn.com/cdn/images/
         [trackers]
         googletagmanager.com   # inline comment
         spotifycdn.com/cdn/js/retargeting-pixels.
@@ -35,6 +37,7 @@ class PageAdFilterTest {
     @Test
     fun parsesSectionsAndIgnoresOthers() {
         val rules = PageAdFilter.parse(list)
+        assertEquals(listOf("spotifycdn.com"), rules.interfaceParts.map { it.host })
         assertEquals(listOf("googletagmanager.com", "spotifycdn.com"), rules.trackers.map { it.host })
         assertEquals("/cdn/js/retargeting-pixels.", rules.trackers[1].path)
         assertEquals(listOf("2mdn.net", "pubads.g.doubleclick.net"), rules.adServers.map { it.host })
@@ -60,23 +63,42 @@ class PageAdFilterTest {
         val f = filter()
         f.noteQueue(true, 1_000L)
         f.noteItem(true, 1_000L)
-        assertTrue(f.declines("https://www.googletagmanager.com/gtm.js", 2_000L))
+        assertTrue(f.declines("https://www.googletagmanager.com/gtm.js", 2_000L, true))
+    }
+
+    @Test
+    fun onlyInterfaceFilesAreDeclinedWhenAdvertisementsStay() {
+        val f = filter()
+        val image = "https://open.spotifycdn.com/cdn/images/icon.abc.png"
+        assertEquals(PageAdFilter.Kind.INTERFACE, f.classify(image))
+        assertTrue(f.declines(image, 0L, false))
+        assertTrue(f.declines(image, 0L, true))
+        assertFalse(f.declines("https://www.googletagmanager.com/gtm.js", 0L, false))
+        assertFalse(f.declines("https://s0.2mdn.net/ads/x.mp4", 0L, false))
+    }
+
+    @Test
+    fun styleSheetsAreRecognisedByTheirName() {
+        assertTrue(PageAdFilter.isStyle("https://open.spotifycdn.com/cdn/build/web-player/web-player.abc.css"))
+        assertTrue(PageAdFilter.isStyle("https://open.spotifycdn.com/a.css?v=1#x"))
+        assertFalse(PageAdFilter.isStyle("https://open.spotifycdn.com/cdn/build/web-player/web-player.abc.js"))
+        assertFalse(PageAdFilter.isStyle("https://open.spotify.com/a.js?file=a.css"))
     }
 
     @Test
     fun adServersGoThroughAroundAnAdvertisement() {
         val f = filter()
         val url = "https://s0.2mdn.net/ads/x.mp4"
-        assertTrue(f.declines(url, 0L))
+        assertTrue(f.declines(url, 0L, true))
         f.noteQueue(true, 1_000L)
-        assertFalse(f.declines(url, 1_500L))
+        assertFalse(f.declines(url, 1_500L, true))
         f.noteItem(true, 2_000L)
         f.noteQueue(false, 3_000L)
-        assertFalse(f.declines(url, 10_000L))
+        assertFalse(f.declines(url, 10_000L, true))
         f.noteItem(false, 30_000L)
-        assertFalse(f.declines(url, 30_000L + PageAdFilter.AD_WINDOW_MS - 1))
-        assertTrue(f.declines(url, 30_000L + PageAdFilter.AD_WINDOW_MS + 1))
-        assertFalse(f.declines("https://open.spotify.com/", 0L))
+        assertFalse(f.declines(url, 30_000L + PageAdFilter.AD_WINDOW_MS - 1, true))
+        assertTrue(f.declines(url, 30_000L + PageAdFilter.AD_WINDOW_MS + 1, true))
+        assertFalse(f.declines("https://open.spotify.com/", 0L, true))
     }
 
     @Test
@@ -87,9 +109,9 @@ class PageAdFilterTest {
         assertTrue(f.noteItem(true, 1_000L + PageAdFilter.STALL_MS))
         assertTrue(f.passThrough)
         f.noteItem(false, 200_000L)
-        assertFalse(f.declines("https://s0.2mdn.net/x", 10_000_000L))
+        assertFalse(f.declines("https://s0.2mdn.net/x", 10_000_000L, true))
         // Trackers stay declined.
-        assertTrue(f.declines("https://www.googletagmanager.com/gtm.js", 10_000_000L))
+        assertTrue(f.declines("https://www.googletagmanager.com/gtm.js", 10_000_000L, true))
     }
 
     @Test
@@ -97,8 +119,8 @@ class PageAdFilterTest {
         val file = listOf("src/main/assets/playcount/page-filter.txt", "app/src/main/assets/playcount/page-filter.txt")
             .map(::File).first { it.isFile }
         val f = PageAdFilter(PageAdFilter.parse(file.readText()))
-        assertTrue(f.declines("https://www.google-analytics.com/collect", 0L))
-        assertTrue(f.declines("https://securepubads.g.doubleclick.net/tag/js/gpt.js", 0L))
+        assertTrue(f.declines("https://www.google-analytics.com/collect", 0L, true))
+        assertTrue(f.declines("https://securepubads.g.doubleclick.net/tag/js/gpt.js", 0L, true))
         for (url in listOf(
             "https://open.spotify.com/",
             "https://adstudio-assets.scdn.co/ads/abc.mp3",
@@ -107,6 +129,9 @@ class PageAdFilterTest {
             "https://gew1-spclient.spotify.com/track-playback/v1/devices",
             "https://spclient.wg.spotify.com/ad-logic/state",
             "https://open.spotifycdn.com/cdn/build/web-player/web-player.js",
+            "https://open.spotifycdn.com/cdn/build/web-player/xpui-routes-search.js",
+            "https://www.google.com/recaptcha/enterprise.js",
+            "https://www.gstatic.com/recaptcha/releases/a/recaptcha__en.js",
         )) {
             assertEquals(url, PageAdFilter.Kind.NONE, f.classify(url))
         }

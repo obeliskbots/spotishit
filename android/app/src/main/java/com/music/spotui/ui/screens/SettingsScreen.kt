@@ -11,79 +11,52 @@
 
 package com.music.spotui.ui.screens
 
-import com.music.spotui.ui.navigation.bottomChromeInset
 import android.content.Context
-import android.view.View
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.navigation.NavController
-import com.music.spotui.browser.ManagedTabPurpose
-import com.music.spotui.browser.SpotUiFeature
-import com.music.spotui.browser.SpotUiSurfaceCoordinator
 import com.music.spotui.data.api.SpotifySession
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.stream.Lang
+import com.music.spotui.stream.SettingsHome
 import com.music.spotui.ui.navigation.Routes
-import com.music.spotui.di.SpotifyWebPlayer
+import com.music.spotui.ui.navigation.bottomChromeInset
+import com.music.spotui.update.AppNotice
+import com.music.spotui.webengine.SiteCookies
 
-/**
- * Settings. The screen content is produced by the settings host; this
- * composable only passes the navigation controller through.
- */
+/** Settings. The page itself is built by [SettingsHome]. */
 @Composable
 fun SettingsScreen(navController: NavController) {
     AndroidView(
-        factory = SettingsHook(SettingsHook.MODE_CREATE, navController, null, null) as (Context) -> View,
+        factory = { context ->
+            val place = navController.getBackStackEntry(Routes.Settings.route).savedStateHandle
+            SettingsHome.build(context, { logOut(context, navController) }, navController, place)
+        },
         modifier = Modifier.fillMaxSize().padding(bottom = bottomChromeInset()),
-        update = SettingsHook(SettingsHook.MODE_UPDATE, navController, null, null) as (View) -> Unit,
     )
 }
 
+/** The sites that keep a Spotify sign-in in the app's web views. */
+private val SPOTIFY_HOSTS = listOf("open.spotify.com", "accounts.spotify.com", "www.spotify.com")
+
 /**
- * Log-out action used by the settings host.
- *
- * Logs the account out ([SpotifySession.logOut]): the signed-out login's queued like
- * changes are removed, the saved session cookie is cleared, which also retires the
- * account data held in memory, and the login's offline catalog is removed. Then it runs
- * [callback] and navigates to the login route, popping back to it inclusively. When the
- * Log out could not be made (the queued changes could not be removed), a notice says so
- * and nothing else happens.
+ * Logs the account out ([SpotifySession.logOut]) and opens the login page, leaving nothing to go
+ * back to. The login's queued like changes, the saved session cookie, the account data in memory
+ * and the login's offline catalog are removed. When the queued changes could not be removed, a
+ * notice says so and nothing else happens. The login page signs in with any Spotify session it
+ * finds in the web views, so those are removed too.
  */
-internal fun logout(context: Context, callback: () -> Unit, nav: NavController) {
+private fun logOut(context: Context, nav: NavController) {
     if (SpotifySession.logOut(context) == null) {
-        com.music.spotui.update.AppNotice.warning(com.music.spotui.stream.Lang.t("Couldn't log out. Try again."))
+        AppNotice.warning(Lang.t("Couldn't log out"))
         return
     }
-    callback()
+    SongPlayer.pause()
+    SiteCookies.forget(SPOTIFY_HOSTS)
     nav.navigate(Routes.Login.route) {
-        popUpTo(Routes.Login.route) { inclusive = true }
-    }
-}
-
-/**
- * Default log-out callback used when the settings host passes none. It does
- * nothing beyond the cache and navigation work in [logout].
- */
-internal fun logoutDefault() = Unit
-
-/** Opens the Spotify browser surface (or the fallback web player view). */
-internal fun openBrowser() {
-    val host = SpotUiFeature.browserHost()
-    if (host != null) {
-        host.setManagedTabPurpose(
-            if (SpotifyWebPlayer.requiresLogin) {
-                ManagedTabPurpose.LOGIN
-            } else {
-                ManagedTabPurpose.PLAYER
-            },
-        )
-        if (host.ensureManagedSpotifyTab()) {
-            SpotUiSurfaceCoordinator.showBrowserAtSpotify()
-        }
-    } else if (SpotifyWebPlayer.requiresLogin) {
-        SpotifyWebPlayer.showSpotifyLogin()
-    } else {
-        SpotifyWebPlayer.showSpotifyPlayer()
+        popUpTo(nav.graph.id) { inclusive = true }
     }
 }

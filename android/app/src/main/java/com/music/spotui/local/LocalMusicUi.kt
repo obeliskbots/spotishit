@@ -18,42 +18,49 @@ package com.music.spotui.local
 
 import android.content.Context
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -62,18 +69,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.R
+import com.music.spotui.di.PhoneList
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
+import com.music.spotui.ui.components.SongOptionsSheet
+import com.music.spotui.ui.components.SongSwipeRow
+import com.music.spotui.ui.components.choice
+import com.music.spotui.ui.components.rememberPermissionQuestion
+import com.music.spotui.ui.components.themedBackground
+import com.music.spotui.ui.navigation.Routes
+import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
+import com.music.spotui.ui.theme.GridBackground
+import com.music.spotui.ui.theme.ZiroBackground
 import com.music.spotui.ui.theme.ZiroOutline
 import com.music.spotui.ui.theme.ZiroSurface
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
 import com.music.spotui.ui.viewmodel.PlayerViewModel
+import kotlin.math.ceil
 
 /** Starts playback of [songs] from [startIndex] using the native local-file path. */
 fun playLocalSongs(
@@ -91,6 +110,7 @@ fun playLocalSongs(
     // list does not replace it; the queue keeps the shuffle and repeat settings.
     SongPlayer.currentState()?.noteUserChoice()
     playerViewModel.restoreQueue(models, null, playerViewModel.shuffleState.value, playerViewModel.trackRepeat.value)
+    playerViewModel.nameStartedList(PhoneList("Local Files", Routes.Library.route))
     playerViewModel.updateSongState(
         selected.coverUri,
         selected.title,
@@ -100,7 +120,35 @@ fun playLocalSongs(
         index,
         selected.album,
     )
-    SongPlayer.playSong(selected.url, context)
+    SongPlayer.playChosen(selected.url, context)
+}
+
+/** The filters at the top of a Local page, named by [labels]. */
+@Composable
+internal fun LocalChips(labels: List<String>, selected: String, modifier: Modifier = Modifier, onSelect: (String) -> Unit) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier,
+    ) {
+        items(labels) { label ->
+            val chosen = label == selected
+            Box(
+                modifier = Modifier.clip(CircleShape)
+                    .themedBackground(if (chosen) AppPalette else GridBackground, CircleShape)
+                    .choice(chosen)
+                    .clickable { onSelect(label) }
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = Lang.t(label),
+                    color = if (chosen) ZiroBackground else ZiroTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
 }
 
 /** Card shown on Local screens when audio storage permission has not been granted. */
@@ -110,21 +158,16 @@ fun LocalPermissionCard(
     onPermissionResult: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) {
+    val question = rememberPermissionQuestion(LocalLibraryStore.audioPermission()) {
         LocalLibraryStore.refresh(context)
         onPermissionResult()
     }
     Column(
-        modifier = LookUi.bg(
-            modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .border(1.dp, ZiroOutline.copy(alpha = 0.7f), LookUi.round(16f)),
-            ZiroSurface.value.toLong(),
-            LookUi.round(16f),
-        )
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .border(1.dp, ZiroOutline.copy(alpha = 0.7f), LookUi.round(16f))
+            .themedBackground(ZiroSurface, LookUi.round(16f))
             .padding(18.dp),
     ) {
         Text(
@@ -142,11 +185,11 @@ fun LocalPermissionCard(
         )
         Spacer(Modifier.height(14.dp))
         Button(
-            onClick = { launcher.launch(LocalLibraryStore.audioPermission()) },
+            onClick = { question.ask() },
             shape = LookUi.round(22f),
             colors = ButtonDefaults.buttonColors(
                 containerColor = AppPalette,
-                contentColor = Color.Black,
+                contentColor = AppBackground,
             ),
         ) {
             Text(
@@ -168,14 +211,11 @@ fun LocalArtworkThumb(
     val shape: Shape = if (circleArt) CircleShape else LookUi.round(10f)
     Box(
         contentAlignment = Alignment.Center,
-        modifier = LookUi.bg(
-            Modifier
-                .size(size)
-                .clip(shape)
-                .border(1.dp, ZiroOutline.copy(alpha = 0.45f), shape),
-            ZiroSurfaceRaised.value.toLong(),
-            shape,
-        ),
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .border(1.dp, ZiroOutline.copy(alpha = 0.45f), shape)
+            .themedBackground(ZiroSurfaceRaised, shape),
     ) {
         if (circleArt) {
             Icon(
@@ -211,20 +251,67 @@ fun LocalGroupedCard(
 ) {
     val shape = LookUi.round(16f)
     Column(
-        modifier = LookUi.bg(
-            modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(shape)
-                .border(1.dp, ZiroOutline.copy(alpha = 0.45f), shape),
-            ZiroSurface.copy(alpha = 0.85f).value.toLong(),
-            shape,
-        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(shape)
+            .border(1.dp, ZiroOutline.copy(alpha = 0.45f), shape)
+            .themedBackground(ZiroSurface.copy(alpha = 0.85f), shape),
         content = content,
     )
 }
 
-/** Section header inside or above a [LocalGroupedCard], with an optional "Show all" action. */
+/**
+ * A part of a [LocalGroupedCard] whose rows are separate items of a list, so a long list builds
+ * only the rows on screen. The parts stand directly under each other and look like one card: the
+ * [first] draws its top edge and the [last] its bottom edge.
+ */
+@Composable
+fun LocalGroupedCardPart(
+    first: Boolean,
+    last: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val card = LookUi.round(16f)
+    val shape = card.copy(
+        topStart = if (first) card.topStart else CornerSize(0.dp),
+        topEnd = if (first) card.topEnd else CornerSize(0.dp),
+        bottomEnd = if (last) card.bottomEnd else CornerSize(0.dp),
+        bottomStart = if (last) card.bottomStart else CornerSize(0.dp),
+    )
+    val outline = ZiroOutline.copy(alpha = 0.45f)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(shape)
+            .drawWithContent {
+                drawContent()
+                // The outline of a card that reaches past the open sides of this part.
+                val line = ceil(1.dp.toPx())
+                val corner = card.topStart.toPx(size, this)
+                val above = if (first) 0f else corner + line
+                val below = if (last) 0f else corner + line
+                clipRect {
+                    drawRoundRect(
+                        color = outline,
+                        topLeft = Offset(line / 2, line / 2 - above),
+                        size = Size(size.width - line, size.height + above + below - line),
+                        cornerRadius = CornerRadius((corner - line / 2).coerceAtLeast(0f)),
+                        style = Stroke(line),
+                    )
+                }
+            }
+            .themedBackground(ZiroSurface.copy(alpha = 0.85f), shape),
+        content = content,
+    )
+}
+
+/**
+ * Section header inside or above a [LocalGroupedCard], with an optional "Show all" action. The action
+ * stands beneath the title where both have no room beside each other, as with large text.
+ */
 @Composable
 fun LocalGroupSectionHeader(
     title: String,
@@ -233,8 +320,9 @@ fun LocalGroupSectionHeader(
     onActionClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    FlowRow(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -244,28 +332,29 @@ fun LocalGroupSectionHeader(
             color = ZiroTextPrimary,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f),
         )
-        if (!countText.isNullOrBlank()) {
-            Text(
-                text = countText,
-                color = ZiroTextSecondary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-        if (!actionLabel.isNullOrBlank() && onActionClick != null) {
-            if (!countText.isNullOrBlank()) Spacer(Modifier.width(10.dp))
-            Text(
-                text = actionLabel,
-                color = AppPalette,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(LookUi.round(10f))
-                    .clickable(onClick = onActionClick)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!countText.isNullOrBlank()) {
+                Text(
+                    text = countText,
+                    color = ZiroTextSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+                if (!countText.isNullOrBlank()) Spacer(Modifier.width(10.dp))
+                Text(
+                    text = actionLabel,
+                    color = AppPalette,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(LookUi.round(10f))
+                        .clickable(onClick = onActionClick)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
         }
     }
 }
@@ -279,25 +368,39 @@ fun LocalGroupRowDivider() {
     )
 }
 
-/** Standard row for a single local track. */
+/**
+ * Standard row for a single local track. A long press opens the song menu and a swipe to the right
+ * adds the track to the queue, as on every other song row.
+ */
 @Composable
 fun LocalSongRow(
     song: LocalSong,
+    navController: NavController,
+    playerViewModel: PlayerViewModel,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
+    if (menuOpen) {
+        SongOptionsSheet(song.toSongsModel(), navController, LocalContext.current, onDismiss = { menuOpen = false })
+    }
+    SongSwipeRow(onAddToQueue = { playerViewModel.addToQueue(song.toSongsModel()) }) {
+        LocalSongDetails(song, Modifier.combinedClickable(onLongClick = { menuOpen = true }, onClick = onClick))
+    }
+}
+
+@Composable
+private fun LocalSongDetails(song: LocalSong, modifier: Modifier) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp),
     ) {
         LocalArtworkThumb(artUri = song.albumArtUri, size = 52.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = song.title,
+                text = Lang.name(song.title),
                 color = ZiroTextPrimary,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -306,7 +409,7 @@ fun LocalSongRow(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "${song.artist} · ${song.album}",
+                text = Lang.name(Lang.format("{} · {}", song.artist, song.album)),
                 color = ZiroTextSecondary,
                 fontSize = 13.sp,
                 maxLines = 1,
@@ -337,7 +440,7 @@ fun LocalGroupRow(
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = title,
+                text = Lang.name(title),
                 color = ZiroTextPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -352,90 +455,6 @@ fun LocalGroupRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
-}
-
-/** Bottom sheet listing the songs inside a local album, artist or folder. */
-@Composable
-fun LocalGroupSheet(
-    title: String,
-    subtitle: String,
-    songs: List<LocalSong>,
-    onDismiss: () -> Unit,
-    onPlaySong: (Int) -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    com.music.spotui.ui.components.AppModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = ZiroSurface,
-        contentColor = ZiroTextPrimary,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 24.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = ZiroTextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            color = ZiroTextSecondary,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Button(
-                    onClick = {
-                        onPlaySong(0)
-                        onDismiss()
-                    },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AppPalette,
-                        contentColor = Color.Black,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(Lang.t("Play"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                }
-            }
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-            ) {
-                itemsIndexed(songs) { index, song ->
-                    LocalSongRow(
-                        song = song,
-                        onClick = {
-                            onPlaySong(index)
-                            onDismiss()
-                        },
-                    )
-                }
-            }
         }
     }
 }

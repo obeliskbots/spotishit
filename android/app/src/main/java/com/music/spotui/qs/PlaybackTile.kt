@@ -104,7 +104,7 @@ object PlaybackTile {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             AppNotice.show(
                 context,
-                Lang.t("Open Quick Settings, tap the pencil and drag the Spotishit tile into place."),
+                Lang.t("Edit Quick Settings to add it"),
                 AppNoticeKind.INFO,
                 6_000L,
             )
@@ -112,7 +112,7 @@ object PlaybackTile {
         }
         val manager = context.getSystemService(StatusBarManager::class.java)
         if (manager == null) {
-            AppNotice.show(context, Lang.t("Quick Settings tiles aren't available on this device"), AppNoticeKind.WARNING)
+            AppNotice.show(context, Lang.t("Not available on this phone"), AppNoticeKind.WARNING)
             return
         }
         try {
@@ -124,18 +124,13 @@ object PlaybackTile {
             ) { result ->
                 Log.i(TAG, "add request result=$result")
                 when (result) {
-                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> {
-                        setAdded(context, true)
-                        AppNotice.show(context, Lang.t("Added to Quick Settings"), AppNoticeKind.SUCCESS)
-                    }
-                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> {
-                        setAdded(context, true)
-                        AppNotice.show(context, Lang.t("Already in Quick Settings"), AppNoticeKind.INFO)
-                    }
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED,
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED,
+                    -> setAdded(context, true)
                     StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> Unit
                     else -> AppNotice.show(
                         context,
-                        Lang.t("Open Quick Settings, tap the pencil and drag the Spotishit tile into place."),
+                        Lang.t("Edit Quick Settings to add it"),
                         AppNoticeKind.INFO,
                         6_000L,
                     )
@@ -146,7 +141,7 @@ object PlaybackTile {
             Log.w(TAG, "add request failed: ${error.javaClass.simpleName}")
             AppNotice.show(
                 context,
-                Lang.t("Open Quick Settings, tap the pencil and drag the Spotishit tile into place."),
+                Lang.t("Edit Quick Settings to add it"),
                 AppNoticeKind.INFO,
                 6_000L,
             )

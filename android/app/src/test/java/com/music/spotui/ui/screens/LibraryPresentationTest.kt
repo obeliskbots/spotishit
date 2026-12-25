@@ -13,6 +13,7 @@ package com.music.spotui.ui.screens
 
 import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.library.LibraryFolder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,8 +42,8 @@ class LibraryPresentationTest {
     @Test
     fun labelsMatchShippedText() {
         assertEquals(listOf("All", "Playlists", "Albums", "Artists", "Podcasts", "Local"), LibraryFilter.entries.map { it.label })
-        assertEquals(listOf("Recents", "Alphabetical", "Creator", "Custom order"), LibrarySortOrder.entries.map { it.label })
-        assertEquals(listOf("All playlists", "By you", "By Spotify"), PlaylistOwnerFilter.entries.map { it.label })
+        assertEquals(listOf("Recents", "Recently updated", "Alphabetical", "Creator", "Custom order"), LibrarySortOrder.entries.map { it.label })
+        assertEquals(listOf("All playlists", "By you", "By Spotify", "Folders"), PlaylistOwnerFilter.entries.map { it.label })
     }
 
     @Test
@@ -110,6 +111,20 @@ class LibraryPresentationTest {
             listOf(downloaded, unavailable, likedSongs, playlist),
             moveLibraryItem(saved, visible, downloaded, likedSongs),
         )
+    }
+
+    /** Before the Library had folders, the listener's own order named each playlist. */
+    @Test
+    fun aFolderStandsWhereItsFirstPlaylistStoodInAnOrderFromBeforeFolders() {
+        fun entry(id: String) = LibraryUiItem.Entry(playlist(id, id, "Playlist • Ana"))
+        val folder = LibraryUiItem.Folder(LibraryFolder("f", "Folder", null, listOf("p4", "p2"), emptyList()))
+        val empty = LibraryUiItem.Folder(LibraryFolder("g", "Empty", null, emptyList(), emptyList()))
+        val items = listOf(entry("p3"), folder, empty, entry("p1"))
+        val saved = listOf("p1", "p2", "p3", "p4").map { entry(it).stableKey }
+
+        assertEquals(listOf("p1", "Folder", "p3", "Empty"), titles(orderLibraryItems(items, saved)))
+        // Once the listener has moved the folder itself, its own place counts.
+        assertEquals(listOf("p1", "p3", "Folder", "Empty"), titles(orderLibraryItems(items, saved + folder.stableKey)))
     }
 
     @Test
@@ -319,6 +334,16 @@ class LibraryPresentationTest {
     @Test
     fun emptyInputsGiveEmptyOutput() {
         assertTrue(buildLibraryUiItems(emptyList(), emptyList(), LibraryFilter.ARTISTS, "", LibrarySortOrder.CREATOR).isEmpty())
+    }
+
+    @Test
+    fun aNewPlaylistIsNumberedAfterTheListenersOwn() {
+        val entries = listOf(
+            playlist("liked-songs", "Liked Songs", ""), playlist("downloaded-offline", "Downloaded", ""), playlist("cached-offline", "Cached", ""),
+            playlist("p1", "Mix", "Playlist • Ana"), album("a1", "Album", "Band"),
+        )
+        assertEquals(listOf("Mix"), playlistNames(entries))
+        assertEquals("My playlist #2", com.music.spotui.ui.create.CreateFlow.suggestedName(playlistNames(entries)))
     }
 
     @Test

@@ -11,40 +11,31 @@
 
 package com.music.spotui.stream;
 
-/** Framework component for playback transport. */
+import com.music.spotui.di.CurrentSongState;
+import com.music.spotui.di.SongPlayer;
+
+/** Decides whether the now-playing state may show a song as playing. */
 public final class PlaybackTransport {
     private PlaybackTransport() { }
 
-    public static boolean playing(Object state, boolean requested, int id) {
+    /**
+     * Whether the song [id] is really playing when [requested] asks to show it so: the output holds
+     * that song and has started it. Until then the state shows the song as preparing. A song whose video
+     * is being started beside it plays on.
+     */
+    public static boolean playing(CurrentSongState state, boolean requested, int id) {
+        SongPlayer player = SongPlayer.INSTANCE;
+        if (player.soundsBesideVideo(id)) return true;
         if (!requested) return false;
-        try {
-            Object player = PlaybackReflect.owner("com.music.spotui.di.SongPlayer");
-            Object query = PlaybackReflect.field(player.getClass(), "currentRequest");
-            Object song = query == null ? null : PlaybackReflect.call(player, "songForQuery", query);
-            boolean exact;
-            if (Boolean.TRUE.equals(PlaybackReflect.call(player, "webPlaybackActive"))) {
-                String observed = com.music.spotui.di.SpotifyWebPlayer.INSTANCE.getCurrentItemId();
-                exact = observed.matches("[A-Za-z0-9]{22}") && (song == null ? observed.hashCode() == id : observed.equals(DownloadReuse.text(song, "getSpotifyTrackId")));
-            } else {
-                Object nativePlayer = PlaybackReflect.field(player.getClass(), "player");
-                Object identities = PlaybackReflect.field(player.getClass(), "nativeIdentityByPlayer");
-                Object identity = identities instanceof java.util.Map ? ((java.util.Map<?, ?>) identities).get(nativePlayer) : null;
-                exact = identity == null ? song != null && ((Number) PlaybackReflect.call(song, "getId")).intValue() == id
-                        : query != null && query.equals(PlaybackReflect.call(identity, "getQuery"))
-                        && Integer.valueOf(id).equals(PlaybackReflect.call(identity, "getSongId"));
-            }
-            boolean actual = exact
-                    && Boolean.TRUE.equals(PlaybackReflect.call(player, "isPlaying"))
-                    && !Boolean.TRUE.equals(PlaybackReflect.call(player, "isPreparingSpotifyPlayback"));
-            if (actual || ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongId"))).intValue() != id)
-                PlaybackReflect.call(state, "updatePreparingState", !actual);
-            return actual;
-        } catch (Throwable ignored) { return false; }
+        Boolean holdsSong = player.outputHoldsSong(id);
+        if (holdsSong == null) return false;
+        boolean actual = holdsSong && player.isPlaying() && !player.isPreparingSpotifyPlayback();
+        if (actual || state.getSongId().getValue() != id) state.updatePreparingState(!actual);
+        return actual;
     }
 
-    public static boolean observed(Object state, boolean actual) {
-        if (!actual) return false;
-        try { return playing(state, true, ((Number) PlaybackReflect.value(PlaybackReflect.call(state, "getSongId"))).intValue()); }
-        catch (Throwable ignored) { return false; }
+    /** {@link #playing} for the state's current song. */
+    public static boolean observed(CurrentSongState state, boolean actual) {
+        return playing(state, actual, state.getSongId().getValue());
     }
 }

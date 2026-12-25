@@ -11,19 +11,23 @@
 package com.music.spotui.downloads
 
 import android.content.Context
+import android.net.Uri
 import android.util.AtomicFile
 import android.util.Log
 import androidx.compose.runtime.mutableIntStateOf
+import com.music.spotui.data.preferences.downloadedPathForQuery
+import com.music.spotui.data.preferences.getIndexedDownloadEntries
 import com.music.spotui.lossless.AlacReader
 import com.music.spotui.lossless.LosslessCheck
 import com.music.spotui.lossless.LosslessVerdict
 import com.music.spotui.plugin.api.v1.AudioMetadata
 import com.music.spotui.plugin.host.registry.ProviderDefaults
+import com.music.spotui.stream.DownloadFolder
 import com.music.spotui.stream.PluginRoutes
+import com.music.spotui.threads.Workers
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.Executors
 
 /**
  * Remembers which source saved each download and in what format: the extension or built-in
@@ -74,8 +78,11 @@ object DownloadSources {
                 verdict == LosslessVerdict.Kind.UPSAMPLED.name ||
                 verdict == LosslessVerdict.Kind.PADDED.name
 
-        /** Lossless by its source and not contradicted by the check of the saved file. */
-        val trueLossless: Boolean get() = lossless && !checkWarning
+        /**
+         * Lossless by its source, and the check of the saved file found no traces of a lossy encoder. A file
+         * with less detail than its format allows, such as CD audio stored at 96 kHz, is lossless as well.
+         */
+        val trueLossless: Boolean get() = lossless && verdict != LosslessVerdict.Kind.LOSSY_SOURCE.name
 
         /**
          * The format, for example "FLAC 24-bit · 96 kHz", "FLAC 16-bit" or "AAC 256 kbps". A
@@ -110,14 +117,9 @@ object DownloadSources {
      * verify a file made from a lossy one; they are cleared when read and the files are checked again.
      */
     private const val VERSION = 2
-    private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "Spotishit-download-sources").apply { isDaemon = true } }
+    private val writer = Workers.single("Spotishit-download-sources")
     /** Runs the spectrum check on saved FLAC files one at a time, at low priority. */
-    private val checker = Executors.newSingleThreadExecutor { r ->
-        Thread({
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            r.run()
-        }, "Spotishit-download-check").apply { isDaemon = true }
-    }
+    private val checker = Workers.background("Spotishit-download-check")
     private val lock = Any()
     @Volatile private var loaded: MutableMap<String, Source>? = null
 
@@ -126,6 +128,20 @@ object DownloadSources {
 
     /** The record for the song with address [url], or null when none was kept. */
     fun get(context: Context, url: String): Source? = map(context)[url]
+
+    /**
+     * The format of the download [url], for example "FLAC 16-bit" or "AAC 256 kbps", or null when the
+     * phone has no such file. Blocking.
+     */
+    fun formatOf(context: Context, url: String): String? {
+        val path = downloadedPathForQuery(context, url) ?: return null
+        val source = get(context, url)
+        if (source != null && (source.lossless || source.fromLossyStream || source.kbps > 0)) return source.format
+        val (name, lossless) = formatOfFile(context, path) ?: return source?.format
+        val ms = getIndexedDownloadEntries(context).firstOrNull { it.first.url == url }?.first?.durationMs ?: 0
+        val kbps = if (lossless || ms <= 0) 0L else (DownloadFolder.find(context, path)?.bytes ?: File(path).length()) * 8L / ms
+        return if (kbps > 0L) "$name $kbps kbps" else name
+    }
 
     /** All records, keyed by song address. */
     fun all(context: Context): Map<String, Source> = synchronized(lock) { HashMap(map(context)) }
@@ -174,7 +190,7 @@ object DownloadSources {
             "ogg", "oga" -> "vorbis"
             "opus" -> "opus"
             "mp3" -> "mp3"
-            "m4a", "mp4" -> if (looksLikeAlac(path)) "alac" else "aac"
+            "m4a", "mp4" -> if (looksLikeAlac(context, path)) "alac" else "aac"
             "aac" -> "aac"
             else -> ext
         }
@@ -194,7 +210,7 @@ object DownloadSources {
     fun recordingCallback(context: Context, url: String, providerId: String, lossless: Boolean, callback: Any): Function1<Boolean, Unit> {
         val app = context.applicationContext
         @Suppress("UNCHECKED_CAST")
-        val inner = callback as? Function1<Boolean, Unit>
+        val inner = callback as (Boolean) -> Unit
         return { saved ->
             if (saved) {
                 writer.execute {
@@ -204,11 +220,7 @@ object DownloadSources {
                     if (!path.isNullOrBlank()) recordFile(app, url, providerId, path, lossless)
                 }
             }
-            if (inner != null) {
-                inner(saved)
-            } else {
-                runCatching { callback.javaClass.getMethod("invoke", Any::class.java).invoke(callback, saved) }
-            }
+            inner(saved)
         }
     }
 
@@ -257,9 +269,10 @@ object DownloadSources {
 
     /**
      * The format of a saved file read from its name, for files without a record:
-     * "FLAC", "WAV", "Ogg", "MP3", "AAC" or "Opus", and whether it is lossless.
+     * "FLAC", "WAV", "Ogg", "MP3", "AAC" or "Opus", and whether it is lossless. An MP4 file is opened,
+     * because its name does not tell ALAC from AAC.
      */
-    fun formatOfFile(path: String?): Pair<String, Boolean>? {
+    fun formatOfFile(context: Context, path: String?): Pair<String, Boolean>? {
         val ext = path?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
         return when (ext) {
             "flac" -> "FLAC" to true
@@ -268,7 +281,7 @@ object DownloadSources {
             "ogg", "oga" -> "Ogg" to false
             "opus" -> "Opus" to false
             "mp3" -> "MP3" to false
-            "m4a", "mp4" -> if (looksLikeAlac(path)) "ALAC" to true else "AAC" to false
+            "m4a", "mp4" -> if (looksLikeAlac(context, path)) "ALAC" to true else "AAC" to false
             "aac" -> "AAC" to false
             "webm" -> "WebM" to false
             else -> null
@@ -299,15 +312,19 @@ object DownloadSources {
     /** Package identifier of the SpotiFLAC extension. */
     const val SPOTIFLAC_ID: String = "com.music.spotui.plugin.spotiflac"
 
-    /** True when the MP4 file at [path] carries an ALAC track in its init segment. */
-    private fun looksLikeAlac(path: String?): Boolean {
+    /** True when the MP4 file at [path], a document of the chosen folder included, starts with an ALAC track. */
+    private fun looksLikeAlac(context: Context, path: String?): Boolean {
         if (path.isNullOrBlank()) return false
         return runCatching {
-            val file = File(path)
-            if (!file.isFile) return@runCatching false
-            java.io.FileInputStream(file).use { input ->
-                val head = ByteArray(minOf(file.length(), 64L * 1024).toInt())
-                val read = input.read(head)
+            val input = if (DownloadFolder.isDocument(path)) context.contentResolver.openInputStream(Uri.parse(path))!! else File(path).inputStream()
+            input.use {
+                val head = ByteArray(64 * 1024)
+                var read = 0
+                while (read < head.size) {
+                    val more = it.read(head, read, head.size - read)
+                    if (more <= 0) break
+                    read += more
+                }
                 read >= 8 && AlacReader.config(head, read) != null
             }
         }.getOrDefault(false)

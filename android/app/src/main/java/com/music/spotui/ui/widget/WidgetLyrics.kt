@@ -16,6 +16,7 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.util.Log
+import com.music.spotui.lyrics.LyricsTrackOffsets
 import com.music.spotui.lyrics.SpicyData
 import org.json.JSONObject
 
@@ -127,7 +128,7 @@ internal object WidgetLyrics {
             requester(context.applicationContext, track, title, artist, durationMs, SpicyData.Callback { data, _, _ ->
                 if (key != wanted) return@Callback
                 // The listener's timing for this song, set on its lyrics screen, applies here too.
-                val songOffset = com.music.spotui.lyrics.LyricsTrackOffsets.get(context, track).toLong()
+                val songOffset = LyricsTrackOffsets.get(context, LyricsTrackOffsets.song(track, title, artist)).toLong()
                 val shown = if (songOffset == 0L || data == null) data
                 else runCatching { com.music.spotui.lyrics.LyricsTiming.shifted(data, songOffset) }.getOrDefault(data)
                 val parsed = shown?.let { runCatching { parse(it) }.getOrNull() }.orEmpty()
@@ -263,9 +264,6 @@ internal object WidgetLyrics {
             if (cut < length) setSpan(ForegroundColorSpan(dim), cut, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
-
-    /** The text of the line at [positionMs] in [lines], or null; kept for the unit tests. */
-    fun lineAt(lines: List<Line>, positionMs: Long): String? = frame(lines, positionMs)?.takeIf { !it.pause }?.text
 
     /** The timed lines of lyrics data, or an empty list for lyrics without times. */
     internal fun parse(data: JSONObject): List<Line> {

@@ -19,6 +19,7 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.util.Log;
+import com.music.spotui.threads.Workers;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -28,7 +29,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -43,11 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class DjPhoneVoice {
     private static final String GOOGLE = "com.google.android.tts";
-    private static final ScheduledExecutorService IDLE = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread worker = new Thread(r, "dj-phone-voice-idle");
-        worker.setDaemon(true);
-        return worker;
-    });
+    private static final ScheduledExecutorService IDLE = Workers.timer("dj-phone-voice-idle");
     private static TextToSpeech engine;
     private static ScheduledFuture<?> release;
     private static int counter;

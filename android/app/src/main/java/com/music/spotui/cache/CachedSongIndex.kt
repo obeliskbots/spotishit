@@ -12,10 +12,10 @@ package com.music.spotui.cache
 
 import android.content.Context
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.threads.Workers
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.Executors
 
 /**
  * The title, artist, album and cover of songs whose audio an extension streamed, by Spotify track
@@ -28,9 +28,7 @@ object CachedSongIndex {
     private const val FILE = "cached-songs.json"
     const val MAX_SONGS = 1_000
 
-    private val writer = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "CachedSongIndex").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
-    }
+    private val writer = Workers.single("CachedSongIndex", Thread.MIN_PRIORITY)
     private val lock = Any()
     @Volatile private var songs: LinkedHashMap<String, SongsModel>? = null
 
@@ -65,7 +63,7 @@ object CachedSongIndex {
         runCatching {
             val file = File(context.filesDir, FILE)
             if (file.isFile) {
-                val array = JSONArray(file.readText())
+                val array = JSONArray(file.readBytes().decodeToString())
                 for (i in 0 until array.length()) {
                     val song = fromJson(array.getJSONObject(i)) ?: continue
                     map[song.spotifyTrackId] = song

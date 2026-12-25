@@ -99,6 +99,15 @@ internal object WidgetPalette {
         }
     }
 
+    /** Whether the colours of [style] change with the wallpaper or with the system's light and dark mode. */
+    fun followsPhone(style: WidgetStyle, sources: ColorSources): Boolean {
+        fun on(color: Int) = resolve(
+            style,
+            sources.copy(systemNeutral = color, systemAccent = color, systemDeep = color, wallpaper = color),
+        )
+        return on(0xff000000.toInt()) != on(0xffffffff.toInt())
+    }
+
     /**
      * The colour the text sits on: [fill] at [fillAlpha] over [gradient] at [gradientAlpha] over
      * [under] (the wallpaper, or the blurred cover for the artwork style).

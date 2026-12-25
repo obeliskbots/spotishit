@@ -13,9 +13,11 @@ package com.music.spotui.di
 
 import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.HttpDataSource
+import com.metrolist.spotify.Spotify
 import com.music.spotui.cache.DeferredStreamDataSource
 import com.music.spotui.plugin.api.PluginContract
 import com.music.spotui.plugin.host.PluginHostError
+import com.music.spotui.plugin.host.ServerFailures
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -26,13 +28,22 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 /**
- * Pure decision rules for playback error recovery on poor or unavailable connections.
+ * Pure decision rules for playback error recovery on poor or unavailable connections and while
+ * servers fail.
  *
  * Keeps the selected track through network failures and supplies the delay between retry attempts.
  */
 internal object PlaybackRecoveryPolicy {
 
-    private val BACKOFF_MS = longArrayOf(2_000L, 5_000L, 12_000L)
+    /** The growing waits before the first retries; [LONG_WAIT_MS] follows them [LONG_WAITS] times. */
+    private val BACKOFF_MS = longArrayOf(2_000L, 5_000L, 12_000L, 30_000L, 60_000L, 120_000L)
+    private const val LONG_WAIT_MS = 300_000L
+
+    /** Two hours of long waits. After them the song waits for the listener or for another connection. */
+    private const val LONG_WAITS = 24
+
+    /** The retries, spread over about 50 seconds, after which a song that only an extension has can be left. */
+    const val RETRIES_BEFORE_LEAVING = 4
 
     /** Returns true when a Media3 error code represents a network or transport stall/timeout. */
     fun isNetworkErrorCode(errorCode: Int): Boolean = when (errorCode) {
@@ -56,6 +67,37 @@ internal object PlaybackRecoveryPolicy {
     fun isSourceStreamFailure(errorCode: Int, error: Throwable?): Boolean =
         errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
             DeferredStreamDataSource.isSourceUnavailable(error)
+
+    /**
+     * True for a stream that was asked for a position it does not hold: a seek back past the part
+     * an extension's pipe keeps. The provider can still play the song with a new stream.
+     */
+    fun isRewindPastStream(errorCode: Int): Boolean =
+        errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+
+    /**
+     * True when the server refused to go on with a stream it had served before. Addresses end after
+     * some hours, and many are only good on the network they were issued on; a new one from the same
+     * source continues the song.
+     */
+    fun isRefusedAddress(error: Throwable): Boolean = generateSequence(error) { it.cause }
+        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+        .firstOrNull()?.responseCode in REFUSALS
+
+    private val REFUSALS = setOf(401, 403, 404, 410)
+
+    /**
+     * True when a server answered with a fault of its own, was asked too often or gave only a part
+     * of its answer. That says nothing about the song: it plays once the server works again.
+     */
+    fun isServerFailure(error: Throwable?): Boolean = generateSequence(error) { it.cause }.take(12).any {
+        when (it) {
+            is HttpDataSource.InvalidResponseCodeException -> ServerFailures.isStatus(it.responseCode)
+            is Spotify.SpotifyException -> ServerFailures.isStatus(it.statusCode)
+            is IOException -> ServerFailures.named(it.message.orEmpty())
+            else -> false
+        }
+    }
 
     /** Returns true when [error] or any cause in its chain is a network/timeout failure. */
     fun isNetworkPlaybackException(error: PlaybackException): Boolean {
@@ -114,8 +156,9 @@ internal object PlaybackRecoveryPolicy {
         is PluginHostError.PinnedUnavailable -> error.causeError?.let(::isNetworkPluginError) == true
         is PluginHostError.PluginReported -> {
             if (error.pluginError.code == PluginContract.ErrorCode.ERROR_NETWORK) return true
-            if (error.pluginError.code == PluginContract.ErrorCode.ERROR_AUTH_REQUIRED) return false
             val text = "${error.pluginError.message} ${error.pluginError.userMessage.orEmpty()}".lowercase()
+            if (ServerFailures.named(text)) return true
+            if (error.pluginError.code == PluginContract.ErrorCode.ERROR_AUTH_REQUIRED) return false
             text.contains("timeout") ||
                 text.contains("timed out") ||
                 text.contains("could not reach") ||
@@ -125,6 +168,8 @@ internal object PlaybackRecoveryPolicy {
                 text.contains("unreachable") ||
                 text.contains("host")
         }
+        // The reason a library extension gives, as its exception or with a song that has no stream.
+        is PluginHostError.BindingFailed, is PluginHostError.InvalidStreamResult -> ServerFailures.named(error.message)
         else -> false
     }
 
@@ -140,6 +185,25 @@ internal object PlaybackRecoveryPolicy {
             error.attempts.isNotEmpty() && error.attempts.all { isRateLimitPluginError(it.error) }
         else -> false
     }
+
+    /**
+     * True when at least one source failed for a reason that says nothing about the song: its
+     * network or server, or a limit on its requests that ends soon. A source that has to rest for
+     * long does not hold the queue up when no other one has the song.
+     */
+    fun isPassingPluginError(error: PluginHostError): Boolean = when (error) {
+        is PluginHostError.AllProvidersFailed -> error.attempts.any { isPassingPluginError(it.error) }
+        is PluginHostError.PinnedUnavailable -> error.causeError?.let(::isPassingPluginError) == true
+        is PluginHostError.PluginReported ->
+            if (error.pluginError.code == PluginContract.ErrorCode.ERROR_RATE_LIMITED) {
+                error.pluginError.retryAfterMs <= SHORT_LIMIT_MS
+            } else {
+                isNetworkPluginError(error)
+            }
+        else -> isNetworkPluginError(error)
+    }
+
+    private const val SHORT_LIMIT_MS = 10L * 60_000L
 
     /**
      * Whether a failed playback request may advance to the next queue track.
@@ -174,5 +238,9 @@ internal object PlaybackRecoveryPolicy {
         (offlineOrPoorNetwork || networkOrTimeoutFailure)
 
     /** Computes the wait before the next automatic recovery attempt for [attempt] (0-indexed). */
-    fun recoveryDelayMs(attempt: Int): Long? = BACKOFF_MS.getOrNull(attempt)
+    fun recoveryDelayMs(attempt: Int): Long? =
+        BACKOFF_MS.getOrNull(attempt) ?: LONG_WAIT_MS.takeIf { attempt < BACKOFF_MS.size + LONG_WAITS }
+
+    /** Whether a wait of [delayMs] is long enough to offer Play as the way to retry at once. */
+    fun offersPlay(delayMs: Long): Boolean = delayMs > BACKOFF_MS[2]
 }

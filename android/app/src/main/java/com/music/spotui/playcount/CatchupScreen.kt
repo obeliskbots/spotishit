@@ -60,15 +60,24 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.spotui.BuildConfig
+import com.music.spotui.stream.AppAlert
+import com.music.spotui.stream.Lang
+import com.music.spotui.ui.bedtime.bedtimeOption
 import com.music.spotui.ui.components.CatchupPink
 import com.music.spotui.ui.components.CatchupViolet
 import com.music.spotui.ui.components.LineIcon
+import com.music.spotui.ui.components.MenuGlyphs
+import com.music.spotui.ui.components.MenuOption
+import com.music.spotui.ui.components.PageMenu
 import com.music.spotui.ui.components.ResilientArtworkImage
 import com.music.spotui.ui.components.SettingsDivider
 import com.music.spotui.ui.components.SettingsFooter
@@ -79,6 +88,7 @@ import com.music.spotui.ui.components.SettingsPressRow
 import com.music.spotui.ui.components.SettingsRow
 import com.music.spotui.ui.components.SettingsSwitchRow
 import com.music.spotui.ui.navigation.bottomChromeInset
+import com.music.spotui.ui.window.pagePadding
 import java.util.Locale
 
 /**
@@ -87,28 +97,39 @@ import java.util.Locale
  * Lists are lazy and covers load at their small shown size, so a long backlog stays light.
  */
 @Composable
-fun CatchupScreen(onBack: () -> Unit) {
+fun CatchupScreen(onBack: () -> Unit, onBedtime: () -> Unit) {
     val context = LocalContext.current
     val state by SpotifyCatchup.state.collectAsState()
     LaunchedEffect(Unit) { SpotifyCatchup.refresh() }
-    var confirmRemove by remember { mutableStateOf(false) }
     var showAllSent by remember { mutableStateOf(false) }
     var leaveOutAds by remember { mutableStateOf(PlayCountSettings.leaveOutAds(context)) }
     val countingOn = remember(state) { PlayCountSettings.enabled(context) }
 
     Box(Modifier.fillMaxSize().background(SettingsLook.Background)) {
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding()) {
             item(key = "top", contentType = "top") {
                 Column(Modifier.statusBarsPadding()) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .padding(start = 8.dp, top = 6.dp)
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onBack),
-                    ) {
-                        LineIcon("back", SettingsLook.Text, 24.dp)
+                    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onBack),
+                        ) {
+                            LineIcon("back", SettingsLook.Text, 24.dp, Modifier.semantics { contentDescription = Lang.t("Back") })
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (!BuildConfig.IS_TV || state.pending.isNotEmpty()) PageMenu("Spotify Catchup", mark = { LineIcon("spark", SettingsLook.Text, 24.dp) }) {
+                            buildList {
+                                if (!BuildConfig.IS_TV) add(bedtimeOption(onBedtime))
+                                if (state.pending.isNotEmpty()) add(
+                                    MenuOption(MenuGlyphs.Trash, Lang.t("Remove waiting plays")) {
+                                        AppAlert.confirm(context, "Remove waiting plays?", "", "Remove") { SpotifyCatchup.removeAll() }
+                                    },
+                                )
+                            }
+                        }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -133,7 +154,7 @@ fun CatchupScreen(onBack: () -> Unit) {
                     SettingsHeader("Another sign-in")
                     SettingsGroup {
                         SettingsRow(
-                            title = SpotifyCatchup.plays(state.otherAccount) + " from another sign-in",
+                            title = Lang.view(SpotifyCatchup.plays(state.otherAccount) + " from another sign-in"),
                             onClick = null,
                             icon = "people",
                         )
@@ -158,7 +179,7 @@ fun CatchupScreen(onBack: () -> Unit) {
                     PlayRow(
                         cover = entry.cover,
                         title = entry.title.ifBlank { "Song" },
-                        detail = listOf(entry.artist, duration(entry.listenedMs)).filter { it.isNotBlank() }.joinToString(" · "),
+                        detail = listOf(Lang.name(entry.artist), duration(entry.listenedMs)).filter { it.isNotBlank() }.joinToString(" · "),
                     ) {
                         if (sending) {
                             LineIcon("upload", SettingsLook.Accent, 20.dp, Modifier.padding(end = 8.dp))
@@ -187,7 +208,7 @@ fun CatchupScreen(onBack: () -> Unit) {
                     footer = if (more) {
                         {
                             SettingsRow(
-                                title = if (showAllSent) "Show fewer" else "Show all ${state.recent.size}",
+                                title = if (showAllSent) "Show fewer" else Lang.format("Show all {}", state.recent.size),
                                 onClick = { showAllSent = !showAllSent },
                                 icon = "history",
                                 iconTint = SettingsLook.Muted,
@@ -211,7 +232,7 @@ fun CatchupScreen(onBack: () -> Unit) {
                     PlayRow(
                         cover = done.cover,
                         title = done.title.ifBlank { "Song" },
-                        detail = listOf(done.artist, detail).filter { it.isNotBlank() }.joinToString(" · "),
+                        detail = listOf(Lang.name(done.artist), detail).filter { it.isNotBlank() }.joinToString(" · "),
                     ) {
                         when (done.outcome) {
                             SpotifyCatchup.UNAVAILABLE -> LineIcon("close", SettingsLook.Danger, 18.dp, Modifier.padding(end = 9.dp))
@@ -250,24 +271,6 @@ fun CatchupScreen(onBack: () -> Unit) {
                         },
                         icon = "block",
                     )
-                    if (state.pending.isNotEmpty()) {
-                        SettingsDivider()
-                        SettingsRow(
-                            title = if (confirmRemove) "Tap again to remove all" else "Remove waiting plays",
-                            onClick = {
-                                if (confirmRemove) {
-                                    SpotifyCatchup.removeAll()
-                                    confirmRemove = false
-                                } else {
-                                    confirmRemove = true
-                                }
-                            },
-                            icon = "trash",
-                            iconTint = SettingsLook.Danger,
-                            titleColor = SettingsLook.Danger,
-                            chevron = false,
-                        )
-                    }
                 }
                 SettingsFooter("Sent for as long as you listened. Never twice.")
                 Spacer(Modifier.height(bottomChromeInset(28.dp)))
@@ -289,9 +292,9 @@ private fun StatusGroup(state: SpotifyCatchup.Snapshot, countingOn: Boolean) {
     val context = LocalContext.current
     val running = state.running
     val headline = when {
-        running != null -> running.title.ifBlank { "Song" }
+        running != null -> if (running.title.isBlank()) "Song" else Lang.name(running.title)
         !state.enabled -> "Catchup is off"
-        state.pending.isNotEmpty() -> SpotifyCatchup.plays(state.pending.size) + " to send"
+        state.pending.isNotEmpty() -> Lang.view(SpotifyCatchup.plays(state.pending.size) + " to send")
         state.sentCount > 0 -> "All caught up"
         else -> "Nothing to send"
     }
@@ -300,11 +303,11 @@ private fun StatusGroup(state: SpotifyCatchup.Snapshot, countingOn: Boolean) {
         else -> state.status
     }
     val detail = when {
-        running != null -> "Sending ${running.number} of ${running.total} · ${clock(running.heardMs)} / ${clock(running.targetMs)}"
+        running != null -> Lang.format("Sending {} of {} · {} / {}", running.number, running.total, clock(running.heardMs), clock(running.targetMs))
         !state.enabled -> "Plays you miss offline are not kept"
         state.pending.isNotEmpty() -> listOf(duration(state.pendingMs), status).filter { it.isNotEmpty() }.joinToString(" · ")
         state.savingNow -> "Keeping this song for later"
-        state.sentCount > 0 -> SpotifyCatchup.plays(state.sentCount) + " · " + duration(state.sentMs) + " sent"
+        state.sentCount > 0 -> Lang.view(SpotifyCatchup.plays(state.sentCount) + " · " + duration(state.sentMs) + " sent")
         else -> "Plays Spotify misses show up here"
     }
 
@@ -504,7 +507,7 @@ private fun PlayRow(cover: String, title: String, detail: String, trailing: @Com
             }
         }
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
-            Text(title, color = SettingsLook.Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(title), color = SettingsLook.Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(detail, color = SettingsLook.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
         }
         Spacer(Modifier.width(2.dp))
@@ -573,6 +576,6 @@ private fun duration(ms: Long): String {
     return when {
         seconds < 60 -> "$seconds s"
         seconds < 3600 -> "${seconds / 60} min"
-        else -> "${seconds / 3600} h ${(seconds % 3600) / 60} min"
+        else -> Lang.format("{} h {} min", seconds / 3600, (seconds % 3600) / 60)
     }
 }

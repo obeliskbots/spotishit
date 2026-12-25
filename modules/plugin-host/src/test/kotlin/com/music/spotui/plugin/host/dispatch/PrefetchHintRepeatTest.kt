@@ -34,7 +34,7 @@ import org.robolectric.annotation.Config
 
 /**
  * Verifies that [PluginDispatcher.dispatchPrefetch] does not deliver the same next-row hint to an
- * extension again within [PluginDispatcher.PREFETCH_HINT_REPEAT_MS], and leaves out tracks the
+ * extension again within [PrefetchOffers.PREFETCH_HINT_REPEAT_MS], and leaves out tracks the
  * extension has refused. On the test phone a song on track repeat sent the same hint at every
  * loop, about every 3.5 minutes, and each one started the extension's process.
  */
@@ -87,7 +87,7 @@ class PrefetchHintRepeatTest {
             assertEquals(2, fixture.receivedPrefetchHints.size)
 
             // After the window the hint may be delivered again.
-            now += PluginDispatcher.PREFETCH_HINT_REPEAT_MS
+            now += PrefetchOffers.PREFETCH_HINT_REPEAT_MS
             hintNext(next)
             assertEquals(3, fixture.receivedPrefetchHints.size)
 

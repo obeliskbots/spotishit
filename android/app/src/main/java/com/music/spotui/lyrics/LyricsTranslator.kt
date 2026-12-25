@@ -19,6 +19,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.AtomicFile
 import android.util.Log
+import com.music.spotui.stream.Lang
+import com.music.spotui.threads.Workers
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -28,7 +30,6 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.Executors
 
 /**
  * Translations shown under each lyric line.
@@ -114,9 +115,7 @@ object LyricsTranslator {
     internal data class Response(val text: String, val sourceLanguage: String?)
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
-    private val work = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "LyricsTranslate").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
-    }
+    private val work = Workers.single("LyricsTranslate", Thread.NORM_PRIORITY - 1)
     private val memory = object : LinkedHashMap<String, JSONObject>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?): Boolean = size > 48
     }
@@ -161,6 +160,16 @@ object LyricsTranslator {
         TARGETS.firstOrNull { translatorTag(it[0]).substringBefore('-') == base }?.let { return it[2] }
         return runCatching { Locale.forLanguageTag(wanted).getDisplayLanguage(Locale.ENGLISH) }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: wanted
+    }
+
+    /** The name of [tag] in the app's language, such as "Japanisch" for Japanese in German. */
+    fun shownName(tag: String?): String {
+        if (tag.isNullOrBlank()) return ""
+        val english = languageName(tag)
+        val app = Lang.tag()
+        val shown = Lang.t(english)
+        if (shown != english || app.startsWith("en")) return shown
+        return Locale.forLanguageTag(translatorTag(tag)).getDisplayLanguage(Locale.forLanguageTag(app)).ifBlank { english }
     }
 
     // ---- pure logic (unit tested) ---------------------------------------------------------
@@ -298,7 +307,7 @@ object LyricsTranslator {
     @JvmStatic
     fun decorate(shown: JSONObject?, enabled: Boolean, target: String, stored: JSONObject?, state: String): JSONObject? {
         if (shown == null) return null
-        val copy = JSONObject(shown.toString())
+        val copy = LyricsJson.copyToLines(shown)
         val lines = copy.optJSONArray("lines") ?: return copy
         if (!enabled) {
             strip(lines)
@@ -343,12 +352,12 @@ object LyricsTranslator {
     @JvmStatic
     fun note(info: JSONObject?): String {
         if (info == null) return ""
-        val from = languageName(info.optString("from"))
-        val to = languageName(info.optString("to"))
+        val from = shownName(info.optString("from"))
+        val to = shownName(info.optString("to"))
         return when (info.optString("state")) {
-            "machine" -> if (from.isNotEmpty()) "Translated from $from by $SERVICE" else "Translated by $SERVICE"
+            "machine" -> if (from.isNotEmpty()) Lang.format("Translated from {} by {}", from, SERVICE) else Lang.format("Translated by {}", SERVICE)
             "file" -> info.optString("service").let { if (it.isNotEmpty()) "Translation from $it" else "Translation from the lyrics file" }
-            "same" -> if (to.isNotEmpty()) "These lyrics are already in $to" else ""
+            "same" -> if (to.isNotEmpty()) Lang.format("These lyrics are already in {}", to) else ""
             "loading" -> "Translating the lyrics…"
             "failed" -> "Translation is unavailable right now. It will be tried again."
             "off" -> "Online translation is off in Lyrics settings › Text"
@@ -506,13 +515,9 @@ object LyricsTranslator {
         return files.count { it.delete() }
     }
 
-    /** The number of songs with a stored translation. */
-    @JvmStatic
-    fun storedCount(context: Context): Int = File(context.filesDir, CACHE_DIR).listFiles()?.size ?: 0
-
     private fun online(context: Context): Boolean = runCatching {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val caps = manager.getNetworkCapabilities(manager.activeNetwork)
+        val caps = com.music.spotui.net.ActiveNetwork.capabilities(manager)
         caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrDefault(false)
 

@@ -11,7 +11,7 @@
 
 package com.music.spotui.ui.create
 
-import java.net.URLDecoder
+import com.metrolist.spotify.SpotifyLocalFile
 import java.util.Locale
 
 /** One song read from an imported playlist file. Empty strings and zero mean "not given". */
@@ -79,7 +79,7 @@ object PlaylistCsv {
 
     /** Parses [text], the whole file. */
     fun parse(text: String): CsvPlaylist {
-        val clean = text.removePrefix("﻿")
+        val clean = text.removePrefix("\uFEFF")
         val delimiter = detectDelimiter(clean)
         val rows = readRows(clean, delimiter)
         if (rows.isEmpty()) return CsvPlaylist("", emptyList(), "CSV", 0)
@@ -106,12 +106,11 @@ object PlaylistCsv {
             var album = cell(Field.ALBUM)
             var durationMs = parseDuration(cell(Field.DURATION), layout.durationInMs(header.cells, hasHeader))
             // Exportify writes songs from local files as spotify:local:artist:album:title:seconds.
-            if (link.startsWith("spotify:local:", ignoreCase = true)) {
-                val parts = link.removePrefix("spotify:local:").split(':').map { decode(it) }
-                if (artist.isEmpty()) artist = parts.getOrNull(0).orEmpty()
-                if (album.isEmpty()) album = parts.getOrNull(1).orEmpty()
-                if (title.isEmpty()) title = parts.getOrNull(2).orEmpty()
-                if (durationMs == 0) durationMs = (parts.getOrNull(3)?.toIntOrNull() ?: 0) * 1000
+            SpotifyLocalFile.of(link)?.let { file ->
+                if (artist.isEmpty()) artist = file.artist
+                if (album.isEmpty()) album = file.album
+                if (title.isEmpty()) title = file.title
+                if (durationMs == 0) durationMs = file.durationMs
             }
             val spotifyId = spotifyTrackId(link)
             if (title.isEmpty() && spotifyId.isEmpty()) {
@@ -319,7 +318,4 @@ object PlaylistCsv {
             else -> "CSV"
         }
     }
-
-    private fun decode(value: String): String =
-        runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value).trim()
 }

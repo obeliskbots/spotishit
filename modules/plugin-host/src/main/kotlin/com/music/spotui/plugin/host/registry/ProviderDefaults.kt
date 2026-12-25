@@ -32,7 +32,7 @@ object ProviderDefaults {
     const val YOUTUBE_ID: String = "com.music.spotui.plugin.youtube"
     const val NOTEBURNER_ID: String = "com.music.spotui.plugin.noteburner"
 
-    /** Package identifier of the JioSaavn plugin, placed after Direct and before YouTube. */
+    /** Package identifier of the JioSaavn plugin, placed after Direct and before YouTube at the standard tiers. */
     const val JIOSAAVN_ID: String = "com.music.spotui.plugin.jiosaavn"
 
     /** Package identifier of the SpotiFLAC plugin, which saves lossless FLAC downloads. */
@@ -51,6 +51,9 @@ object ProviderDefaults {
 
     /** Package identifier of the Ak1ra plugin, which plays and saves lossless ALAC. */
     const val AK1RA_ID: String = "com.music.spotui.plugin.ak1ra"
+
+    /** Package identifier of the NetEase Cloud Music plugin, which plays and saves FLAC or MP3 320 kbps. */
+    const val NCM_ID: String = "com.music.spotui.plugin.ncm"
 
     /** Provider identifier of the Lossless FLAC Orpheon package from the extension catalog. */
     const val LOSSLESS_FLAC_ID: String = "orpheon.audio.lossless.flac"
@@ -81,6 +84,7 @@ object ProviderDefaults {
         ARCOD_ID,
         CYAN_ID,
         AK1RA_ID,
+        NCM_ID,
         LOSSLESS_FLAC_ID,
         "orpheon.community.spotiflacbridge",
         // Qobuz (Orpheon) answers with FLAC files only.
@@ -114,12 +118,12 @@ object ProviderDefaults {
     }
 
     private fun streamSeed(qualityTier: String?): List<String> = when (tierClass(qualityTier)) {
-        TierClass.LOSSLESS -> LOSSLESS_SEED + listOf(NOTEBURNER_ID, DIRECT_ID, JIOSAAVN_ID, YOUTUBE_ID)
+        TierClass.LOSSLESS -> LOSSLESS_SEED + listOf(NOTEBURNER_ID, DIRECT_ID, YOUTUBE_ID)
         TierClass.STANDARD -> listOf(DIRECT_ID, NOTEBURNER_ID, JIOSAAVN_ID, YOUTUBE_ID)
     }
 
     private fun downloadSeed(qualityTier: String?): List<String> = when (tierClass(qualityTier)) {
-        TierClass.LOSSLESS -> LOSSLESS_SEED + listOf(DIRECT_ID, NOTEBURNER_ID, JIOSAAVN_ID, YOUTUBE_ID)
+        TierClass.LOSSLESS -> LOSSLESS_SEED + listOf(DIRECT_ID, NOTEBURNER_ID, YOUTUBE_ID)
         TierClass.STANDARD -> listOf(DIRECT_ID, NOTEBURNER_ID, MONOCHROME_ID, JIOSAAVN_ID, YOUTUBE_ID)
     }
 

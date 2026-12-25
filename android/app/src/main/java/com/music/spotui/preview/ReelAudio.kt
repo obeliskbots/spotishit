@@ -23,6 +23,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
@@ -31,14 +32,20 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import com.music.spotui.play.BarsSource
 import java.io.File
+import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,13 +63,16 @@ import kotlinx.coroutines.sync.withPermit
  * fade. The clips after those are downloaded ahead into a small disk cache, so preparing them
  * later reads from storage. The players render audio only and start after a tenth of a second of
  * buffered sound instead of the usual second. One audio focus request covers the whole feed.
+ *
+ * The sound of a clip shown without a video is measured as it is decoded ([beat]), so the page can
+ * move with it. Clips shown over a video are not measured.
  */
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalApi::class)
 class ReelAudio(context: Context, private val scope: CoroutineScope) {
     private val app = context.applicationContext
 
-    /** A clip to keep prepared: the feed item's id and the clip's address. */
-    data class Target(val id: String, val url: String)
+    /** A clip to keep prepared: the feed item's id, the clip's address and whether its sound is [measured]. */
+    data class Target(val id: String, val url: String, val measured: Boolean = false)
 
     /** Events for the feed: a clip started (with the time since it was chosen), looped, or failed. */
     interface Listener {
@@ -75,6 +85,10 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
     var listener: Listener? = null
 
     private inner class Slot {
+        val bars = BarsSource()
+
+        @Volatile
+        var measured = false
         val player: ExoPlayer = newPlayer(this)
         var id = ""
         var url = ""
@@ -84,9 +98,16 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
         var heard = 0L
         var fade: Job? = null
         var fadeTarget = 0f
+
+        /** The clip's length where it is known before the player has read it, else 0. */
+        var lengthMs = 0L
     }
 
+    /** Where the clip on screen stood when [rest] let its player go. */
+    private class Rested(val id: String, val url: String, val positionMs: Long, val heardMs: Long, val lengthMs: Long)
+
     private val slots = ArrayList<Slot>(3)
+    private var rested: Rested? = null
     private var activeId = ""
     private var wantPlaying = false
     private var hasFocus = false
@@ -103,7 +124,9 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
         .setCache(cache(app))
         .setUpstreamDataSourceFactory(upstream)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    private val mediaSources = ProgressiveMediaSource.Factory(sources)
+
+    /** Reads clips and Canvas videos through the disk cache. */
+    val mediaSources: ProgressiveMediaSource.Factory = ProgressiveMediaSource.Factory(sources)
 
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -117,7 +140,20 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
     private fun newPlayer(slot: Slot): ExoPlayer {
         // Audio only: no video, text or metadata renderers are created for the clips.
         val renderers = RenderersFactory { handler, _, audioListener, _, _ ->
-            arrayOf(MediaCodecAudioRenderer(app, MediaCodecSelector.DEFAULT, handler, audioListener))
+            val tap = TeeAudioProcessor(object : TeeAudioProcessor.AudioBufferSink {
+                override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+                    runCatching { slot.bars.configure(sampleRateHz, channelCount, encoding) }
+                }
+
+                override fun handleBuffer(buffer: ByteBuffer) {
+                    if (slot.measured) runCatching { slot.bars.feed(buffer) }
+                }
+            })
+            val sink = DefaultAudioSink.Builder(app).setAudioProcessors(arrayOf(tap)).build()
+            arrayOf<Renderer>(
+                FfmpegAudioRenderer(handler, audioListener, sink).apply { setOffloadAllowed { false } },
+                MediaCodecAudioRenderer(app, MediaCodecSelector.DEFAULT, handler, audioListener, sink),
+            )
         }
         val load = DefaultLoadControl.Builder()
             .setBufferDurationsMs(2_000, 32_000, 100, 400)
@@ -128,6 +164,7 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
             .setMediaSourceFactory(mediaSources)
             .setLoadControl(load)
             .setHandleAudioBecomingNoisy(true)
+            .experimentalSetDynamicSchedulingEnabled(true)
             .build().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
@@ -175,16 +212,23 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
 
     /**
      * Keeps [active] and [neighbours] prepared (at most three clips), makes [active] the clip
-     * that is heard when [play] is true, and downloads [ahead] into the cache.
+     * that is heard when [play] is true, and downloads [ahead] and the [videos] into the cache.
      */
-    fun arrange(active: Target?, neighbours: List<Target>, ahead: List<Target>, play: Boolean) {
+    fun arrange(active: Target?, neighbours: List<Target>, ahead: List<Target>, videos: List<String>, play: Boolean) {
         val wanted = (listOfNotNull(active) + neighbours).distinctBy { it.id }.take(3)
         val wantedIds = wanted.mapTo(HashSet()) { it.id }
+        // The clip that was on screen when the players were let go is heard on from there.
+        val resumed = rested?.takeIf { it.id == active?.id && it.url == active.url }
+        if (active != null) rested = null
         for (target in wanted) {
-            if (slots.any { it.id == target.id && it.url == target.url }) continue
+            val held = slots.firstOrNull { it.id == target.id && it.url == target.url }
+            if (held != null) {
+                held.measured = target.measured
+                continue
+            }
             val slot = slots.firstOrNull { it.id.isEmpty() } ?: slots.firstOrNull { it.id !in wantedIds }
                 ?: if (slots.size < 3) Slot().also { slots += it } else continue
-            load(slot, target)
+            load(slot, target, resumed?.takeIf { it.id == target.id })
         }
         val newActive = active?.id.orEmpty()
         if (newActive != activeId) {
@@ -193,27 +237,29 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
             slots.firstOrNull { it.id == newActive }?.let { slot ->
                 slot.chosenAt = System.currentTimeMillis()
                 slot.startedReported = false
-                slot.heard = 0
+                slot.heard = resumed?.heardMs ?: 0L
                 slot.heardFrom = if (slot.player.isPlaying) SystemClock.elapsedRealtime() else -1
             }
             listener?.onWaiting(newActive, newActive.isNotEmpty() && !ready(newActive))
         }
         wantPlaying = play
         apply()
-        prefetch(ahead.filter { it.id !in wantedIds })
+        prefetch(ahead.filter { it.id !in wantedIds }.map { it.url } + videos)
     }
 
-    private fun load(slot: Slot, target: Target) {
+    private fun load(slot: Slot, target: Target, resumed: Rested?) {
         slot.fade?.cancel()
         slot.id = target.id
         slot.url = target.url
+        slot.measured = target.measured
+        slot.lengthMs = resumed?.lengthMs ?: 0L
         slot.heard = 0
         slot.heardFrom = -1
         slot.startedReported = false
         slot.player.playWhenReady = false
         slot.player.volume = 0f
         slot.fadeTarget = 0f
-        slot.player.setMediaItem(MediaItem.Builder().setUri(target.url).setMediaId(target.id).build())
+        slot.player.setMediaItem(MediaItem.Builder().setUri(target.url).setMediaId(target.id).build(), resumed?.positionMs ?: 0L)
         slot.player.prepare()
     }
 
@@ -222,15 +268,57 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
         val active = slots.firstOrNull { it.id == activeId && it.id.isNotEmpty() } ?: return
         if (active.player.playbackState == Player.STATE_IDLE && active.url.isNotEmpty()) active.player.prepare()
         if (wantPlaying && requestFocus()) {
-            val target = if (ducked) DUCK else 1f
+            val target = if (muted) 0f else if (ducked) DUCK else 1f
             if (active.player.playbackState == Player.STATE_ENDED) active.player.seekTo(0)
             active.player.playWhenReady = true
             if (active.fadeTarget != target || (active.fade?.isActive != true && active.player.volume != target)) {
                 fade(active, target, FADE_IN_MS)
             }
-        } else if (active.player.playWhenReady && active.fadeTarget != 0f) {
-            fade(active, 0f, FADE_OUT_MS) { active.player.playWhenReady = false }
+        } else if (active.player.playWhenReady) {
+            when {
+                active.fadeTarget != 0f -> fade(active, 0f, FADE_OUT_MS) { active.player.playWhenReady = false }
+                // A muted clip is silent already, so it stops at once.
+                active.fade?.isActive != true || muted -> {
+                    active.fade?.cancel()
+                    active.player.playWhenReady = false
+                }
+            }
         }
+    }
+
+    /** Silences the clips while they keep playing. */
+    var muted = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (wantPlaying) apply()
+        }
+
+    /**
+     * Writes the levels of the clip heard at [wall] (System.nanoTime) to [out] and returns its
+     * beat, or returns -1 while nothing is measured. Call it on the main thread.
+     */
+    fun beat(wall: Long, out: FloatArray): Float {
+        val slot = slots.firstOrNull { it.id == activeId && it.id.isNotEmpty() } ?: return -1f
+        if (!slot.measured || !slot.player.isPlaying) return -1f
+        return slot.bars.sample(wall, out)
+    }
+
+    /**
+     * Lets go of the players while the feed is out of sight; [arrange] makes them again, and the
+     * clip on screen goes on from where it stood.
+     */
+    fun rest() {
+        wantPlaying = false
+        slots.firstOrNull { it.id == activeId && it.id.isNotEmpty() }?.let {
+            rested = Rested(it.id, it.url, it.player.currentPosition, heardMs(it.id), clipMs(it.id))
+        }
+        slots.forEach {
+            it.fade?.cancel()
+            it.player.release()
+        }
+        slots.clear()
+        activeId = ""
     }
 
     private fun fadeOutAndRewind(slot: Slot) {
@@ -273,7 +361,7 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
 
     /** Milliseconds of the clip [id] heard since it became the active clip. */
     fun heardMs(id: String): Long {
-        val slot = slots.firstOrNull { it.id == id } ?: return 0
+        val slot = slots.firstOrNull { it.id == id } ?: return rested?.takeIf { it.id == id }?.heardMs ?: 0L
         val running = if (slot.heardFrom >= 0) SystemClock.elapsedRealtime() - slot.heardFrom else 0
         return slot.heard + running
     }
@@ -284,33 +372,34 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
     /** How far the active clip has played, from 0 to 1. Call it on the main thread. */
     fun progress(): Float {
         val slot = slots.firstOrNull { it.id == activeId && it.id.isNotEmpty() } ?: return 0f
-        val duration = slot.player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: return 0f
+        val duration = slot.player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: slot.lengthMs
+        if (duration <= 0) return 0f
         return (slot.player.currentPosition.toFloat() / duration).coerceIn(0f, 1f)
     }
 
     /** The length of the clip [id] in milliseconds, or 30 seconds while it is not known. */
     fun clipMs(id: String): Long {
-        val slot = slots.firstOrNull { it.id == id } ?: return 30_000L
+        val slot = slots.firstOrNull { it.id == id } ?: return rested?.takeIf { it.id == id }?.lengthMs ?: 30_000L
         return slot.player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 30_000L
     }
 
-    private fun prefetch(targets: List<Target>) {
-        val keep = targets.mapTo(HashSet()) { it.url }
+    private fun prefetch(urls: List<String>) {
+        val keep = urls.toHashSet()
         prefetches.keys.filter { it !in keep }.forEach { url ->
             prefetches.remove(url)?.let { (job, writer) ->
                 writer?.cancel()
                 job.cancel()
             }
         }
-        for (target in targets) {
-            if (target.url in prefetches) continue
-            val writer = CacheWriter(sources.createDataSource(), DataSpec(Uri.parse(target.url)), null, null)
+        for (url in keep) {
+            if (url in prefetches) continue
+            val writer = CacheWriter(sources.createDataSource(), DataSpec(Uri.parse(url)), null, null)
             val job = scope.launch(Dispatchers.IO) {
                 prefetchPermits.withPermit {
                     runCatching { writer.cache() }.onFailure { Log.d(TAG, "clip prefetch stopped: ${it.javaClass.simpleName}") }
                 }
             }
-            prefetches[target.url] = job to writer
+            prefetches[url] = job to writer
         }
     }
 

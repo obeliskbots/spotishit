@@ -24,7 +24,9 @@ import java.util.UUID
  */
 sealed class BundleInstallResult {
     data class Success(val bundle: InstalledBundle) : BundleInstallResult()
-    data class Failure(val reasonCode: String, val plainMessage: String) : BundleInstallResult()
+
+    /** Nothing was installed. [plainMessage] is what a listener reads, [detail] is for the log. */
+    data class Failure(val reasonCode: String, val plainMessage: String, val detail: String = plainMessage) : BundleInstallResult()
 }
 
 /**
@@ -59,7 +61,11 @@ class BundleInstaller(
         val stagingFile = File(extDir, ".download-${UUID.randomUUID()}.sxt")
         try {
             onProgress(null)
-            downloadBundle(entry, localBaseDir, stagingFile, onProgress)
+            try {
+                downloadBundle(entry, localBaseDir, stagingFile, onProgress)
+            } catch (err: Exception) {
+                return BundleInstallResult.Failure("download_failed", "Couldn't download the extension.", err.toString())
+            }
             onProgress(1f)
 
             return when (
@@ -72,7 +78,7 @@ class BundleInstaller(
                 )
             ) {
                 is BundleVerificationResult.Invalid -> {
-                    BundleInstallResult.Failure(verified.reasonCode, verified.plainMessage)
+                    BundleInstallResult.Failure(verified.reasonCode, verified.plainMessage, verified.detail)
                 }
                 is BundleVerificationResult.Valid -> {
                     val installed = repository.installVerified(
@@ -86,10 +92,7 @@ class BundleInstaller(
                 }
             }
         } catch (err: Throwable) {
-            return BundleInstallResult.Failure(
-                "download_failed",
-                err.message?.takeIf { it.isNotBlank() } ?: "Couldn't download the extension.",
-            )
+            return BundleInstallResult.Failure("install_failed", "Couldn't install extension.", err.toString())
         } finally {
             if (stagingFile.exists()) {
                 stagingFile.delete()

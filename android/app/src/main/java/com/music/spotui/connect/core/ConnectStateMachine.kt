@@ -27,6 +27,8 @@ sealed class DealerConnectionState {
         val connectionId: String,
         val token: String,
         val connectedAtMs: Long,
+        /** The attempts that failed before this one was accepted (see [ConnectStateMachine.LASTING_MS]). */
+        val failures: Int = 0,
     ) : DealerConnectionState()
     data class BackoffWaiting(
         val failures: Int,
@@ -111,6 +113,7 @@ class ConnectStateMachine(
             connectionId = cleanId,
             token = current.token,
             connectedAtMs = nowMs,
+            failures = current.failures,
         )
         return listOf(ConnectionEffect.RegisterConnectDevice(cleanId))
     }
@@ -123,9 +126,10 @@ class ConnectStateMachine(
         if (state is DealerConnectionState.LoggedOut || state is DealerConnectionState.WaitingForAuth) {
             return emptyList()
         }
-        val hadConnection = state is DealerConnectionState.Connected
+        val lasted = (state as? DealerConnectionState.Connected)?.let { nowMs - it.connectedAtMs >= LASTING_MS } == true
         val prevFailures = when (val current = state) {
             is DealerConnectionState.Connecting -> current.failures
+            is DealerConnectionState.Connected -> current.failures
             is DealerConnectionState.BackoffWaiting -> current.failures
             else -> 0
         }
@@ -135,8 +139,10 @@ class ConnectStateMachine(
             is DealerConnectionState.BackoffWaiting -> current.hostIndex
             else -> 0
         }
-        val nextFailures = if (hadConnection) 1 else prevFailures + 1
-        val nextHostIndex = if (hadConnection) prevHostIndex else (prevHostIndex + 1) % hosts.size
+        val nextFailures = if (lasted) 1 else prevFailures + 1
+        // A host whose connection ended is asked once more before the other one.
+        val sameHost = state is DealerConnectionState.Connected && nextFailures == 1
+        val nextHostIndex = if (sameHost) prevHostIndex else (prevHostIndex + 1) % hosts.size
         val delayMs = computeBackoffDelayMs(nextFailures)
         val retryAtMs = nowMs + delayMs
         state = DealerConnectionState.BackoffWaiting(
@@ -208,6 +214,12 @@ class ConnectStateMachine(
         const val BASE_BACKOFF_MS: Long = 3_000L
         const val MAX_BACKOFF_MS: Long = 300_000L
         const val MAX_BACKOFF_SHIFT: Int = 7
+
+        /**
+         * A connection open for this long worked. The waits start over after it, and go on growing
+         * for a server that accepts connections and drops them at once.
+         */
+        const val LASTING_MS: Long = 60_000L
 
         fun computeBackoffDelayMs(failures: Int): Long {
             val clamped = failures.coerceIn(0, MAX_BACKOFF_SHIFT)

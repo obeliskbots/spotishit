@@ -13,8 +13,10 @@ package com.music.spotui.accounts
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.metrolist.spotify.SpotifyAuth
+import com.music.spotui.data.api.SpotifyTokenProvider
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -166,10 +168,16 @@ object SpotifyAccountPool {
         @Volatile var health: Health,
     )
 
-    private class Minted(val bearer: String, val expiresAtMs: Long)
+    /** A token and the end of its use on the clock that runs from the device's start. */
+    private class Minted(val bearer: String, val expiresAtMs: Long) {
+        val usable: Boolean get() = expiresAtMs - TOKEN_MARGIN_MS > SystemClock.elapsedRealtime()
+    }
 
     private val lock = Any()
     private val accounts = mutableListOf<Stored>()
+
+    /** Ids of saved accounts that could not be opened. They stay saved and are read again at the next start. */
+    private val unopened = mutableSetOf<String>()
     private val minted = ConcurrentHashMap<String, Minted>()
     private val assigned = ConcurrentHashMap<String, String>()
     private val lastIssued = ConcurrentHashMap<String, String>()
@@ -186,6 +194,10 @@ object SpotifyAccountPool {
 
     @Volatile
     private var mainUserId: String = ""
+
+    /** The session of the main account that [mainUserId] was read with. */
+    @Volatile
+    private var mainUserSession: String = ""
 
     private val mutableState = MutableStateFlow(Snapshot())
 
@@ -213,7 +225,12 @@ object SpotifyAccountPool {
                     val item = array.getJSONObject(i)
                     val id = item.optString("id")
                     if (id.isBlank()) continue
-                    val spDc = AccountVault.decrypt(item.optString("sp_dc"), "$id:sp_dc")
+                    val spDc = AccountVault.open(item.optString("sp_dc"), "$id:sp_dc")
+                    val spKey = AccountVault.open(item.optString("sp_key"), "$id:sp_key")
+                    if (spDc == null || spKey == null) {
+                        unopened += id
+                        continue
+                    }
                     if (spDc.isBlank()) continue
                     accounts += Stored(
                         id = id,
@@ -222,18 +239,19 @@ object SpotifyAccountPool {
                         imageUrl = item.optString("image"),
                         addedAtMs = item.optLong("added_at"),
                         spDc = spDc,
-                        spKey = AccountVault.decrypt(item.optString("sp_key"), "$id:sp_key"),
+                        spKey = spKey,
                         health = runCatching { Health.valueOf(item.optString("health", "READY")) }
                             .getOrDefault(Health.READY),
                     )
                 }
             }.onFailure { Log.w(TAG, "Saved accounts could not be read: ${it.javaClass.simpleName}") }
+            if (unopened.isNotEmpty()) Log.w(TAG, "${unopened.size} saved account(s) could not be opened now")
             runCatching {
                 val now = System.currentTimeMillis()
                 val waits = JSONObject(saved.getString(KEY_COOLDOWNS, null) ?: "{}")
                 for (key in waits.keys()) {
                     val until = waits.optLong(key)
-                    if (until > now) cooldowns[key] = minOf(until, now + MAX_ACCOUNT_COOLDOWN_MS)
+                    if (waitEnd(until, now) > 0L) cooldowns[key] = until
                 }
             }
             appContext = app
@@ -255,6 +273,7 @@ object SpotifyAccountPool {
         prefs(context).edit().putBoolean(KEY_EXCLUDE_MAIN, value).apply()
         assigned.clear()
         publish()
+        com.music.spotui.plugins.SpotishitPlugins.accountsChanged()
         syncDirectAsync(context)
     }
 
@@ -324,7 +343,7 @@ object SpotifyAccountPool {
         }
         val cleanDc = spDc.trim()
         if (cleanDc.isBlank() || cleanDc.length > 4096) return SignInOutcome("Spotify did not finish the sign-in.")
-        val primaryDc = runCatching { com.music.spotui.data.api.SpotifySession.spDc(context) }.getOrDefault("")
+        val primaryDc = mainSession(context)
         if (cleanDc == primaryDc) return SignInOutcome(notice("That's already your main account."))
         synchronized(lock) {
             if (accounts.any { it.spDc == cleanDc }) return SignInOutcome(notice("That account is already connected."))
@@ -339,8 +358,6 @@ object SpotifyAccountPool {
             spKey = spKey.trim().take(4096),
             health = Health.CHECKING,
         )
-        // A Google or email sign-in of the main account gives a new session value for the same
-        // user, so the user id is compared before the account is kept.
         // The account is identified by its Spotify user id before it is kept: a Google or email
         // sign-in of an account that is already here gives a new session value for the same user,
         // so only the user id shows a copy. An account that cannot be identified is not stored.
@@ -362,7 +379,7 @@ object SpotifyAccountPool {
             return SignInOutcome("Couldn't check this account with Spotify. Please try again in a moment.")
         }
         val (userId, name, image) = checked
-        if (!resolveMainUserId()) {
+        if (!resolveMainUserId(context)) {
             minted.remove(entry.id)
             return SignInOutcome("Couldn't check this account with Spotify. Please try again in a moment.")
         }
@@ -391,17 +408,26 @@ object SpotifyAccountPool {
         tickets.remove(ticket)
         save(context)
         publish()
+        com.music.spotui.plugins.SpotishitPlugins.accountsChanged()
         syncDirectAsync(context)
         Log.i(TAG, "Added a Spotify account; $count added in total")
         return SignInOutcome(message = null, name = entry.label, count = count)
     }
 
+    private fun mainSession(context: Context): String =
+        runCatching { com.music.spotui.data.api.SpotifySession.spDc(context) }.getOrDefault("")
+
     /**
-     * Reads the main account's user id once, using the main session's token. Returns false only
-     * when there is a main session whose profile could not be read, so a new account cannot be
-     * compared with it.
+     * Reads the main account's user id once for each main session, using the session's token.
+     * Returns false only when there is a main session whose profile could not be read, so a new
+     * account cannot be compared with it.
      */
-    private fun resolveMainUserId(): Boolean {
+    private fun resolveMainUserId(context: Context): Boolean {
+        val session = mainSession(context)
+        if (session != mainUserSession) {
+            mainUserId = ""
+            mainUserSession = session
+        }
         if (mainUserId.isNotBlank()) return true
         val primary = runCatching { com.metrolist.spotify.Spotify.accessToken.orEmpty() }.getOrDefault("")
         if (primary.isBlank()) return true
@@ -456,7 +482,7 @@ object SpotifyAccountPool {
         val profile = profile(token.bearer)
         if (profile != null) {
             val (userId, name, image) = profile
-            resolveMainUserId()
+            resolveMainUserId(context)
             val duplicate = synchronized(lock) {
                 userId.isNotBlank() && (userId == mainUserId || accounts.any { it !== stored && it.userId == userId })
             }
@@ -482,8 +508,18 @@ object SpotifyAccountPool {
 
     private fun cooldownKey(pluginId: String, accountId: String) = "$pluginId|$accountId"
 
+    /**
+     * The end of the wait noted as [until], or 0 when it is over at [now]. A wait longer than the
+     * longest one was noted while the device had a wrong date, and does not count.
+     */
+    internal fun waitEnd(until: Long?, now: Long): Long =
+        until?.takeIf { it - now in 1..MAX_ACCOUNT_COOLDOWN_MS } ?: 0L
+
+    private fun waitsUntil(pluginId: String, accountId: String, now: Long): Long =
+        waitEnd(cooldowns[cooldownKey(pluginId, accountId)], now)
+
     private fun coolingFor(pluginId: String, accountId: String, now: Long): Boolean =
-        (cooldowns[cooldownKey(pluginId, accountId)] ?: 0L) > now
+        waitsUntil(pluginId, accountId, now) > 0L
 
     private fun candidates(context: Context): List<String> = buildList {
         if (!excludeMain(context)) add(MAIN_ID)
@@ -522,7 +558,7 @@ object SpotifyAccountPool {
             ready.isNotEmpty() -> ready.minByOrNull { lastPickedAt[it] ?: 0L }!!
             // Every account is waiting; the one whose wait ends first is used, and the extension
             // reports its own remaining wait.
-            else -> all.minByOrNull { cooldowns[cooldownKey(pluginId, it)] ?: 0L }!!
+            else -> all.minByOrNull { waitsUntil(pluginId, it, now) }!!
         }
         if (assigned[pluginId] != chosen) {
             assigned[pluginId] = chosen
@@ -539,7 +575,7 @@ object SpotifyAccountPool {
     fun credential(context: Context, pluginId: String, id: String, forceRefresh: Boolean): Credential? {
         val stored = synchronized(lock) { accounts.firstOrNull { it.id == id } } ?: return null
         val token = if (Looper.myLooper() == Looper.getMainLooper()) {
-            minted[id]?.takeIf { it.expiresAtMs - TOKEN_MARGIN_MS > System.currentTimeMillis() }
+            minted[id]?.takeIf { it.usable }
                 ?: run {
                     scope.launch { mint(stored, force = false) }
                     null
@@ -564,16 +600,14 @@ object SpotifyAccountPool {
     }
 
     private suspend fun mint(stored: Stored, force: Boolean): Minted? {
-        val now = System.currentTimeMillis()
-        if (!force) {
-            minted[stored.id]?.takeIf { it.expiresAtMs - TOKEN_MARGIN_MS > now }?.let { return it }
-        }
+        if (!force) minted[stored.id]?.takeIf { it.usable }?.let { return it }
         val result = runCatching { SpotifyAuth.fetchAccessToken(stored.spDc, stored.spKey) }.getOrElse { Result.failure(it) }
         return result.fold(
             onSuccess = { token ->
                 val value = Minted(
                     token.accessToken,
-                    maxOf(token.accessTokenExpirationTimestampMs, System.currentTimeMillis() + 5L * 60L * 1000L),
+                    SystemClock.elapsedRealtime() +
+                        SpotifyTokenProvider.lifetimeMs(token.accessTokenExpirationTimestampMs, System.currentTimeMillis()),
                 )
                 minted[stored.id] = value
                 if (stored.health == Health.SIGNED_OUT) {
@@ -614,7 +648,7 @@ object SpotifyAccountPool {
         val now = System.currentTimeMillis()
         val wait = retryAfterMs.coerceIn(MIN_ACCOUNT_COOLDOWN_MS, MAX_ACCOUNT_COOLDOWN_MS)
         val key = cooldownKey(pluginId, account)
-        cooldowns[key] = maxOf(cooldowns[key] ?: 0L, now + wait)
+        cooldowns[key] = maxOf(waitEnd(cooldowns[key], now), now + wait)
         saveCooldowns(context)
         val next = candidates(context).firstOrNull { it != account && !coolingFor(pluginId, it, now) }
         publish()
@@ -656,7 +690,7 @@ object SpotifyAccountPool {
         if (!com.music.spotui.extensions.ExtensionAttention.allowsWarning(pluginId)) return
         val saved = prefs(context)
         val now = System.currentTimeMillis()
-        if (now - saved.getLong(KEY_LAST_SUGGESTION, 0L) < SUGGESTION_INTERVAL_MS) return
+        if (now - saved.getLong(KEY_LAST_SUGGESTION, 0L) in 0 until SUGGESTION_INTERVAL_MS) return
         saved.edit().putLong(KEY_LAST_SUGGESTION, now).apply()
         onSuggestMoreAccounts?.invoke(extensionName, waitMs)
     }
@@ -727,7 +761,7 @@ object SpotifyAccountPool {
         if (all.isEmpty()) return -1L
         if (prefetchInFlight.containsKey(pluginId)) return 2_000L
         return all.minOf { account ->
-            val cooling = (cooldowns[cooldownKey(pluginId, account)] ?: 0L) - now
+            val cooling = waitsUntil(pluginId, account, now) - now
             maxOf(cooling, budgetWaitMs(account, now), libraryWaitFor(account, now), 0L)
         }
     }
@@ -741,7 +775,7 @@ object SpotifyAccountPool {
     private fun libraryWaitFor(account: String, now: Long): Long {
         val list = libraryUses[account] ?: return 0L
         val used = synchronized(list) {
-            list.removeAll { now - it > 60L * 60L * 1000L }
+            list.removeAll { now - it !in 0..60L * 60L * 1000L }
             list.sorted()
         }
         val gap = used.lastOrNull()?.let { (it + LIBRARY_MIN_GAP_MS - now).coerceAtLeast(0L) } ?: 0L
@@ -763,7 +797,7 @@ object SpotifyAccountPool {
     private fun speculativeUses(account: String, now: Long): List<Long> =
         speculative[account]?.let { list ->
             synchronized(list) {
-                list.removeAll { now - it > 60L * 60L * 1000L }
+                list.removeAll { now - it !in 0..60L * 60L * 1000L }
                 list.toList()
             }
         }.orEmpty()
@@ -835,7 +869,7 @@ object SpotifyAccountPool {
                 return DirectSlot.Granted
             }
             val waits = usable.map { account ->
-                val cooling = (cooldowns[cooldownKey(DIRECT_COOLDOWN_ID, account)] ?: 0L) - now
+                val cooling = waitsUntil(DIRECT_COOLDOWN_ID, account, now) - now
                 maxOf(cooling, budgetWaitMs(account, now), 0L)
             }
             return DirectSlot.Wait(waits.minOrNull()?.coerceAtLeast(1_000L) ?: 60_000L)
@@ -848,6 +882,8 @@ object SpotifyAccountPool {
 
     private fun save(context: Context) {
         val array = JSONArray()
+        // What cannot be sealed or opened now stays as it was saved before.
+        val before by lazy { savedEntries(context) }
         synchronized(lock) {
             for (account in accounts) {
                 runCatching {
@@ -862,17 +898,27 @@ object SpotifyAccountPool {
                             .put("sp_dc", AccountVault.encrypt(account.spDc, "${account.id}:sp_dc"))
                             .put("sp_key", AccountVault.encrypt(account.spKey, "${account.id}:sp_key")),
                     )
-                }.onFailure { Log.w(TAG, "An account could not be saved: ${it.javaClass.simpleName}") }
+                }.onFailure {
+                    Log.w(TAG, "An account could not be saved: ${it.javaClass.simpleName}")
+                    before[account.id]?.let(array::put)
+                }
             }
+            for (id in unopened) before[id]?.let(array::put)
         }
         prefs(context).edit().putString(KEY_ACCOUNTS, array.toString()).apply()
         saveCooldowns(context)
     }
 
+    /** The saved accounts by id, sealed as they are. */
+    private fun savedEntries(context: Context): Map<String, JSONObject> = runCatching {
+        val array = JSONArray(prefs(context).getString(KEY_ACCOUNTS, "[]"))
+        (0 until array.length()).map(array::getJSONObject).associateBy { it.optString("id") }
+    }.getOrDefault(emptyMap())
+
     private fun saveCooldowns(context: Context) {
         val now = System.currentTimeMillis()
         val json = JSONObject()
-        cooldowns.entries.removeIf { it.value <= now }
+        cooldowns.entries.removeIf { waitEnd(it.value, now) == 0L }
         for ((key, until) in cooldowns) json.put(key, until)
         prefs(context).edit().putString(KEY_COOLDOWNS, json.toString()).apply()
     }
@@ -882,7 +928,7 @@ object SpotifyAccountPool {
         val context = appContext ?: return
         val now = System.currentTimeMillis()
         fun resting(id: String): Long =
-            cooldowns.filter { it.key.endsWith("|$id") && it.value > now }.values.maxOrNull() ?: 0L
+            cooldowns.filter { it.key.endsWith("|$id") }.values.maxOfOrNull { waitEnd(it, now) } ?: 0L
         fun users(id: String): Int = assigned.values.count { it == id }
         val direct = currentDirectAccount(context)
         val views = synchronized(lock) {
@@ -915,17 +961,14 @@ object SpotifyAccountPool {
     /** Spotify profile of an account: user id, display name and picture address. */
     private data class Profile(val id: String, val name: String, val image: String)
 
-    /**
-     * Reads the profile of the account that owns [bearer], or null when Spotify does not answer.
-     * The catalog (GraphQL) profile query is asked first, the same request the app uses for the
-     * main account; the Web API profile is the fallback.
-     */
-    private fun profile(bearer: String): Profile? = catalogProfile(bearer) ?: webProfile(bearer)
-
     private const val BROWSER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
-    private fun catalogProfile(bearer: String): Profile? {
+    /**
+     * Reads the profile of the account that owns [bearer], or null when Spotify does not answer.
+     * This is the catalog (GraphQL) profile query the app uses for the main account.
+     */
+    private fun profile(bearer: String): Profile? {
         var connection: HttpURLConnection? = null
         return try {
             val hash = com.metrolist.spotify.SpotifyHashProvider.getHash("profileAttributes")
@@ -969,32 +1012,6 @@ object SpotifyAccountPool {
         }
     }
 
-    private fun webProfile(bearer: String): Profile? {
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = (URL("https://api.spotify.com/v1/me").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                setRequestProperty("Authorization", "Bearer $bearer")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", BROWSER_AGENT)
-            }
-            if (connection.responseCode != 200) {
-                Log.i(TAG, "Web API profile request answered HTTP ${connection.responseCode}")
-                return null
-            }
-            val body = connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-            val json = JSONObject(body)
-            val id = json.optString("id")
-            val name = json.optString("display_name").ifBlank { id }
-            if (id.isBlank()) null else Profile(id, name, largestImage(json.optJSONArray("images")))
-        } catch (_: Throwable) {
-            null
-        } finally {
-            connection?.disconnect()
-        }
-    }
-
     /** Address of the widest picture in [images], or blank. */
     private fun largestImage(images: JSONArray?): String {
         if (images == null) return ""
@@ -1017,12 +1034,13 @@ object SpotifyAccountPool {
 
     /**
      * Reads names and pictures again for added accounts, at most once every ten minutes, so the
-     * accounts screen shows each account as Spotify does.
+     * accounts screen shows each account as Spotify does. After a change of the main account they
+     * are read at once, because it may be one of the added accounts.
      */
     fun refreshProfiles(context: Context) {
         install(context)
         val now = System.currentTimeMillis()
-        if (now - profilesRefreshedAt < PROFILE_REFRESH_MS) return
+        if (now - profilesRefreshedAt in 0 until PROFILE_REFRESH_MS && mainSession(context) == mainUserSession) return
         profilesRefreshedAt = now
         val list = synchronized(lock) { accounts.filter { it.health != Health.SIGNED_OUT }.toList() }
         if (list.isEmpty()) return
@@ -1061,7 +1079,7 @@ object SpotifyAccountPool {
      * sign-in, found by comparing Spotify user ids, and says so on the accounts screen.
      */
     private fun removeCopies(context: Context) {
-        resolveMainUserId()
+        resolveMainUserId(context)
         val copies = synchronized(lock) {
             val seen = HashSet<String>()
             if (mainUserId.isNotBlank()) seen += mainUserId
@@ -1106,7 +1124,7 @@ object SpotifyAccountPool {
         if (ordered.isEmpty()) return MAIN_ID
         val now = System.currentTimeMillis()
         return ordered.firstOrNull { !coolingFor(DIRECT_COOLDOWN_ID, it, now) }
-            ?: ordered.minByOrNull { cooldowns[cooldownKey(DIRECT_COOLDOWN_ID, it)] ?: 0L }!!
+            ?: ordered.minByOrNull { waitsUntil(DIRECT_COOLDOWN_ID, it, now) }!!
     }
 
     /**
@@ -1123,7 +1141,7 @@ object SpotifyAccountPool {
         val now = System.currentTimeMillis()
         val wait = retryAfterMs.coerceIn(DIRECT_MIN_COOLDOWN_MS, MAX_ACCOUNT_COOLDOWN_MS)
         val key = cooldownKey(DIRECT_COOLDOWN_ID, current)
-        cooldowns[key] = maxOf(cooldowns[key] ?: 0L, now + wait)
+        cooldowns[key] = maxOf(waitEnd(cooldowns[key], now), now + wait)
         saveCooldowns(app)
         val next = directAccount(app)
         publish()

@@ -11,21 +11,29 @@
 
 package com.music.spotui.ui.viewmodel
 
+import android.content.Context
 import androidx.compose.runtime.State
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.Response
+import com.music.spotui.additions.Additions
+import com.music.spotui.additions.LikedAdditions
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.liked.LikedFilter
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.SpotifyPlaybackContext
 import com.music.spotui.ui.repository.AppRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -42,12 +50,21 @@ import javax.inject.Inject
 class LikedSongsViewModel @Inject constructor(
     private val repository: AppRepository,
     private val currentSongState: CurrentSongState,
+    @ApplicationContext context: Context,
 ) : ViewModel() {
 
     private val _songs: MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Loading())
     val songs: StateFlow<Response<List<SongsModel>>> = _songs
 
+    /** The genre or mood the list is filtered by, and those on offer. */
+    internal val filter = LikedFilter(context, viewModelScope)
+
     private var refreshJob: Job? = null
+
+    private val _rowsArriving = MutableStateFlow(false)
+
+    /** True while a list that was not stored fills up: the rows shown are the first ones only. */
+    val rowsArriving: StateFlow<Boolean> = _rowsArriving
 
     companion object {
         @Volatile
@@ -93,18 +110,23 @@ class LikedSongsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.Main) {
             refreshJob?.cancel()
             _songs.value = Response.Loading()
+            filter.reset()
             refresh()
         }
     }
 
     init {
         activeInstance = this
-        Api.HomeCache.addRetireListener(accountRetired)
+        HomeCache.addRetireListener(accountRetired)
         prepareLikedSongs()
+        // Songs of other engines that are liked, unliked or given their cover meanwhile.
+        viewModelScope.launch {
+            Additions.all.map { it[LikedAdditions.LIST] }.distinctUntilChanged().drop(1).collect { refresh() }
+        }
     }
 
     override fun onCleared() {
-        Api.HomeCache.removeRetireListener(accountRetired)
+        HomeCache.removeRetireListener(accountRetired)
         if (activeInstance === this) activeInstance = null
         super.onCleared()
     }
@@ -123,11 +145,13 @@ class LikedSongsViewModel @Inject constructor(
         refreshJob?.cancel()
         // Answers emitted after an account change belong to the previous account; the check and
         // the assignment run together on the main thread, where the reset runs.
-        val generation = Api.HomeCache.generation()
+        val generation = HomeCache.generation()
+        _rowsArriving.value = _rowsArriving.value || _songs.value !is Response.Success
         refreshJob = viewModelScope.launch(Dispatchers.IO) {
-            repository.provideLikedSongs().collect {
-                withContext(Dispatchers.Main.immediate) { if (Api.HomeCache.generation() == generation) _songs.value = it }
+            repository.provideJoinedLikedSongs().collect {
+                withContext(Dispatchers.Main.immediate) { if (HomeCache.generation() == generation) _songs.value = it }
             }
+            _rowsArriving.value = false
         }
     }
 
@@ -142,6 +166,9 @@ class LikedSongsViewModel @Inject constructor(
     fun updateQueue(songs: List<SongsModel>) {
         currentSongState.replaceQueueByUser(songs, SpotifyPlaybackContext.likedSongs())
     }
+
+    /** Keeps the queue when it plays from [songs] already; see [CurrentSongState.continueList]. */
+    fun continueList(songs: List<SongsModel>) = currentSongState.continueList(songs, SpotifyPlaybackContext.likedSongs())
 
     /** Adds rows loaded after playback started from Liked Songs; see [CurrentSongState.followLoadedList]. */
     fun followLoadedRows(songs: List<SongsModel>): Boolean =

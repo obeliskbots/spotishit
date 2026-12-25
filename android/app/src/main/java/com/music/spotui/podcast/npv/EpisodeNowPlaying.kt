@@ -86,14 +86,15 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.podcast.PodcastExtras
 import com.music.spotui.stream.Lang
 import com.music.spotui.stream.SleepTimer
-import com.music.spotui.stream.SoundFx
+import com.music.spotui.stream.SpeedsAndEffects
+import com.music.spotui.ui.DateText
 import com.music.spotui.ui.components.AppModalBottomSheet
 import com.music.spotui.ui.components.ResilientArtworkImage
 import com.music.spotui.ui.components.verticalFadingEdges
 import com.music.spotui.ui.navigation.showRoute
+import com.music.spotui.ui.theme.AppSans
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 
@@ -109,7 +110,7 @@ private val Unread = Color.White.copy(alpha = 0.42f)
  * paused, the loop stops and updates only when [SongPlayer.positionMs] or [playing] changes.
  */
 @Composable
-private fun rememberEpisodePosition(playing: Boolean, intervalMs: Long = 90L): Long {
+internal fun rememberEpisodePosition(playing: Boolean, intervalMs: Long = 90L): Long {
     val clock = remember { com.music.spotui.ui.components.PlaybackProgressClock() }
     var position by remember {
         mutableLongStateOf(com.music.spotui.podcast.InsertedAds.toCatalogMs(SongPlayer.getCurrentPosition().coerceAtLeast(0L)))
@@ -288,8 +289,9 @@ private fun ChaptersSheet(chapters: List<Chapter>, onDismiss: () -> Unit) {
     }
 }
 
+/** A chapter with its start and length; a tap runs [onClick]. */
 @Composable
-private fun ChapterRow(chapter: Chapter, current: Boolean, onClick: () -> Unit) {
+internal fun ChapterRow(chapter: Chapter, current: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -299,7 +301,7 @@ private fun ChapterRow(chapter: Chapter, current: Boolean, onClick: () -> Unit) 
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                chapter.title,
+                Lang.name(chapter.title),
                 color = if (current) com.music.spotui.ui.theme.AppPalette else Color.White,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -346,7 +348,7 @@ private fun speedText(speed: Float): String {
 @Composable
 fun EpisodeSpeedButton() {
     val context = LocalContext.current
-    var speed by remember { mutableFloatStateOf(SoundFx.podcastSpeed(context)[0]) }
+    var speed by remember { mutableFloatStateOf(SpeedsAndEffects.podcastSpeed(context)[0]) }
     Box(
         Modifier
             .size(44.dp)
@@ -354,16 +356,16 @@ fun EpisodeSpeedButton() {
             .combinedClickable(
                 role = Role.Button,
                 onLongClick = {
-                    SoundFx.setPodcastSpeed(context, 1f)
+                    SpeedsAndEffects.setPodcastSpeed(context, 1f)
                     speed = 1f
                 },
             ) {
                 val index = SPEEDS.indexOfFirst { abs(it - speed) < 0.01f }
                 val next = SPEEDS[(index + 1).mod(SPEEDS.size)]
-                SoundFx.setPodcastSpeed(context, next)
+                SpeedsAndEffects.setPodcastSpeed(context, next)
                 speed = next
             }
-            .semantics { contentDescription = Lang.t("Playback speed") + " " + speedText(speed) },
+            .semantics { contentDescription = Lang.format("Playback speed {}", speedText(speed)) },
         contentAlignment = Alignment.Center,
     ) {
         Text(speedText(speed), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -380,7 +382,7 @@ fun EpisodeSkipButton(forward: Boolean) {
             .size(52.dp)
             .clip(CircleShape)
             .clickable(role = Role.Button) { PodcastExtras.skip(context, forward) }
-            .semantics { contentDescription = Lang.t(if (forward) "Forward {} seconds" else "Back {} seconds").replace("{}", seconds.toString()) },
+            .semantics { contentDescription = Lang.format(if (forward) "Forward {} seconds" else "Back {} seconds", seconds) },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(36.dp)) {
@@ -555,7 +557,7 @@ private fun CommentItem(comment: EpisodeComment, compact: Boolean, onReply: (Epi
             }
             if (revealed) {
                 Text(
-                    comment.text,
+                    Lang.name(comment.text),
                     color = Color.White,
                     fontSize = 14.sp,
                     lineHeight = 19.sp,
@@ -599,7 +601,7 @@ private fun CommentItem(comment: EpisodeComment, compact: Boolean, onReply: (Epi
                     Text(
                         if (showReplies) Lang.t("Hide replies")
                         else if (comment.replyCount == 1) Lang.t("View 1 reply")
-                        else Lang.t("View {} replies").replace("{}", comment.replyCount.toString()),
+                        else Lang.format("View {} replies", comment.replyCount),
                         color = Subdued,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -616,7 +618,7 @@ private fun CommentItem(comment: EpisodeComment, compact: Boolean, onReply: (Epi
                                         Text(reply.author.name.ifBlank { Lang.t("Listener") }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                         Text(" · " + timeAgo(reply.createdIso), color = Subdued, fontSize = 11.sp)
                                     }
-                                    Text(reply.text, color = Color.White, fontSize = 13.sp, lineHeight = 18.sp)
+                                    Text(Lang.name(reply.text), color = Color.White, fontSize = 13.sp, lineHeight = 18.sp)
                                 }
                             }
                         }
@@ -634,7 +636,7 @@ private fun CommentsCard(page: CommentPage) {
     Card {
         CardTitle(
             Lang.t("Comments"),
-            if (page.total > 0) Lang.t("Show all ({})").replace("{}", page.total.toString()) else null,
+            if (page.total > 0) Lang.format("Show all ({})", page.total) else null,
         ) { sheet = true }
         if (page.comments.isEmpty()) {
             Text(Lang.t("No comments yet. Be the first to share what you think."), color = Subdued, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
@@ -724,7 +726,7 @@ private fun CommentsSheet(startReply: EpisodeComment?, onDismiss: () -> Unit) {
                 replyTo?.let { target ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            Lang.t("Replying to {}").replace("{}", target.author.name.ifBlank { Lang.t("Listener") }),
+                            Lang.format("Replying to {}", target.author.name.ifBlank { Lang.t("Listener") }),
                             color = Subdued,
                             fontSize = 12.sp,
                             modifier = Modifier.weight(1f),
@@ -747,7 +749,7 @@ private fun CommentsSheet(startReply: EpisodeComment?, onDismiss: () -> Unit) {
                         BasicTextField(
                             value = draft,
                             onValueChange = { draft = it.take(500) },
-                            textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                            textStyle = TextStyle(color = Color.White, fontFamily = AppSans, fontSize = 14.sp),
                             cursorBrush = SolidColor(Color.White),
                             maxLines = 5,
                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Default),
@@ -796,7 +798,7 @@ private fun ChaptersCard(extras: EpisodeNow.Extras) {
     Card {
         CardTitle(
             Lang.t("Chapters"),
-            if (extras.chapters.size > 4) Lang.t("Show all ({})").replace("{}", extras.chapters.size.toString()) else null,
+            if (extras.chapters.size > 4) Lang.format("Show all ({})", extras.chapters.size) else null,
         ) { sheet = true }
         Text(
             Lang.t(if (extras.chaptersFromDescription) "Taken from the times in the episode description." else "These chapters are auto-generated."),
@@ -818,7 +820,7 @@ private fun ChaptersCard(extras: EpisodeNow.Extras) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        chapter.title,
+                        Lang.name(chapter.title),
                         color = if (chapter == current) com.music.spotui.ui.theme.AppPalette else Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -875,8 +877,8 @@ private fun AboutPodcastCard(show: com.music.spotui.podcast.ShowInfo, navControl
                 if (show.cover.isNotBlank()) ResilientArtworkImage(url = show.cover, modifier = Modifier.fillMaxSize(), compact = true)
             }
             Column(Modifier.weight(1f).padding(start = 12.dp).clickable { navController.navigate(showRoute(show.id, show.name)) }) {
-                Text(show.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (show.publisher.isNotBlank()) Text(show.publisher, color = Subdued, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Lang.name(show.name), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (show.publisher.isNotBlank()) Text(Lang.name(show.publisher), color = Subdued, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Box(
                 Modifier
@@ -897,9 +899,7 @@ private fun AboutPodcastCard(show: com.music.spotui.podcast.ShowInfo, navControl
 private fun releaseText(iso: String): String {
     if (iso.isBlank()) return ""
     return runCatching {
-        val date = Instant.parse(iso).atZone(ZoneId.systemDefault()).toLocalDate()
-        val pattern = if (date.year == java.time.LocalDate.now().year) "MMM d" else "MMM d, yyyy"
-        date.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+        DateText.day(Instant.parse(iso).atZone(ZoneId.systemDefault()).toLocalDate())
     }.getOrDefault("")
 }
 
@@ -907,7 +907,7 @@ private fun releaseText(iso: String): String {
 private fun AboutEpisodeCard(extras: EpisodeNow.Extras) {
     Card {
         CardTitle(Lang.t("About the episode"))
-        if (extras.title.isNotBlank()) Text(extras.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        if (extras.title.isNotBlank()) Text(Lang.name(extras.title), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         val meta = listOf(releaseText(extras.releaseIso), extras.durationMs.takeIf { it > 0 }?.let { minutes(it) }.orEmpty())
             .filter { it.isNotBlank() }.joinToString(" · ")
         if (meta.isNotBlank()) Text(meta, color = Subdued, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))

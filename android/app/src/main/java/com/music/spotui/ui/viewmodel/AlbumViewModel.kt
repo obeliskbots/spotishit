@@ -19,7 +19,9 @@ import com.music.spotui.data.entity.AlbumDetails
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.PhoneList
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.repository.AppRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -56,9 +58,20 @@ class AlbumViewModel @Inject constructor(
 
     val queue: State<List<SongsModel>> get() = currentSongState.queue
 
-    fun updateQueue(songs: List<SongsModel>) = currentSongState.replaceQueueByUser(songs)
+    /** The album shown, as the list its songs play from; null before it is known. */
+    private var list: PhoneList? = null
 
-    fun startShuffled(songs: List<SongsModel>) = currentSongState.startShuffled(songs)
+    /** Names the album as the list that plays, so that Now Playing leads back to it from any of its songs. */
+    private fun named(songs: List<SongsModel>) {
+        if (songs.isNotEmpty()) list?.let(currentSongState::nameStartedList)
+    }
+
+    fun updateQueue(songs: List<SongsModel>) = currentSongState.replaceQueueByUser(songs).also { named(songs) }
+
+    /** Keeps the queue when it plays from [songs] already; see [CurrentSongState.continueList]. */
+    fun continueList(songs: List<SongsModel>) = currentSongState.continueList(songs).also { named(songs) }
+
+    fun startShuffled(songs: List<SongsModel>) = currentSongState.startShuffled(songs).also { named(songs) }
 
     /** Pause/resume global playback (the header play button stays visible while playing). */
     fun setPlaying(playing: Boolean) {
@@ -77,26 +90,29 @@ class AlbumViewModel @Inject constructor(
 
     private var albumKey: String? = null
 
-    private var albumArtist: Pair<String, String>? = null
+    /** Loads the album that was asked for last again; null before the first one. */
+    private var loadAgain: (() -> Unit)? = null
 
     /**
-     * Loads the tracks for a specific album (resolved via Spotify search). An album opened before
-     * in this session is shown at once from [com.music.spotui.data.api.AlbumPageCache].
+     * Loads the tracks of the release [id], or, without an id, of the album a catalog search finds.
+     * An album opened before in this session is shown at once from
+     * [com.music.spotui.data.api.AlbumPageCache].
      */
-    fun loadAlbumSongs(name: String, artist: String = "") {
-        val key = "$name|$artist"
+    fun loadAlbumSongs(name: String, artist: String = "", id: String = "") {
+        val key = "$name|$artist|$id"
         if (albumKey == key) return
         albumKey = key
-        albumArtist = name to artist
+        list = PhoneList(name, albumRoute(name, artist, id = id))
+        loadAgain = { loadAlbumSongs(name, artist, id) }
         _details.value = null
-        com.music.spotui.data.api.AlbumPageCache.get(name, artist)?.let { page ->
+        com.music.spotui.data.api.AlbumPageCache.get(name, artist, id)?.let { page ->
             _details.value = page.details
             _songs.value = Response.Success(page.songs)
             return
         }
         _songs.value = Response.Loading()
         viewModelScope.launch(Dispatchers.IO) {
-            repository.provideAlbumPage(name, artist).collect { response ->
+            repository.provideAlbumPage(name, artist, id).collect { response ->
                 _songs.value = when (response) {
                     is Response.Success -> {
                         _details.value = response.data.details
@@ -111,9 +127,8 @@ class AlbumViewModel @Inject constructor(
 
     /** Loads the album shown again after a failed attempt. */
     fun reloadAlbumSongs() {
-        val (name, artist) = albumArtist ?: return
         albumKey = null
-        loadAlbumSongs(name, artist)
+        loadAgain?.invoke()
     }
 
     init {

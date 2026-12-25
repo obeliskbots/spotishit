@@ -1,0 +1,28 @@
+<!--
+  ~  Created by droidbaza on 23.12.2021
+  ~
+  ~  Copyright (c) 2021 . All rights reserved.
+  ~
+  ~  Licensed under the Apache License, Version 2.0 (the "License");
+  ~   you may not use this file except in compliance with the License.
+  ~  You may obtain a copy of the License at
+  ~
+  ~   http://www.apache.org/licenses/LICENSE-2.0
+  ~
+  ~   Unless required by applicable law or agreed to in writing, software
+  ~   distributed under the License is distributed on an "AS IS" BASIS,
+  ~   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  ~   See the License for the specific language governing permissions and
+  ~   limitations under the License.
+  ~
+  -->
+<!-- Search. The icons of the tabs are 24 dp, reach from 1.5 to 22.5 and have lines 2 wide. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17.22,15.93L21.7,21.19L20.16,22.5L15.69,17.26C14.24,18.22 12.65,18.7 10.9,18.7C9.74,18.7 8.62,18.48 7.56,18.02C6.5,17.57 5.58,16.96 4.81,16.19C4.05,15.43 3.44,14.51 2.98,13.45C2.53,12.38 2.3,11.27 2.3,10.1C2.3,8.94 2.53,7.82 2.98,6.76C3.44,5.69 4.05,4.78 4.81,4.01C5.58,3.24 6.5,2.63 7.56,2.18C8.62,1.73 9.74,1.5 10.9,1.5C12.07,1.5 13.18,1.73 14.25,2.18C15.31,2.63 16.23,3.24 16.99,4.01C17.76,4.78 18.37,5.69 18.82,6.76C19.28,7.82 19.51,8.94 19.51,10.1C19.51,10.84 19.41,11.56 19.23,12.27C19.04,12.98 18.78,13.64 18.44,14.25C18.1,14.86 17.69,15.42 17.22,15.93H17.22ZM10.9,16.68C11.79,16.68 12.65,16.51 13.46,16.16C14.27,15.81 14.97,15.34 15.55,14.75C16.14,14.17 16.61,13.47 16.96,12.66C17.31,11.85 17.48,10.99 17.48,10.1C17.48,9.21 17.31,8.36 16.96,7.55C16.61,6.74 16.14,6.04 15.55,5.45C14.97,4.87 14.27,4.4 13.46,4.05C12.65,3.7 11.79,3.52 10.9,3.52C10.01,3.52 9.16,3.7 8.35,4.05C7.54,4.4 6.84,4.87 6.25,5.45C5.67,6.04 5.2,6.74 4.85,7.55C4.5,8.36 4.33,9.21 4.33,10.1C4.33,10.99 4.5,11.85 4.85,12.66C5.2,13.47 5.67,14.17 6.25,14.75C6.84,15.34 7.54,15.81 8.35,16.16C9.16,16.51 10.01,16.68 10.9,16.68Z" />
+</vector>

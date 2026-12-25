@@ -11,14 +11,17 @@
 
 package com.music.spotui.ui.components
 
+import android.view.View
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,7 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
@@ -47,6 +52,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.stream.SettingsGlyphs
@@ -90,10 +96,15 @@ fun LineIcon(name: String, tint: Color, size: Dp = 22.dp, modifier: Modifier = M
     Canvas(modifier.size(size)) {
         drawIntoCanvas { canvas ->
             glyph.setBounds(0, 0, this.size.width.toInt(), this.size.height.toInt())
+            glyph.setLayoutDirection(if (layoutDirection == LayoutDirection.Rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR)
             glyph.draw(canvas.nativeCanvas)
         }
     }
 }
+
+/** Draws [block] mirrored in a layout that runs from right to left: for arrows that point along the text. */
+internal inline fun DrawScope.alongText(block: DrawScope.() -> Unit) =
+    scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f, block = block)
 
 /** A line icon in white on a round [fill], for a row that leads a page or a group. */
 @Composable
@@ -161,8 +172,9 @@ fun SettingsFooter(message: String, modifier: Modifier = Modifier) {
 
 /**
  * A row of a group: an optional line [icon], the [title], an optional [value] on the right and a
- * chevron when [chevron]. Pressing it shades the row, as in Settings; there is no ripple.
- * [trailing] replaces the value and chevron when given.
+ * chevron when [chevron]. Pressing it shades the row, as in Settings; there is no ripple. Where the
+ * title and the value have no room beside each other, as with large text, the value stands beneath.
+ * [end] replaces the value when given, and [trailing] the value and chevron.
  */
 @Composable
 fun SettingsRow(
@@ -176,6 +188,7 @@ fun SettingsRow(
     subtitle: String = "",
     chevron: Boolean = onClick != null,
     leading: (@Composable () -> Unit)? = null,
+    end: (@Composable RowScope.() -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     SettingsPressRow(onClick, modifier) {
@@ -185,42 +198,53 @@ fun SettingsRow(
             LineIcon(icon, iconTint)
             Box(Modifier.width(14.dp))
         }
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = com.music.spotui.stream.Lang.t(title),
-                color = titleColor,
-                fontSize = 16.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle.isNotEmpty()) {
+        FlowRow(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f),
+        ) {
+            val hasValue = trailing == null && value.isNotEmpty()
+            Column(
+                // A subtitle takes the lines it needs beside the value.
+                Modifier.then(if (subtitle.isEmpty()) Modifier else Modifier.weight(1f))
+                    .padding(end = if (hasValue || end != null) 10.dp else 0.dp),
+            ) {
                 Text(
-                    text = subtitle,
-                    color = SettingsLook.Muted,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
+                    text = com.music.spotui.stream.Lang.t(title),
+                    color = titleColor,
+                    fontSize = 16.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
                 )
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        color = SettingsLook.Muted,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
-        }
-        if (trailing != null) {
-            trailing()
-        } else {
-            if (value.isNotEmpty()) {
+            if (end != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, content = end)
+            } else if (hasValue) {
                 Text(
                     text = value,
                     color = SettingsLook.Muted,
                     fontSize = 15.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 10.dp).widthIn(max = 170.dp),
+                    modifier = Modifier.widthIn(max = 170.dp),
                 )
             }
-            if (chevron) {
-                LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
-            }
+        }
+        if (trailing != null) {
+            trailing()
+        } else if (chevron) {
+            LineIcon("chevron", SettingsLook.Faint, 16.dp, Modifier.padding(start = 4.dp))
         }
     }
 }
@@ -277,6 +301,7 @@ fun SettingsSwitchRow(
     SettingsRow(
         title = title,
         onClick = { onChange(!checked) },
+        modifier = Modifier.switchRow(checked),
         icon = icon,
         subtitle = subtitle,
         chevron = false,
@@ -292,7 +317,7 @@ fun SettingsSwitchRow(
                     uncheckedTrackColor = Color(0xFF39393D),
                     uncheckedBorderColor = Color.Transparent,
                 ),
-                modifier = Modifier.padding(start = 12.dp),
+                modifier = Modifier.partOfRow().padding(start = 12.dp),
             )
         },
     )

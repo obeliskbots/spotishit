@@ -12,6 +12,7 @@ package com.music.spotui.plugin.host.registry
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.music.spotui.plugin.api.PluginContract
 import org.json.JSONArray
 
 /**
@@ -113,10 +114,7 @@ class ProviderOrderingStore(
         capability: ProviderCapability,
         qualityTier: String? = null,
     ): List<String>? = synchronized(lock) {
-        if (!qualityTier.isNullOrBlank()) {
-            storage.getOrder(storageKey(capability, qualityTier))?.let { return it }
-        }
-        storage.getOrder(storageKey(capability, null))?.let { return it }
+        getSavedOrder(capability, qualityTier)?.let { return it }
         ProviderDefaults.seedFor(capability, qualityTier).takeIf { it.isNotEmpty() }
     }
 
@@ -125,8 +123,9 @@ class ProviderOrderingStore(
      * capability-wide order, or null when neither was saved (the [ProviderDefaults] seed applies).
      */
     fun getSavedOrder(capability: ProviderCapability, qualityTier: String? = null): List<String>? = synchronized(lock) {
-        if (!qualityTier.isNullOrBlank()) {
-            storage.getOrder(storageKey(capability, qualityTier))?.let { return it }
+        val tier = orderTier(capability, qualityTier)
+        if (!tier.isNullOrBlank()) {
+            storage.getOrder(storageKey(capability, tier))?.let { return it }
         }
         storage.getOrder(storageKey(capability, null))
     }
@@ -136,8 +135,19 @@ class ProviderOrderingStore(
      * [ProviderLineup]). They stay installed but are not asked at that tier until added back.
      */
     fun getLeftOut(capability: ProviderCapability, qualityTier: String? = null): Set<String> = synchronized(lock) {
-        storage.getOrder(leftOutKey(capability, qualityTier))?.toSet().orEmpty()
+        storage.getOrder(leftOutKey(capability, orderTier(capability, qualityTier)))?.toSet().orEmpty()
     }
+
+    /**
+     * The tier whose order applies at [qualityTier]. The listener arranges one order for playing
+     * compressed audio, that of High; Data saver asks the same sources for their small version.
+     */
+    private fun orderTier(capability: ProviderCapability, qualityTier: String?): String? =
+        if (capability == ProviderCapability.STREAM && qualityTier == PluginContract.Quality.DATA_SAVER) {
+            PluginContract.Quality.HIGH
+        } else {
+            qualityTier
+        }
 
     /**
      * Saves the sources asked at [qualityTier] for [capability] ([order]) together with the

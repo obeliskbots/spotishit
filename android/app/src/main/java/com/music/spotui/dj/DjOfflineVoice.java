@@ -14,6 +14,7 @@ package com.music.spotui.dj;
 import android.content.Context;
 import android.os.SystemClock;
 import android.util.Log;
+import com.music.spotui.threads.Workers;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -24,7 +25,6 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -45,11 +45,7 @@ final class DjOfflineVoice {
     static final String MARKER_MODEL = SupertonicEngine.MODELS[2];
     static final String[] MODELS = SupertonicEngine.MODELS;
     private static final String BUNDLED = "dj-voice-bundled";
-    private static final ScheduledExecutorService IDLE = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread worker = new Thread(r, "dj-voice-idle");
-        worker.setDaemon(true);
-        return worker;
-    });
+    private static final ScheduledExecutorService IDLE = Workers.timer("dj-voice-idle");
     private static DjOfflineVoice current;
     private static ScheduledFuture<?> release;
 

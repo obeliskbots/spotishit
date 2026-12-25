@@ -18,28 +18,29 @@ import com.music.spotui.plugin.api.v1.IExtensionNet
 import com.music.spotui.plugin.host.debug.ExtensionDebug
 import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * Host-side [IExtensionNet] implementation that executes HTTPS requests for a sandboxed
- * extension after checking [SitePolicy] on both the initial URL and every redirect target.
+ * extension after checking [SitePolicy] and [LocalNetworkAccess] on both the initial URL and every
+ * redirect target.
  */
 class ExtensionNetBroker(
     private val extensionId: String,
     private val allowedSites: List<String>,
     /** API 1.6: hosts the listener added for this extension ([ListenerSites]), read per request. */
     private val listenerSites: () -> List<String> = { emptyList() },
+    /** Whether the extension may request a file from the given byte to its end now. */
+    private val mayFetchRest: (from: Long) -> Boolean = { true },
+    /** Whether the host is on the local network while extensions may not reach that ([LocalNetworkAccess.refuses]). */
+    private val refusesLocal: (host: String) -> Boolean = { false },
     private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
-    private val transport: Transport = MethodAwareTransport(connectTimeoutMs, readTimeoutMs),
+    private val transport: Transport = ExtensionTransport(connectTimeoutMs, readTimeoutMs),
     private val onSiteDenied: (extensionId: String, url: String, reason: String) -> Unit = { id, url, reason ->
         runCatching { Log.w(TAG, "Refused request from $id to '$url': $reason") }
     },
@@ -49,6 +50,12 @@ class ExtensionNetBroker(
     private fun sites(): List<String> {
         val added = runCatching { listenerSites() }.getOrDefault(emptyList())
         return if (added.isEmpty()) allowedSites else allowedSites + added
+    }
+
+    /** True when [host] may not be asked because of the local network rule. Servers the listener added always may. */
+    private fun refused(url: String, host: String): Boolean {
+        val added = runCatching { listenerSites() }.getOrDefault(emptyList())
+        return SitePolicy.evaluate(url, added) !is SitePolicy.Decision.Allowed && refusesLocal(host)
     }
 
     /** Low-level single-hop HTTP execution hook, overridable for JVM unit tests. */
@@ -76,6 +83,10 @@ class ExtensionNetBroker(
         headers: MutableList<HeaderEntry>?,
         bodyFd: ParcelFileDescriptor?,
     ): ExtensionNetResponse {
+        val from = restStart(method, headers)
+        if (from != null && !mayFetchRest(from)) {
+            return ExtensionNetResponse(statusCode = 0, errorMessage = "Only the opening is needed for now")
+        }
         val started = System.currentTimeMillis()
         val response = try {
             performRequest(method, url, headers, bodyFd)
@@ -85,6 +96,14 @@ class ExtensionNetBroker(
         }
         recordRequest(method, url, response, response.errorMessage, started)
         return response
+    }
+
+    /** The first byte of a GET request for the rest of a file ("Range: bytes=N-"), or null for any other request. */
+    private fun restStart(method: String?, headers: List<HeaderEntry>?): Long? {
+        if (!method.isNullOrBlank() && !method.trim().equals("GET", ignoreCase = true)) return null
+        val range = headers?.firstOrNull { it.name.trim().equals("Range", ignoreCase = true) }?.value?.trim() ?: return null
+        if (!range.startsWith("bytes=", ignoreCase = true) || !range.endsWith("-")) return null
+        return range.substring("bytes=".length, range.length - 1).trim().toLongOrNull()?.takeIf { it > 0L }
     }
 
     /**
@@ -147,6 +166,9 @@ class ExtensionNetBroker(
             )
         }
         var currentHost = (initialDecision as SitePolicy.Decision.Allowed).normalizedHost
+        if (refused(currentUrl, currentHost)) {
+            return ExtensionNetResponse(statusCode = 0, errorMessage = LocalNetworkAccess.REFUSED)
+        }
 
         try {
             for (hop in 0..MAX_REDIRECTS) {
@@ -168,6 +190,9 @@ class ExtensionNetBroker(
                         )
                     }
                     val nextHost = (redirectDecision as SitePolicy.Decision.Allowed).normalizedHost
+                    if (refused(resolved, nextHost)) {
+                        return ExtensionNetResponse(statusCode = 0, errorMessage = LocalNetworkAccess.REFUSED)
+                    }
                     if (nextHost != currentHost) {
                         currentHeaders = currentHeaders.filterNot {
                             it.name.equals("Authorization", ignoreCase = true) ||
@@ -260,115 +285,6 @@ class ExtensionNetBroker(
         location
     }
 
-    /**
-     * Sends the WebDAV read methods in [WEBDAV_READ_METHODS] through OkHttp, because
-     * HttpURLConnection accepts only the standard HTTP methods, and everything else through
-     * [UrlConnectionTransport]. Redirects are never followed here; [performRequest] checks each one.
-     */
-    private class MethodAwareTransport(
-        private val connectTimeoutMs: Int,
-        private val readTimeoutMs: Int,
-    ) : Transport {
-        private val standard = UrlConnectionTransport(connectTimeoutMs, readTimeoutMs)
-        private val client by lazy {
-            okhttp3.OkHttpClient.Builder()
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .retryOnConnectionFailure(false)
-                .connectTimeout(connectTimeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS)
-                .readTimeout(readTimeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS)
-                .build()
-        }
-
-        override fun executeHop(
-            method: String,
-            url: String,
-            headers: List<HeaderEntry>,
-            bodyBytes: ByteArray?,
-        ): HopResponse {
-            if (method !in WEBDAV_READ_METHODS) return standard.executeHop(method, url, headers, bodyBytes)
-            val builder = okhttp3.Request.Builder().url(url)
-            var contentType: String? = null
-            for (entry in headers) {
-                val name = entry.name.trim()
-                if (name.isEmpty()) continue
-                if (name.equals("Content-Type", ignoreCase = true)) contentType = entry.value
-                builder.addHeader(name, entry.value)
-            }
-            val body = (bodyBytes ?: ByteArray(0)).toRequestBody(contentType?.toMediaTypeOrNull())
-            val response = client.newCall(builder.method(method, body).build()).execute()
-            val outHeaders = response.headers.map { (name, value) -> HeaderEntry(name, value) }
-            return HopResponse(
-                statusCode = response.code,
-                statusMessage = response.message,
-                headers = outHeaders,
-                bodyStream = response.body.byteStream(),
-                closeHandle = { response.close() },
-            )
-        }
-    }
-
-    private class UrlConnectionTransport(
-        private val connectTimeoutMs: Int,
-        private val readTimeoutMs: Int,
-    ) : Transport {
-        override fun executeHop(
-            method: String,
-            url: String,
-            headers: List<HeaderEntry>,
-            bodyBytes: ByteArray?,
-        ): HopResponse {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                requestMethod = method
-                connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
-                useCaches = false
-                for (entry in headers) {
-                    val name = entry.name.trim()
-                    if (name.isNotEmpty()) {
-                        addRequestProperty(name, entry.value)
-                    }
-                }
-                if (bodyBytes != null && method !in NO_BODY_METHODS) {
-                    doOutput = true
-                    setFixedLengthStreamingMode(bodyBytes.size)
-                }
-            }
-            if (bodyBytes != null && method !in NO_BODY_METHODS) {
-                conn.outputStream.use { out ->
-                    out.write(bodyBytes)
-                    out.flush()
-                }
-            }
-            val code = conn.responseCode
-            val msg = conn.responseMessage.orEmpty()
-            val outHeaders = mutableListOf<HeaderEntry>()
-            for ((k, values) in conn.headerFields) {
-                if (k == null) continue
-                for (v in values) {
-                    if (v != null) outHeaders += HeaderEntry(k, v)
-                }
-            }
-            val stream = if (method == "HEAD") {
-                null
-            } else {
-                try {
-                    conn.inputStream
-                } catch (_: IOException) {
-                    conn.errorStream
-                }
-            }
-            return HopResponse(
-                statusCode = code,
-                statusMessage = msg,
-                headers = outHeaders,
-                bodyStream = stream,
-                closeHandle = { conn.disconnect() },
-            )
-        }
-    }
-
     companion object {
         const val TAG = "ExtensionNet"
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
@@ -376,10 +292,6 @@ class ExtensionNetBroker(
         private const val MAX_REDIRECTS = 5
         private const val MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
-        private val NO_BODY_METHODS = setOf("GET", "HEAD")
-
-        /** WebDAV methods that only read, sent through OkHttp (API 1.6 library extensions). */
-        private val WEBDAV_READ_METHODS = setOf("PROPFIND", "REPORT", "SEARCH")
 
         private val threadIdx = AtomicInteger(0)
         private val pipeExecutor: ExecutorService = Executors.newCachedThreadPool { r ->

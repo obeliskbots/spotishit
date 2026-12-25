@@ -77,22 +77,24 @@ class LibraryRefreshTest {
     fun aPlaylistHeadProbeNeverExtendsTheFullRefreshDeadline() {
         val fullRefresh = 1_000L
         val thirtyMinutes = 30 * 60_000L
-        assertTrue(Api.canProbePlaylist(fullRefresh + thirtyMinutes - 1, fullRefresh))
-        assertFalse(Api.canProbePlaylist(fullRefresh + thirtyMinutes, fullRefresh))
-        assertFalse(Api.canProbePlaylist(fullRefresh, 0L))
+        assertTrue(ListFreshness.canProbePlaylist(fullRefresh + thirtyMinutes - 1, fullRefresh))
+        assertFalse(ListFreshness.canProbePlaylist(fullRefresh + thirtyMinutes, fullRefresh))
+        assertFalse(ListFreshness.canProbePlaylist(fullRefresh, 0L))
     }
     @Test
     fun aFewSongsWithoutADurationDoNotForceAFullRead() {
-        fun song(n: Int, durationMs: Int, trackId: String = "t$n") =
+        fun song(n: Int, durationMs: Int, trackId: String = "t$n".padEnd(22, '0')) =
             com.music.spotui.data.entity.SongsModel(n, "s$n", "", "", "", "", spotifyTrackId = trackId, durationMs = durationMs)
         val listed = (1..100).map { song(it, 180_000) }
-        assertFalse(Api.durationsMissing(listed))
+        assertFalse(ListFreshness.outdatedRows(listed))
         // The catalog sends no duration for a few tracks; reading the list again would not fill them.
-        assertFalse(Api.durationsMissing(listed.take(97) + (98..100).map { song(it, 0) }))
+        assertFalse(ListFreshness.outdatedRows(listed.take(97) + (98..100).map { song(it, 0) }))
         // A list held from before rows carried durations has none on most rows.
-        assertTrue(Api.durationsMissing((1..100).map { song(it, if (it <= 10) 180_000 else 0) }))
+        assertTrue(ListFreshness.outdatedRows((1..100).map { song(it, if (it <= 10) 180_000 else 0) }))
         // Rows without a track id (local files) are not counted.
-        assertFalse(Api.durationsMissing(listOf(song(1, 180_000), song(2, 0, trackId = ""))))
-        assertFalse(Api.durationsMissing(emptyList()))
+        assertFalse(ListFreshness.outdatedRows(listOf(song(1, 180_000), song(2, 0, trackId = ""))))
+        assertFalse(ListFreshness.outdatedRows(emptyList()))
+        // A local file listed before such rows were understood had its length in seconds as its id.
+        assertTrue(ListFreshness.outdatedRows(listed + song(101, 0, trackId = "140")))
     }
 }

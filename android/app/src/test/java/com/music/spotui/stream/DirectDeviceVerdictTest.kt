@@ -11,10 +11,19 @@
 
 package com.music.spotui.stream
 
+import android.app.Application
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
+/** Checks what counts as a refusal of this device and when Direct counts as in use. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class DirectDeviceVerdictTest {
 
     @Test
@@ -25,5 +34,37 @@ class DirectDeviceVerdictTest {
         assertFalse(DirectDeviceVerdict.isDeviceRefusal("Direct standby HTTP 403"))
         assertFalse(DirectDeviceVerdict.isDeviceRefusal("too many requests"))
         assertFalse(DirectDeviceVerdict.isDeviceRefusal(null))
+    }
+
+    @Test
+    fun aStartCountsAsUseForThreeDays() {
+        val context = RuntimeEnvironment.getApplication()
+        assertFalse(DirectDeviceVerdict.usedLately(context))
+        DirectDeviceVerdict.noteSuccess(context)
+        assertTrue(DirectDeviceVerdict.usedLately(context))
+        val prefs = context.getSharedPreferences("spotishit_direct_device", 0)
+        prefs.edit().putLong("started_at", System.currentTimeMillis() - DirectDeviceVerdict.USED_LATELY_MS - 1_000L).commit()
+        assertFalse(DirectDeviceVerdict.usedLately(context))
+    }
+
+    @Test
+    fun theFirstRefusalCountsAsDeclinedUntilDirectStartsASong() {
+        val context = RuntimeEnvironment.getApplication()
+        var changes = 0
+        DirectDeviceVerdict.onChange = { changes++ }
+        try {
+            assertFalse(DirectDeviceVerdict.declined(context))
+            DirectDeviceVerdict.noteRefusal(context, "track-1", "license rejected: HTTP 429")
+            assertFalse(DirectDeviceVerdict.declined(context))
+            DirectDeviceVerdict.noteRefusal(context, "track-1", "license rejected: HTTP 403")
+            assertTrue(DirectDeviceVerdict.declined(context))
+            assertFalse("one track is not a verdict on the device", DirectDeviceVerdict.unavailable(context))
+            assertEquals(1, changes)
+            DirectDeviceVerdict.noteSuccess(context)
+            assertFalse(DirectDeviceVerdict.declined(context))
+            assertEquals(2, changes)
+        } finally {
+            DirectDeviceVerdict.onChange = null
+        }
     }
 }

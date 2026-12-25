@@ -96,15 +96,18 @@ class ScrobbleQueue(private val file: File) {
     @Synchronized
     fun due(service: String, nowMs: Long, limit: Int): List<PendingListen> =
         loaded().asSequence()
-            .filter { it.service == service && it.notBefore <= nowMs }
+            .filter { it.service == service && it.readyAt(nowMs) <= nowMs }
             .sortedBy { it.track.startedAt }
             .take(limit)
             .toList()
 
-    /** The earliest time any listen of [service] may be sent again, or null when none waits. */
+    /** The earliest time after [nowMs] any listen of [service] may be sent again, or null when none waits. */
     @Synchronized
-    fun nextAttempt(service: String): Long? =
-        loaded().filter { it.service == service }.minOfOrNull { it.notBefore }
+    fun nextAttempt(service: String, nowMs: Long): Long? =
+        loaded().filter { it.service == service }.minOfOrNull { it.readyAt(nowMs) }
+
+    /** When a listen may be sent. A wait longer than any this queue sets comes from a clock that was set back. */
+    private fun PendingListen.readyAt(nowMs: Long): Long = if (notBefore > nowMs + MAX_WAIT_MS) nowMs else notBefore
 
     /** Removes listens that were accepted or permanently refused. */
     @Synchronized
@@ -130,10 +133,19 @@ class ScrobbleQueue(private val file: File) {
             val entry = list[i]
             if (entry.id !in set) continue
             val attempts = entry.attempts + 1
-            list[i] = entry.copy(attempts = attempts, notBefore = nowMs + maxOf(backoffMs(attempts), minimumWaitMs))
+            val wait = maxOf(backoffMs(attempts), minimumWaitMs).coerceAtMost(MAX_WAIT_MS)
+            list[i] = entry.copy(attempts = attempts, notBefore = nowMs + wait)
         }
         save()
     }
+
+    /**
+     * Puts every listen of [service] that is due at [nowMs] back, as [postpone] does. The service
+     * asked to wait, or did not answer, and says the same to the listens after the ones it was sent.
+     */
+    @Synchronized
+    fun postponeDue(service: String, nowMs: Long, minimumWaitMs: Long = 0) =
+        postpone(due(service, nowMs, Int.MAX_VALUE).map { it.id }, nowMs, minimumWaitMs)
 
     /** Lets every waiting listen be sent at once, for the Send now button. */
     @Synchronized
@@ -174,6 +186,8 @@ class ScrobbleQueue(private val file: File) {
 
     companion object {
         const val MAX_ENTRIES = 5_000
+
+        private const val MAX_WAIT_MS = 24 * 60 * 60_000L
 
         /** One minute after the first failure, doubling each time, at most six hours. */
         fun backoffMs(attempts: Int): Long {

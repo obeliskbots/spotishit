@@ -22,7 +22,10 @@ package com.music.spotui.video
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
+import android.view.View
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,13 +37,19 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.DefaultDashChunkSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.metrolist.music.utils.YTPlayerUtils
-import com.music.spotui.cache.BackgroundBudget
+import com.music.spotui.di.PlaybackRecoveryPolicy
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.plugin.host.media.RangedReadDataSource
+import com.music.spotui.plugin.host.media.StreamHeads
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +79,37 @@ internal object VideoClockRules {
     const val DEFAULT_LEAD_MS = 250L
     const val MAX_LEAD_MS = 1_500L
 
+    /** The lead of a seek to a moment that is already loaded, before one was measured. */
+    const val DEFAULT_NEAR_LEAD_MS = 120L
+
+    /** A picture ahead of the sound by up to this stands still until the sound arrives. */
+    const val HOLD_MS = 2_000L
+
+    /** A picture that is still loading is left alone while the sound is ahead by less than this. */
+    const val LOADING_BEHIND_MS = 10_000L
+
+    /** The drift allowed while the video's place in the song is still being measured. */
+    const val UNMEASURED_DRIFT_MS = 4_000L
+
+    /** What to do about a picture that is not where the sound is. */
+    enum class Move { FOLLOW, SEEK, WAIT, HOLD }
+
+    /**
+     * The move for a [driftMs] (positive when the picture is ahead). A seek discards what was
+     * requested and not yet received, so a picture that is loading ([ready] is false) is waited
+     * for and moved once it is there; without that a slow connection never shows a frame. [jumped]
+     * tells that the sound itself moved, and [sinceSeekMs] how long ago the picture was moved. Until
+     * the place of the video in the song is [measured], the sound's position is an estimate, and
+     * the picture keeps playing near it.
+     */
+    fun move(driftMs: Long, ready: Boolean, jumped: Boolean, sinceSeekMs: Long, measured: Boolean = true): Move = when {
+        abs(driftMs) <= (if (measured) SEEK_DRIFT_MS else UNMEASURED_DRIFT_MS) -> Move.FOLLOW
+        driftMs in 0..HOLD_MS -> Move.HOLD
+        !ready && driftMs in -LOADING_BEHIND_MS..0 && sinceSeekMs < LOADING_BEHIND_MS -> Move.WAIT
+        jumped || sinceSeekMs > SEEK_COOLDOWN_MS -> Move.SEEK
+        else -> Move.FOLLOW
+    }
+
     /**
      * The picture's speed for a [driftMs] (positive when the picture is ahead) at the sound's
      * [speed]: closing the drift over about a second, at most [MAX_NUDGE] either way.
@@ -91,9 +131,10 @@ internal object VideoClockRules {
  * the highest priority draws it; when the last surface goes away the player is kept for a few
  * seconds, so moving between screens does not load the video again.
  *
- * The picture follows the player that plays the video's sound ([SongPlayer.musicVideoClock]):
- * paused, it shows the exact frame; playing, a small drift is closed by a slight speed change and
- * a large one by a seek that aims ahead by the time seeks have been taking. Main thread.
+ * The picture follows the player that plays the video's sound ([SongPlayer.musicVideoClock]), or
+ * the matching moment of the song until that sound has taken over: paused, it shows the exact
+ * frame; playing, a small drift is closed by a slight speed change and a large one by a seek that
+ * aims ahead by the time seeks have been taking. Main thread.
  */
 @OptIn(UnstableApi::class)
 object MusicVideoEngine {
@@ -105,17 +146,27 @@ object MusicVideoEngine {
     const val PRIORITY_FULLSCREEN = 3
 
     private const val SYNC_MS = 250L
+    private const val JUMP_SYNC_MS = 60L
     private const val RELEASE_GRACE_MS = 4_000L
     private const val PREFS = "spotishit_music_video"
     private const val KEY_QUALITY = "quality"
 
-    private class Claim(val owner: Any, val view: TextureView, val priority: Int)
+    private class Claim(val owner: Any, val view: View, val priority: Int)
 
     private val claims = ArrayList<Claim>()
-    private var attached: TextureView? = null
+    private var attached: View? = null
     private var player: ExoPlayer? = null
     private var loadedVideoId: String? = null
     private var loadedUrl: String? = null
+
+    /** The addresses the loaded picture came from; other addresses for the same video are loaded again. */
+    private var loadedStreams: YTPlayerUtils.VideoPlaybackData? = null
+
+    private var loadedHeight = 0
+
+    /** Whether the player chooses the picture's size, and whether that failed for this video. */
+    private var adaptive = false
+    private var adaptiveFailed = false
     private var syncJob: Job? = null
     private var releaseJob: Job? = null
     private var appContext: Context? = null
@@ -123,13 +174,26 @@ object MusicVideoEngine {
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
     private var leadMs = VideoClockRules.DEFAULT_LEAD_MS
+    private var nearLeadMs = VideoClockRules.DEFAULT_NEAR_LEAD_MS
+
+    private val selection = PictureSelection()
+
+    /** Whether the last seek went to a moment that was already loaded. */
+    private var seekIsNear = false
+
+    /** Whether the picture stands still until the sound has caught up with it. */
+    private var holding = false
     private var seekIssuedAt = 0L
     private var lastSeekAt = 0L
     private var lastTarget = -1L
     private var lastTargetAt = 0L
 
     /** The surface whose first frame has been drawn, or null while the picture loads. */
-    var shownView by mutableStateOf<TextureView?>(null)
+    var shownView by mutableStateOf<View?>(null)
+        private set
+
+    /** Changes when the picture moves to another surface or another picture is loaded. */
+    var turn by mutableIntStateOf(0)
         private set
 
     /** The width of the picture divided by its height, as the decoder reports it. */
@@ -148,8 +212,11 @@ object MusicVideoEngine {
     var playing by mutableStateOf(false)
         private set
 
-    /** Lets [owner] show the picture on [view]; the claim with the highest [priority] draws it. */
-    fun claim(context: Context, owner: Any, view: TextureView, priority: Int) {
+    /**
+     * Lets [owner] show the picture on [view], a [SurfaceView] or a [TextureView]; the claim with
+     * the highest [priority] draws it.
+     */
+    fun claim(context: Context, owner: Any, view: View, priority: Int) {
         appContext = context.applicationContext
         if (heldHeight < 0) heldHeight = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_QUALITY, 0)
         claims.removeAll { it.owner === owner }
@@ -177,14 +244,14 @@ object MusicVideoEngine {
         active?.streams?.pictureOptions?.map { it.height }?.filter { it > 0 }?.distinct().orEmpty()
 
     /** The height Auto picks on the current network. */
-    fun autoHeight(context: Context): Int =
-        if (BackgroundBudget.unmetered(context)) MusicVideoMode.UNMETERED_HEIGHT else MusicVideoMode.METERED_HEIGHT
+    fun autoHeight(context: Context): Int = MusicVideoMode.networkHeight(context)
 
     /** Chooses the picture height, 0 for Auto, and keeps it for later videos. */
     fun setQuality(context: Context, height: Int) {
         heldHeight = height
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_QUALITY, height).apply()
         failedHeights.clear()
+        adaptiveFailed = false
         val active = MusicVideoMode.active ?: return
         if (player != null) load(active, keepPosition = true)
     }
@@ -199,11 +266,12 @@ object MusicVideoEngine {
         if (player == null || loadedVideoId != active.videoId) load(active, keepPosition = false)
         val p = player ?: return
         if (attached !== top.view) {
-            attached?.let { runCatching { p.clearVideoTextureView(it) } }
+            attached?.let { hide(p, it) }
             attached?.keepScreenOn = false
             shownView = null
             attached = top.view
-            p.setVideoTextureView(top.view)
+            turn++
+            show(p, top.view)
         }
         if (syncJob?.isActive != true) syncJob = scope.launch { syncLoop() }
     }
@@ -212,10 +280,42 @@ object MusicVideoEngine {
         val p = player
         attached?.let { view ->
             view.keepScreenOn = false
-            if (p != null) runCatching { p.clearVideoTextureView(view) }
+            if (p != null) hide(p, view)
         }
         attached = null
         shownView = null
+    }
+
+    private fun show(p: ExoPlayer, view: View) {
+        when (view) {
+            is SurfaceView -> {
+                view.holder.addCallback(surfaceLoss)
+                p.setVideoSurfaceView(view)
+            }
+            is TextureView -> p.setVideoTextureView(view)
+        }
+    }
+
+    private fun hide(p: ExoPlayer, view: View) {
+        when (view) {
+            is SurfaceView -> {
+                view.holder.removeCallback(surfaceLoss)
+                runCatching { p.clearVideoSurfaceView(view) }
+            }
+            is TextureView -> runCatching { p.clearVideoTextureView(view) }
+        }
+    }
+
+    /**
+     * The system takes a [SurfaceView]'s surface away while the app is hidden. The view counts as
+     * empty until the player has drawn on the next one.
+     */
+    private val surfaceLoss = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            shownView = null
+        }
     }
 
     /** The picture stream to play for [active]: the chosen height, else the tallest under Auto's limit. */
@@ -228,32 +328,68 @@ object MusicVideoEngine {
         return Triple(chosen.url, chosen.headers, chosen.height)
     }
 
+    /** The sizes of [streams] that Auto chooses from. */
+    private fun autoSizes(streams: YTPlayerUtils.VideoPlaybackData?): List<YTPlayerUtils.PictureOption> {
+        val limit = appContext?.let { autoHeight(it) } ?: return emptyList()
+        return PictureManifest.usable(streams?.pictureOptions.orEmpty()).filter { it.height <= limit }
+    }
+
+    /** Has the player begin with a size that is there soon, until the next frame is shown. */
+    private fun beginSoon() {
+        val start = PictureManifest.start(autoSizes(loadedStreams)) { StreamHeads.of(it) != null }
+        selection.startBitrate = start?.let { PictureManifest.bitrate(it.format) } ?: 0
+    }
+
+    /** The sizes under Auto's limit as one source the player chooses from, or null when only one can be played. */
+    private fun adaptiveSource(active: MusicVideoMode.Active, calls: DataSource.Factory): MediaSource? {
+        if (heldHeight > 0 || adaptiveFailed) return null
+        val sizes = autoSizes(active.streams)
+        if (sizes.size < 2) return null
+        val manifest = PictureManifest.of(sizes) ?: return null
+        return DashMediaSource.Factory(DefaultDashChunkSource.Factory(calls), null).createMediaSource(manifest)
+    }
+
     private fun load(active: MusicVideoMode.Active, keepPosition: Boolean) {
         val context = appContext ?: return
         val (url, headers, height) = pick(active) ?: return
-        if (url == loadedUrl && player != null) return
-        if (loadedVideoId != active.videoId) failedHeights.clear()
-        val clock = SongPlayer.musicVideoClock()
-        val start = if (keepPosition) player?.currentPosition ?: clock?.currentPosition ?: 0L else clock?.currentPosition ?: 0L
+        if (loadedVideoId != active.videoId) {
+            failedHeights.clear()
+            adaptiveFailed = false
+        }
+        val auto = heldHeight <= 0 && !adaptiveFailed
+        if (url == loadedUrl && player != null && auto == adaptive) return
+        val clock = clockOf(active)
+        val start = (if (keepPosition) player?.currentPosition else null)
+            ?: clock?.let { it.positionMs + if (it.playing) leadMs else 0L } ?: 0L
         val p = player ?: build(context).also { player = it }
         shownView = null
+        turn++
         loadedVideoId = active.videoId
+        loadedStreams = active.streams
         loadedUrl = url
         activeHeight = height
-        val source = RangedReadDataSource.youTubeFactory(headers, YTPlayerUtils.streamRangeBytesFor(url))
-        p.setMediaSource(ProgressiveMediaSource.Factory(source).createMediaSource(MediaItem.fromUri(url)), start)
-        p.playWhenReady = clock?.isPlaying == true
+        loadedHeight = height
+        val source = RangedReadDataSource.youTubeFactory(headers, YTPlayerUtils.streamRangeBytesFor(url), YTPlayerUtils.mediaCalls)
+        val sizes = adaptiveSource(active, source)
+        adaptive = auto
+        beginSoon()
+        p.setMediaSource(sizes ?: ProgressiveMediaSource.Factory(source).createMediaSource(MediaItem.fromUri(url)), start)
+        p.playWhenReady = clock?.playing == true
         p.prepare()
-        seekIssuedAt = SystemClock.uptimeMillis()
-        Log.i(TAG, "picture: ${height}p for ${active.videoId}")
+        holding = false
+        seekIsNear = false
+        lastSeekAt = SystemClock.uptimeMillis()
+        seekIssuedAt = lastSeekAt
+        Log.i(TAG, "picture: ${if (sizes != null) "up to " else ""}${height}p for ${active.videoId}")
     }
 
     private fun build(context: Context): ExoPlayer {
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 40_000, 800, 1_500)
-            .build()
+        // Until the song and the video are aligned the picture may still move, so little is loaded.
+        val buffering = PictureBuffering { MusicVideoMode.active?.phase == MusicVideoMode.Phase.FOUND }
         val built = ExoPlayer.Builder(context)
-            .setLoadControl(loadControl)
+            .setLoadControl(buffering)
+            .setTrackSelector(DefaultTrackSelector(context, selection))
+            .setBandwidthMeter(VideoBandwidth.meter(context))
             .build()
         built.volume = 0f
         built.trackSelectionParameters = built.trackSelectionParameters.buildUpon()
@@ -262,18 +398,24 @@ object MusicVideoEngine {
         built.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 shownView = attached
+                selection.startBitrate = 0
+                Log.i(TAG, "picture shown")
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    activeHeight = videoSize.height
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && seekIssuedAt > 0L) {
-                    leadMs = VideoClockRules.nextLead(leadMs, SystemClock.uptimeMillis() - seekIssuedAt)
+                    val took = SystemClock.uptimeMillis() - seekIssuedAt
+                    if (seekIsNear) nearLeadMs = VideoClockRules.nextLead(nearLeadMs, took) else leadMs = VideoClockRules.nextLead(leadMs, took)
                     seekIssuedAt = 0L
+                    // The sound went on while the picture loaded.
+                    MusicVideoMode.active?.takeIf { it.showsPicture }?.let { sync(built, it) }
                 }
             }
 
@@ -283,16 +425,33 @@ object MusicVideoEngine {
     }
 
     /**
-     * A refused address or a picture the phone cannot decode: the next lower height is tried,
-     * and above 1080p the H.264 ladder at 1080p and below.
+     * A refused address or a picture the phone cannot decode: the tallest picture is tried on its
+     * own, then the next lower height, and above 1080p the H.264 ladder at 1080p and below.
      */
     private fun onError(error: PlaybackException) {
         val active = MusicVideoMode.active ?: return
         val code = generateSequence<Throwable>(error) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         Log.w(TAG, "picture failed at ${activeHeight}p: ${error.errorCodeName}${code?.let { " (HTTP $it)" }.orEmpty()}")
-        failedHeights += activeHeight
-        if (activeHeight > 1080) failedHeights += active.streams?.pictureOptions?.filter { it.height > 1080 }?.map { it.height }.orEmpty()
+        val context = appContext
+        if (PlaybackRecoveryPolicy.isRefusedAddress(error) && context != null) {
+            // An address that ended: a new one shows the same picture again. The sync loop loads it.
+            scope.launch { if (!MusicVideoMode.renew(context, active.query) && MusicVideoMode.active === active) loadLower(active) }
+            return
+        }
+        loadLower(active)
+    }
+
+    /** Loads the tallest picture of [active] on its own, or the next one below a picture that failed. */
+    private fun loadLower(active: MusicVideoMode.Active) {
+        if (adaptive) {
+            adaptiveFailed = true
+            loadedUrl = null
+            load(active, keepPosition = true)
+            return
+        }
+        failedHeights += loadedHeight
+        if (loadedHeight > 1080) failedHeights += active.streams?.pictureOptions?.filter { it.height > 1080 }?.map { it.height }.orEmpty()
         val remaining = active.streams?.pictureOptions?.count { it.height !in failedHeights } ?: 0
         if (remaining == 0) return
         loadedUrl = null
@@ -310,20 +469,35 @@ object MusicVideoEngine {
                 delay(SYNC_MS)
                 continue
             }
-            if (loadedVideoId != active.videoId) load(active, keepPosition = false)
+            if (loadedVideoId != active.videoId) {
+                load(active, keepPosition = false)
+            } else if (loadedStreams !== active.streams) {
+                loadedStreams = active.streams
+                load(active, keepPosition = true)
+            }
             // A surface that claimed while no picture was shown is attached once there is one.
             if (attached == null) route()
-            val jumped = sync(p)
-            delay(if (jumped) 60L else SYNC_MS)
+            delay(sync(p, active))
         }
     }
 
-    /** Holds the picture to the sound once; returns true when the sound jumped since the last look. */
-    private fun sync(p: ExoPlayer): Boolean {
-        val clock = SongPlayer.musicVideoClock() ?: return false
-        val target = clock.currentPosition
-        val soundPlaying = clock.isPlaying
-        val speed = runCatching { clock.playbackParameters.speed }.getOrDefault(1f).coerceIn(0.25f, 4f)
+    /** The moment of the video to show, whether it moves on, and how fast. */
+    private class Clock(val positionMs: Long, val playing: Boolean, val speed: Float)
+
+    /** What the picture of [active] is held to: the video's sound, or the song while that still plays. */
+    private fun clockOf(active: MusicVideoMode.Active): Clock? {
+        val sound = (if (active.songSounds) SongPlayer.versionSwitchSong() else SongPlayer.musicVideoClock()) ?: return null
+        val at = sound.currentPosition
+        val speed = runCatching { sound.playbackParameters.speed }.getOrDefault(1f).coerceIn(0.25f, 4f)
+        return Clock(if (active.songSounds) active.timing.toVideo(at) else at, sound.isPlaying, speed)
+    }
+
+    /** Holds the picture to the sound once; returns the time until the next look. */
+    private fun sync(p: ExoPlayer, active: MusicVideoMode.Active): Long {
+        val clock = clockOf(active) ?: return SYNC_MS
+        val target = clock.positionMs
+        val soundPlaying = clock.playing
+        val speed = clock.speed
         val now = SystemClock.uptimeMillis()
         // A seek of the sound (or a new start) shows as a position that the elapsed time does not explain.
         val expected = if (lastTarget >= 0L && soundPlaying) lastTarget + ((now - lastTargetAt) * speed).toLong() else lastTarget
@@ -338,21 +512,28 @@ object MusicVideoEngine {
             if (abs(p.currentPosition - target) > VideoClockRules.PAUSED_SLACK_MS && p.playbackState != Player.STATE_BUFFERING) {
                 p.seekTo(target)
             }
-            return jumped
+            holding = false
+            return if (jumped) JUMP_SYNC_MS else SYNC_MS
         }
-        if (!p.playWhenReady) p.playWhenReady = true
         val drift = p.currentPosition - target
         val ready = p.playbackState == Player.STATE_READY
-        if (abs(drift) > VideoClockRules.SEEK_DRIFT_MS && (jumped || now - lastSeekAt > VideoClockRules.SEEK_COOLDOWN_MS)) {
-            p.seekTo(target + leadMs)
+        val move = VideoClockRules.move(drift, ready, jumped, now - lastSeekAt, measured = active.phase != MusicVideoMode.Phase.FOUND)
+        holding = move == VideoClockRules.Move.HOLD ||
+            holding && drift in VideoClockRules.NUDGE_FROM_MS..VideoClockRules.HOLD_MS
+        if (p.playWhenReady == holding) p.playWhenReady = !holding
+        if (holding) return drift.coerceIn(10L, SYNC_MS)
+        if (move == VideoClockRules.Move.SEEK) {
+            seekIsNear = target in p.currentPosition..p.bufferedPosition
+            if (!seekIsNear) beginSoon()
+            p.seekTo(target + if (seekIsNear) nearLeadMs else leadMs)
             p.setPlaybackSpeed(speed)
             lastSeekAt = now
             seekIssuedAt = now
-        } else if (ready) {
+        } else if (move == VideoClockRules.Move.FOLLOW && ready) {
             val wanted = VideoClockRules.nudgedSpeed(drift, speed)
             if (abs(p.playbackParameters.speed - wanted) > 0.002f) p.setPlaybackSpeed(wanted)
         }
-        return jumped
+        return if (jumped) JUMP_SYNC_MS else SYNC_MS
     }
 
     private fun stop() {
@@ -362,9 +543,12 @@ object MusicVideoEngine {
         player?.release()
         player = null
         loadedVideoId = null
+        loadedStreams = null
         loadedUrl = null
+        adaptive = false
         activeHeight = 0
         playing = false
+        holding = false
         lastTarget = -1L
     }
 }

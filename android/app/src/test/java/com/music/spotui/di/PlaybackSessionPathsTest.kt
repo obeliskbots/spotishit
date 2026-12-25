@@ -21,6 +21,7 @@ import com.music.spotui.data.preferences.resetSessionMemoryForTest
 import com.music.spotui.data.preferences.saveLastPlayback
 import com.music.spotui.data.api.Api
 import com.music.spotui.queue.QueueTools
+import com.music.spotui.play.LocalShuffle
 import com.music.spotui.stream.PlaybackQueue
 import com.music.spotui.ui.repository.AppRepository
 import com.music.spotui.ui.viewmodel.PlayerViewModel
@@ -62,6 +63,8 @@ class PlaybackSessionPathsTest {
         queueDir.deleteRecursively()
         resetSessionMemoryForTest()
         installApplication()
+        // The shuffle mode is process-wide, and a test before this one can have switched it on.
+        LocalShuffle.set("off")
     }
 
     /**
@@ -155,6 +158,32 @@ class PlaybackSessionPathsTest {
         assertStoredSessionIsTheCurrentState(state)
     }
 
+    /** The list the music plays from is known while it is shuffled, edited and after a restart. */
+    @Test
+    fun theStartedListStaysKnownWhileShuffledAndEdited() {
+        val list = SpotifyPlaybackContext.playlist("37i9dQZF1DXcBWIGoYBM5M")
+        val state = CurrentSongState()
+        val vm = PlayerViewModel(state, AppRepository(Api(context)))
+        state.replaceQueueByUser(songs(5), list)
+        select(state, state.queue.value, 0)
+        vm.playNext(songs(1, first = 100)[0])
+        assertEquals(null, state.spotifyPlaybackContext.value)
+        assertEquals(list, state.playingFrom)
+
+        state.startShuffled(songs(5), list)
+        select(state, state.queue.value, 0)
+        assertEquals(list, state.playingFrom)
+        drain(state)
+        resetSessionMemoryForTest()
+        val reopened = CurrentSongState()
+        SessionStartup.restore(context, reopened)
+        assertEquals(list, reopened.playingFrom)
+        if (reopened.shuffle.value) assertEquals(null, reopened.spotifyPlaybackContext.value)
+
+        state.replaceQueueByUser(songs(3, first = 50))
+        assertEquals(null, state.playingFrom)
+    }
+
     /** The stored session names the current song, its index and the whole current queue. */
     private fun assertStoredSessionIsTheCurrentState(state: CurrentSongState) {
         val currentQueue = state.queue.value
@@ -231,9 +260,7 @@ class PlaybackSessionPathsTest {
         state.updateSongState(a.coverUri, a.title, a.singer, false, a.id, 2, a.album)
         val vm = PlayerViewModel(state, AppRepository(Api(context)))
 
-        val position = PlayerViewModel::class.java.getDeclaredMethod("currentPositionIn", List::class.java)
-            .apply { isAccessible = true }
-        assertEquals(2, position.invoke(vm, state.queue.value))
+        assertEquals(2, vm.currentPositionIn(state.queue.value))
 
         assertEquals(1, QueueTools.playNext(context, vm, listOf(d)))
         assertEquals(listOf(a, b, a, d, c), state.queue.value)
@@ -482,7 +509,7 @@ class PlaybackSessionPathsTest {
         } finally {
             field.set(state, original)
             // The local shuffle mode is process-wide; later tests expect it off.
-            com.music.spotui.play.LocalShuffle.noted(state, false, emptyList<Any>())
+            com.music.spotui.play.LocalShuffle.noted(state, false, emptyList())
         }
     }
 

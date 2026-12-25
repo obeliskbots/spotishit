@@ -328,6 +328,7 @@ object HistoryImport {
                 albumId = known?.albumId,
                 albumName = listen.album.takeIf { it.isNotBlank() } ?: known?.albumName,
                 durationMs = listen.lengthMs.takeIf { it > 0 } ?: known?.durationMs ?: 0L,
+                leadArtist = known?.artistName,
             )
             val length = song.durationMs
             val countsAsPlay = PlayRule.counts(listen.playedMs, length)

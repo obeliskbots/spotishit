@@ -33,6 +33,10 @@ data class SpotifyAlbum(
     val label: String? = null,
     /** The album's copyright lines, in the order the answer gives them. */
     val copyrights: List<SpotifyCopyright> = emptyList(),
+    /** The album's artists with their pictures; filled only by the album request. */
+    val artistDetails: List<SpotifyArtist> = emptyList(),
+    /** Other releases of the album's first artist; filled only by the album request. */
+    val moreByArtist: List<SpotifyAlbum> = emptyList(),
 )
 
 /** One copyright line of an album: [type] is "C" for the work and "P" for the sound recording. */

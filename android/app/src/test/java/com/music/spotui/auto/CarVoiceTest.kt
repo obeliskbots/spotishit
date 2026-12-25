@@ -102,4 +102,17 @@ class CarVoiceTest {
         // "work" is not a word of "Workout".
         assertEquals(-1, CarVoice.best("work", names))
     }
+
+    @Test
+    fun theLongerWordsBeforeANameAreLeftOutWhole() {
+        assertEquals(CarVoice.Request("running", Kind.PLAYLIST, false), CarVoice.parse("start playing my running playlist"))
+        assertEquals(Kind.LIKED, CarVoice.parse("shuffle play liked songs").kind)
+    }
+
+    /** "Play Love Me Like You Do" started a playlist called "Love". */
+    @Test
+    fun aNameThatOnlyBeginsTheRequestIsNoCloseMatch() {
+        assertEquals(-1, CarVoice.best("love me like you do", listOf("Love"), 90))
+        assertEquals(0, CarVoice.best("running songs", listOf("Running"), 70))
+    }
 }

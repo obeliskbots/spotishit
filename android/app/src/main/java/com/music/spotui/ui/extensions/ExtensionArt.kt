@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.music.spotui.ui.components.alongText
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -38,7 +39,7 @@ import kotlin.math.sin
  * Everything is vector drawing, so it stays sharp at any size and needs no assets.
  */
 
-/** Direction of a [Chevron]. */
+/** Direction of a [Chevron]. Left and right change places in a layout that runs from right to left. */
 internal enum class ChevronDirection { Left, Right, Down, Up }
 
 /** Thin rounded chevron used for back, disclosure and expand affordances. */
@@ -60,7 +61,7 @@ internal fun Chevron(
             ChevronDirection.Down -> { path.moveTo(w * 0.15f, h * 0.35f); path.lineTo(w * 0.5f, h * 0.70f); path.lineTo(w * 0.85f, h * 0.35f) }
             ChevronDirection.Up -> { path.moveTo(w * 0.15f, h * 0.65f); path.lineTo(w * 0.5f, h * 0.30f); path.lineTo(w * 0.85f, h * 0.65f) }
         }
-        drawPath(path, color, style = stroke)
+        alongText { drawPath(path, color, style = stroke) }
     }
 }
 

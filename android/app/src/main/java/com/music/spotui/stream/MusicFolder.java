@@ -29,6 +29,10 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.music.spotui.data.entity.SongsModel;
+import com.music.spotui.data.preferences.DownloadCacheKt;
+import com.music.spotui.threads.Workers;
+import com.music.spotui.ui.components.Haptics;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -40,7 +44,7 @@ import java.util.Locale;
 import java.util.Arrays;
 import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import kotlin.Pair;
 
 /** Framework component for music folder. */
 public final class MusicFolder {
@@ -52,11 +56,7 @@ public final class MusicFolder {
     private static final String BACKUP_DIR = "retag-backup";
     private static volatile Context app;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "Spotishit-music-folder");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService WORK = Workers.single("Spotishit-music-folder");
 
     private MusicFolder() { }
 
@@ -104,20 +104,21 @@ public final class MusicFolder {
         return null;
     }
 
-    static String filename(Object song, File source) throws Exception {
+    static String filename(SongsModel song, File source) throws Exception {
         return filename(song, source, null);
     }
 
-    private static String filename(Object song, File source, File hint) throws Exception {
+    static String filename(SongsModel song, File source, File hint) throws Exception {
         String extension = extension(source);
         if (extension == null && hint != null) { extension = extension(hint); }
         if (extension == null) { throw new IOException("Unsupported audio file"); }
-        String title = DownloadReuse.text(song, "getTitle");
-        String artist = DownloadReuse.text(song, "getSinger");
-        String id = DownloadReuse.text(song, "getId");
+        String title = song.getTitle();
+        String artist = song.getSinger();
+        String id = String.valueOf(song.getId());
         String stem = (title + (artist.isEmpty() ? "" : " - " + artist)).replaceAll("[/\\\\:*?\"<>|\\p{Cntrl}]", "_").trim();
         if (stem.isEmpty() || stem.equals(".") || stem.equals("..")) { stem = "Track"; }
-        if (stem.length() > 70) { stem = stem.substring(0, 70); }
+        // A character of two parts, such as an emoji, is not cut in half: cards refuse such a name.
+        if (stem.length() > 70) { stem = stem.substring(0, Character.isHighSurrogate(stem.charAt(69)) ? 69 : 70); }
         return stem + " [" + id.replaceAll("[^A-Za-z0-9_-]", "_") + "]" + extension;
     }
 
@@ -154,7 +155,7 @@ public final class MusicFolder {
         }
     }
 
-    private static Saved store(Context context, Object song, File source, File hint) throws Exception {
+    private static Saved store(Context context, SongsModel song, File source, File hint) throws Exception {
         if (!source.isFile() || source.length() <= 0) { throw new IOException("Saved audio is missing"); }
         if (directory(context).equals(source.getCanonicalFile().getParentFile())) { return new Saved(source.getCanonicalFile(), null, false); }
         String name = filename(song, source, hint);
@@ -164,7 +165,7 @@ public final class MusicFolder {
         String key = "export:" + source.getCanonicalPath();
         SharedPreferences prefs = preferences(context);
         ContentResolver resolver = context.getContentResolver();
-        String previous = prefs.getString("saved:" + DownloadReuse.text(song, "getId"), prefs.getString(key, ""));
+        String previous = prefs.getString("saved:" + song.getId(), prefs.getString(key, ""));
         if (!previous.isEmpty()) {
             try {
                 Uri uri = Uri.parse(previous);
@@ -172,19 +173,20 @@ public final class MusicFolder {
                 if (extension(file).equals(extension(new File(name))) && Arrays.equals(digest(source), digest(file))) { return new Saved(file, uri, false); }
             } catch (Exception ignored) { }
         }
+        if (PublicFiles.getDirect()) { return storeDirect(context, source, path, name, bytes, modified); }
         ContentValues values = new ContentValues();
         values.put(MediaStore.Audio.Media.DISPLAY_NAME, name);
         values.put(MediaStore.Audio.Media.RELATIVE_PATH, path);
-        values.put(MediaStore.Audio.Media.TITLE, DownloadReuse.text(song, "getTitle"));
-        values.put(MediaStore.Audio.Media.ARTIST, DownloadReuse.text(song, "getSinger"));
-        values.put(MediaStore.Audio.Media.ALBUM, DownloadReuse.text(song, "getAlbum"));
+        values.put(MediaStore.Audio.Media.TITLE, song.getTitle());
+        values.put(MediaStore.Audio.Media.ARTIST, song.getSinger());
+        values.put(MediaStore.Audio.Media.ALBUM, song.getAlbum());
         String extension = extension(new File(name));
         String mime = ".mp3".equals(extension) ? "audio/mpeg" : ".flac".equals(extension) ? "audio/flac"
                 : ".wav".equals(extension) ? "audio/wav" : ".aac".equals(extension) ? "audio/aac"
                 : ".ogg".equals(extension) || ".opus".equals(extension) ? "audio/ogg" : "audio/mp4";
         values.put(MediaStore.Audio.Media.MIME_TYPE, mime);
         values.put(MediaStore.Audio.Media.IS_PENDING, 1);
-        Uri uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        Uri uri = resolver.insert(table(), values);
         if (uri == null) { throw new IOException("Music folder is unavailable"); }
         try {
             long copied = 0;
@@ -209,14 +211,37 @@ public final class MusicFolder {
         }
     }
 
-    private static void index(Context context, Object song, File file) throws Exception {
-        com.music.spotui.data.entity.SongsModel model = (com.music.spotui.data.entity.SongsModel) song;
-        com.music.spotui.data.preferences.DownloadCacheKt.addDownload(context, model, file.getAbsolutePath());
-        java.lang.reflect.Method method = com.music.spotui.data.preferences.DownloadCacheKt.class.getDeclaredMethod("index", Context.class);
-        method.setAccessible(true);
-        Object error = DownloadReuse.call(method.invoke(null, context), "getLastSaveError");
-        String path = com.music.spotui.data.preferences.DownloadCacheKt.downloadedPathForQuery(context, model.getUrl());
-        if (error != null && !error.toString().isEmpty() || !file.getAbsolutePath().equals(path)) { throw new IOException("Download index was not saved"); }
+    /** {@link #store} on Android 8 and 9, where the app writes the file into the public folder itself. */
+    private static Saved storeDirect(Context context, File source, String path, String name, long bytes, long modified) throws Exception {
+        Uri uri = PublicFiles.create(context, path, name, output -> {
+            try (FileInputStream input = new FileInputStream(source)) {
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = input.read(buffer)) != -1) { output.write(buffer, 0, count); }
+            }
+        });
+        try {
+            if (source.length() != bytes || source.lastModified() != modified) { throw new IOException("Saved audio changed during export"); }
+            File file = mediaFile(context, uri, bytes);
+            if (!Arrays.equals(digest(source), digest(file))) { throw new IOException("Saved music bytes do not match"); }
+            return new Saved(file, uri, true);
+        } catch (Exception error) {
+            try { PublicFiles.delete(context, uri); }
+            catch (Exception cleanup) { Log.w("SpotishitDownloads", "export cleanup failed " + cleanup.getClass().getSimpleName()); }
+            throw error;
+        }
+    }
+
+    /** The library's table of songs in the phone's shared storage, which has another name before Android 10. */
+    private static Uri table() {
+        return MediaStore.Audio.Media.getContentUri(PublicFiles.getDirect() ? "external" : MediaStore.VOLUME_EXTERNAL_PRIMARY);
+    }
+
+    private static void index(Context context, SongsModel song, File file) throws Exception {
+        DownloadCacheKt.addDownload(context, song, file.getAbsolutePath());
+        String error = DownloadCacheKt.downloadSaveError(context);
+        String path = DownloadCacheKt.downloadedPathForQuery(context, song.getUrl());
+        if (error != null && !error.isEmpty() || !file.getAbsolutePath().equals(path)) { throw new IOException("Download index was not saved"); }
     }
 
     private static void removeOwned(Context context, File source, File saved) {
@@ -225,7 +250,7 @@ public final class MusicFolder {
             File file = source.getCanonicalFile();
             if (file.equals(saved.getCanonicalFile()) || !file.exists()) { return; }
             String uri = preferences(context).getString("public:" + file, "");
-            if (!uri.isEmpty()) { context.getContentResolver().delete(Uri.parse(uri), null, null); return; }
+            if (!uri.isEmpty()) { PublicFiles.delete(context, Uri.parse(uri)); return; }
             File[] roots = {context.getFilesDir(), context.getCacheDir(), context.getExternalFilesDir(null)};
             for (File root : roots) {
                 if (root != null && file.toPath().startsWith(root.getCanonicalFile().toPath())) {
@@ -234,6 +259,12 @@ public final class MusicFolder {
                 }
             }
         } catch (Exception error) { Log.w("SpotishitDownloads", "saved music retained; old file cleanup failed " + error.getClass().getSimpleName()); }
+    }
+
+    /** Removes [previous], a song's earlier file, after its new one was saved in the chosen folder. */
+    static void removeReplaced(Context context, File previous) {
+        removeOwned(context, previous, new File(""));
+        if (previous.exists()) { DownloadRecognition.deleteReplacedFile(context, previous); }
     }
 
     /** Whether [file] is a file directly inside the managed music folder. */
@@ -265,7 +296,7 @@ public final class MusicFolder {
                 Uri uri = Uri.parse(stored);
                 if (canonical.equals(rowPath(context, uri))) { return uri; }
             }
-            Uri table = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            Uri table = table();
             try (Cursor cursor = context.getContentResolver().query(table, new String[]{"_id", "_data"}, "_data = ?", new String[]{canonical.getPath()}, null)) {
                 if (cursor == null || !cursor.moveToFirst()) { return null; }
                 if (!canonical.equals(new File(cursor.getString(1)).getCanonicalFile())) { return null; }
@@ -291,8 +322,8 @@ public final class MusicFolder {
         }
     }
 
-    /** Writes the bytes of [source] into the row behind [uri], truncating the previous content. */
-    private static void writeRow(Context context, Uri uri, File source) throws IOException {
+    /** Writes the bytes of [source] into [target] through its row [uri], truncating the previous content. */
+    private static void writeRow(Context context, Uri uri, File target, File source) throws IOException {
         try (FileInputStream input = new FileInputStream(source); OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
             if (output == null) { throw new IOException("Music folder is not writable"); }
             byte[] buffer = new byte[65536];
@@ -300,6 +331,8 @@ public final class MusicFolder {
             while ((count = input.read(buffer)) != -1) { output.write(buffer, 0, count); }
             output.flush();
         }
+        // Before Android 10 the library does not notice that a file was written through its row.
+        if (PublicFiles.getDirect()) { PublicFiles.scan(context, target); }
     }
 
     /**
@@ -322,7 +355,7 @@ public final class MusicFolder {
     /** Writes the original bytes back and reports whether the file now matches them. */
     private static boolean restoreOriginal(Context context, Uri uri, File target, File backup, byte[] originalDigest, long originalBytes, String journalKey) {
         try {
-            writeRow(context, uri, backup);
+            writeRow(context, uri, target, backup);
             if (target.length() == originalBytes && Arrays.equals(digest(target), originalDigest)) {
                 preferences(context).edit().remove(journalKey).commit();
                 backup.delete();
@@ -354,7 +387,7 @@ public final class MusicFolder {
      * @return the status of the tag step: TAGGED when the file was replaced with tagged content,
      *         otherwise the status that explains why nothing was written
      */
-    private static DownloadMetadata.Prepared.Status replaceInPlace(Context context, Object song, File target, File source,
+    private static DownloadMetadata.Prepared.Status replaceInPlace(Context context, SongsModel song, File target, File source,
                                                                    DownloadMetadata.Prepared prepared, boolean requireTags) throws Exception {
         Uri uri = registeredUri(context, target);
         if (uri == null) { throw new IOException("Saved music is not registered"); }
@@ -363,7 +396,7 @@ public final class MusicFolder {
             Log.i(REPAIR_LOG, "saved music unchanged name=" + target.getName() + " status=" + prepared.status);
             return prepared.status == DownloadMetadata.Prepared.Status.TAGGED ? DownloadMetadata.Prepared.Status.KEPT : prepared.status;
         }
-        if (requireTags && !prepared.tagged()) {
+        if (requireTags && !prepared.tagged() && prepared.status != DownloadMetadata.Prepared.Status.PARTLY) {
             Log.i(REPAIR_LOG, "saved music kept as it was; tags not written status=" + prepared.status + " name=" + target.getName());
             return prepared.status;
         }
@@ -385,7 +418,7 @@ public final class MusicFolder {
                     expectedBytes, Base64.encodeToString(originalDigest, Base64.NO_WRAP), originalBytes, prepared.tagged());
             if (!preferences(context).edit().putString(journalKey, journal).commit()) { throw new IOException("Replacement journal was not saved"); }
             try {
-                writeRow(context, uri, content);
+                writeRow(context, uri, target, content);
                 long rowBytes = awaitRowSize(context, uri, target, expectedBytes);
                 boolean bytesMatch = Arrays.equals(expectedDigest, digest(target));
                 if (!RepairRules.replacementVerified(expectedBytes, bytesMatch, rowBytes, target.length(), originalDuration, durationOf(target))) {
@@ -410,7 +443,8 @@ public final class MusicFolder {
     private static String outcomeLabel(DownloadMetadata.Prepared.Status status) {
         switch (status) {
             case TAGGED: return RepairRules.TAGGED;
-            case TIMED_OUT: return RepairRules.TIMED_OUT;
+            case TIMED_OUT:
+            case PARTLY: return RepairRules.TIMED_OUT;
             case FAILED: return RepairRules.FAILED;
             default: return RepairRules.UNCHANGED;
         }
@@ -418,12 +452,12 @@ public final class MusicFolder {
 
     /**
      * Tags one managed file in place. Returns the outcome label: "tagged" when the file was replaced
-     * with tagged content, "timed out" when FFmpeg hit its time limit (the original is kept and the
-     * file may be retried on a later start), "failed" when the tag step failed for another reason,
+     * with tagged content, "timed out" when FFmpeg hit its time limit or the catalog did not answer
+     * (the file may be retried on a later start), "failed" when the tag step failed for another reason,
      * and "unchanged" when there was nothing to add. An exception while replacing the file is
      * logged and reported as "failed" with the exception name. FFmpeg runs outside the lock.
      */
-    static String retag(Context context, Object song, File file) {
+    static String retag(Context context, SongsModel song, File file) {
         init(context);
         DownloadMetadata.Prepared prepared = null;
         File canonical = null;
@@ -456,7 +490,8 @@ public final class MusicFolder {
      * Each journal entry is resolved by digest: when the file holds the new content, the index and
      * tag stamp are updated; when it holds the original content, the backup is discarded; when the
      * original can be read from the backup, it is written back and verified. A file that matches
-     * neither state keeps its journal entry and backup for inspection.
+     * neither state keeps its journal entry and backup for inspection. Backups without any
+     * journal entry were left by a process that ended before the replacement began, and are deleted.
      */
     static synchronized void recoverRetags(Context context) {
         init(context);
@@ -464,6 +499,10 @@ public final class MusicFolder {
         List<String> keys = new ArrayList<>();
         for (String key : prefs.getAll().keySet()) {
             if (key.startsWith(JOURNAL)) { keys.add(key); }
+        }
+        if (keys.isEmpty()) {
+            File[] left = new File(context.getFilesDir(), BACKUP_DIR).listFiles();
+            if (left != null) { for (File backup : left) { backup.delete(); } }
         }
         for (String key : keys) {
             File target = new File(key.substring(JOURNAL.length()));
@@ -480,7 +519,7 @@ public final class MusicFolder {
                 long originalBytes = Long.parseLong(parts[4]);
                 boolean tagged = "1".equals(parts[5]);
                 if (target.isFile() && target.length() == expectedBytes && Arrays.equals(digest(target), expected)) {
-                    Object song = songForPath(context, target);
+                    SongsModel song = songForPath(context, target);
                     if (song != null) {
                         index(context, song, target);
                         if (tagged) { DownloadMetadata.saved(context, target); }
@@ -509,9 +548,9 @@ public final class MusicFolder {
     }
 
     /** The saved track whose index entry points at [file], or null when none does. */
-    private static Object songForPath(Context context, File file) throws Exception {
-        for (kotlin.Pair<com.music.spotui.data.entity.SongsModel, String> entry
-                : com.music.spotui.data.preferences.DownloadCacheKt.getDownloadedEntries(context)) {
+    private static SongsModel songForPath(Context context, File file) throws Exception {
+        for (Pair<SongsModel, String> entry
+                : DownloadCacheKt.getDownloadedEntries(context)) {
             if (new File(entry.getSecond()).getCanonicalFile().equals(file.getCanonicalFile())) { return entry.getFirst(); }
         }
         return null;
@@ -526,7 +565,7 @@ public final class MusicFolder {
      *
      * @return a short outcome, recorded and logged by the caller
      */
-    static synchronized String resolveDuplicate(Context context, Object song, File numbered) {
+    static synchronized String resolveDuplicate(Context context, SongsModel song, File numbered) {
         init(context);
         try {
             File copy = numbered.getCanonicalFile();
@@ -546,17 +585,17 @@ public final class MusicFolder {
             Uri originalUri = registeredUri(context, canonical);
             Uri copyUri = registeredUri(context, copy);
             if (originalUri == null || copyUri == null) { return "kept both: not registered"; }
-            String indexed = com.music.spotui.data.preferences.DownloadCacheKt.downloadedPathForQuery(context, ((com.music.spotui.data.entity.SongsModel) song).getUrl());
+            String indexed = DownloadCacheKt.downloadedPathForQuery(context, song.getUrl());
             if (indexed != null && new File(indexed).getCanonicalFile().equals(copy)) { index(context, song, canonical); }
-            for (kotlin.Pair<com.music.spotui.data.entity.SongsModel, String> entry
-                    : com.music.spotui.data.preferences.DownloadCacheKt.getDownloadedEntries(context)) {
+            for (Pair<SongsModel, String> entry
+                    : DownloadCacheKt.getDownloadedEntries(context)) {
                 if (new File(entry.getSecond()).getCanonicalFile().equals(copy)) { return "kept: still referenced by the index"; }
             }
-            int removed = context.getContentResolver().delete(copyUri, null, null);
+            int removed = PublicFiles.delete(context, copyUri);
             if (removed < 1 || copy.exists()) { return "kept: removal not confirmed"; }
             SharedPreferences prefs = preferences(context);
             SharedPreferences.Editor edit = prefs.edit().remove("public:" + copy.getPath());
-            String savedKey = "saved:" + DownloadReuse.text(song, "getId");
+            String savedKey = "saved:" + song.getId();
             if (copyUri.toString().equals(prefs.getString(savedKey, ""))) { edit.putString(savedKey, originalUri.toString()); }
             edit.commit();
             Log.i(REPAIR_LOG, "saved music identical copy removed name=" + copy.getName() + " kept=" + canonical.getName());
@@ -576,7 +615,8 @@ public final class MusicFolder {
      * seconds, so it runs afterwards on the lyrics thread ({@link LyricsEmbed#later}), which adds
      * the lyrics to the saved file when it finds them.
      */
-    public static File commit(Context context, Object song, File source, File fallback) {
+    public static File commit(Context context, Object model, File source, File fallback) {
+        SongsModel song = (SongsModel) model;
         init(context);
         File saved = inFolder(context, source)
                 ? commitManaged(context, song, source, fallback)
@@ -585,13 +625,20 @@ public final class MusicFolder {
         return saved;
     }
 
-    /** Tags a file that already lives in the music folder and replaces it in place. */
-    private static File commitManaged(Context context, Object song, File source, File fallback) {
+    /**
+     * Tags a file that already lives in the music folder and replaces it in place. A file that a
+     * player has open is left as it is and updated after the player closed it.
+     */
+    private static File commitManaged(Context context, SongsModel song, File source, File fallback) {
         DownloadMetadata.Prepared prepared = null;
         File canonical = null;
         try {
             canonical = source.getCanonicalFile();
             prepared = LyricsEmbed.prepare(context, song, canonical, fallback, false);
+            if (com.music.spotui.di.SongPlayer.isReadingFile(canonical.getPath())) {
+                LyricsEmbed.whenClosed(context, song, canonical);
+                return canonical;
+            }
             synchronized (MusicFolder.class) {
                 replaceInPlace(context, song, canonical, canonical, prepared, false);
             }
@@ -605,8 +652,10 @@ public final class MusicFolder {
     }
 
     /** Stores a private download (outside the music folder) under the music folder's lock. */
-    private static File commitPrivate(Context context, Object song, File source, File fallback) {
+    private static File commitPrivate(Context context, SongsModel song, File source, File fallback) {
         DownloadMetadata.Prepared prepared = LyricsEmbed.prepare(context, song, source, fallback, false);
+        // The storage permission of Android 8 and 9 may be on screen; its answer is not waited for under the lock.
+        PublicFiles.allowed(context, false);
         try {
             synchronized (MusicFolder.class) {
                 return storePrivate(context, song, source, prepared, fallback);
@@ -616,11 +665,11 @@ public final class MusicFolder {
         }
     }
 
-    private static File storePrivate(Context context, Object song, File source, DownloadMetadata.Prepared prepared, File fallback) {
+    private static File storePrivate(Context context, SongsModel song, File source, DownloadMetadata.Prepared prepared, File fallback) {
         Saved saved = null;
         File previous = null;
         try {
-            String path = com.music.spotui.data.preferences.DownloadCacheKt.downloadedPathForQuery(context, ((com.music.spotui.data.entity.SongsModel) song).getUrl());
+            String path = DownloadCacheKt.downloadedPathForQuery(context, song.getUrl());
             if (path == null || path.isEmpty()) {
                 path = DownloadRecognition.recognizedPath(context, song, null, true);
             }
@@ -636,7 +685,7 @@ public final class MusicFolder {
                 return canonical;
             }
             // A download again replaces the saved file whatever the two qualities are.
-            boolean again = PluginRoutes.INSTANCE.isRedownload(((com.music.spotui.data.entity.SongsModel) song).getUrl());
+            boolean again = PluginRoutes.INSTANCE.isRedownload(song.getUrl());
             if (previousManaged && !again) {
                 DownloadRecognitionRules.AudioCandidate existingCandidate = DownloadRecognition.inspectFile(context, previous);
                 DownloadRecognitionRules.AudioCandidate incomingCandidate = DownloadRecognition.inspectFile(context, prepared.file);
@@ -652,7 +701,7 @@ public final class MusicFolder {
             }
             saved = store(context, song, prepared.file, fallback);
             if (saved.uri != null) {
-                boolean registered = preferences(context).edit().putString("saved:" + DownloadReuse.text(song, "getId"), saved.uri.toString())
+                boolean registered = preferences(context).edit().putString("saved:" + song.getId(), saved.uri.toString())
                         .putString("public:" + saved.file.getCanonicalPath(), saved.uri.toString()).commit();
                 if (!registered) { throw new IOException("Saved music registration failed"); }
             }
@@ -672,7 +721,7 @@ public final class MusicFolder {
         } catch (Exception error) {
             Log.w("SpotishitDownloads", "music folder save failed; source retained " + error.getClass().getSimpleName(), error);
             if (saved != null && saved.created) {
-                try { context.getContentResolver().delete(saved.uri, null, null); }
+                try { PublicFiles.delete(context, saved.uri); }
                 catch (Exception ignored) { }
             }
             if (previous != null && previous.isFile()) {
@@ -684,13 +733,13 @@ public final class MusicFolder {
                     File local;
                     if (source.getCanonicalFile().equals(fallback.getCanonicalFile())) { local = source; }
                     else {
-                        local = com.music.spotui.data.preferences.DownloadCacheKt.commitDownloadPrivate(
-                                context, (com.music.spotui.data.entity.SongsModel) song, source, fallback);
+                        local = DownloadCacheKt.commitDownloadPrivate(
+                                context, song, source, fallback);
                     }
                     if (local == null || !local.isFile()) { return null; }
                     index(context, song, local);
                     removeOwned(context, previous, local);
-                    MAIN.post(() -> Lang.toast(context, "Music folder unavailable. Download kept in Spotishit; move it in Settings to retry.", Toast.LENGTH_LONG).show());
+                    MAIN.post(() -> Lang.toast(context, "Saved in Spotishit instead", Toast.LENGTH_LONG).show());
                     return local;
                 } catch (Exception fallbackError) { Log.w("SpotishitDownloads", "private save also failed; source retained " + fallbackError.getClass().getSimpleName()); }
             }
@@ -698,69 +747,94 @@ public final class MusicFolder {
         }
     }
 
+    /** Where downloads go, for the row in Settings: the folder inside Music, or the folder that was chosen. */
+    static String place(Context context) {
+        String chosen = DownloadFolder.name(context);
+        if (chosen == null) { return folder(context); }
+        return DownloadFolder.unavailable(context) ? Lang.t("Not available") : chosen;
+    }
+
     /**
-     * Settings > Data and storage > Music folder: the folder inside Music where downloads are saved,
-     * and an action that moves earlier downloads into it.
+     * Settings > Data and storage > Storage location: the phone or a folder of the listener's choice, such
+     * as one on an SD card, and an action that moves earlier downloads there.
      */
     static void page(Context context, SoundSettings.Host host, String parent) {
         host.open(TITLE, parent, () -> {
             LinearLayout column = host.content();
-            TextView[] location = new TextView[1];
-            location[0] = SettingsKit.row(column, SoundSettings.glyph(context, SoundIcons.LIBRARY), "Folder", folder(context), () -> {
-                EditText input = new EditText(context);
-                input.setSingleLine(true);
-                input.setText(preferences(context).getString("folder", "Spotishit"));
-                input.setSelectAllOnFocus(true);
-                android.widget.FrameLayout box = new android.widget.FrameLayout(context);
-                int pad = SettingsKit.dp(context, 20);
-                box.setPadding(pad, SettingsKit.dp(context, 8), pad, 0);
-                box.addView(input);
-                AlertDialog dialog = Lang.positive(Lang.negative(Lang.title(new AlertDialog.Builder(context), "Folder inside Music").setView(box), "Cancel", null), "Save", null).create();
-                dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                    String name = input.getText().toString().trim();
-                    if (!validFolder(name)) { input.setError(Lang.view("Use a folder name without slashes or special characters")); return; }
-                    preferences(context).edit().putString("folder", name).apply(); DownloadRecognition.rememberFolderName(context, name); DownloadRecognition.scheduleRefresh(context);
-                    Lang.setText(location[0], folder(context));
-                    dialog.dismiss();
-                }));
-                dialog.show();
-            });
-            boolean[] moving = new boolean[1];
-            TextView[] move = new TextView[1];
-            move[0] = SettingsKit.action(column, SoundSettings.glyph(context, SoundIcons.DOWNLOAD), "Move existing downloads here", SettingsKit.TEXT, () -> {
-                if (moving[0]) return;
-                moving[0] = true;
-                Lang.setText(move[0], "Moving…");
-                Context app = context.getApplicationContext();
-                WORK.execute(() -> {
-                    int exported = 0;
-                    int existing = 0;
-                    int failed = 0;
-                    try {
-                        List<kotlin.Pair<com.music.spotui.data.entity.SongsModel, String>> entries =
-                                com.music.spotui.data.preferences.DownloadCacheKt.getDownloadedEntries(app);
-                        for (kotlin.Pair<com.music.spotui.data.entity.SongsModel, String> entry : entries) {
-                            try {
-                                File source = new File(entry.getSecond());
-                                File saved = commit(app, entry.getFirst(), source, null);
-                                if (saved == null) { failed++; }
-                                else if (source.getCanonicalFile().equals(saved.getCanonicalFile())) { existing++; }
-                                else { exported++; }
-                            } catch (Exception error) { failed++; }
-                        }
-                    } catch (Exception error) { failed++; }
-                    String message = "Moved " + exported + "; already here " + existing + (failed == 0 ? "" : "; failed " + failed) + ". " + folder(app);
-                    MAIN.post(() -> {
-                        moving[0] = false;
-                        Lang.setText(move[0], "Move existing downloads here");
-                        Lang.toast(app, message, Toast.LENGTH_LONG).show();
+            Runnable redo = () -> TuneUi.again(host, () -> page(context, host, parent));
+            String chosen = DownloadFolder.name(context);
+            Context app = context.getApplicationContext();
+            if (!com.music.spotui.tvsync.TvMode.isTv(context)) {
+                SettingsKit.choice(column, SettingsRows.glyph(context, SoundIcons.DEVICE), "Phone", "", chosen == null, true, () -> {
+                    if (DownloadFolder.chosen(app) == null) return;
+                    WORK.execute(() -> {
+                        DownloadFolder.INSTANCE.choose(app, null);
+                        MAIN.post(redo);
                     });
                 });
-            });
-            SettingsKit.footer(column, "Files stay on your phone after Spotishit is uninstalled.");
+                SettingsKit.choice(column, SettingsRows.glyph(context, SoundIcons.FOLDER), chosen == null ? "Choose folder" : Lang.name(chosen),
+                        DownloadFolder.unavailable(context) ? "Not available" : "", chosen != null, true, () -> DownloadFolderPicker.open(context, redo));
+            }
+            SettingsKit.header(column, "Downloads");
+            if (chosen == null) { folderRow(context, column); }
+            moveRow(context, column);
+            if (chosen == null) { SettingsKit.footer(column, "Files stay on your phone after Spotishit is uninstalled."); }
         });
     }
 
-    /** The name of the Music folder page in Settings. */
-    static final String TITLE = "Music folder";
+    /** The name of the folder inside Music, which can be changed. */
+    private static void folderRow(Context context, LinearLayout column) {
+        TextView[] location = new TextView[1];
+        location[0] = SettingsKit.row(column, SettingsRows.glyph(context, SoundIcons.FOLDER), "Folder", folder(context), () -> {
+            EditText input = new EditText(context);
+            Haptics.follow(input);
+            input.setSingleLine(true);
+            input.setText(preferences(context).getString("folder", "Spotishit"));
+            input.setSelectAllOnFocus(true);
+            AlertDialog dialog = Lang.positive(AppAlert.form(context, "Folder inside Music", input), "Save", null).create();
+            dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String name = input.getText().toString().trim();
+                if (!validFolder(name)) { input.setError(Lang.view("Use a folder name without slashes or special characters")); return; }
+                preferences(context).edit().putString("folder", name).apply(); DownloadRecognition.rememberFolderName(context, name); DownloadRecognition.scheduleRefresh(context);
+                Lang.setText(location[0], folder(context));
+                dialog.dismiss();
+            }));
+            dialog.show();
+        });
+    }
+
+    /** Moves earlier downloads to where new ones go. Songs of sources that keep them with the app stay there. */
+    private static void moveRow(Context context, LinearLayout column) {
+        boolean[] moving = new boolean[1];
+        TextView[] move = new TextView[1];
+        move[0] = SettingsKit.action(column, SettingsRows.glyph(context, SoundIcons.DOWNLOAD), "Move existing downloads here", SettingsKit.TEXT, () -> {
+            if (moving[0]) return;
+            moving[0] = true;
+            Lang.setText(move[0], "Moving…");
+            Context app = context.getApplicationContext();
+            WORK.execute(() -> {
+                if (DownloadFolder.chosen(app) == null) { PublicFiles.allowed(app, true); }
+                int moved = 0;
+                int failed = 0;
+                for (Pair<SongsModel, String> entry : DownloadMetadata.savedEntries(app)) {
+                    // Podcast episodes stay with the app; the folder holds music.
+                    if (com.music.spotui.podcast.EpisodeDownloads.isEpisode(entry.getFirst().getUrl())) { continue; }
+                    DownloadFolder.Moved result;
+                    try { result = DownloadFolder.move(app, entry.getFirst(), entry.getSecond()); }
+                    catch (Exception error) { result = DownloadFolder.Moved.FAILED; }
+                    if (result == DownloadFolder.Moved.YES) { moved++; }
+                    else if (result == DownloadFolder.Moved.FAILED) { failed++; }
+                }
+                DownloadRecognition.refresh(app);
+                String message = failed > 0 ? Lang.format("Not moved: {}", failed) : moved == 1 ? Lang.t("Moved 1 song") : Lang.format("Moved {} songs", moved);
+                MAIN.post(() -> {
+                    moving[0] = false;
+                    Lang.setText(move[0], message);
+                });
+            });
+        });
+    }
+
+    /** The name of the page in Settings. */
+    static final String TITLE = "Storage location";
 }

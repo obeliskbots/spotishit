@@ -14,6 +14,8 @@ import android.util.Log
 import android.util.LruCache
 import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.models.SpotifyAlbum
+import com.music.spotui.threads.Workers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -30,6 +32,8 @@ object DownloadTrackInfo {
 
     private const val TAG = "SpotishitTags"
     private const val TIMEOUT_MS = 8_000L
+    private const val ASK_AGAIN_MS = 1_500L
+    private val CATALOG_ID = Regex("[A-Za-z0-9]{22}")
 
     /** What the tags of one track receive. Any value may be missing. */
     class Info(
@@ -38,23 +42,36 @@ object DownloadTrackInfo {
         @JvmField val discNumber: Int?,
         @JvmField val albumArtist: String?,
         @JvmField val releaseDate: String?,
+        /** The first of the album's artists, for sorting its songs into folders. */
+        val firstAlbumArtist: String? = null,
     )
 
+    private val ahead = Workers.background("Spotishit-track-details")
     private val albums = LruCache<String, SpotifyAlbum>(16)
     private val albumOfTrack = LruCache<String, String>(256)
 
+    /** True when [trackId] is a catalog id, whose release details can be looked up. */
+    @JvmStatic
+    fun isCatalogId(trackId: String): Boolean = CATALOG_ID.matches(trackId)
+
     /**
-     * Looks up [trackId] (a 22-character catalog id). Blocks for at most a few seconds and must
-     * not be called on the main thread. Returns null when nothing could be found.
+     * Looks up [trackId] (a 22-character catalog id) and asks once more when there was no answer.
+     * Blocks for at most a few seconds and must not be called on the main thread. Returns null
+     * when nothing could be found.
      */
     @JvmStatic
     fun lookup(trackId: String): Info? {
-        if (!trackId.matches(Regex("[A-Za-z0-9]{22}"))) return null
+        if (!isCatalogId(trackId)) return null
         // A network lookup never holds up the interface; the file is then tagged without them.
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return null
         return runCatching {
-            runBlocking { withTimeoutOrNull(TIMEOUT_MS) { find(trackId) } }
+            runBlocking { withTimeoutOrNull(TIMEOUT_MS) { find(trackId) ?: run { delay(ASK_AGAIN_MS); find(trackId) } } }
         }.onFailure { Log.w(TAG, "track details unavailable: ${it.javaClass.simpleName}") }.getOrNull()
+    }
+
+    /** Looks up [trackId] while its file is still being downloaded, so the tags need not wait for it. */
+    fun lookAhead(trackId: String) {
+        if (isCatalogId(trackId)) ahead.execute { lookup(trackId) }
     }
 
     private suspend fun find(trackId: String): Info? {
@@ -82,6 +99,7 @@ object DownloadTrackInfo {
             discNumber = discNumber,
             albumArtist = artists.takeIf { it.isNotEmpty() }?.joinToString(", "),
             releaseDate = date?.takeIf { it.isNotBlank() }?.let(::shortDate),
+            firstAlbumArtist = artists.firstOrNull(),
         )
     }
 

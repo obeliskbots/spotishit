@@ -173,6 +173,53 @@ class BundleRuntimeTest {
     }
 
     @Test
+    fun storageBrokerAppendsChangedValuesAndReadsThemBack() {
+        val dataDir = tempFolder.newFolder("ext-changes")
+        val settings = File(dataDir, "kv.json")
+        val broker = ExtensionStorageBroker(dataDir)
+        broker.replaceSettings("""{"guid":"g1","old":"x"}""")
+        val written = settings.readText()
+
+        broker.putString("song", "first\nline")
+        broker.putString("song", "second")
+        broker.putLong("until", 5_000_000_000L)
+        broker.putBoolean("on", true)
+        assertEquals("a changed value leaves the settings file alone", written, settings.readText())
+
+        // A removed value is in neither file any more.
+        val changes = File(dataDir, "kv.changes")
+        broker.remove("old")
+        assertFalse("old" in settings.readText())
+        assertFalse(changes.exists())
+
+        // A line that a lost process cut short is skipped, and the change after it is kept.
+        changes.appendText("\n{\"guid\":\"g")
+        val reopened = ExtensionStorageBroker(dataDir)
+        reopened.putInt("count", 3)
+
+        val reloaded = ExtensionStorageBroker(dataDir)
+        assertEquals("g1", reloaded.getString("guid", null))
+        assertEquals("second", reloaded.getString("song", null))
+        assertEquals(5_000_000_000L, reloaded.getLong("until", 0L))
+        assertTrue(reloaded.getBoolean("on", false))
+        assertEquals(3, reloaded.getInt("count", 0))
+        assertFalse("old" in reloaded.keys())
+
+        // The same value again is no change.
+        val size = changes.length()
+        reloaded.putString("song", "second")
+        assertEquals(size, changes.length())
+
+        // Changes that outgrow the settings are folded into them.
+        repeat(400) { reloaded.putString("song", "value $it ".padEnd(100, '.')) }
+        assertTrue(changes.length() < 20_000L)
+        assertEquals(reloaded.settingsJson(), ExtensionStorageBroker(dataDir).settingsJson())
+        reloaded.clear()
+        assertFalse(changes.exists())
+        assertEquals("{}", settings.readText())
+    }
+
+    @Test
     fun storageBrokerServesStoredFilesWhenOverQuotaButRefusesNewWrites() {
         val dataDir = tempFolder.newFolder("ext-full")
         val broker = ExtensionStorageBroker(dataDir, quotaBytes = 1024L)
@@ -255,11 +302,13 @@ class BundleRuntimeTest {
         val badSigRes = verifier.verify(unsignedMod, pkHex, null)
         assertTrue(badSigRes is BundleVerificationResult.Invalid)
         assertEquals("bad_signature", (badSigRes as BundleVerificationResult.Invalid).reasonCode)
+        assertEquals("This extension file is damaged", badSigRes.plainMessage)
 
         // Wrong signer key -> refused as untrusted.
         val wrongSigner = verifier.verify(validFile, otherPkHex, validSha)
         assertTrue(wrongSigner is BundleVerificationResult.Invalid)
         assertEquals("untrusted_signer", (wrongSigner as BundleVerificationResult.Invalid).reasonCode)
+        assertEquals(ExternalBundleVerifier.REFUSED_UNTRUSTED_MESSAGE, wrongSigner.plainMessage)
 
         // Native .so inside bundle -> refused even if validly signed.
         val nativeBundle = File(tempFolder.root, "native.sxt")
@@ -281,7 +330,8 @@ class BundleRuntimeTest {
     @Test
     fun repositoryInstallUpdateRollbackAndUninstallKeepOrRemoveDataCorrectly() {
         val (sk, pkHex) = testKeyPair(seedByte = 0x33)
-        val repo = BundleRepository(tempFolder.newFolder("extensions"))
+        val new = ArrayList<String>()
+        val repo = BundleRepository(tempFolder.newFolder("extensions"), onNew = { new += it })
         val verifier = BundleVerifier(trustedSignerKeys = setOf(pkHex))
 
         fun buildVersion(ver: String): File {
@@ -334,10 +384,24 @@ class BundleRuntimeTest {
         assertEquals("1.0.0", rolled!!.activeVersion)
         assertEquals("high", repo.storageBrokerFor("com.music.spotui.plugin.upd").getString("quality", null))
 
+        // Installing the version that is there already replaces its files and leaves nothing else behind.
+        val folder = repo.extensionDirFor("com.music.spotui.plugin.upd")
+        File(folder, "1.0.0/leftover").writeText("old")
+        val again = repo.installVerified(v1File, v1Valid)
+        assertEquals("1.0.0", again.activeVersion)
+        assertFalse(File(folder, "1.0.0/leftover").exists())
+        assertEquals("dex-1.0.0", File(folder, "1.0.0/classes.dex").readText())
+        assertEquals(emptyList<String>(), folder.list().orEmpty().filter { it.startsWith(".") })
+
         // Uninstall deletes files/extensions/<id> completely.
         assertTrue(repo.uninstall("com.music.spotui.plugin.upd"))
         assertFalse(repo.extensionDirFor("com.music.spotui.plugin.upd").exists())
         assertNull(repo.findInstalled("com.music.spotui.plugin.upd"))
+
+        // What was kept for it elsewhere is forgotten again when it is added anew, but not by an update.
+        assertEquals(listOf("com.music.spotui.plugin.upd"), new)
+        repo.installVerified(v2File, v2Valid)
+        assertEquals(List(2) { "com.music.spotui.plugin.upd" }, new)
     }
 
     @Test

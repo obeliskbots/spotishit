@@ -24,6 +24,11 @@ import org.junit.Test
 /** The rules of Spotify Catchup, above all the ones that keep a play from being sent twice. */
 class CatchupRulesTest {
 
+    @Test
+    fun whileNothingChangesTheLooksMoveApart() {
+        assertEquals(listOf(1L, 1L, 1L, 2L, 4L, 8L, 8L), (1..7).map { CatchupRules.waitMs(it) / 60_000L })
+    }
+
     // ---- recording a listen ---------------------------------------------------------------
 
     @Test
@@ -145,6 +150,8 @@ class CatchupRulesTest {
     fun theSameSongResumedSoonContinuesTheListen() {
         assertTrue(CatchupRules.continues("t1", 60_000L, 1_000_000L, "t1", 61_000L, 1_000_000L + 5 * 60_000L))
         assertTrue(CatchupRules.continues("t1", 60_000L, 1_000_000L, "t1", 56_000L, 1_000_000L))
+        // A song that Spotify has recorded is saved only once: it played on for a minute after that.
+        assertTrue(CatchupRules.continues("t1", 28_000L, 1_000_000L, "t1", 90_000L, 1_000_000L + 100_000L))
     }
 
     @Test
@@ -153,8 +160,13 @@ class CatchupRulesTest {
         assertFalse(CatchupRules.continues("t1", 60_000L, 0L, "t1", 60_000L, CatchupRules.RESUME_WINDOW_MS + 1L))
         assertFalse(CatchupRules.continues("t1", 60_000L, 0L, "t1", 0L, 1_000L))
         assertFalse(CatchupRules.continues("t1", 60_000L, 0L, "t1", 120_000L, 1_000L))
-        // A clock that went backwards is not trusted.
-        assertFalse(CatchupRules.continues("t1", 60_000L, 10_000L, "t1", 60_000L, 5_000L))
+    }
+
+    /** The time that passed is not known then. Two listens of one song would count it twice. */
+    @Test
+    fun aClockSetBackDoesNotSplitAListen() {
+        assertTrue(CatchupRules.continues("t1", 60_000L, 10_000_000L, "t1", 60_000L, 5_000_000L))
+        assertFalse("a song started again", CatchupRules.continues("t1", 60_000L, 10_000_000L, "t1", 0L, 5_000_000L))
     }
 
     // ---- keys and plans ---------------------------------------------------------------------
@@ -181,10 +193,19 @@ class CatchupRulesTest {
     // ---- when it may run ----------------------------------------------------------------------
 
     private val ready = CatchupRules.Conditions(
-        enabled = true, countingOn = true, signedIn = true, pageSupported = true, online = true, steady = true,
+        enabled = true, countingOn = true, signedIn = true, online = true, steady = true,
         metered = false, mobileAllowed = false, dataSaver = false, batterySaver = false, batteryLow = false,
         listening = false, otherDevicePlaying = false, backedOff = false, manual = false,
+        beforeBedtime = false, pageSupported = { true },
     )
+
+    @Test
+    fun theWebEngineIsAskedOnlyWhenNothingElseWaits() {
+        assertEquals("This phone's WebView can't play Spotify", CatchupRules.blocker(ready.copy(pageSupported = { false })))
+        val unasked = ready.copy(pageSupported = { error("the web engine was loaded") })
+        assertEquals("Count plays on Spotify is off", CatchupRules.blocker(unasked.copy(countingOn = false)))
+        assertEquals("Waiting while battery saver is on", CatchupRules.blocker(unasked.copy(batterySaver = true)))
+    }
 
     @Test
     fun runsOnlyWhenEverythingAllows() {
@@ -195,6 +216,13 @@ class CatchupRulesTest {
         assertNull(CatchupRules.blocker(ready.copy(metered = true, mobileAllowed = true)))
         assertEquals("Waiting while Spotify plays on another device", CatchupRules.blocker(ready.copy(otherDevicePlaying = true)))
         assertEquals("Count plays on Spotify is off", CatchupRules.blocker(ready.copy(countingOn = false)))
+    }
+
+    @Test
+    fun playsWaitForTheNightUnlessTheListenerSendsThem() {
+        val day = ready.copy(beforeBedtime = true)
+        assertEquals(CatchupRules.WAITS_FOR_BEDTIME, CatchupRules.blocker(day))
+        assertNull(CatchupRules.blocker(day.copy(manual = true)))
     }
 
     @Test
@@ -219,6 +247,15 @@ class CatchupRulesTest {
         assertTrue(PlayCountRules.catchable(reason(speed = 3f)!!))
         assertFalse(PlayCountRules.catchable(reason(enabled = false)!!))
         assertFalse(PlayCountRules.catchable(PlayCountRules.skipReason(true, true, "t1", "Spotify web", 1f, true, false, true)!!))
+    }
+
+    /** The page would go on to a song nobody played if the last one were left to end there. */
+    @Test
+    fun aSongHeardToItsEndStopsALittleBeforeIt() {
+        assertEquals(178_500L, CatchupRules.stopAt(endMs = 180_000L, durationMs = 180_000L))
+        assertEquals("a shorter version on Spotify", 173_500L, CatchupRules.stopAt(endMs = 180_000L, durationMs = 175_000L))
+        assertEquals("left in the middle", 59_750L, CatchupRules.stopAt(endMs = 60_000L, durationMs = 180_000L))
+        assertEquals("length not known", 59_750L, CatchupRules.stopAt(endMs = 60_000L, durationMs = 0L))
     }
 
     // ---- saved state ----------------------------------------------------------------------------

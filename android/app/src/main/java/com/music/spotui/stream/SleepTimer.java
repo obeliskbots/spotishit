@@ -56,6 +56,26 @@ public final class SleepTimer {
         return last > 0 ? last : 30;
     }
 
+    /**
+     * Tells a song that played to its end from one the listener skipped, for {@link #END_OF_SONG}.
+     * A blend starts the next song some seconds before the end, so the last 15 seconds count as it.
+     */
+    static final class SongEnd {
+        private static final long NEAR_MS = 15_000, RECENT_MS = 3_000;
+        private boolean near;
+        private long nearAt;
+
+        /** Notes the time left in the song, -1 when its length is unknown; called about once a second. */
+        void seen(long leftMs, boolean playing, long now) {
+            if (leftMs < 0 ? playing : leftMs <= NEAR_MS) { near = true; nearAt = now; }
+        }
+
+        /** Whether the song was at its end just before [now]. */
+        boolean reached(long now) { return near && now - nearAt <= RECENT_MS; }
+
+        void reset() { near = false; }
+    }
+
     /** A clock text such as 12:05 for [ms]. */
     public static String clock(long ms) { return Tune.clock(ms); }
 }

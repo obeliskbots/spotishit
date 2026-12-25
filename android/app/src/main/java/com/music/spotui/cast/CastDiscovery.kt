@@ -51,6 +51,9 @@ object CastDiscovery {
     private const val SEARCH_WINDOW_MS = 8_000L
     private const val SERVICE_TYPE = "_googlecast._tcp"
     private const val KEEP_MS = 10L * 60_000L
+
+    // A device that was switched off can be named from the system's memory and then never answers.
+    private const val RESOLVE_LIMIT_MS = 5_000L
     private const val PREFS = "spotishit_cast"
     private const val KEY_MANUAL = "manual"
 
@@ -58,7 +61,7 @@ object CastDiscovery {
     private val found = LinkedHashMap<String, Pair<CastDevice, Long>>()
     private val serviceIds = HashMap<String, String>()
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
-    private var resolving = false
+    private var resolving: NsdManager.ResolveListener? = null
     private var users = 0
     private var manager: NsdManager? = null
     private var discovering: NsdManager.DiscoveryListener? = null
@@ -73,18 +76,6 @@ object CastDiscovery {
 
     /** Whether discovery is running. */
     val searching: StateFlow<Boolean> = _searching
-
-    private val watchers = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
-
-    /** Runs [watcher] on the main thread whenever the list or the searching state changes. */
-    fun addWatcher(watcher: Runnable) { watchers.addIfAbsent(watcher) }
-
-    /** Stops running [watcher]. */
-    fun removeWatcher(watcher: Runnable) { watchers.remove(watcher) }
-
-    private fun changed() {
-        for (watcher in watchers) runCatching { watcher.run() }
-    }
 
     /** Starts discovery for one more screen. Call [stop] when that screen closes. */
     fun start(context: Context) {
@@ -139,16 +130,15 @@ object CastDiscovery {
             override fun onDiscoveryStarted(serviceType: String) {
                 main.post {
                     _searching.value = true
-                    changed()
                     // Discovery keeps listening while the picker is open, but speakers on the network
                     // answer within a few seconds; after that the picker says that none were found.
-                    main.postDelayed({ if (discovering === this) { _searching.value = false; changed() } }, SEARCH_WINDOW_MS)
+                    main.postDelayed({ if (discovering === this) _searching.value = false }, SEARCH_WINDOW_MS)
                 }
             }
-            override fun onDiscoveryStopped(serviceType: String) { main.post { _searching.value = false; changed() } }
+            override fun onDiscoveryStopped(serviceType: String) { main.post { _searching.value = false } }
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w(TAG, "discovery failed to start: $errorCode")
-                main.post { if (discovering === this) discovering = null; _searching.value = false; changed() }
+                main.post { if (discovering === this) discovering = null; _searching.value = false }
             }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
             override fun onServiceFound(info: NsdServiceInfo) {
@@ -183,16 +173,15 @@ object CastDiscovery {
 
     @Suppress("DEPRECATION")
     private fun resolveNext() {
-        if (resolving) return
+        if (resolving != null) return
         val info = resolveQueue.pollFirst() ?: return
         val nsd = manager ?: return
-        resolving = true
         val callback = object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 main.post {
-                    resolving = false
+                    if (resolving === this) resolving = null
                     if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) {
-                        main.postDelayed({ resolveQueue.add(info); resolveNext() }, 300L)
+                        main.postDelayed({ if (discovering != null) { resolveQueue.add(info); resolveNext() } }, 300L)
                     } else {
                         resolveNext()
                     }
@@ -205,7 +194,7 @@ object CastDiscovery {
                     .mapValues { (_, v) -> v?.let { String(it, StandardCharsets.UTF_8) }.orEmpty() }
                 val device = host?.let { deviceFrom(serviceInfo.serviceName, it, serviceInfo.port, attributes) }
                 main.post {
-                    resolving = false
+                    if (resolving === this) resolving = null
                     if (device != null) {
                         serviceIds[serviceInfo.serviceName] = device.id
                         found[device.id] = device to SystemClock.elapsedRealtime()
@@ -215,8 +204,16 @@ object CastDiscovery {
                 }
             }
         }
+        resolving = callback
+        main.postDelayed({
+            if (resolving === callback) {
+                resolving = null
+                if (Build.VERSION.SDK_INT >= 34) runCatching { nsd.stopServiceResolution(callback) }
+                resolveNext()
+            }
+        }, RESOLVE_LIMIT_MS)
         runCatching { nsd.resolveService(info, callback) }.onFailure {
-            resolving = false
+            resolving = null
             main.post { resolveNext() }
         }
     }
@@ -239,7 +236,6 @@ object CastDiscovery {
         val merged = (seen + manual.filter { m -> seen.none { it.host == m.host && it.port == m.port } })
             .sortedBy { it.name.lowercase() }
         _devices.value = merged
-        changed()
     }
 
     /**

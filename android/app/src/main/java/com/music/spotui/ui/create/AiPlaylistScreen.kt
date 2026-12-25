@@ -14,13 +14,7 @@ package com.music.spotui.ui.create
 import com.music.spotui.stream.Lang
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -112,14 +106,26 @@ import com.music.spotui.dj.AiPlaylistBuilder
 import com.music.spotui.dj.AiPlaylistDraft
 import com.music.spotui.dj.AiTasteSnapshot
 import com.music.spotui.stream.LookUi
+import com.music.spotui.ui.components.CoversWindowsBelow
+import com.music.spotui.ui.components.choice
+import com.music.spotui.ui.components.rememberStepClock
+import com.music.spotui.ui.components.sway
+import com.music.spotui.ui.components.themedBackground
+import com.music.spotui.ui.components.turn
 import com.music.spotui.ui.screens.homeAmbienceStops
+import com.music.spotui.ui.screens.songCount
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.AppSans
+import com.music.spotui.ui.theme.AppTitle
 import com.music.spotui.ui.theme.ZiroOutline
 import com.music.spotui.ui.theme.ZiroRed
 import com.music.spotui.ui.theme.ZiroSurfaceRaised
 import com.music.spotui.ui.theme.ZiroSurfaceSoft
 import com.music.spotui.ui.theme.ZiroTextPrimary
 import com.music.spotui.ui.theme.ZiroTextSecondary
+import com.music.spotui.ui.window.insideWindow
+import com.music.spotui.update.shownText
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
@@ -234,8 +240,7 @@ fun AiPlaylistScreen(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Throwable) {
-                error = failure.message?.takeIf { it.length in 4..160 && !it.startsWith("HTTP") }
-                    ?: "Couldn't build the playlist. Check the AI connection in DJ settings and try again."
+                error = failure.shownText("Couldn't build the playlist. Check the AI connection in DJ settings and try again.")
                 stage = if (previousStage == Stage.REVIEW) Stage.REVIEW else Stage.PROMPT
             }
         }
@@ -252,7 +257,6 @@ fun AiPlaylistScreen(
             saving = false
             result.onSuccess { id ->
                 saved = true
-                com.music.spotui.update.AppNotice.show(Lang.t("Added to Your Library"), com.music.spotui.update.AppNoticeKind.SUCCESS)
                 onSaved(id, title)
             }.onFailure {
                 error = "Couldn't save the playlist. Try again in a moment."
@@ -277,6 +281,7 @@ fun AiPlaylistScreen(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         EdgeToEdgeWindow(resize = true)
+        CoversWindowsBelow()
         Box(
             Modifier
                 .fillMaxSize()
@@ -286,6 +291,7 @@ fun AiPlaylistScreen(
             Column(
                 Modifier
                     .fillMaxSize()
+                    .insideWindow()
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .imePadding(),
@@ -347,13 +353,13 @@ fun AiPlaylistScreen(
 private fun ideasFor(snapshot: AiTasteSnapshot?): List<String> {
     val artists = snapshot?.recentArtists.orEmpty()
     return buildList {
-        artists.getOrNull(0)?.let { add("More like $it") }
+        artists.getOrNull(0)?.let { add(Lang.format("More like {}", it)) }
         add("Workout that keeps building")
         add("Songs I've had on repeat")
-        artists.getOrNull(1)?.let { add("Late-night drive with $it") }
+        artists.getOrNull(1)?.let { add(Lang.format("Late-night drive with {}", it)) }
         add("Discover artists I'd like")
         add("Focus, no vocals")
-        artists.getOrNull(2)?.let { add("$it and similar, 1 hour") }
+        artists.getOrNull(2)?.let { add(Lang.format("{} and similar, 1 hour", it)) }
         add("Throwbacks from my library")
         add("Rainy Sunday morning")
     }
@@ -364,10 +370,10 @@ private fun examplesFor(snapshot: AiTasteSnapshot?): List<String> {
     val artists = snapshot?.recentArtists.orEmpty()
     return buildList {
         add("a workout that keeps building")
-        artists.getOrNull(0)?.let { add("$it and artists like them") }
+        artists.getOrNull(0)?.let { add(Lang.format("{} and artists like them", it)) }
         add("songs I've had on repeat, but chill")
         add("late-night drive, 1 hour")
-        artists.getOrNull(1)?.let { add("new music for fans of $it") }
+        artists.getOrNull(1)?.let { add(Lang.format("new music for fans of {}", it)) }
         add("focus music, no vocals")
     }
 }
@@ -413,7 +419,7 @@ private fun PromptStage(
                         value = request,
                         onValueChange = onRequest,
                         cursorBrush = SolidColor(ZiroRed),
-                        textStyle = TextStyle(color = ZiroTextPrimary, fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold),
+                        textStyle = TextStyle(color = ZiroTextPrimary, fontFamily = AppSans, fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { onGenerate() }),
                         modifier = Modifier
@@ -494,19 +500,18 @@ private fun OptionLabel(text: String) {
 /** States plainly what the playlist is built from. */
 @Composable
 private fun TasteLine(snapshot: AiTasteSnapshot?) {
-    val text = when {
-        snapshot == null -> "Reading your listening…"
-        snapshot.plays == 0 && snapshot.likedSongs == 0 -> "It gets more personal as you listen."
-        else -> buildString {
-            append("Built from your ")
-            val parts = mutableListOf<String>()
-            if (snapshot.likedSongs > 0) parts += "%,d liked songs".format(snapshot.likedSongs)
-            if (snapshot.plays > 0) parts += "%,d plays".format(snapshot.plays)
-            append(parts.joinToString(" and "))
-            append('.')
-        }
-    }
-    Text(text, color = ZiroTextSecondary, fontSize = 14.5.sp, lineHeight = 20.sp)
+    Text(
+        if (snapshot == null) "Reading your listening…" else builtFrom(snapshot.likedSongs, snapshot.plays),
+        color = ZiroTextSecondary, fontSize = 14.5.sp, lineHeight = 20.sp,
+    )
+}
+
+/** What a playlist is built from. A single song or play says nothing about a taste and is not named. */
+internal fun builtFrom(likedSongs: Int, plays: Int): String = when {
+    plays <= 1 && likedSongs <= 1 -> Lang.t("It gets more personal as you listen.")
+    plays <= 1 -> Lang.format("Built from your {} liked songs.", "%,d".format(likedSongs))
+    likedSongs <= 1 -> Lang.format("Built from your {} plays.", "%,d".format(plays))
+    else -> Lang.format("Built from your {} liked songs and {} plays.", "%,d".format(likedSongs), "%,d".format(plays))
 }
 
 /** Types [examples] into the empty field one after another, with a caret, then erases each. */
@@ -518,7 +523,7 @@ private fun TypedExamples(examples: List<String>, active: Boolean) {
         var index = 0
         com.music.spotui.ui.components.visibleDelay(500L)
         while (true) {
-            val text = examples[index % examples.size]
+            val text = Lang.t(examples[index % examples.size])
             for (i in 1..text.length) {
                 shown = text.substring(0, i)
                 com.music.spotui.ui.components.visibleDelay(42L)
@@ -533,7 +538,7 @@ private fun TypedExamples(examples: List<String>, active: Boolean) {
         }
     }
     Text(
-        shown,
+        Lang.name(shown),
         color = ZiroTextSecondary.copy(alpha = 0.75f),
         fontSize = 27.sp,
         lineHeight = 33.sp,
@@ -549,27 +554,7 @@ private fun TypedExamples(examples: List<String>, active: Boolean) {
 @Composable
 private fun TasteDeck(covers: List<String>, working: Boolean, cardSize: Dp, modifier: Modifier) {
     val shown = covers.take(5)
-    val active = com.music.spotui.ui.components.rememberAnimationsActive()
-    val clockState: androidx.compose.runtime.State<Float>?
-    val spreadState: androidx.compose.runtime.State<Float>?
-    if (active) {
-        val transition = rememberInfiniteTransition(label = "deck")
-        clockState = transition.animateFloat(
-            0f, (2 * Math.PI).toFloat(),
-            infiniteRepeatable(tween(if (working) 2600 else 7000, easing = LinearEasing)),
-            label = "deck-clock",
-        )
-        spreadState = if (working) {
-            transition.animateFloat(
-                0.55f, 1.15f,
-                infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "deck-spread",
-            )
-        } else null
-    } else {
-        clockState = null
-        spreadState = null
-    }
+    val clock = rememberStepClock()
     val density = LocalDensity.current
     val cardPx = with(density) { cardSize.toPx() }
     val cardShape = remember { RoundedCornerShape(9.dp) }
@@ -598,10 +583,9 @@ private fun TasteDeck(covers: List<String>, working: Boolean, cardSize: Dp, modi
                 modifier = Modifier
                     .size(cardSize)
                     .graphicsLayer {
-                        val clock = clockState?.value ?: 0f
-                        val spread = if (working) spreadState?.value ?: 1f else 1f
-                        val phase = clock + i * 1.1f
-                        val lift = if (clockState == null) 0f
+                        val spread = if (working && clock != null) 0.55f + 0.6f * clock.sway(1300) else 1f
+                        val phase = 2f * PI.toFloat() * (clock?.turn(if (working) 2600 else 7000) ?: 0f) + i * 1.1f
+                        val lift = if (clock == null) 0f
                             else if (working) (sin(phase) * 0.5f + 0.5f) * cardPx * 0.16f
                             else sin(phase) * cardPx * 0.035f
                         translationX = offset * cardPx * 0.56f * spread
@@ -721,7 +705,7 @@ private fun ReviewStage(
                         onValueChange = onName,
                         maxLines = 2,
                         cursorBrush = SolidColor(ZiroRed),
-                        textStyle = TextStyle(color = ZiroTextPrimary, fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black),
+                        textStyle = TextStyle(color = ZiroTextPrimary, fontFamily = AppTitle, fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
                     )
                     if (draft.description.isNotBlank()) {
@@ -796,7 +780,7 @@ private fun stats(picks: List<AiPick>): String {
     val minutes = picks.sumOf { it.durationMs.toLong() } / 60000
     val time = if (minutes >= 60) "${minutes / 60} hr ${minutes % 60} min" else "$minutes min"
     val fresh = picks.count { !it.familiar }
-    return "${picks.size} songs · $time · $fresh new to you"
+    return "${songCount(picks.size)} · $time · $fresh new to you"
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)
@@ -805,7 +789,7 @@ private fun PickRow(pick: AiPick, onPlay: () -> Unit, onRemove: () -> Unit, modi
     Row(
         modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClickLabel = "Play ${pick.title}") { onPlay() }
+            .clickable(role = Role.Button, onClickLabel = Lang.format("Play {}", pick.title)) { onPlay() }
             .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -821,7 +805,7 @@ private fun PickRow(pick: AiPick, onPlay: () -> Unit, onRemove: () -> Unit, modi
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(pick.title, color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.name(pick.title), color = ZiroTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!pick.familiar) {
                     Text(
@@ -837,11 +821,11 @@ private fun PickRow(pick: AiPick, onPlay: () -> Unit, onRemove: () -> Unit, modi
                     )
                     Spacer(Modifier.width(6.dp))
                 }
-                Text(pick.artist, color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Lang.name(pick.artist), color = ZiroTextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (pick.reason.isNotBlank()) {
                 Text(
-                    pick.reason,
+                    Lang.view(pick.reason),
                     color = ZiroTextSecondary.copy(alpha = 0.7f),
                     fontSize = 12.5.sp,
                     maxLines = 1,
@@ -853,7 +837,7 @@ private fun PickRow(pick: AiPick, onPlay: () -> Unit, onRemove: () -> Unit, modi
             Modifier
                 .size(44.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Button, onClickLabel = "Remove ${pick.title}") { onRemove() },
+                .clickable(role = Role.Button, onClickLabel = Lang.format("Remove {}", pick.title)) { onRemove() },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Default.Close, contentDescription = null, tint = ZiroTextSecondary, modifier = Modifier.size(20.dp))
@@ -908,9 +892,10 @@ internal fun Chip(label: String, selected: Boolean, compact: Boolean = false, on
             .clip(shape)
             .let {
                 if (selected) it.background(ZiroRed)
-                else LookUi.bg(it, ZiroSurfaceRaised.copy(alpha = 0.94f).value.toLong(), shape)
+                else it.themedBackground(ZiroSurfaceRaised.copy(alpha = 0.94f), shape)
                     .border(1.dp, ZiroOutline.copy(alpha = 0.62f), shape)
             }
+            .choice(selected)
             .clickable(role = Role.Button) { onClick() }
             .padding(horizontal = if (compact) 14.dp else 16.dp, vertical = if (compact) 8.dp else 10.dp),
     )
