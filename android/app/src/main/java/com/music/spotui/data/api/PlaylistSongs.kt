@@ -92,9 +92,9 @@ private suspend fun mayHaveChanged(account: AccountRequest, playlistId: String, 
     return false
 }
 
-/** What tells one state of a playlist from the next: its length and its first row. */
+/** What tells one state of a playlist from the next: its length, its first row, and its revision id when provided. */
 private val SpotifyPaging<SpotifyPlaylistTrack>.signature: String
-    get() = items.firstOrNull().let { head -> "$total:${head?.track?.id.orEmpty()}:${head?.addedAt.orEmpty()}" }
+    get() = items.firstOrNull().let { head -> "$total:${head?.track?.id.orEmpty()}:${head?.addedAt.orEmpty()}:${revisionId.orEmpty()}" }
 
 /** One read of a whole playlist. The rows that have arrived are shown when no copy of it is stored ([cached]). */
 private class PlaylistLoad(

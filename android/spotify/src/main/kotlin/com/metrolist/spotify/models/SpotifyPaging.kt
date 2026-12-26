@@ -30,4 +30,5 @@ data class SpotifyPaging<T>(
     val previous: String? = null,
     val href: String? = null,
     val consumedCount: Int = 0,
+    val revisionId: String? = null,
 )

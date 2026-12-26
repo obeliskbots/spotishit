@@ -72,15 +72,17 @@ internal object PlaylistCatalog {
     }
 
     suspend fun tracks(playlistId: String, limit: Int, offset: Int): SpotifyPaging<SpotifyPlaylistTrack> {
-        val content = contentPage(playlistId, offset, limit, allowPublicToken = true)
+        val playlist = fetch(playlistId, offset, limit, allowPublicToken = true)
+        val content = playlist?.obj("content") ?: throw SpotifyException(500, "No content in fetchPlaylist response")
         val tracks = withAddresses(playlistId, offset, rowsIn(content))
 
+        val revisionId = playlist.str("revisionId")
         val reported = tracks.count { it.track?.isPlayable != null }
         val blocked = tracks.count { it.track?.isPlayable == false }
         val withDuration = tracks.count { (it.track?.durationMs ?: 0) > 0 }
         log("D", "playlistTracks: ${tracks.size} rows at offset $offset, $reported with a playability value, $blocked reported unplayable, $withDuration with a duration")
 
-        return SpotifyPaging(items = tracks, total = totalOf(content, offset, "fetchPlaylist"), limit = limit, offset = offset)
+        return SpotifyPaging(items = tracks, total = totalOf(content, offset, "fetchPlaylist"), limit = limit, offset = offset, revisionId = revisionId)
     }
 
     suspend fun access(playlistId: String): PlaylistAccess =
