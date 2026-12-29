@@ -968,10 +968,12 @@ class OrpheonEngine(
             if (skipStartupWrite(key)) return
             val converted = jsToKotlin(value)
             synchronized(shared.storageLock) {
-                val values = loadStorage()
+                val values = JSONObject(loadStorage().toString())
+                val previous = values.opt(key)
                 values.put(key, if (converted == null) JSONObject.NULL else JSONObject.wrap(converted))
                 if (values.toString().toByteArray(Charsets.UTF_8).size > MAX_STORAGE_BYTES) {
-                    values.remove(key)
+                    // The value saved before stays, as it does in the file.
+                    if (previous == null) values.remove(key) else values.put(key, previous)
                     throw RhinoContext.reportRuntimeError("storage full (512 KB)")
                 }
                 saveStorage(values)
@@ -981,7 +983,7 @@ class OrpheonEngine(
         fun remove(key: String) {
             if (skipStartupWrite(key)) return
             synchronized(shared.storageLock) {
-                val values = loadStorage()
+                val values = JSONObject(loadStorage().toString())
                 values.remove(key)
                 saveStorage(values)
             }
@@ -1010,23 +1012,20 @@ class OrpheonEngine(
     /** Must be called while holding [SharedState.storageLock]. */
     private fun loadStorage(): JSONObject {
         shared.storage?.let { return it }
-        val values = runCatching {
-            if (storageFile.isFile) JSONObject(storageFile.readBytes().decodeToString()) else JSONObject()
-        }.getOrElse { JSONObject() }
+        val values = if (!storageFile.exists()) JSONObject() else try {
+            JSONObject(storageFile.readText(Charsets.UTF_8))
+        } catch (bad: org.json.JSONException) {
+            val saved = File(storageFile.parentFile, storageFile.name + ".invalid-" + java.util.UUID.randomUUID())
+            if (!storageFile.renameTo(saved)) throw java.io.IOException("Cannot preserve invalid settings", bad)
+            JSONObject()
+        }
         shared.storage = values
         return values
     }
 
     private fun saveStorage(values: JSONObject) {
-        storageFile.parentFile?.mkdirs()
-        // Written aside and renamed, so a process that ends or a storage that runs full during
-        // the write leaves the previous values.
-        val temporary = File(storageFile.path + ".tmp")
-        temporary.writeText(values.toString())
-        if (!temporary.renameTo(storageFile)) {
-            storageFile.delete()
-            temporary.renameTo(storageFile)
-        }
+        com.music.spotui.data.AtomicFiles.writeText(storageFile, values.toString())
+        shared.storage = values
     }
 
     /** `myspoti.settings`, read-only; the user edits values on the extension's page. */
