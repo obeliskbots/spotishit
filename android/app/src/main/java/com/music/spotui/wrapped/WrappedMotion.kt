@@ -21,6 +21,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,7 +107,8 @@ internal class WrappedMotionState(
 @Composable
 internal fun rememberWrappedMotion(): WrappedMotionState {
     val context = LocalContext.current
-    val still = remember(context) { PowerMode.heatFloor(context) != ThermalGuard.NONE }
+    val powerMode by PowerMode.state.collectAsState()
+    val still = remember(context, powerMode) { PowerMode.heatFloor(context) != ThermalGuard.NONE }
     var settled by rememberSaveable { mutableStateOf(false) }
     val skip = still || settled
 
