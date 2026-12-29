@@ -11,6 +11,9 @@
 
 package com.music.spotui.ui.screens
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.clickable
@@ -55,7 +58,9 @@ internal fun currentAudioRoute(context: Context): String {
         val outs = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
         val bt = outs.firstOrNull {
             it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                // Hearing aid, Bluetooth LE headset and LE speaker; named on newer Android only.
+                it.type == 23 || it.type == 26 || it.type == 27
         }
         if (bt != null) return bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth"
         val wired = outs.firstOrNull {
@@ -67,6 +72,27 @@ internal fun currentAudioRoute(context: Context): String {
     } catch (e: Exception) {
         Lang.t("This device")
     }
+}
+
+/** [currentAudioRoute], read again whenever an output is connected or removed. */
+@Composable
+internal fun rememberAudioRoute(context: Context): String {
+    var route by remember { mutableStateOf(currentAudioRoute(context)) }
+    DisposableEffect(context) {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        val callback = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>?) {
+                route = currentAudioRoute(context)
+            }
+
+            override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>?) {
+                route = currentAudioRoute(context)
+            }
+        }
+        audio?.registerAudioDeviceCallback(callback, android.os.Handler(android.os.Looper.getMainLooper()))
+        onDispose { audio?.unregisterAudioDeviceCallback(callback) }
+    }
+    return route
 }
 
 /** The bottom line of Now Playing: the output device, the song meaning, Share and the queue. */
@@ -81,7 +107,7 @@ fun PlayerConnectRow(
     val withoutShare = NowLayout.hideShare()
     // A paired TV that is the output is named here, as a Connect device is in the official app.
     val tvOutput by com.music.spotui.tvsync.TvCast.activeName.collectAsState()
-    val localRoute = remember(currentTrack?.id) { currentAudioRoute(context) }
+    val localRoute = rememberAudioRoute(context)
     val routeName = tvOutput?.let { Lang.format("Playing on {}", it) } ?: localRoute
     Row(
         verticalAlignment = Alignment.CenterVertically,
