@@ -308,8 +308,11 @@ fun commitDownloadPrivate(context: Context, song: SongsModel, tmpFile: File, out
     val result = runCatching {
         RandomAccessFile(tmpFile, "rw").use { it.fd.sync() }
         // The rename replaces an earlier copy in one step, so that copy stays usable until then.
-        if (outFile.absolutePath != tmpFile.absolutePath && !tmpFile.renameTo(outFile)) {
-            tmpFile.copyTo(outFile, overwrite = true)
+        if (tmpFile.absolutePath != outFile.absolutePath && !tmpFile.renameTo(outFile)) {
+            val length = tmpFile.length()
+            com.music.spotui.data.AtomicFiles.write(outFile) { output ->
+                tmpFile.inputStream().use { check(it.copyTo(output) == length && length > 0) }
+            }
             runCatching { tmpFile.delete() }
         }
         runCatching { RandomAccessFile(outFile.parentFile, "r").use { it.fd.sync() } }
@@ -468,15 +471,15 @@ fun getSpotifyCachedInfo(context: Context, songId: String): SpotifyCacheMeta? {
 
 private fun moveCacheFileToPersistent(source: File, target: File): Boolean {
     if (!source.isFile) return false
-    if (source.renameTo(target)) return true
     return runCatching {
-        source.copyTo(target, overwrite = true)
-        if (target.isFile && target.length() == source.length()) {
-            source.delete()
-            true
-        } else {
-            false
+        if (source.absolutePath != target.absolutePath && !source.renameTo(target)) {
+            val length = source.length()
+            com.music.spotui.data.AtomicFiles.write(target) { output ->
+                source.inputStream().use { check(it.copyTo(output) == length && length > 0) }
+            }
+            runCatching { source.delete() }
         }
+        true
     }.getOrDefault(false)
 }
 
