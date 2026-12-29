@@ -72,7 +72,11 @@ internal object WidgetPlayback {
      * player and the app's playback state live there.
      */
     fun capture() {
-        if (Looper.myLooper() != Looper.getMainLooper() || !serviceAlive) return
+        if (Looper.myLooper() != Looper.getMainLooper()) return
+        if (!serviceAlive) {
+            live = null
+            return
+        }
         runCatching {
             val state = SongPlayer.currentState()
             val now = SystemClock.uptimeMillis()
@@ -120,10 +124,10 @@ internal object WidgetPlayback {
             if (!playing) return reported
         }
         val offset = reported - speed.toDouble() * now
+        while (clockSamples.size > 1 && now - clockSamples.first().first > CLOCK_WINDOW_MS) clockSamples.removeFirst()
         val best = clockSamples.maxOfOrNull { it.second }
         if (best != null && offset < best - CLOCK_JUMP_MS) clockSamples.clear()
         clockSamples.addLast(now to offset)
-        while (clockSamples.size > 1 && now - clockSamples.first().first > CLOCK_WINDOW_MS) clockSamples.removeFirst()
         val estimate = (clockSamples.maxOf { it.second } + speed.toDouble() * now).toLong()
         return estimate.coerceIn(reported, reported + CLOCK_STEP_MS)
     }
