@@ -1081,7 +1081,8 @@ class ConnectSessionCoordinator(
             ?: TrackUri.itemId(snapshot.trackUri)
         val reportable = snapshot.reportableToExternalSync && trackId != null
 
-        if (!playing && snapshot.pauseReason == ConnectPauseReason.AUDIO_FOCUS_LOSS) {
+        // Only the change from playing: later reports of the same pause must not start the wait again.
+        if (!playing && snapshot.pauseReason == ConnectPauseReason.AUDIO_FOCUS_LOSS && activePlay?.lastPlaying == true) {
             focusLossGuard.onAudioFocusLost(nowMs)
             scheduleFocusCheck()
         }
@@ -1411,7 +1412,9 @@ class ConnectSessionCoordinator(
         focusCheckFuture?.cancel(false)
         focusCheckFuture = executor.schedule({
             if (shutDown) return@schedule
-            val connectPlaying = isDeviceActive && activePlay?.lastPlaying == true && !handedOff
+            // Still paused by that loss: a song that was resumed or paused by hand since is left alone.
+            val connectPlaying = isDeviceActive && !handedOff && activePlay?.lastPlaying == false &&
+                latestSnapshot?.pauseReason == ConnectPauseReason.AUDIO_FOCUS_LOSS
             val otherAudio = hostControl?.isOtherAudioActive() == true
             if (focusLossGuard.evaluateResume(clockElapsedMs(), connectPlaying, otherAudioActive = otherAudio)) {
                 appendLog("resuming playback after transient audio focus loss")
@@ -1595,19 +1598,27 @@ class ConnectSessionCoordinator(
                 val reportable = snapshot != null &&
                     snapshot.reportableToExternalSync &&
                     (snapshot.spotifyTrackId != null || TrackUri.itemId(snapshot.trackUri) != null)
+                val active = activePlay
+                val playing = active?.lastPlaying == true ||
+                    (reportable && snapshot?.state == ConnectPlaybackState.PLAYING)
                 when {
                     handedOff -> "Playback moved to another device" to ConnectBadgeLevel.OK
                     snapshot != null && !snapshot.reportableToExternalSync && snapshot.trackUri != null ->
                         "Playing from ${snapshot.providerLabel.ifBlank { "external source" }} · not shared" to ConnectBadgeLevel.NEUTRAL
                     !reportable -> "Connected · Ready for Connect playback" to ConnectBadgeLevel.OK
-                    activePlay?.lastPlaying == true -> "Playing on Spotify as $displayName" to ConnectBadgeLevel.OK
+                    playing -> "Playing on Spotify as $displayName" to ConnectBadgeLevel.OK
                     !isDeviceActive && !mirrorHolds() -> "Connected · Ready for Connect playback" to ConnectBadgeLevel.OK
-                    else -> "Paused on Spotify as $displayName" to ConnectBadgeLevel.OK
+                    active != null && (active.lastPositionMs > 0L || (snapshot?.positionMs ?: 0L) > 0L) ->
+                        "Paused on Spotify as $displayName" to ConnectBadgeLevel.OK
+                    else -> "Connected · Ready for Connect playback" to ConnectBadgeLevel.OK
                 }
             }
         }
 
-        val label = if (ready && activePlay != null) displayName else null
+        val active = activePlay
+        val hasPlayback = active != null &&
+            (active.lastPlaying || active.lastPositionMs > 0L || (snapshot?.positionMs ?: 0L) > 0L)
+        val label = if (ready && hasPlayback) displayName else null
         return ConnectStatus(
             ready = ready,
             authenticated = authenticated,
