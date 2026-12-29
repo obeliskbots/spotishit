@@ -364,7 +364,7 @@ object PlaylistEdit {
                 readRows(playlistId, MAX_ORDER_ITEMS).mapNotNull { row ->
                     // The playlist page shows no row for an item that is no longer available.
                     val track = row.track ?: return@mapNotNull null
-                    val uid = row.uid ?: error("item without id")
+                    val uid = row.uid?.takeIf { it.isNotBlank() } ?: error("item without id")
                     OrderItem(
                         uid = uid,
                         trackId = listedId(track),
@@ -389,18 +389,29 @@ object PlaylistEdit {
     private suspend fun readRows(playlistId: String, limit: Int): List<SpotifyPlaylistTrack> {
         val first = Spotify.playlistTracks(playlistId, limit = ORDER_PAGE, offset = 0).getOrThrow()
         if (first.total > limit) throw TooLongToReorder()
-        if (first.items.isEmpty() || first.items.size >= first.total) return first.items
+        val total = first.total
+        check(total >= 0 && first.items.size == minOf(ORDER_PAGE, total)) { "Incomplete first page" }
         val gate = Semaphore(ORDER_READS_AT_ONCE)
         val rest = coroutineScope {
-            (first.items.size until first.total step ORDER_PAGE).map { offset ->
+            (first.items.size until total step ORDER_PAGE).map { offset ->
                 async {
                     gate.withPermit {
-                        Spotify.playlistTracks(playlistId, limit = ORDER_PAGE, offset = offset).getOrThrow()
+                        val page = Spotify.playlistTracks(playlistId, limit = ORDER_PAGE, offset = offset).getOrThrow()
+                        check(page.total == total && page.items.size == minOf(ORDER_PAGE, total - offset)) {
+                            "Playlist changed or a page is incomplete"
+                        }
+                        page
                     }
                 }
             }.awaitAll()
         }
-        return first.items + rest.flatMap { it.items }
+        val all = first.items + rest.flatMap { it.items }
+        val seen = HashSet<String>()
+        check(all.size == total && all.all { row ->
+            val key = row.uid
+            key.isNullOrBlank() || seen.add(key)
+        }) { "Overlapping playlist pages" }
+        return all
     }
 
     /**
