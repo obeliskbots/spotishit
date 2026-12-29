@@ -750,7 +750,19 @@ class PluginBindingManager(
             delay(delayMs)
             if (trustStore.isPluginEnabled(plugin)) {
                 // No listener waits for a reconnect, so it does not use the foreground threads.
-                acquireSession(plugin, foreground = false)
+                val result = acquireSession(plugin, foreground = false)
+                if (result !is PluginHostResult.Success) {
+                    synchronized(lock) {
+                        // A failed reconnect is tried again, with a longer wait, while attempts remain.
+                        val failures = entry.consecutiveFailures
+                        if (entry.session == null && entry.inFlightBind == null &&
+                            failures > attempt && failures <= timeoutConfig.maxReconnectAttempts &&
+                            trustStore.isPluginEnabled(plugin)
+                        ) {
+                            scheduleReconnectLocked(entry, plugin, failures)
+                        }
+                    }
+                }
             }
         }
     }
