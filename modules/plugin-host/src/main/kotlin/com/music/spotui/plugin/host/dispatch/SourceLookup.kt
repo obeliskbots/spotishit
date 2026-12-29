@@ -41,6 +41,7 @@ internal class SourceLookup(
     private val timeoutConfig: HostTimeoutConfig,
     private val signIn: SignInCheck,
     private val refusesLocal: (host: String) -> Boolean,
+    private val listenerSites: (String) -> List<String> = { emptyList() },
 ) {
     /**
      * The stream of [track] from [candidate], or its refusal. A premium quality that the source
@@ -280,10 +281,18 @@ internal class SourceLookup(
     /** The refusal of a stream address that a sandboxed extension may not use, or null. */
     private fun blockedBySites(candidate: ProviderCandidate.External, stream: StreamResult): PluginHostResult.Failure? {
         if (!candidate.plugin.isSandboxedBundle || stream.transportType != PluginContract.TransportType.URL) return null
-        val site = SitePolicy.evaluate(stream.streamUrl, candidate.plugin.allowedSites)
+        // Servers the listener added count as the extension's own, also on the home network.
+        val added = if (candidate.plugin.listenerSites) {
+            runCatching { listenerSites(candidate.plugin.pluginId) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val site = SitePolicy.evaluate(stream.streamUrl, candidate.plugin.allowedSites + added)
         val reason = when {
             site is SitePolicy.Decision.Denied -> site.reason
-            site is SitePolicy.Decision.Allowed && refusesLocal(site.normalizedHost) -> LocalNetworkAccess.REFUSED
+            site is SitePolicy.Decision.Allowed &&
+                SitePolicy.evaluate(stream.streamUrl, added) !is SitePolicy.Decision.Allowed &&
+                refusesLocal(site.normalizedHost) -> LocalNetworkAccess.REFUSED
             else -> return null
         }
         stream.closeDescriptors()

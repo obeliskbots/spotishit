@@ -94,7 +94,7 @@ class PluginDispatcher(
     private val turns = BackgroundTurns(registry, memory)
     private val effects = FailureEffects(registry, trustStore, bindingManager)
     private val signIn = SignInCheck(statusProvider, hasStoredAuthProvider)
-    private val lookup = SourceLookup(bindingManager, timeoutConfig, signIn, refusesLocal)
+    private val lookup = SourceLookup(bindingManager, timeoutConfig, signIn, refusesLocal, listenerSites)
     private val preparations = SongPreparations(clockMs)
     private val openings = SongOpenings(clockMs, { keepsOpenings(it) }, extensionFiles)
     private val playback = PlaybackSearch(
