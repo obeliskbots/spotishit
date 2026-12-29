@@ -138,7 +138,7 @@ class OwnStarts {
 
     /** A start of [uri] at [positionMs] was sent at [now], in the list [list] or alone. */
     fun sent(uri: String, positionMs: Long, list: String?, now: Long) {
-        open.removeAll { it.uri == uri && it.reply == true }
+        open.removeAll { it.isOver(now) || (it.uri == uri && it.reply == true) }
         open += Start(uri, positionMs, list, now)
     }
 
