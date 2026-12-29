@@ -174,7 +174,8 @@ final class DjEngine {
         changed();
     }
 
-    private void load() {
+    /** Loads the stored model once. The worker and the network thread both call it, so it is locked. */
+    private synchronized void load() {
         if (loaded) {
             return;
         }
@@ -209,11 +210,14 @@ final class DjEngine {
             c.aiReason = parts[4];
             pool.put(t.sid, c);
         }
+        likedAt();
         loaded = true;
         store.removeOldLists();
     }
 
-    private void saveAll() {
+    private synchronized void saveAll() {
+        // Saving before the stored model is read would replace it with an empty one.
+        load();
         store.saveCatalog(catalog);
         store.saveFeatures(features);
         store.saveSidSet("liked.txt", liked);
@@ -227,21 +231,21 @@ final class DjEngine {
         saveState();
     }
 
-    private void saveState() {
+    private synchronized void saveState() {
         Properties p = store.props("state.properties");
         p.setProperty("bandit", bandit.line());
-        p.setProperty("likedAt", String.valueOf(likedAt));
+        p.setProperty("likedAt", String.valueOf(likedAt()));
         p.setProperty("refreshAt", String.valueOf(lastRefresh));
         store.saveProps("state.properties", p);
     }
 
-    private long likedAt = -1;
+    private volatile long likedAt = -1;
 
-    private long likedAt() {
+    private synchronized long likedAt() {
         if (likedAt < 0) {
             try {
                 likedAt = Long.parseLong(store.props("state.properties").getProperty("likedAt", "0"));
-                lastRefresh = Long.parseLong(store.props("state.properties").getProperty("refreshAt", "0"));
+                lastRefresh = Math.max(lastRefresh, Long.parseLong(store.props("state.properties").getProperty("refreshAt", "0")));
             } catch (NumberFormatException error) {
                 likedAt = 0;
             }
@@ -1026,6 +1030,9 @@ final class DjEngine {
         changed();
         final int gen = generation.get();
         work.execute(() -> {
+            // The first thumb can come before the DJ was opened; without this the state saved below
+            // would replace what it had learned with nothing.
+            load();
             DjStore.append(store.file("thumbs.tsv"), th.line());
             if (up && !liked.contains(track.sid)) {
                 candidate(track, DjPlanner.SRC_HISTORY, 0.6, "");
