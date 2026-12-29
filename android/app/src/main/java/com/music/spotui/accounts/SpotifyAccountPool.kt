@@ -465,16 +465,18 @@ object SpotifyAccountPool {
     /** Checks the account [id] again, for example after it was marked as signed out. */
     fun recheck(context: Context, id: String) {
         val stored = synchronized(lock) { accounts.firstOrNull { it.id == id } } ?: return
+        // A failed network check must not turn a signed-out account into a ready one.
+        val fallback = if (stored.health == Health.SIGNED_OUT) Health.SIGNED_OUT else Health.READY
         stored.health = Health.CHECKING
         minted.remove(id)
         publish()
-        scope.launch { verify(context, stored) }
+        scope.launch { verify(context, stored, fallback) }
     }
 
-    private suspend fun verify(context: Context, stored: Stored) {
+    private suspend fun verify(context: Context, stored: Stored, fallback: Health = Health.READY) {
         val token = mint(stored, force = true)
         if (token == null) {
-            if (stored.health == Health.CHECKING) stored.health = Health.READY
+            if (stored.health == Health.CHECKING) stored.health = fallback
             save(context)
             publish()
             return
@@ -575,9 +577,9 @@ object SpotifyAccountPool {
     fun credential(context: Context, pluginId: String, id: String, forceRefresh: Boolean): Credential? {
         val stored = synchronized(lock) { accounts.firstOrNull { it.id == id } } ?: return null
         val token = if (Looper.myLooper() == Looper.getMainLooper()) {
-            minted[id]?.takeIf { it.usable }
+            minted[id]?.takeIf { !forceRefresh && it.usable }
                 ?: run {
-                    scope.launch { mint(stored, force = false) }
+                    scope.launch { mint(stored, force = forceRefresh) }
                     null
                 }
         } else {
