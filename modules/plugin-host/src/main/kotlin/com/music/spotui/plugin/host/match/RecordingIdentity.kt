@@ -89,7 +89,7 @@ object RecordingIdentity {
         if (unstated.isNotEmpty() && !(oneName && stated.isNotEmpty())) return "it is not the ${unstated.first()} version"
         val credits = entry + VersionWords.fold(found.artists.joinToString(" ")) + " "
         val guests = guests(wanted.title)
-        return guests.firstOrNull()?.takeIf { guests.none { " $it " in credits } }?.let { "it is without $it" }
+        return guests.firstOrNull { " $it " !in credits }?.let { "it is without $it" }
     }
 
     private fun titles(recording: Recording): List<String> = listOfNotNull(recording.title, recording.album)
