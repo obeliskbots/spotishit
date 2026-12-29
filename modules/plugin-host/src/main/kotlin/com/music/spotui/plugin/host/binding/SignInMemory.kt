@@ -55,8 +55,13 @@ class SignInMemory(private val file: File?) {
 
     private fun load() {
         if (loaded) return
+        val source = file?.takeIf { it.isFile }
+        if (source == null) {
+            loaded = true
+            return
+        }
+        val lines = runCatching { source.readLines() }.getOrNull() ?: return
         loaded = true
-        val lines = runCatching { file?.takeIf { it.isFile }?.readLines() }.getOrNull() ?: return
         for (line in lines) {
             val id = line.substringBefore('\t').trim()
             val state = line.substringAfter('\t', "").trim()
