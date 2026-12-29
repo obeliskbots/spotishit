@@ -1806,14 +1806,19 @@ final class DjEngine {
     void refreshAll() {
         status("Refreshing your taste profile…");
         net.execute(() -> {
-            load();
-            refreshLiked(true);
-            refreshSources(true, false);
-            lastTagRun = System.currentTimeMillis();
-            tagFeatures(6);
-            saveAll();
-            taste(true);
-            status(active ? "Live · " + mood.name : "Taste profile updated");
+            try {
+                load();
+                refreshLiked(true);
+                refreshSources(true, false);
+                lastTagRun = System.currentTimeMillis();
+                tagFeatures(6);
+                saveAll();
+                taste(true);
+            } catch (Throwable error) {
+                android.util.Log.w("Spotishit", "taste profile refresh failed", error);
+            } finally {
+                status(active ? "Live · " + mood.name : "Taste profile updated");
+            }
         });
     }
 
