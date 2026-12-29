@@ -248,6 +248,14 @@ internal class ExternalInstalls(
             refused(preview, ExternalBundleVerifier.REFUSED_UNTRUSTED_MESSAGE)
             return
         }
+        // An unverified file would take over the logins and data saved for a verified extension.
+        val existing = host.bundleRepository.findInstalled(preview.id)
+        if (preview.publisherKind == ExtensionPublisherKind.Unverified && existing != null &&
+            !existing.signerKeyHex.startsWith("unverified:")
+        ) {
+            refused(preview, "A verified extension with this ID is installed. Remove it first to install this file.")
+            return
+        }
         _state.value = ExternalInstallState.Installing(preview, null)
         val isUpdate = preview.installedVersion != null
         val enabled = !isUpdate || installer.wasEnabled(host, preview.id)
