@@ -37,6 +37,22 @@ import org.json.JSONObject
 object SongRecognition {
     private const val TAG = "SpotishitWear"
     private const val COVER_PX = 160
+    private const val MAX_ANSWER_BYTES = 512 * 1024
+    private const val MAX_COVER_BYTES = 4 * 1024 * 1024
+
+    private fun readLimited(input: java.io.InputStream, max: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > max) throw java.io.IOException("Answer is too large")
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
 
     /** The reply for the watch: `match` plus the song, or `error`. Blocking; call off the main thread. */
     fun recognize(context: Context, uri: String, sampleMs: Long): JSONObject {
@@ -62,7 +78,7 @@ object SongRecognition {
             when (val code = connection.responseCode) {
                 404 -> JSONObject().put("match", false)
                 429 -> JSONObject().put("error", Lang.t("Too many tries. Wait a minute and try again."))
-                in 200..299 -> parse(connection.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
+                in 200..299 -> parse(connection.inputStream.use { String(readLimited(it, MAX_ANSWER_BYTES), Charsets.UTF_8) })
                 else -> {
                     Log.w(TAG, "Recognition service answered HTTP $code")
                     JSONObject().put("error", Lang.t("The recognition service is not answering"))
@@ -114,14 +130,19 @@ object SongRecognition {
         connection.connectTimeout = 10_000
         connection.readTimeout = 10_000
         val bytes = try {
-            connection.inputStream.use { it.readBytes() }
+            connection.inputStream.use { readLimited(it, MAX_COVER_BYTES) }
         } finally {
             connection.disconnect()
         }
         val full = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
         val small = Bitmap.createScaledBitmap(full, COVER_PX, COVER_PX, true)
-        val out = ByteArrayOutputStream()
-        small.compress(Bitmap.CompressFormat.JPEG, 80, out)
-        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        try {
+            val out = ByteArrayOutputStream()
+            small.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            if (small !== full) small.recycle()
+            full.recycle()
+        }
     }.getOrNull()
 }
