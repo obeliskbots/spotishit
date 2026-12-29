@@ -38,7 +38,10 @@ internal class ChangeList(val file: File) {
 
     /** The changes since [file] was written, oldest first. A line that was cut off is left out. */
     fun read(): List<String> {
+        known = null
+        lines = 0
         val state = state() ?: return emptyList()
+        if (!list.isFile) return emptyList()
         val stored = try {
             list.readText().split('\n').takeIf { belongs(it.first(), state) } ?: return emptyList()
         } catch (_: IOException) {
@@ -57,7 +60,7 @@ internal class ChangeList(val file: File) {
      */
     fun add(changes: List<String>): Boolean {
         val state = state() ?: return false
-        if (state != known) read()
+        if (state != known || !list.isFile) read()
         val goesOn = state == known
         val before = if (goesOn) lines else 0
         if (before + changes.size > MOST_LINES || changes.any { '\n' in it }) return false
@@ -88,9 +91,8 @@ internal class ChangeList(val file: File) {
 
     /** Whether the list with the first line [head] was begun for [file] as it is now. */
     private fun belongs(head: String, state: String): Boolean {
-        if ("$head ".startsWith("$state ")) return true
-        val (length, _, checksum) = head.split(' ').takeIf { it.size == 3 } ?: return false
-        return length == "${file.length()}" && checksum == "${checksum()}"
+        val fields = head.split(' ')
+        return fields.size == 3 && fields.first() == state.substringBefore(' ') && fields.last() == checksum().toString()
     }
 
     private fun checksum(): Long {
