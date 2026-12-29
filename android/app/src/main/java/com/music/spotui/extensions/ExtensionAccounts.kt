@@ -111,6 +111,12 @@ internal class ExtensionAccounts(
             storage.remove("yt_account_label")
             storage.reloadFromDisk()
         }
+        // Only a running extension hears about the sign-out and can drop a token of its own.
+        if (!host.bindingManager.isBound(id)) {
+            host.catalog.findById(id)?.let { plugin ->
+                runCatching { host.bindingManager.acquireSession(plugin, foreground = true) }
+            }
+        }
         host.bindingManager.recordStatus(id, PluginStatus(ready = true, authenticated = false))
         host.bindingManager.notifyHostAuthenticationChanged(id, 0L, signedOut = true)
     }
