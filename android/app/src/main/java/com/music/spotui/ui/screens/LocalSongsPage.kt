@@ -142,7 +142,7 @@ internal fun LocalSongsPage(
     }
     var filterOpen by remember { mutableStateOf(false) }
     if (filterOpen) {
-        ExtensionFilterSheet(entries, filter, "Unknown", onSelect = {
+        ExtensionFilterSheet(entries, filter, Lang.t("Unknown"), onSelect = {
             filter = it
             endSelection()
             filterOpen = false
@@ -163,7 +163,12 @@ internal fun LocalSongsPage(
     val tools = buildList {
         add(PlaylistTool(sort.label(), PlaylistGlyphs.Sort) { sortOpen = true })
         if (extensionCounts(entries).size > 1 || filter != null) {
-            add(PlaylistTool(filter ?: Lang.t("Filter"), MenuGlyphs.Filter, on = filter != null) { filterOpen = true })
+            val label = when (filter) {
+                null -> Lang.t("Filter")
+                UNKNOWN_EXTENSION -> Lang.t("Unknown")
+                else -> filter.orEmpty()
+            }
+            add(PlaylistTool(label, MenuGlyphs.Filter, on = filter != null) { filterOpen = true })
         }
         if (entries.isNotEmpty()) {
             add(PlaylistTool(Lang.t("Select"), PlaylistGlyphs.Select, on = selecting) { if (selecting) endSelection() else selecting = true })
@@ -258,7 +263,7 @@ internal fun LocalSongsPage(
                     )
                 }
             }
-            if (loaded && entries.isEmpty()) {
+            if (loaded && shown.isEmpty() && query.isBlank()) {
                 item(key = "empty") {
                     EmptyCollection(
                         title = Lang.t(kind.emptyTitle),
