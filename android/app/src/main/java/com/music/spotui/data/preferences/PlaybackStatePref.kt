@@ -135,6 +135,7 @@ data class PlaybackSessionRecord(
     // empty. Older builds ignore this key and restore the song alone.
     val queueFile: String? = null,
     val queueSize: Int = 0,
+    val inlinePlainOrder: List<SongsModel>? = null,
     // See [QueueDetails]; the order before shuffling has its own file.
     val addedByHand: Int = 0,
     val radio: String? = null,
@@ -204,8 +205,15 @@ fun saveLastPlayback(
             storedQueue.indexOfFirst { it.id == song.id }.takeIf { it >= 0 } ?: 0
         }
         // When the queue file cannot be written, the queue is stored inline as before.
-        val queueFile = storeQueue(context, storedQueue)
-        if (queueFile != null && details.before != null) storeOrder(context, queueFile, storedQueue, details.before)
+        val queueFile = storeQueue(context, storedQueue, details.before)
+        if (queueFile != null && details.before != null) {
+            try { storeOrder(context, queueFile, storedQueue, details.before) }
+            catch (failure: Exception) {
+                log("Queue order not written: ${failure.javaClass.simpleName}")
+                queueMemo = null
+                return false
+            }
+        }
         val record = PlaybackSessionRecord(
             song = song,
             queue = if (queueFile == null) storedQueue else emptyList(),
@@ -217,6 +225,7 @@ fun saveLastPlayback(
             trackRepeat = trackRepeat,
             queueFile = queueFile,
             queueSize = storedQueue.size,
+            inlinePlainOrder = if (queueFile == null) details.before else null,
             addedByHand = details.addedByHand,
             radio = details.radio,
             edited = details.edited,
@@ -334,7 +343,12 @@ private fun restoredFrom(
         shuffle = record.shuffle,
         trackRepeat = record.trackRepeat ?: if (record.repeat) TrackRepeat.ON else TrackRepeat.OFF,
         details = QueueDetails(
-            before = if (record.shuffle && record.queueFile != null) readOrder(context, record.queueFile, queue) else null,
+            before = when {
+                !record.shuffle -> null
+                record.inlinePlainOrder != null -> record.inlinePlainOrder
+                record.queueFile != null -> readOrder(context, record.queueFile, queue)
+                else -> null
+            },
             addedByHand = record.addedByHand,
             radio = record.radio,
             edited = record.edited,
@@ -402,11 +416,11 @@ private fun queueDir(context: Context): File = File(context.filesDir, QUEUE_DIR)
  * when it already holds this queue. Returns null when the file cannot be written.
  */
 @OptIn(ExperimentalSerializationApi::class)
-private fun storeQueue(context: Context, queue: List<SongsModel>): String? {
+private fun storeQueue(context: Context, queue: List<SongsModel>, order: List<SongsModel>? = null): String? {
     val dir = queueDir(context)
     queueMemo?.let { memo ->
         val held = memo.queue.get()
-        if (held != null && (held === queue || held == queue) && File(dir, memo.file).isFile) return memo.file
+        if ((if (order == null) !orderFile(context, memo.file).exists() else memo.before.get() === order && orderFile(context, memo.file).isFile) && held != null && (held === queue || held == queue) && File(dir, memo.file).isFile) return memo.file
     }
     val name = "queue-" + java.lang.Long.toString(System.currentTimeMillis(), 36) + "-" +
         UUID.randomUUID().toString().substring(0, 8) + ".json"
@@ -470,6 +484,7 @@ private fun orderFile(context: Context, queueFile: String): File = File(queueDir
  * queue in that order. Without this file a restart keeps the shuffled order when shuffle is
  * switched off.
  */
+@OptIn(ExperimentalSerializationApi::class)
 private fun storeOrder(context: Context, queueFile: String, queue: List<SongsModel>, before: List<SongsModel>) {
     val memo = queueMemo?.takeIf { it.file == queueFile }
     if (memo != null && memo.before.get() === before) return
@@ -477,22 +492,28 @@ private fun storeOrder(context: Context, queueFile: String, queue: List<SongsMod
     queue.forEachIndexed { row, song -> rows.getOrPut(song.id) { ArrayDeque(1) }.add(row) }
     val order = before.mapNotNull { rows[it.id]?.removeFirstOrNull() }
     val target = orderFile(context, queueFile)
-    val temp = File(target.path + ".tmp")
-    try {
-        temp.writeText(order.joinToString(" "))
-        if (temp.renameTo(target)) memo?.before = WeakReference(before) else temp.delete()
-    } catch (e: Exception) {
-        temp.delete()
-        log("Queue order not written: ${e.javaClass.simpleName}")
-    }
+    com.music.spotui.data.AtomicFiles.writeText(target, order.joinToString(" "))
+    memo?.before = WeakReference(before)
 }
 
 /** The songs of [queue], stored in [queueFile], in the order before shuffling, or null when it is not stored. */
+@OptIn(ExperimentalSerializationApi::class)
 private fun readOrder(context: Context, queueFile: String, queue: List<SongsModel>): List<SongsModel>? {
     if (!QUEUE_NAME.matches(queueFile)) return null
     val file = orderFile(context, queueFile)
     if (!file.isFile) return null
-    return runCatching { file.readText().split(' ').mapNotNull { queue.getOrNull(it.toInt()) } }
+    return runCatching {
+        file.inputStream().buffered().use { input ->
+            input.bufferedReader().readText().trim().split(' ').let { tokens ->
+                val seen = HashSet<Int>()
+                tokens.map { token ->
+                    val index = token.toIntOrNull() ?: return@runCatching null
+                    if (index !in queue.indices || !seen.add(index)) return@runCatching null
+                    queue[index]
+                }
+            }
+        }
+    }
         .onFailure { log("Queue order not read: ${it.javaClass.simpleName}") }
         .getOrNull()?.takeIf { it.isNotEmpty() }
 }
