@@ -176,7 +176,8 @@ private val DECOR_OVER_STATUS_BAR = 9.dp
 internal fun roomUnderDecor(): Dp {
     val context = LocalContext.current
     val s = Vibes.effective
-    if (s.decor == Decor.NONE || s.where == Where.TABS || remember(context) { Vibes.reducedMotion(context) }) return 0.dp
+    val powerMode by com.music.spotui.power.PowerMode.state.collectAsState()
+    if (s.decor == Decor.NONE || s.where == Where.TABS || remember(context, powerMode) { Vibes.reducedMotion(context) }) return 0.dp
     val statusBar = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     return 16.dp + (DECOR_OVER_STATUS_BAR - statusBar).coerceAtLeast(0.dp)
 }
@@ -205,7 +206,8 @@ fun VibeScene(
     room: Dp = 40.dp,
 ) {
     val context = LocalContext.current
-    val lite = remember { Vibes.lite(context) }
+    val powerMode by com.music.spotui.power.PowerMode.state.collectAsState()
+    val lite = remember(context, powerMode) { Vibes.lite(context) }
     val density = LocalDensity.current.density
     val accentArgb = accent.toArgb()
     val highlightArgb = highlight.toArgb()
