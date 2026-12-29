@@ -165,6 +165,8 @@ class ExtensionSignInActivity : Activity() {
                 // Android ends the app with the page's renderer unless the page handles its loss.
                 // A result the page has already handed over is still passed on.
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (webView !== view) return true
+                    disposePage(view, rendererGone = true)
                     if (pendingCompletionUrl == null) finish()
                     return true
                 }
@@ -242,6 +244,7 @@ class ExtensionSignInActivity : Activity() {
     private fun finishOnYouTube() {
         val page = webView ?: return
         page.evaluateJavascript(YouTubeSignIn.PAGE_STATE_JS) { state ->
+            if (page !== webView || completed || isDestroyed) return@evaluateJavascript
             val url = page.url
             if (completed || isDestroyed || url == null || !isDonePage(url)) return@evaluateJavascript
             val identity = YouTubeSignIn.identity(CookieManager.getInstance().getCookie(url), state)
@@ -311,13 +314,21 @@ class ExtensionSignInActivity : Activity() {
         finish()
     }
 
+    private fun disposePage(page: WebView, rendererGone: Boolean) {
+        if (webView !== page) return
+        webView = null
+        (page.parent as? ViewGroup)?.removeView(page)
+        if (!rendererGone) {
+            page.stopLoading()
+            page.webViewClient = WebViewClient()
+        }
+        ResourceWeb.released(page)
+        page.destroy()
+    }
+
     override fun onDestroy() {
         settleHandler.removeCallbacks(finishAfterSettle)
-        webView?.let {
-            ResourceWeb.released(it)
-            it.destroy()
-        }
-        webView = null
+        webView?.let { disposePage(it, rendererGone = false) }
         doneButton = null
         super.onDestroy()
     }
