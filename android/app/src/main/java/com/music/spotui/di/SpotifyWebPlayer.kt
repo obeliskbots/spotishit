@@ -4363,10 +4363,7 @@ object SpotifyWebPlayer {
             )
             return GeckoResult.fromValue(JSONObject().put("ok", true))
         }
-        if (supported && !requestedMuted && reason == "verified-startup") {
-            if (ok && muted == false) postMute()
-            handleTabUnmuteFailure(reportedKind, reportedId, generation, attempt, transaction, "tab-mute-state")
-        }
+
         Log.d(
             TAG,
             "WebView tab mute ack ok=$ok supported=$supported requested=$requestedMuted actual=$muted " +
