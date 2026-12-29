@@ -85,7 +85,9 @@ object NetworkSavedSongs {
      */
     suspend fun findCachedSongs(context: Context): List<CachedSong> = withContext(Dispatchers.IO) {
         if (!isSpotifyPlaybackCacheEnabled(context)) return@withContext emptyList()
-        val downloaded = getDownloadedEntries(context).mapTo(HashSet()) { it.first.id }
+        val downloaded = getDownloadedEntries(context)
+            .filter { DownloadFolder.present(context, it.second) }
+            .mapTo(HashSet()) { it.first.id }
         val ids = completeTrackIds(context)
         val api = Api(context)
         val account = api.accountCacheKey()
