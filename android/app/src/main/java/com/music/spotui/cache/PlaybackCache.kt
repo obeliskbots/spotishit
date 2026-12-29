@@ -56,7 +56,7 @@ object PlaybackCache {
     private const val TAG = "PlaybackCache"
 
     /** Size of each file the media cache writes; also the granularity of tail trimming. */
-    const val FRAGMENT_BYTES: Long = 256L * 1024L
+    const val FRAGMENT_BYTES: Long = 2L * 1024L * 1024L
 
     /** Bytes from the start of a song that eviction keeps the longest, for instant starts. */
     const val INTRO_KEEP_BYTES: Long = 512L * 1024L
