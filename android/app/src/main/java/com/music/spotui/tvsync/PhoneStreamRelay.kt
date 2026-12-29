@@ -84,6 +84,8 @@ object PhoneStreamRelay {
         val release: (() -> Unit)?,
     ) {
         @Volatile var usedAtMs: Long = SystemClock.elapsedRealtime()
+        /** Requests currently being written to the TV; a session in use is not released. */
+        val readers = java.util.concurrent.atomic.AtomicInteger()
     }
 
     private val sessions = ConcurrentHashMap<String, Session>()
@@ -128,32 +130,42 @@ object PhoneStreamRelay {
             )
             return
         }
-        session.usedAtMs = SystemClock.elapsedRealtime()
-        if (headOnly && session.length > 0L) {
-            // A probe usually comes just before playback or for the next track: the start of the
-            // stream is read into the phone's cache now, so the TV's first read is served locally.
-            warmer.execute {
-                runCatching {
-                    copy(app, session, 0L, minOf(WARM_BYTES, session.length), DISCARD)
+        try {
+            session.usedAtMs = SystemClock.elapsedRealtime()
+            if (headOnly && session.length > 0L) {
+                // A probe usually comes just before playback or for the next track: the start of the
+                // stream is read into the phone's cache now, so the TV's first read is served locally.
+                warmer.execute {
+                    session.readers.incrementAndGet()
+                    try {
+                        runCatching {
+                            copy(app, session, 0L, minOf(WARM_BYTES, session.length), DISCARD)
+                        }
+                    } finally {
+                        session.readers.decrementAndGet()
+                    }
                 }
             }
+            val headers = mapOf(
+                TvLanHttp.HEADER_QUALITY to session.label,
+                TvLanHttp.HEADER_MIME to session.mimeType,
+            )
+            if (session.length <= 0L) {
+                writeUnknownLength(app, session, output, headOnly, headers)
+                return
+            }
+            TvLanHttp.writeRangedResponse(
+                output = output,
+                total = session.length,
+                contentType = session.mimeType,
+                rangeHeader = rangeHeader,
+                headOnly = headOnly,
+                extraHeaders = headers,
+            ) { start, length, sink -> copy(app, session, start, length, sink) }
+        } finally {
+            session.usedAtMs = SystemClock.elapsedRealtime()
+            session.readers.decrementAndGet()
         }
-        val headers = mapOf(
-            TvLanHttp.HEADER_QUALITY to session.label,
-            TvLanHttp.HEADER_MIME to session.mimeType,
-        )
-        if (session.length <= 0L) {
-            writeUnknownLength(app, session, output, headOnly, headers)
-            return
-        }
-        TvLanHttp.writeRangedResponse(
-            output = output,
-            total = session.length,
-            contentType = session.mimeType,
-            rangeHeader = rangeHeader,
-            headOnly = headOnly,
-            extraHeaders = headers,
-        ) { start, length, sink -> copy(app, session, start, length, sink) }
     }
 
     /** Drops every resolved stream, for example when the phone is unpaired. */
@@ -165,10 +177,10 @@ object PhoneStreamRelay {
     private fun sessionFor(context: Context, trackId: String, query: Map<String, String>, outcome: Outcome): Session? {
         // Addresses of sources are valid for a limited time, so one that was not used for a while is asked for again.
         trim()
-        sessions[trackId]?.let { return it }
+        sessions[trackId]?.let { it.readers.incrementAndGet(); return it }
         val lock = locks.getOrPut(trackId) { Any() }
         synchronized(lock) {
-            sessions[trackId]?.let { return it }
+            sessions[trackId]?.let { it.readers.incrementAndGet(); return it }
             makeRoom()
             val started = SystemClock.elapsedRealtime()
             val created = runCatching { resolve(context, trackId, query, outcome) }
@@ -181,6 +193,7 @@ object PhoneStreamRelay {
             }
             Log.i(TAG, "relay $trackId resolved by ${created.label} in $ms ms (${created.length} B)")
             sessions[trackId] = created
+            created.readers.incrementAndGet()
             return created
         }
     }
@@ -202,12 +215,12 @@ object PhoneStreamRelay {
 
     private fun trim() {
         val now = SystemClock.elapsedRealtime()
-        for (session in sessions.values) if (now - session.usedAtMs > SESSION_IDLE_MS) drop(session)
+        for (session in sessions.values) if (session.readers.get() == 0 && now - session.usedAtMs > SESSION_IDLE_MS) drop(session)
     }
 
     private fun makeRoom() {
         while (sessions.size >= MAX_SESSIONS) {
-            val oldest = sessions.values.minByOrNull { it.usedAtMs } ?: break
+            val oldest = sessions.values.filter { it.readers.get() == 0 }.minByOrNull { it.usedAtMs } ?: break
             sessions.remove(oldest.trackId, oldest)
             runCatching { oldest.release?.invoke() }
         }
