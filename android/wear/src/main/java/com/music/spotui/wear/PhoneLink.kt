@@ -298,6 +298,10 @@ object PhoneLink {
         // The phone's clock and the watch's clock differ; the position is placed on the watch's
         // clock by the time the phone said it was read, which is close enough for a progress ring.
         val positionAt = map.getLong(WearProtocol.Now.POSITION_AT)
+        val stamp = map.getLong(WearProtocol.Now.STAMP)
+        val receivedAt = System.currentTimeMillis()
+        val lag = if (positionAt > 0L && stamp >= positionAt) (stamp - positionAt).coerceAtMost(60_000L) else 0L
+        val watchPositionAt = if (positionAt > 0L) receivedAt - lag else 0L
         return NowState(
             title = map.getString(WearProtocol.Now.TITLE, ""),
             artist = map.getString(WearProtocol.Now.ARTIST, ""),
@@ -305,7 +309,7 @@ object PhoneLink {
             trackId = map.getString(WearProtocol.Now.TRACK_ID, ""),
             durationMs = map.getLong(WearProtocol.Now.DURATION_MS),
             positionMs = map.getLong(WearProtocol.Now.POSITION_MS),
-            positionAtMs = if (positionAt > 0L) minOf(positionAt, System.currentTimeMillis()) else 0L,
+            positionAtMs = watchPositionAt,
             playing = map.getBoolean(WearProtocol.Now.PLAYING),
             speed = map.getFloat(WearProtocol.Now.SPEED, 1f),
             loading = map.getBoolean(WearProtocol.Now.LOADING),
@@ -319,7 +323,7 @@ object PhoneLink {
             coverKey = map.getString(WearProtocol.Now.COVER_KEY, ""),
             accent = map.getInt(WearProtocol.Now.ACCENT),
             known = true,
-            stamp = map.getLong(WearProtocol.Now.STAMP),
+            stamp = stamp,
         )
     }
 
