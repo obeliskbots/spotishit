@@ -83,6 +83,7 @@ class RecommendedSongs internal constructor(
     suspend fun fill(subject: Subject) = reading {
         val present = subject.ids.toHashSet()
         fun missing() = rows.filter { it.id !in present || it.id in marked }
+        if (rows.any { it.id in present && it.id !in marked }) rows = missing()
         if (missing().size >= SongRanking.SHOWN) return@reading
         if (rows.isEmpty()) phase = SuggestionPhase.LOADING
         show(::missing, subject)
