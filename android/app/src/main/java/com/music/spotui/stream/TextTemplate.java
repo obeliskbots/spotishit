@@ -102,7 +102,12 @@ final class TextTemplate {
         int next = 0, from = 0;
         for (int open = text.indexOf('{'); open >= 0; open = text.indexOf('{', from)) {
             int close = open + 1, index = -1;
-            if (close < text.length() && Character.isDigit(text.charAt(close))) index = text.charAt(close++) - '0';
+            if (close < text.length() && Character.isDigit(text.charAt(close))) {
+                index = 0;
+                while (close < text.length() && Character.isDigit(text.charAt(close))) {
+                    index = index * 10 + (text.charAt(close++) - '0');
+                }
+            }
             boolean place = close < text.length() && text.charAt(close) == '}';
             if (place && index < 0) index = next++;
             if (place && index < values.length) {
