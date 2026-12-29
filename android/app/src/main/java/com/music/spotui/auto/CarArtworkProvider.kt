@@ -44,11 +44,9 @@ class CarArtworkProvider : ContentProvider() {
         return when {
             source.startsWith("https://") || source.startsWith("http://") -> {
                 val file = runCatching {
-                    Glide.with(context.applicationContext)
-                        .downloadOnly()
-                        .load(source)
-                        .submit()
-                        .get(LOAD_TIMEOUT_S, TimeUnit.SECONDS)
+                    val target = Glide.with(context.applicationContext).downloadOnly().load(source).submit()
+                    try { target.get(LOAD_TIMEOUT_S, TimeUnit.SECONDS) }
+                    finally { com.bumptech.glide.Glide.with(context.applicationContext).clear(target) }
                 }.onFailure { Log.w(TAG, "Cover not loaded: ${it.javaClass.simpleName}") }.getOrNull()
                     ?: throw FileNotFoundException("Cover not available")
                 ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
