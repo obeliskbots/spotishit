@@ -87,7 +87,7 @@ internal class PlayCountPage(
 
     private var view: WebView? = null
     private val main = Handler(Looper.getMainLooper())
-    private val filter = PageAdFilter(rules(context))
+    private var filter = PageAdFilter(rules(context))
     private val declinedHosts = HashSet<String>()
 
     /** Whether the page declines advertising and tracker requests. Set by [setLeaveOutAds]. */
@@ -113,6 +113,8 @@ internal class PlayCountPage(
         ready = false
         this.leaveOutAds = leaveOutAds
         declined = 0
+        filter = PageAdFilter(rules(context))
+        declinedHosts.clear()
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
         cookies.setCookie(ORIGIN, "sp_dc=$spDc; Domain=.spotify.com; Path=/; Secure; HttpOnly; SameSite=Lax")
