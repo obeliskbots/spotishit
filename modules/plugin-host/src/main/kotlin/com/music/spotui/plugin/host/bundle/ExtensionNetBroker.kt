@@ -171,9 +171,11 @@ class ExtensionNetBroker(
             return ExtensionNetResponse(statusCode = 0, errorMessage = LocalNetworkAccess.REFUSED)
         }
 
+        var openResponse: HopResponse? = null
         try {
             for (hop in 0..MAX_REDIRECTS) {
                 val resp = transport.executeHop(currentMethod, currentUrl, currentHeaders, currentBody)
+                openResponse = resp
                 val location = resp.headers.firstOrNull {
                     it.name.equals("Location", ignoreCase = true)
                 }?.value?.trim()
@@ -181,6 +183,7 @@ class ExtensionNetBroker(
                 if (resp.statusCode in REDIRECT_CODES && !location.isNullOrEmpty() && hop < MAX_REDIRECTS) {
                     runCatching { resp.bodyStream?.close() }
                     runCatching { resp.closeHandle() }
+                    openResponse = null
                     val resolved = resolveRedirect(currentUrl, location)
                     val redirectDecision = SitePolicy.evaluate(resolved, sites())
                     if (redirectDecision is SitePolicy.Decision.Denied) {
@@ -218,6 +221,7 @@ class ExtensionNetBroker(
                     null
                 }
 
+                openResponse = null
                 return ExtensionNetResponse(
                     statusCode = resp.statusCode,
                     statusMessage = resp.statusMessage,
@@ -228,6 +232,9 @@ class ExtensionNetBroker(
             }
             return ExtensionNetResponse(statusCode = 0, errorMessage = "Too many redirects")
         } catch (err: Throwable) {
+            // Close the response that was open when the failure happened.
+            runCatching { openResponse?.bodyStream?.close() }
+            runCatching { openResponse?.closeHandle() }
             return ExtensionNetResponse(
                 statusCode = 0,
                 errorMessage = err.message ?: err.javaClass.simpleName,
