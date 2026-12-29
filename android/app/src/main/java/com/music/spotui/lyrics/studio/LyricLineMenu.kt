@@ -131,19 +131,19 @@ internal fun LineMenu(line: StudioLine, state: StudioUiState, highlight: Color, 
             if (available > 1) {
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Lines",
+                        Lang.t("Lines"),
                         style = TextStyle(fontFamily = font, fontSize = fixedSp(14f), fontWeight = FontWeight.Bold),
                         color = Color.White,
                         modifier = Modifier.weight(1f),
                     )
-                    Stepper("Fewer lines", "−", enabled = count > 1) { count-- }
+                    Stepper(Lang.t("Fewer lines"), "−", enabled = count > 1) { count-- }
                     Text(
                         "$count",
                         style = TextStyle(fontFamily = font, fontSize = fixedSp(15f), fontWeight = FontWeight.Bold),
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 14.dp),
                     )
-                    Stepper("More lines", "+", enabled = count < available) { count++ }
+                    Stepper(Lang.t("More lines"), "+", enabled = count < available) { count++ }
                 }
             }
             FlowRow(
@@ -152,7 +152,7 @@ internal fun LineMenu(line: StudioLine, state: StudioUiState, highlight: Color, 
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (synced && line.timeMs > 0) {
-                    MenuPill("Play from here", highlight) {
+                    MenuPill(Lang.t("Play from here"), highlight) {
                         actions.seek(line.timeMs)
                         onDismiss()
                     }
@@ -161,24 +161,24 @@ internal fun LineMenu(line: StudioLine, state: StudioUiState, highlight: Color, 
                     copyLyrics(context, quote)
                     copyLabel.confirm()
                 }
-                MenuPill("Share", null) {
+                MenuPill(Lang.t("Share"), null) {
                     shareLyricsText(context, quote, state.title, state.artist)
                     onDismiss()
                 }
-                MenuPill("Share as image", null) {
+                MenuPill(Lang.t("Share as image"), null) {
                     // A white highlight would vanish on the card, so the card takes the cover colour then.
                     val accent = if (state.config.highlight == StudioPrefs.HIGHLIGHT_WHITE) state.accent ?: Color.White else highlight
                     LyricCard.share(
                         context, quote, state.title, state.artist,
                         cover = state.cover?.asAndroidBitmap(), blurred = state.blurred?.asAndroidBitmap(),
                         accent = accent.toArgb(), font = state.config.font,
-                        onError = { actions.note("Couldn't make the image") },
+                        onError = { actions.note(Lang.t("Couldn't make the image")) },
                     )
                     onDismiss()
                 }
                 if (state.title.isNotBlank()) {
                     // Opens the Genius meaning sheet hosted by Now Playing, with the chosen lines to explain.
-                    MenuPill("What it means", null) {
+                    MenuPill(Lang.t("What it means"), null) {
                         onDismiss()
                         com.music.spotui.meaning.SongMeanings.open(
                             state.title, state.artist, state.trackId, "", state.durationMs, quote,
