@@ -308,8 +308,9 @@ object NewReleases {
     /** Artists followed inside Spotishit whose releases are not already in the [feed]. */
     private fun localArtists(context: Context, feed: List<Release>): List<FollowedArtist> {
         val inFeed = feed.map { it.artistId }.toSet()
+        val owner = com.music.spotui.data.api.HomeCache.scope(context).owner
         return context.getSharedPreferences("FollowedArtists", Context.MODE_PRIVATE).all
-            .mapNotNull { (id, name) -> if (id.isBlank() || id in inFeed) null else FollowedArtist(id, name?.toString().orEmpty()) }
+            .mapNotNull { (id, name) -> if (id.isBlank() || id in inFeed || com.music.spotui.data.preferences.followedByOther(context, id, owner)) null else FollowedArtist(id, name?.toString().orEmpty()) }
             .sortedBy { it.id }
     }
 
