@@ -32,6 +32,7 @@ internal object CopyPlays {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var look: Job? = null
+    private val version = java.util.concurrent.atomic.AtomicLong()
 
     /** When the playing song began, on the clock of `System.nanoTime`, or null while a source plays it. */
     @Volatile
@@ -42,12 +43,15 @@ internal object CopyPlays {
     fun songBegan(context: Context) {
         val app = context.applicationContext
         val beganMs = System.nanoTime() / 1_000_000L
+        val mine = version.incrementAndGet()
         sinceMs = null
         look?.cancel()
         look = scope.launch {
             delay(SETTLED_MS)
             val (source, key) = withContext(Dispatchers.Main) { SongPlayer.currentSource to SongPlayer.playingCacheKey }
+            if (mine != version.get()) return@launch
             if (source !in ON_THE_PHONE && (key == null || DriveCopies.under(app, key) == null)) return@launch
+            if (mine != version.get()) return@launch
             sinceMs = beganMs
             SpotishitPlugins.refreshIdleWindows()
         }
