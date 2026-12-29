@@ -246,7 +246,7 @@ private fun LikedSongsPage(
         PinnedToolChips(collapse, tools, toolScroll)
         PlaylistTopBar(
             collapse = collapse,
-            title = "Liked Songs",
+            title = Lang.t("Liked Songs"),
             palette = palette,
             playing = playing,
             onBack = onBack,
@@ -296,7 +296,7 @@ private fun LikedHeader(
     val songs = liked.songs
     CollectionHeader(
         collapse = collapse,
-        title = "Liked Songs",
+        title = Lang.t("Liked Songs"),
         countText = likedCountLabel(songs.size, response),
         look = LikedLook,
         tools = tools,
@@ -319,7 +319,7 @@ private fun LikedHeader(
                 onShare = {},
                 onPlay = actions::play,
                 collapse = collapse,
-                downloadDescription = "Download liked songs",
+                downloadDescription = Lang.t("Download liked songs"),
                 // The songs of a genre are a list of their own, to which the rest of Liked Songs does not belong.
                 drive = rememberDriveList(songs, "Liked Songs", kind = KeptDownloads.LIKED, id = KeptDownloads.LIKED_ID, whole = liked.genre != null || !liked.arriving),
                 showShare = false,
@@ -366,7 +366,8 @@ private fun LazyItemScope.LikedSongRow(
  * empty and still loading or failed, otherwise the number of songs.
  */
 private fun likedCountLabel(count: Int, response: Response<*>?): String = when {
-    count == 0 && response is Response.Error -> "Couldn't load liked songs \u00b7 Tap to retry"
-    count == 0 && (response == null || response is Response.Loading) -> "Loading your liked songs\u2026"
-    else -> "$count " + if (count == 1) "song" else "songs"
+    count == 0 && response is Response.Error ->
+        Lang.t("Couldn't load liked songs") + " \u00b7 " + Lang.t("Tap to retry")
+    count == 0 && (response == null || response is Response.Loading) -> Lang.t("Loading your liked songs…")
+    else -> Lang.format(if (count == 1) "{} song" else "{} songs", count)
 }
