@@ -5316,6 +5316,8 @@ object SongPlayer {
             return
         }
         scope.launch(Dispatchers.Main.immediate) {
+            if (secondaryPlayer !== sec || player !== old) return@launch
+            val appContext = appCtx ?: run { cancelCrossfade(); return@launch }
             val outgoingQuery = nativeIdentityByPlayer[old]?.query ?: currentRequest
             // Without a blend both songs were reported when the next one was requested.
             if (nativeIdentityByPlayer[old]?.query == currentRequest) {
@@ -5323,61 +5325,52 @@ object SongPlayer {
                 nativeIdentityByPlayer[sec]?.query?.let(::songForQuery)?.let(PredictiveCache::onBlendedIn)
                 appCtx?.let(CopyPlays::songBegan)
             }
+            try {
+                sec.volume = 1f
+                sec.setAudioAttributes(buildAudioAttributes(), PlayAlongside.focus(true))
+                sec.setHandleAudioBecomingNoisy(true)
+                sec.playWhenReady = userPausedRequestToken != currentRequestToken
+            } catch (_: Exception) {
+                cancelCrossfade()
+                return@launch
+            }
+            if (secondaryPlayer !== sec || player !== old) return@launch
             val outgoingDirect = PlaybackStart.detachOutgoingDirectForCrossfade(
                 old, outgoingQuery, currentPlayerFilter, currentPlayerVisualizer,
             )
+            runCatching { currentPlayerFilter?.enabled = false }
+            player = sec
+            secondaryPlayer = null
+            currentPlayerFilter = secondaryPlayerFilter
+            currentPlayerVisualizer = secondaryPlayerVisualizer
+            secondaryPlayerFilter = null
+            secondaryPlayerVisualizer = null
+            val finishedQuery = nativeIdentityByPlayer.remove(old)?.query ?: outgoingQuery
+            nativeIdentityByPlayer[sec]?.let { currentRequest = it.query }
+            val boundary = runCatching { offload.takeBoundary(sec) }.getOrDefault(false)
             try {
-                currentPlayerFilter?.enabled = false
-                player = sec
-                secondaryPlayer = null
-                sec.volume = 1f
-                if (userPausedRequestToken != currentRequestToken) {
-                    sec.playWhenReady = true
+                runCatching { CrossfadeStart.swapped() }
+                runCatching { com.music.spotui.lossless.LosslessCheck.activePlayerChanged(sec) }
+                runCatching { com.music.spotui.connect.ConnectManager.watchPlayer(sec) }
+                runCatching { com.music.spotui.connect.ConnectManager.notifyPlaybackChanged() }
+                runCatching { markPlayerLocality(sec, offload.isLocal(sec)) }
+                runCatching { offload.applyTo(appContext, sec, promoting = boundary) }
+                val parked = runCatching {
+                    PlaybackStart.finishOrParkCrossfadedDirect(appContext, outgoingDirect, finishedQuery)
+                }.getOrDefault(false)
+                if (!parked) {
+                    runCatching { PlaybackStart.DirectPcmTap.onTrackStopping(old, appContext, finishedQuery) }
+                    runCatching { PlaybackStart.forgetPlayer(old) }
+                    runCatching { releaseDecodedHold(old) }
+                    runCatching { old.stop() }
+                    runCatching { old.release() }
                 }
-                CrossfadeStart.swapped()
-                // The lossless check shows the result of the song this player plays.
-                com.music.spotui.lossless.LosslessCheck.activePlayerChanged(sec)
-                // Spotify Connect (and the play count page) follow the player that now plays.
-                com.music.spotui.connect.ConnectManager.watchPlayer(sec)
-                com.music.spotui.connect.ConnectManager.notifyPlaybackChanged()
-            } catch (ignored: Exception) {
-            }
-            try {
-                val appContext = appCtx ?: return@launch
-                currentPlayerFilter = secondaryPlayerFilter
-                currentPlayerVisualizer = secondaryPlayerVisualizer
-                secondaryPlayerFilter = null
-                secondaryPlayerVisualizer = null
-                sec.setAudioAttributes(buildAudioAttributes(), PlayAlongside.focus(true))
-                sec.setHandleAudioBecomingNoisy(true)
-                markPlayerLocality(sec, offload.isLocal(sec))
-                // A boundary handoff already chose offload before the standby started; evaluating
-                // it again as a crossfade here would switch the playing song back to decoded audio.
-                val boundary = offload.takeBoundary(sec)
-                offload.applyTo(appContext, sec, promoting = boundary)
-                val outgoingIdentity = nativeIdentityByPlayer.remove(old)
-                val finishedQuery = outgoingIdentity?.query ?: outgoingQuery
-                if (!PlaybackStart.finishOrParkCrossfadedDirect(appContext, outgoingDirect, finishedQuery)) {
-                    PlaybackStart.DirectPcmTap.onTrackStopping(old, appContext, finishedQuery)
-                    PlaybackStart.forgetPlayer(old)
-                    releaseDecodedHold(old)
-                    old.stop()
-                    old.release()
-                }
-                if (!boundary) {
-                    // The check above ran while the blend was still marked active, so it kept the
-                    // incoming song decoded in software. Now that the outgoing player has stopped
-                    // (or was parked without offload), the song is checked again as the only
-                    // active player, which lets it use hardware offload for the rest of its length.
-                    isCrossfading = false
-                    offload.applyTo(appContext, sec, promoting = false)
-                }
-                val identity = nativeIdentityByPlayer[sec]
-                if (identity != null) currentRequest = identity.query
-                onPlayerSwapped?.invoke(sec)
-            } catch (ignored: Exception) {
             } finally {
                 isCrossfading = false
+                if (player === sec) {
+                    if (!boundary) runCatching { offload.applyTo(appContext, sec, promoting = false) }
+                    onPlayerSwapped?.invoke(sec)
+                }
             }
             reportStateOfPromoted(sec)
         }
@@ -5403,29 +5396,28 @@ object SongPlayer {
         val wasCrossfading = isCrossfading || secondaryPlayer != null
         crossfadeJob?.cancel()
         crossfadeJob = null
-        secondaryPlayer?.let {
-            nativeIdentityByPlayer.remove(it)
-            PlaybackStart.forgetPlayer(it)
-            it.stop()
-            it.release()
-        }
+        val standby = secondaryPlayer
         secondaryPlayer = null
         secondaryPlayerFilter = null
         secondaryPlayerVisualizer = null
-        offload.clearBoundary()
-        if (wasCrossfading) {
-            // The fade had lowered the outgoing player and, in DJ mode, low-passed it. That player
-            // stays in use after a cancel (the next song is loaded into it), so its full volume,
-            // open filter and visualizer gain are put back here.
-            player?.let { PlayerVolume.exo(it, 1f) }
-            currentPlayerFilter?.let {
-                it.enabled = false
-                it.cutoffFrequencyHz = 20000f
-                it.clearEffects()
-            }
-            currentPlayerVisualizer?.setGain(1f)
-        }
         isCrossfading = false
+        runCatching { offload.clearBoundary() }
+        if (standby != null && standby !== player) {
+            nativeIdentityByPlayer.remove(standby)
+            runCatching { PlaybackStart.forgetPlayer(standby) }
+            runCatching { releaseDecodedHold(standby) }
+            runCatching { standby.stop() }
+            runCatching { standby.release() }
+        }
+        if (wasCrossfading) {
+            runCatching { player?.let { PlayerVolume.exo(it, 1f) } }
+            currentPlayerFilter?.let {
+                runCatching { it.enabled = false }
+                runCatching { it.cutoffFrequencyHz = 20000f }
+                runCatching { it.clearEffects() }
+            }
+            runCatching { currentPlayerVisualizer?.setGain(1f) }
+        }
     }
 
     /**
