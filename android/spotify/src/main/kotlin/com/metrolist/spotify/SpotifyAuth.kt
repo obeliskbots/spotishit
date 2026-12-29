@@ -321,7 +321,16 @@ object SpotifyAuth {
 
             val responseCode = connection.responseCode
             if (responseCode !in 200..299) {
-                val errorBody = connection.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                val errorBody = connection.errorStream?.bufferedReader()?.use { reader ->
+                    val buffer = CharArray(8 * 1024)
+                    var used = 0
+                    while (used < buffer.size) {
+                        val count = reader.read(buffer, used, buffer.size - used)
+                        if (count <= 0) break
+                        used += count
+                    }
+                    String(buffer, 0, used)
+                } ?: ""
                 throw Spotify.SpotifyException(
                     responseCode,
                     "HTTP $responseCode: $errorBody",
