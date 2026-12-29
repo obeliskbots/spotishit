@@ -265,8 +265,15 @@ internal class LookupNames(classes: Collection<ClassNode>) {
         override fun naryOperation(insn: AbstractInsnNode, values: List<Traced>): Traced? {
             if (insn is InvokeDynamicInsnNode && insn.name == "makeConcatWithConstants") {
                 var next = 0
+                var constant = 1
                 val recipe = insn.bsmArgs[0] as String
-                val parts = recipe.map { if (it == '\u0001') values[next++].text() else it.toString() }
+                val parts = recipe.map {
+                    when (it) {
+                        '\u0001' -> values[next++].text()
+                        '\u0002' -> (insn.bsmArgs.getOrNull(constant++) as? String) ?: "*"
+                        else -> it.toString()
+                    }
+                }
                 return Traced(1, setOf(Text(parts.joinToString(""))))
             }
             if (insn !is MethodInsnNode) return unknown(1)
