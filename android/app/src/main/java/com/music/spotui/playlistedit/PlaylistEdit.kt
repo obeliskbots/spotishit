@@ -592,7 +592,9 @@ object PlaylistEdit {
                 val refs = readRows(playlistId, MAX_PLAYLIST_ITEMS).mapNotNull { row ->
                     val id = row.track?.let(::listedId)
                     val uid = row.uid
-                    if (id != null && uid != null && id in ids) Spotify.PlaylistItemRef(uri = itemUri(id), uid = uid) else null
+                    if (id == null || id !in ids) return@mapNotNull null
+                    check(!uid.isNullOrBlank()) { "Matching playlist item has no UID" }
+                    Spotify.PlaylistItemRef(uri = itemUri(id), uid = uid)
                 }
                 if (refs.isNotEmpty()) Spotify.removeTracksFromPlaylist(playlistId, refs).getOrThrow()
                 // Either way the held copy listed songs the playlist no longer has.
