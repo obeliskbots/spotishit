@@ -1288,8 +1288,9 @@ object PlaylistEdit {
     private fun keepCoverCopy(context: Context, playlistId: String, bytes: ByteArray): String? =
         runCatching {
             val folder = File(context.cacheDir, "playlist-covers").apply { mkdirs() }
-            folder.listFiles { file -> file.name.startsWith("$playlistId-") }?.forEach { it.delete() }
-            File(folder, "$playlistId-${System.currentTimeMillis()}.jpg").apply { writeBytes(bytes) }.absolutePath
+            val written = File(folder, "$playlistId-${System.currentTimeMillis()}.jpg").apply { writeBytes(bytes) }
+            folder.listFiles { file -> file.name.startsWith("$playlistId-") && file != written }?.forEach { it.delete() }
+            written.absolutePath
         }.onFailure { Log.w(TAG, "keeping the picture of $playlistId failed: ${it.message}") }.getOrNull()
 
     /** Visibilities chosen in this session, shown before the playlist service confirms them. */
