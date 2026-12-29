@@ -191,7 +191,9 @@ private val artworkPaletteCache = object : LinkedHashMap<String, MeshPalette>(0,
 
 /** Decodes [url] at about 128 pixels through Glide, or returns null when it cannot be read. */
 internal fun loadThumbnail(context: Context, url: String, px: Int = 128): Bitmap? = runCatching {
-    Glide.with(context).asBitmap().load(url).disallowHardwareConfig().submit(px, px).get(15, TimeUnit.SECONDS)
+    val target = Glide.with(context).asBitmap().load(url).disallowHardwareConfig().submit(px, px)
+    try { target.get(15, TimeUnit.SECONDS).copy(android.graphics.Bitmap.Config.ARGB_8888, false) }
+    finally { com.bumptech.glide.Glide.with(context).clear(target) }
 }.getOrNull()
 
 private const val DRIFT_RADIANS = (PI * 0.45f).toFloat()
