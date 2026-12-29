@@ -95,7 +95,7 @@ final class SpicyNativeLyricsView extends FrameLayout implements LyricsSurface {
     private final int[] windowPlace = new int[2];
 
     private boolean loading = true;
-    private String statusText = "Finding your lyrics…";
+    private String statusText = Lang.t("Finding your lyrics…");
 
     private boolean hostActive;
     private boolean viewVisible = true;
@@ -1011,7 +1011,7 @@ final class SpicyNativeLyricsView extends FrameLayout implements LyricsSurface {
 
         private List<SpicyNativeMotion.RowState> rows = new ArrayList<>();
         private boolean isLoading = true;
-        private String emptyMessage = "Finding your lyrics…";
+        private String emptyMessage = Lang.t("Finding your lyrics…");
         private StaticLayout emptyLayout;
         private boolean layoutDirty = true;
         /** How often the lines were laid out. */
