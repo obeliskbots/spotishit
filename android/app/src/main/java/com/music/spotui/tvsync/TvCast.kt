@@ -76,8 +76,9 @@ object TvCast {
     private var target: PairedTv? = null
 
     /** Pair id of the TV that is asked to play, or null once another output was chosen. */
+    private class Start(val pair: String)
     @Volatile
-    private var starting: String? = null
+    private var starting: Start? = null
 
     private val _activePairId = MutableStateFlow<String?>(null)
 
@@ -147,17 +148,29 @@ object TvCast {
         }
         val position = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
         val wasPlaying = SongPlayer.isPlaying()
-        starting = tv.pairId
+        val request = Start(tv.pairId)
+        starting = request
         scope.launch(commands) {
             val result = TvRemoteClient.playQueue(tv, queue, index, position)
             main.post {
-                if (starting != tv.pairId) {
-                    if (result.isSuccess) scope.launch(commands) { TvRemoteClient.command(tv, "pause") }
+                val stillWanted = starting === request
+                if (stillWanted) starting = null
+                if (!stillWanted) {
+                    if (result.isSuccess) scope.launch(commands) {
+                        if (starting?.pair != tv.pairId && target?.pairId != tv.pairId) {
+                            TvRemoteClient.command(tv, "pause")
+                        }
+                    }
                     done(false, "")
                     return@post
                 }
                 result.fold(
                     onSuccess = { remote ->
+                        // A TV whose interface is closed accepts the request but cannot play it.
+                        if (!remote.interfaceRunning) {
+                            done(false, "Open Spotishit on ${tv.label} first")
+                            return@fold
+                        }
                         // The phone stops before the TV becomes the output; afterwards pause is forwarded.
                         // A Spotify device shown here is left first: it can be the TV itself.
                         com.music.spotui.connect.RemoteFollow.release()
