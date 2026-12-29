@@ -512,7 +512,7 @@ internal fun TvSettingsScreen(
                     TvSettingsCategory.ACCOUNT -> {
                         Text("Account", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         // A TV can be paired with a phone that has no account.
-                        val signedIn = remember { SpotifySession.spDc(context).isNotBlank() }
+                        val signedIn = remember(account, accountScope) { SpotifySession.spDc(context).isNotBlank() }
                         TvInfoCard(
                             title = account.name.ifBlank { if (signedIn) "Signed in" else "Not signed in" },
                             subtitle = account.email.ifBlank { if (signedIn) "Connected via Spotishit session" else "" },
