@@ -108,9 +108,14 @@ internal object PageBehind {
                 .onFailure { Log.w(TAG, "not taken: ${it.message}") }
                 .getOrNull() ?: return@launch
             val shown = page.asImageBitmap()
-            if (!CustomizeMode.open) picture = shown
-            taken = Taken(entry, withContext(Dispatchers.Default) { packed(page, background) })
             scope.freeAfterUse(page) { picture === shown || parting === shown }
+            if (!CustomizeMode.open) picture = shown
+            try {
+                taken = Taken(entry, withContext(Dispatchers.Default) { packed(page, background) })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                if (picture === shown) picture = null
+                throw cancelled
+            }
         }
     }
 
