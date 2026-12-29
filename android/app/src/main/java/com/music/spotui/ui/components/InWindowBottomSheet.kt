@@ -784,7 +784,10 @@ fun InWindowBottomSheet(
             progress.collect { event -> backProgress.snapTo(PredictiveBackEasing.transform(event.progress)) }
             animateTo(false)
         } catch (e: CancellationException) {
-            backProgress.animateTo(0f)
+            // This block's own job is already cancelled here, so an animation run in it would stop
+            // at once and leave the sheet shrunk. The sheet's scope is still running.
+            scope.launch { backProgress.animateTo(0f) }
+            throw e
         }
     }
 
