@@ -74,7 +74,7 @@ class BundleRepository(
         if (!rootDir.isDirectory) return emptyList()
         val children = rootDir.listFiles() ?: return emptyList()
         children.mapNotNull { dir ->
-            if (!dir.isDirectory) null else readInstalledLocked(dir)
+            if (!dir.isDirectory) null else runCatching { readInstalledLocked(dir) }.getOrNull()
         }.sortedBy { it.manifest.id }
     }
 
@@ -82,7 +82,7 @@ class BundleRepository(
     fun findInstalled(extensionId: String): InstalledBundle? = synchronized(lock) {
         val dir = extensionDirFor(extensionId)
         if (!dir.isDirectory) return null
-        readInstalledLocked(dir)
+        runCatching { readInstalledLocked(dir) }.getOrNull()
     }
 
     /**
@@ -112,12 +112,31 @@ class BundleRepository(
 
         try {
             extractBundleEntries(bundleFile, stagingDir, verified)
-            putInPlace(stagingDir, File(extDir, versionDirName))
-
+            val destination = File(extDir, versionDirName)
+            val metadata = File(extDir, CURRENT_META_FILE)
+            require(validVersionDir(versionDirName))
+            val transaction = JSONObject()
+                .put("version", versionDirName)
+                .put("nonce", UUID.randomUUID().toString())
+                .put("existing", destination.exists())
+                .put("previous", if (metadata.isFile) metadata.readText() else "")
+            val journal = File(extDir, JOURNAL)
+            durableReplace(journal, transaction.toString().toByteArray())
+            try {
+                if (transaction.getBoolean("existing")) {
+                    check(destination.renameTo(File(extDir, ".replaced-" + transaction.getString("nonce"))))
+                }
+                check(stagingDir.renameTo(destination))
             val meta = JSONObject().apply {
                 put("id", id)
                 put("activeVersion", version)
-                if (previousVersion != null) put("previousVersion", previousVersion)
+                if (previousVersion != null) {
+                    put("previousVersion", previousVersion)
+                    existing?.let {
+                        put("previousSignerKey", it.signerKeyHex)
+                        put("previousBundleSha256", it.bundleSha256)
+                    }
+                }
                 put("signerKey", verified.signerKeyHex)
                 put("bundleSha256", verified.bundleSha256)
                 put("dexEntries", JSONArray(verified.dexEntryNames))
@@ -128,6 +147,12 @@ class BundleRepository(
                 if (!publisherKind.isNullOrBlank()) put("publisherKind", publisherKind)
             }
             writeCurrentMetaAtomic(extDir, meta)
+                checkNotNull(readInstalledLocked(extDir, recover = false)) { "Installation did not pass readback" }
+                check(journal.delete()) { "Could not commit installation" }
+            } catch (error: Throwable) {
+                try { recoverInstall(extDir) } catch (rollback: Throwable) { error.addSuppressed(rollback) }
+                throw error
+            }
 
             // Keep only the active version, at most one previous version, data/, and current.json.
             val keepNames = buildSet {
@@ -151,16 +176,35 @@ class BundleRepository(
         }
     }
 
-    /**
-     * Makes [staged] the folder [target]. A copy of the same version that is there already is moved
-     * aside for it, so that the extension is never without its files; the installation deletes it later.
-     */
-    private fun putInPlace(staged: File, target: File) {
-        val replaced = File(target.parentFile, ".replaced-${UUID.randomUUID()}").takeIf { target.renameTo(it) }
-        if (replaced == null) target.deleteRecursively()
-        if (staged.renameTo(target)) return
-        replaced?.renameTo(target)
-        throw IOException("Failed to move staged extension into $target")
+    private fun validVersionDir(name: String) =
+        name.isNotBlank() && name == sanitizeDirSegment(name) && !name.startsWith(".") &&
+            name != DATA_DIR_NAME && name != CURRENT_META_FILE
+
+    private fun recoverInstall(dir: File) {
+        val journal = File(dir, JOURNAL)
+        if (!journal.exists()) return
+        val tx = JSONObject(journal.readText())
+        val version = tx.getString("version")
+        require(validVersionDir(version))
+        val nonce = UUID.fromString(tx.getString("nonce"))
+        val target = File(dir, version)
+        val old = File(dir, ".replaced-$nonce")
+        val rejected = File(dir, ".withdrawn-$nonce")
+        val prior = tx.getBoolean("existing")
+        if (old.exists() || !prior) {
+            if (target.exists()) {
+                if (rejected.exists()) check(rejected.deleteRecursively()) { "Cannot clear withdrawn install" }
+                check(target.renameTo(rejected)) { "Cannot withdraw interrupted install" }
+            }
+            if (prior) check(old.renameTo(target)) { "Previous extension retained at $old" }
+        }
+        if (prior) check(target.isDirectory)
+        val meta = File(dir, CURRENT_META_FILE)
+        val previous = tx.getString("previous")
+        if (previous.isEmpty()) check(!meta.exists() || meta.delete())
+        else durableReplace(meta, previous.toByteArray())
+        check(journal.delete())
+        if (rejected.exists()) rejected.deleteRecursively()
     }
 
     /**
@@ -181,11 +225,18 @@ class BundleRepository(
             .orEmpty()
         if (prevDex.isEmpty()) return null
 
+        val storedMeta = runCatching {
+            JSONObject(File(extDir, CURRENT_META_FILE).readText())
+        }.getOrNull()
+        val prevSigner = storedMeta?.optString("previousSignerKey")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: current.signerKeyHex
+        val prevSha = storedMeta?.optString("previousBundleSha256")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: current.bundleSha256
         val meta = JSONObject().apply {
             put("id", current.manifest.id)
             put("activeVersion", prev)
-            put("signerKey", current.signerKeyHex)
-            put("bundleSha256", current.bundleSha256)
+            put("signerKey", prevSigner)
+            put("bundleSha256", prevSha)
             put("dexEntries", JSONArray(prevDex))
             put("hasIcon", File(prevDir, BundleVerifier.ICON_ENTRY).isFile)
             put("installedAtEpochMs", System.currentTimeMillis())
@@ -245,17 +296,20 @@ class BundleRepository(
 
     private fun writeCurrentMetaAtomic(extDir: File, meta: JSONObject) {
         val target = File(extDir, CURRENT_META_FILE)
-        val tmp = File(extDir, "$CURRENT_META_FILE.tmp")
-        tmp.writeText(meta.toString(2), StandardCharsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.delete()
-            if (!tmp.renameTo(target)) {
-                throw IOException("Unable to commit $target")
-            }
+            durableReplace(target, meta.toString(2).toByteArray())
         }
-    }
 
-    private fun readInstalledLocked(extDir: File): InstalledBundle? {
+        private fun durableReplace(target: File, bytes: ByteArray) {
+            val tmp = File.createTempFile(".pending-", ".tmp", target.parentFile)
+            try {
+                java.io.FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
+                java.nio.file.Files.move(tmp.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally { tmp.delete() }
+        }
+
+    private fun readInstalledLocked(extDir: File, recover: Boolean = true): InstalledBundle? {
+        if (recover) runCatching { recoverInstall(extDir) }
         val metaFile = File(extDir, CURRENT_META_FILE)
         if (!metaFile.isFile) return null
         return runCatching {
@@ -299,6 +353,7 @@ class BundleRepository(
 
     companion object {
         const val BUNDLE_PACKAGE_PREFIX = "bundle:"
+        private const val JOURNAL = ".install-undo.json"
         private const val CURRENT_META_FILE = "current.json"
         private const val DATA_DIR_NAME = "data"
 
