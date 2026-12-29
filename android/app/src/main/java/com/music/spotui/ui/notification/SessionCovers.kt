@@ -64,6 +64,7 @@ internal class SessionCovers(
     private var job: Job? = null
     private var jobKey: String? = null
     private var neighbourJob: Job? = null
+    private var neighbourKeys: List<String> = emptyList()
 
     /** The address of the current song's cover, or null without one. */
     private fun currentKey(): String? = normalizeSessionArtworkUriString(state.coverUri.value)
@@ -165,7 +166,6 @@ internal class SessionCovers(
      * runs this again.
      */
     fun prefetchNeighbours() {
-        if (neighbourJob?.isActive == true) return
         val queue = state.queue.value
         val index = state.songIndex.value
         val neighbours = listOf(index + 1, index + 2, index - 1).mapNotNull { queue.getOrNull(it) }
@@ -185,6 +185,9 @@ internal class SessionCovers(
             .distinct()
             .filter { covers.get(it) == null }
         if (keys.isEmpty()) return
+        if (neighbourJob?.isActive == true && neighbourKeys == keys) return
+        neighbourJob?.cancel()
+        neighbourKeys = keys
         neighbourJob = scope.launch {
             for (key in keys) {
                 val bytes = runInterruptible(Dispatchers.IO) {
