@@ -125,6 +125,7 @@ object DownloadFolder {
                 ?.use { it.moveToFirst() && it.getInt(0) and Document.FLAG_DIR_SUPPORTS_CREATE != 0 } == true
         }.onFailure { Log.w(TAG, "chosen folder refused: $it") }.getOrDefault(false)
         if (usable) choose(context, tree)
+        else runCatching { context.contentResolver.releasePersistableUriPermission(tree, PERMISSION) }
         return usable
     }
 
