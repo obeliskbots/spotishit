@@ -251,6 +251,11 @@ private fun QueueContent(peek: SheetPeek) {
         val rowHeight = with(LocalDensity.current) { queueRowHeight().toPx() }
         val manualOrder = remember(manualRows.map { it.key }) { mutableStateListOf<QueueRow>().apply { addAll(manualRows) } }
         val contextOrder = remember(contextRows.map { it.key }) { mutableStateListOf<QueueRow>().apply { addAll(contextRows) } }
+        // Another song or list ends a drag without a cancel, and the row must not stay lifted.
+        LaunchedEffect(manualRows, contextRows) {
+            draggingKey = null
+            dragOffset = 0f
+        }
         val allSongs = remember(current, manualRows, contextRows) {
             listOfNotNull(current) + manualRows.map { it.song } + contextRows.map { it.song }
         }
@@ -329,7 +334,7 @@ private fun QueueContent(peek: SheetPeek) {
                 if (manualShown.isNotEmpty()) {
                     item(key = "manual-head") {
                         QueueSection(Lang.t("Next in queue")) {
-                            if (!filtering) QueueSectionAction("Clear queue") { PlaybackQueue.clearManual(); version++ }
+                            if (!filtering) QueueSectionAction(Lang.t("Clear queue")) { PlaybackQueue.clearManual(); version++ }
                         }
                     }
                     items(manualShown, key = { it.key }) { row ->
@@ -356,7 +361,7 @@ private fun QueueContent(peek: SheetPeek) {
                 if (current == null) {
                     item(key = "empty") {
                         Text(
-                            "Nothing is playing.\nPick a song to start.",
+                            Lang.t("Nothing is playing.\nPick a song to start."),
                             color = QueueMuted,
                             fontSize = 15.sp,
                             modifier = Modifier.fillMaxWidth().padding(32.dp),
@@ -368,18 +373,14 @@ private fun QueueContent(peek: SheetPeek) {
             QueueFooter(Modifier.align(Alignment.BottomCenter).graphicsLayer { translationY = -peek.loweredPx }) {
                 if (editing) {
                     SheetTile(
-                        label = if (selected.isEmpty()) "Select songs to remove" else "Remove ${selected.size}",
+                        label = if (selected.isEmpty()) Lang.t("Select songs to remove") else Lang.format("Remove {}", selected.size),
                         active = selected.isNotEmpty(),
                         accent = accent,
                         modifier = Modifier.weight(1f),
                     ) {
                         if (selected.isEmpty()) return@SheetTile
                         val chosen = selected.toSet()
-                        // Songs added by hand by ticket; context rows from the end so positions stay valid.
-                        manualRows.filter { it.key in chosen }.forEach { PlaybackQueue.removeManual(it.ticket) }
-                        contextRows.filter { it.key in chosen }.sortedByDescending { it.position }.forEach {
-                            QueueActions.removeUpcoming(it.song, it.position)
-                        }
+                        removeQueueRows(manualRows.filter { it.key in chosen }, contextRows.filter { it.key in chosen })
                         selected.clear()
                         version++
                     }
@@ -558,7 +559,7 @@ private fun PlayPause(playing: Boolean) {
     ) {
         Icon(
             painter = painterResource(if (playing) R.drawable.ic_playing else R.drawable.play_svgrepo_com),
-            contentDescription = if (playing) "Pause" else "Play",
+            contentDescription = Lang.t(if (playing) "Pause" else "Play"),
             tint = Color.Black,
             modifier = Modifier.size(14.dp),
         )

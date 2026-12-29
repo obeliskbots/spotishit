@@ -57,6 +57,8 @@ import androidx.compose.ui.zIndex
 import com.music.spotui.R
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.stream.Lang
+import com.music.spotui.stream.PlaybackQueue
+import com.music.spotui.stream.QueueActions
 import com.music.spotui.ui.components.MenuGlyphs
 import com.music.spotui.ui.components.OFFLINE_UNAVAILABLE_ALPHA
 import com.music.spotui.ui.components.ResilientArtworkImage
@@ -80,6 +82,15 @@ private val ArtistLine = 18.sp
 /** A row the queue shows after the song playing: added by hand ([ticket] > 0) or from the context. */
 internal data class QueueRow(val song: SongsModel, val ticket: Long, val position: Int) {
     val key: String get() = if (ticket > 0) "q$ticket" else "c$position:${song.id}"
+}
+
+/**
+ * Removes the chosen rows. The rows of the context go first and from the end, because each removed
+ * row moves the ones after it, and those added by hand stand before all of them.
+ */
+internal fun removeQueueRows(byHand: List<QueueRow>, context: List<QueueRow>) {
+    context.sortedByDescending { it.position }.forEach { QueueActions.removeUpcoming(it.song, it.position) }
+    byHand.forEach { PlaybackQueue.removeManual(it.ticket) }
 }
 
 /** The line above a part of the queue, with the shuffle mark when its songs are [shuffled]. */
