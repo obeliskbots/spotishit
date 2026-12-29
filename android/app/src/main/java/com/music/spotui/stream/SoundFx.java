@@ -165,9 +165,10 @@ public final class SoundFx {
 
     /** The steps that decoded sound of a new player goes through. */
     public static AudioProcessorChain chain(AudioProcessor filter, AudioProcessor visualizer) {
+        SoundProcessor sound = null;
         try {
             PlaybackStart.DirectPcmTap pcmTap = new PlaybackStart.DirectPcmTap();
-            SoundProcessor sound = new SoundProcessor();
+            sound = new SoundProcessor();
             synchronized (PLAYERS) {
                 pending = sound;
                 pendingTap = pcmTap;
@@ -180,6 +181,12 @@ public final class SoundFx {
                     new SpeedChain(new AudioProcessor[] {pcmTap, sound, filter, visualizer}, silence, sound::goOn),
                     new BitPerfectWidener());
         } catch (Throwable error) {
+            synchronized (PLAYERS) {
+                if (pending == sound) {
+                    pending = null;
+                    pendingTap = null;
+                }
+            }
             return new DefaultAudioSink.DefaultAudioProcessorChain(filter, visualizer);
         }
     }
