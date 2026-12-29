@@ -141,7 +141,19 @@ internal object ExtensionFiles {
     private fun readsAsOrpheon(zip: ZipFile, entryName: String): Boolean {
         val entry = zip.getEntry(entryName) ?: return false
         if (entry.size > 256 * 1024) return false
-        val text = zip.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+        val text = zip.getInputStream(entry).use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > 256 * 1024) return false
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray().toString(Charsets.UTF_8)
+        }
         return OrpheonManifest.parse(text) != null
     }
 }
