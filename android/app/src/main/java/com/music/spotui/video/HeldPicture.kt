@@ -52,8 +52,14 @@ internal suspend fun readPicture(view: SurfaceView, width: Int, height: Int): Bi
     return withContext(Dispatchers.Default) {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         suspendCancellableCoroutine { done ->
+            done.invokeOnCancellation { if (!bitmap.isRecycled) bitmap.recycle() }
             PixelCopy.request(source, bitmap, { result ->
-                if (done.isActive) done.resume(bitmap.takeIf { result == PixelCopy.SUCCESS })
+                if (result == PixelCopy.SUCCESS) {
+                    if (done.isActive) done.resume(bitmap) else if (!bitmap.isRecycled) bitmap.recycle()
+                } else {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    if (done.isActive) done.resume(null)
+                }
             }, Handler(Looper.getMainLooper()))
         }
     }
