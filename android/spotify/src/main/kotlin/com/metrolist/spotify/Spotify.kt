@@ -480,7 +480,7 @@ object Spotify {
     suspend fun artistTopTracks(
         artistId: String,
         market: String = "US",
-    ): Result<ArtistTopTracksResponse> = answer { ArtistTopTracksResponse(tracks = ArtistCatalog.topTracks(artistId)) }
+    ): Result<ArtistTopTracksResponse> = answer { ArtistTopTracksResponse(tracks = ArtistCatalog.topTracks(artistId, market)) }
 
     /** The artists listed under "Fans also like" on an artist's page. */
     suspend fun artistRelatedArtists(artistId: String): Result<List<SpotifyArtist>> =
