@@ -177,8 +177,9 @@ private fun PaneFrame(width: Dp, covering: () -> Float, content: @Composable () 
                 val top = margins.getTop(this)
                 val end = if (direction == LayoutDirection.Rtl) left else right
                 val across = lerp(width.roundToPx(), constraints.maxWidth, covering())
+                val height = (constraints.maxHeight - top - margins.getBottom(this)).coerceAtLeast(0)
                 val card = measurable.measure(
-                    Constraints.fixed(across, constraints.maxHeight - top - margins.getBottom(this)),
+                    Constraints.fixed(across, height),
                 )
                 layout(constraints.maxWidth, constraints.maxHeight) {
                     card.placeRelative(constraints.maxWidth - end - across, top)
