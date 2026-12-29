@@ -68,6 +68,18 @@ class PooledHttpDataSource(
         val input = body.byteStream()
         stream = input
         try {
+            if (answer.code == 206) {
+                val range = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
+                    .matchEntire(answer.header("Content-Range").orEmpty().trim())
+                    ?: throw IOException("Missing or invalid Content-Range")
+                val first = range.groupValues[1].toLongOrNull() ?: throw IOException("Invalid start")
+                val last = range.groupValues[2].toLongOrNull() ?: throw IOException("Invalid end")
+                val size = range.groupValues[3]
+                if (first != dataSpec.position || last < first || last == Long.MAX_VALUE ||
+                    (size != "*" && (size.toLongOrNull() ?: -1L) <= last) ||
+                    (body.contentLength() >= 0L && body.contentLength() != last - first + 1L)
+                ) throw IOException("Inconsistent partial response")
+            }
             // A server that ignores the range sends the file from its start.
             if (answer.code == 200 && dataSpec.position > 0L) skip(input, dataSpec.position)
         } catch (e: IOException) {
@@ -161,7 +173,7 @@ class PooledHttpDataSource(
         var left = count
         while (left > 0L) {
             val read = input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt())
-            if (read == -1) {
+            if (read <= 0) {
                 throw HttpDataSourceException(
                     requireNotNull(spec), PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE, HttpDataSourceException.TYPE_OPEN,
                 )
