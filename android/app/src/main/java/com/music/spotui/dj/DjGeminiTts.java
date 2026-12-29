@@ -253,7 +253,9 @@ final class DjGeminiTts {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[16384];
             int n;
-            while ((n = input.read(buffer)) > 0 && out.size() < 16 * 1024 * 1024) {
+            while ((n = input.read(buffer)) != -1) {
+                if (n == 0 || n > 16 * 1024 * 1024 - out.size())
+                    throw new java.io.IOException("Invalid or oversized audio response");
                 out.write(buffer, 0, n);
             }
             return out.toByteArray();
