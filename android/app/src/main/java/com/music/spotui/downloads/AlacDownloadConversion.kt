@@ -47,7 +47,7 @@ object AlacDownloadConversion {
         val folder = staged.parentFile ?: return unchanged
         val base = staged.name.substringBeforeLast('.')
         val target = File(folder, "$base.flac")
-        val temp = File(folder, "$base.flac.tmp")
+        val temp = try { File.createTempFile("convert-", ".flac.tmp", folder) } catch (_: java.io.IOException) { return unchanged }
         val sourceBytes = staged.length()
         val result = try {
             AlacToFlac.convert(staged, temp, cancelled)
@@ -63,8 +63,14 @@ object AlacDownloadConversion {
             temp.delete()
             return unchanged
         }
-        if (target.exists()) target.delete()
-        if (!temp.renameTo(target)) {
+        if (cancelled()) {
+            temp.delete()
+            throw CancellationException("Conversion stopped")
+        }
+        try {
+            java.nio.file.Files.move(temp.toPath(), target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: java.io.IOException) {
             temp.delete()
             Log.w(TAG, "'$title' kept as ALAC; the FLAC copy could not be moved into place")
             return unchanged
