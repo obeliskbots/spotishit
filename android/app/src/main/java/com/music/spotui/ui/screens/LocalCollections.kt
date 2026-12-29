@@ -279,13 +279,13 @@ internal fun ExtensionFilterSheet(
 ) {
     val unknown = entries.count { it.extension == null }
     val rows = buildList {
-        add(SortSheetRow("All extensions", current == null, entries.size.toString()) { onSelect(null) })
+        add(SortSheetRow(Lang.t("All extensions"), current == null, entries.size.toString()) { onSelect(null) })
         extensionCounts(entries).forEach { (name, count) ->
             add(SortSheetRow(name, current == name, count.toString()) { onSelect(name) })
         }
         if (unknown > 0) add(SortSheetRow(unknownLabel, current == UNKNOWN_EXTENSION, unknown.toString()) { onSelect(UNKNOWN_EXTENSION) })
     }
-    SortBySheet(rows = rows, onDismiss = onDismiss, title = "Show songs from")
+    SortBySheet(rows = rows, onDismiss = onDismiss, title = Lang.t("Show songs from"))
 }
 
 /** Keeps the entries from the extension [filter] names, or all of them when it is null. */
