@@ -1341,11 +1341,13 @@ public final class FeedSnapshotCache {
             return null;
         } catch (JSONException error) {
             log("offline catalog index damaged: " + error.getMessage());
-            File corrupt = new File(selectedDir, "index.json.corrupt");
-            SnapshotFiles.delete(corrupt);
+            File corrupt = new File(selectedDir, "index.json." + java.util.UUID.randomUUID() + ".corrupt");
             try {
-                indexFile.renameTo(corrupt);
-            } catch (SecurityException ignored) { }
+                java.nio.file.Files.move(indexFile.toPath(), corrupt.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException | RuntimeException denied) {
+                indexState = IndexState.UNREADABLE;
+                return null;
+            }
             indexState = IndexState.DAMAGED;
             return null;
         }
