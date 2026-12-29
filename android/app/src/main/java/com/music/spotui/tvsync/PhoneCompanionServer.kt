@@ -338,7 +338,11 @@ object PhoneCompanionServer {
 
     private fun startWhoisResponder() {
         if (discoverySocket != null) return
-        val udp = TvLanDiscovery.bindResponderSocket() ?: return
+        val udp = TvLanDiscovery.bindResponderSocket()
+        if (udp == null) {
+            scheduleWhoisRetry()
+            return
+        }
         discoverySocket = udp
         Thread({
             val buf = ByteArray(1024)
@@ -362,7 +366,20 @@ object PhoneCompanionServer {
                     if (!running.get()) break
                 }
             }
+            discoverySocket = null
+            if (running.get()) scheduleWhoisRetry()
         }, "SpotishitPhoneUdpResponder").apply { isDaemon = true }.start()
+    }
+
+    private fun scheduleWhoisRetry() {
+        Thread({
+            try {
+                Thread.sleep(5_000L)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (running.get() && discoverySocket == null) startWhoisResponder()
+        }, "SpotishitPhoneWhoisRetry").apply { isDaemon = true }.start()
     }
 
     private fun handleClient(client: Socket) {
