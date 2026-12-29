@@ -39,7 +39,8 @@ object StreamKeeping {
     @Synchronized
     fun worthAsking(extension: String, trackId: String): Boolean {
         val piped = pipedSongs[extension].orEmpty()
-        return piped.size < PIPES_IN_A_ROW && trackId !in piped && playlistSongs["$extension|$trackId"] == null
+        return piped.size < PIPES_IN_A_ROW && trackId !in piped && playlistSongs["$extension|$trackId"] == null &&
+            !failedLately(extension, trackId)
     }
 
     /** [extension] answered with a stream that could be cached. */
