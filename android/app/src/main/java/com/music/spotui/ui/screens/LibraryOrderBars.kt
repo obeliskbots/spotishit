@@ -75,7 +75,7 @@ internal fun LibrarySortBar(
     ) {
         AnimatedPressable(
             onClick = onClick,
-            label = "Change library sort order",
+            label = Lang.t("Change library sort order"),
             shape = LookUi.round(14f),
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
         ) {
@@ -90,9 +90,9 @@ internal fun LibrarySortBar(
                         text = if (!searching) {
                             sortOrder.label
                         } else if (count == 1) {
-                            "1 result"
+                            Lang.t("1 result")
                         } else {
-                            "$count results"
+                            Lang.format("{} results", count)
                         },
                         color = ZiroTextPrimary,
                         fontSize = 15.sp,
@@ -113,7 +113,7 @@ internal fun LibrarySortBar(
         }
         AnimatedPressable(
             onClick = onToggleGrid,
-            label = if (grid) "Show library as a list" else "Show library as a grid",
+            label = Lang.t(if (grid) "Show library as a list" else "Show library as a grid"),
             shape = CircleShape,
             modifier = Modifier.size(48.dp),
         ) {
@@ -164,12 +164,12 @@ internal fun LibraryOrderBar(onRestoreDefault: () -> Unit, onDone: () -> Unit) {
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Drag to reorder", Modifier.weight(1f), color = ZiroTextPrimary, fontSize = 13.sp)
+        Text(Lang.t("Drag to reorder"), Modifier.weight(1f), color = ZiroTextPrimary, fontSize = 13.sp)
         TextButton(onClick = onRestoreDefault, contentPadding = PaddingValues(horizontal = 6.dp)) {
-            Text("Restore default", color = ZiroTextSecondary, fontSize = 12.sp)
+            Text(Lang.t("Restore default"), color = ZiroTextSecondary, fontSize = 12.sp)
         }
         TextButton(onClick = onDone, contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Text("Done", color = AppPalette, fontWeight = FontWeight.Bold)
+            Text(Lang.t("Done"), color = AppPalette, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -180,17 +180,17 @@ internal fun PinnedGroupHeader(count: Int, folded: Boolean, onToggle: () -> Unit
         Modifier.fillMaxWidth().padding(start = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Pinned", color = AppPalette, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(Lang.t("Pinned"), color = AppPalette, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(6.dp))
         Text("$count", color = ZiroTextSecondary, fontSize = 12.sp)
         Spacer(Modifier.weight(1f))
         TextButton(
             onClick = onToggle,
-            modifier = Modifier.semantics { contentDescription = if (folded) "Show pinned items" else "Hide pinned items" },
+            modifier = Modifier.semantics { contentDescription = Lang.t(if (folded) "Show pinned items" else "Hide pinned items") },
             contentPadding = PaddingValues(horizontal = 8.dp),
         ) {
             Text(
-                if (folded) "Show" else "Hide",
+                Lang.t(if (folded) "Show" else "Hide"),
                 color = ZiroTextSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
