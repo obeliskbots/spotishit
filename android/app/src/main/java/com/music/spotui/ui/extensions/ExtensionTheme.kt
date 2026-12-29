@@ -98,7 +98,7 @@ internal fun formatExtensionSize(bytes: Long?): String? {
 internal fun extensionStatusPhrase(listing: ExtensionListing): String = when {
     listing.phase is ExtensionPhase.Broken -> Lang.t(listing.phase.message.ifBlank { "Couldn't start" })
     listing.phase is ExtensionPhase.Updating -> Lang.t("Updating")
-    listing.phase is ExtensionPhase.Installing -> Lang.t("Updating")
+    listing.phase is ExtensionPhase.Installing -> Lang.t("Installing")
     !listing.enabled && listing.phase !is ExtensionPhase.NotInstalled -> Lang.t("Off")
     listing.account is ExtensionAccount.SignedOut -> Lang.t("Sign in needed")
     !listing.statusText.isNullOrBlank() -> listing.statusText!!
