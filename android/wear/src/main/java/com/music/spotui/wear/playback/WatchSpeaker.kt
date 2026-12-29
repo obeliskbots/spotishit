@@ -158,6 +158,8 @@ object WatchSpeaker {
         player?.removeListener(listener)
         player?.release()
         player = null
+        controller?.release()
+        controller = null
         held.clear()
         started = false
         _state.value = SpeakerState()
@@ -205,6 +207,9 @@ object WatchSpeaker {
 
     private fun stop() {
         started = false
+        // The next hand-over may start on the row that ended here, and starts counting errors anew.
+        reportedRow = -1
+        failures = 0
         player?.stop()
         player?.clearMediaItems()
         held.clear()
@@ -216,7 +221,11 @@ object WatchSpeaker {
     private fun connectService(context: Context) {
         if (controller != null) return
         val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, WatchPlaybackService::class.java))).buildAsync()
-        future.addListener({ controller = runCatching { future.get() }.getOrNull() }, { main.post(it) })
+        future.addListener({
+            val built = runCatching { future.get() }.getOrNull()
+            // The hand-over may have been stopped while the controller was built.
+            if (built != null && _state.value.active) controller = built else built?.release()
+        }, { main.post(it) })
     }
 
     /** Follows the phone's published state while the service runs. */
@@ -228,14 +237,17 @@ object WatchSpeaker {
     }
 
     private fun apply(now: NowState) {
-        val p = player ?: return
         if (!now.onWatch) {
             if (started) {
                 Log.i(TAG, "The phone plays again; the watch stops")
                 stop()
+            } else if (_state.value.active || _state.value.buffering) {
+                // The phone did not take the hand-over: stop showing the watch as the speaker.
+                _state.value = SpeakerState()
             }
             return
         }
+        val p = player ?: return
         val rows = rowsStillHeld(held, now.queue)
         val answer = follow(now, reportedRow, rows, rows.getOrNull(p.currentMediaItemIndex), started, p.playbackState == Player.STATE_ENDED)
         if (answer == Follow.NOTHING) return
