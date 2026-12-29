@@ -56,7 +56,9 @@ internal fun computeMergedSessionMetadata(
     val cleanAlbum = album.trim()
     val stateArtwork = normalizeSessionArtworkUriString(coverUri)
     val cleanBaseTitle = baseTitle?.trim().orEmpty()
-    val trackChanged = cleanTitle.isNotEmpty() && cleanBaseTitle.isNotEmpty() && cleanBaseTitle != cleanTitle
+    val trackChanged = (cleanTitle.isNotEmpty() && cleanBaseTitle.isNotEmpty() && cleanBaseTitle != cleanTitle) ||
+        (cleanArtist.isNotEmpty() && !baseArtist.isNullOrBlank() && baseArtist.trim() != cleanArtist) ||
+        (cleanAlbum.isNotEmpty() && !baseAlbum.isNullOrBlank() && baseAlbum.trim() != cleanAlbum)
     val resolvedArtwork = when {
         stateArtwork != null -> stateArtwork
         trackChanged -> null
