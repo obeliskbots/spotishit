@@ -65,7 +65,7 @@ internal object PlaylistCatalog {
                 image = ownerAvatar(ownerData),
             ),
             tracks = SpotifyPlaylistTracksRef(total = playlist.obj("content")?.int("totalCount") ?: 0),
-            collaborative = (playlist.obj("members")?.arr("items")?.size ?: 0) > 1,
+            collaborative = (playlist.obj("members")?.let { it.int("totalCount") ?: it.arr("items")?.size } ?: 0) > 1,
             firstRows = headerRows(playlist),
             access = if (signedIn && playlist.obj("currentUserCapabilities") != null) parsePlaylistAccess(playlist) else null,
         )

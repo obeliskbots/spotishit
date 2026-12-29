@@ -179,6 +179,7 @@ internal object LibraryCatalog {
                 displayName = ownerData?.str("name"),
                 uri = ownerData?.str("uri"),
             ),
+            collaborative = (data.obj("members")?.let { it.int("totalCount") ?: it.arr("items")?.size } ?: 0) > 1,
             uri = playlistUri,
         )
     }
