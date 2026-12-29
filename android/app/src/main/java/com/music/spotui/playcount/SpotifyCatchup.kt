@@ -240,7 +240,9 @@ object SpotifyCatchup {
      */
     internal suspend fun sendAll(context: Context): Boolean {
         val app = context.applicationContext
-        if (!enabled(app) || withContext(Dispatchers.IO) { (storeOrNull ?: CatchupStore(app)).state.pending.isEmpty() }) return true
+        init(app)
+        val pendingEmpty = withContext(Dispatchers.Main) { store.state.pending.isEmpty() }
+        if (!enabled(app) || pendingEmpty) return true
         if (!withContext(Dispatchers.Main) { PlayCountPage.supported() }) return true
         // A process that the system started for this has not prepared the page's connection yet.
         withContext(Dispatchers.Main) { ConnectManager.init(app) }
