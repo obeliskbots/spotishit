@@ -15,11 +15,11 @@
     status.textContent = state.message || "";
     remove.hidden = !state.imported;
     add.textContent = state.imported ? "Replace TTML" : "Import TTML";
-    add.disabled = !!state.busy;
+    remove.disabled = add.disabled = !!state.busy || !state.available;
   };
   function poll() {
     clearTimeout(timer);
-    if (!dialog.open) return;
+    if (!dialog.open || document.hidden) return;
     bridge.action("ttml-status", 0);
     timer = setTimeout(poll, 700);
   }
@@ -29,5 +29,5 @@
     bridge.action("settings", dialog.open ? 1 : 0);
     poll();
   }).observe(dialog, { attributes: true, attributeFilter: ["open"] });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+  document.addEventListener("visibilitychange", poll);
 })();
