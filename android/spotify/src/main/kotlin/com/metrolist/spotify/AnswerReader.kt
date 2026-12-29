@@ -146,7 +146,11 @@ internal class AnswerReader private constructor(private val bytes: ByteArray) {
         return when (val word = String(bytes, start, at - start)) {
             "null" -> JsonNull
             "" -> throw malformed()
-            else -> JsonUnquotedLiteral(word)
+            else -> try {
+                JsonUnquotedLiteral(word)
+            } catch (_: IllegalArgumentException) {
+                throw malformed()
+            }
         }
     }
 
