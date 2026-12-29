@@ -67,9 +67,11 @@ final class SavedSearch {
     static SavedSearch from(Bundle state) {
         SavedSearch search = new SavedSearch();
         search.text = state.getString("text", "");
-        search.mode = SearchMode.values()[state.getInt("mode")];
+        SearchMode[] modes = SearchMode.values();
+        search.mode = modes[Math.max(0, Math.min(modes.length - 1, state.getInt("mode")))];
         search.submitted = state.getString("fullQuery", "");
-        search.filter = SearchFilter.values()[state.getInt("chip")];
+        SearchFilter[] filters = SearchFilter.values();
+        search.filter = filters[Math.max(0, Math.min(filters.length - 1, state.getInt("chip")))];
         search.at = state.getLong("at");
         search.firstRow = state.getInt("first");
         search.rowTop = state.getInt("top");
