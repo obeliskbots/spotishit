@@ -90,7 +90,8 @@ internal class AddLists(
         // Songs of other engines say nothing to the catalog, which makes the suggestions.
         val addedNow = added.confirmed.filter(TrackUri::isValidTrackId)
         val key = round to addedNow
-        if (suggestedFor == key) return
+        // A refresh that a search cut short still has to end.
+        if (suggestedFor == key && suggestions.shown !is Listing.Loading) return
         val inPlaylist = added.inPlaylist
         val refreshing = suggestedFor != null && suggestedFor?.first != round
         val (pool, _) = PlaylistEdit.seedPool(target, addedNow)
@@ -179,6 +180,9 @@ internal class AddedSongs(private val context: Context, private val target: Play
     /** What the mark of a song shows: true for a check. It changes at the tap; a failed request turns it back. */
     private val marked = mutableStateMapOf<String, Boolean>()
 
+    /** The latest add or remove request for each song, so an older answer is ignored. */
+    private val requestSerial = HashMap<String, Int>()
+
     /** A song was added here, also one whose request is still under way. */
     val any: Boolean get() = marked.containsValue(true)
 
@@ -194,7 +198,10 @@ internal class AddedSongs(private val context: Context, private val target: Play
     fun add(song: AddCandidate) {
         val id = song.id
         marked[id] = true
+        val serial = (requestSerial[id] ?: 0) + 1
+        requestSerial[id] = serial
         PlaylistEdit.setAdded(context, target, song, wanted = true) { ok ->
+            if (requestSerial[id] != serial) return@setAdded
             if (ok) {
                 if (id !in confirmed) confirmed += id
             } else {
@@ -207,7 +214,10 @@ internal class AddedSongs(private val context: Context, private val target: Play
     fun remove(song: AddCandidate) {
         val id = song.id
         marked[id] = false
+        val serial = (requestSerial[id] ?: 0) + 1
+        requestSerial[id] = serial
         PlaylistEdit.setAdded(context, target, song, wanted = false) { ok ->
+            if (requestSerial[id] != serial) return@setAdded
             if (ok) {
                 confirmed.remove(id)
             } else {
