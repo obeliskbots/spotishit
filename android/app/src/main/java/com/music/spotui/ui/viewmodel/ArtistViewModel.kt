@@ -84,6 +84,7 @@ class ArtistViewModel @Inject constructor(
     }
 
     private var loadedOverview: String? = null
+    private var overviewJob: Job? = null
 
     init {
         fetchArtists()
@@ -96,14 +97,18 @@ class ArtistViewModel @Inject constructor(
         val key = artistId.ifBlank { artistName }
         if (loadedOverview == key) return
         loadedOverview = key
+        overviewJob?.cancel()
         // A page opened before in this session stands with the first frame.
         ArtistPageCache.get(artistId)?.let { page ->
             _songs.value = Response.Success(page.topTracks.map { it.song })
             _overview.value = Response.Success(page)
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        _overview.value = Response.Loading()
+        _songs.value = Response.Loading()
+        overviewJob = viewModelScope.launch(Dispatchers.IO) {
             repository.provideArtistOverview(artistName, artistId).collect { overview ->
+                if (loadedOverview != key) return@collect
                 _overview.value = overview
                 // Keep the legacy songs flow in sync (popular tracks) so any
                 // other consumer and the play/queue helpers still work.
