@@ -166,22 +166,26 @@ class ProviderRegistry(
 
     private fun loadCooldownsLocked() {
         if (cooldownsLoaded) return
-        cooldownsLoaded = true
-        val file = cooldownFile ?: return
+        val file = cooldownFile
+        if (file == null) {
+            cooldownsLoaded = true
+            return
+        }
         val now = clockMs()
-        runCatching {
-            if (!file.isFile) return
-            file.readLines().forEach { line ->
-                val parts = line.split('\t')
-                if (parts.size != 2) return@forEach
-                val id = parts[0].trim()
-                val until = parts[1].trim().toLongOrNull() ?: return@forEach
-                if (id.isEmpty() || until <= now) return@forEach
-                // A value further ahead than the cap (for example after a clock change) is
-                // clamped rather than trusted.
-                val bounded = minOf(until, now + MAX_RATE_LIMIT_COOLDOWN_MS)
-                rateLimitUntilMs[id] = maxOf(rateLimitUntilMs[id] ?: 0L, bounded)
-            }
+        val lines = runCatching {
+            if (file.isFile) file.readLines() else emptyList()
+        }.getOrNull() ?: return
+        cooldownsLoaded = true
+        lines.forEach { line ->
+            val parts = line.split('\t')
+            if (parts.size != 2) return@forEach
+            val id = parts[0].trim()
+            val until = parts[1].trim().toLongOrNull() ?: return@forEach
+            if (id.isEmpty() || until <= now) return@forEach
+            // A value further ahead than the cap (for example after a clock change) is
+            // clamped rather than trusted.
+            val bounded = minOf(until, now + MAX_RATE_LIMIT_COOLDOWN_MS)
+            rateLimitUntilMs[id] = maxOf(rateLimitUntilMs[id] ?: 0L, bounded)
         }
     }
 
