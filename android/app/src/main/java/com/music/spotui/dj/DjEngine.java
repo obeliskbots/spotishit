@@ -738,6 +738,8 @@ final class DjEngine {
             Log.i(TAG, "AI curated " + found + "/" + list.size());
         } catch (Throwable error) {
             Log.w(TAG, "curate failed " + error);
+            // Lets the next refresh try again instead of waiting for the next six-hour slot.
+            lastCurateKey = "";
         }
     }
 
