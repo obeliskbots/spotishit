@@ -23,7 +23,7 @@ final class ProtectedSeekState {
     }
 
     long request(long j, long j2) {
-        this.position = Math.max(0L, Math.min(Math.max(0L, j2 - 1), j));
+        this.position = Math.max(0L, Math.min((j2 > 0 ? j2 - 1 : 0L), j));
         long j3 = this.revision + 1;
         this.revision = j3;
         return j3;
