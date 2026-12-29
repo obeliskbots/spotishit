@@ -41,7 +41,9 @@ data class SpotifyLocalFile(
             if (uri == null || !isAddress(uri)) return null
             val parts = uri.substring(PREFIX.length).split(':').map(::decode)
             fun part(index: Int) = parts.getOrNull(index).orEmpty().trim()
-            return SpotifyLocalFile(part(0), part(1), part(2), (part(3).toIntOrNull() ?: 0) * 1000)
+            val seconds = part(3).toLongOrNull() ?: 0L
+            val duration = seconds.coerceIn(0L, Int.MAX_VALUE.toLong()).times(1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            return SpotifyLocalFile(part(0), part(1), part(2), duration)
         }
 
         private fun decode(part: String): String = runCatching { URLDecoder.decode(part, "UTF-8") }.getOrDefault(part)
