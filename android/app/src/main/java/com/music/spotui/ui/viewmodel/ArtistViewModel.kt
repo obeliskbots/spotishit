@@ -63,6 +63,16 @@ class ArtistViewModel @Inject constructor(
         }
     }
 
+    /** Plays [songs] of the artist shown in shuffled order, whose page Now Playing then leads to. */
+    fun startShuffled(songs: List<SongsModel>): SongsModel? {
+        val first = currentSongState.startShuffled(songs)
+        val artist = (_overview.value as? Response.Success)?.data ?: return first
+        if (songs.isNotEmpty() && artist.name.isNotBlank()) {
+            currentSongState.nameStartedList(PhoneList(artist.name, artistRoute(artist.name, artist.id)))
+        }
+        return first
+    }
+
     fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId: Int, songIndex: Int = 0, album: String = "") {
         currentSongState.updateSongState(coverUri, title, singer, playingState, songId, songIndex, album)
     }

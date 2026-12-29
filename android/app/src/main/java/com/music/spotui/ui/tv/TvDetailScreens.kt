@@ -346,10 +346,7 @@ internal fun TvArtistScreen(
             }
         },
         onShuffleAll = {
-            if (songs.isEmpty()) return@TvCollectionDetailScaffold
-            val shuffled = songs.shuffled()
-            artistViewModel.updateQueue(shuffled)
-            startTvTrack(context, shuffled.first(), 0, artistViewModel::updateSongState)
+            artistViewModel.startShuffled(songs)?.let { startTvTrack(context, it, 0, artistViewModel::updateSongState) }
         },
         onPlayIndex = { index ->
             songs.getOrNull(index)?.let {
