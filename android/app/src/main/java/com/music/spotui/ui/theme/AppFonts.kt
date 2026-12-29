@@ -417,12 +417,20 @@ object AppFonts {
             if (!drawable(temporary)) return null
             val display = info.name.ifBlank { displayName(app, uri).substringBeforeLast('.') }
             val target = File(dir, fileBase(display) + if (info.postscript) ".otf" else ".ttf")
-            if (target.exists()) target.delete()
-            if (!temporary.renameTo(target)) return null
+            // Keep the old file until the new one is in place, so a failed rename loses nothing.
+            val replaced = File(dir, target.name + ".old")
+            if (replaced.exists()) replaced.delete()
+            if (target.exists() && !target.renameTo(replaced)) return null
+            if (!temporary.renameTo(target)) {
+                if (replaced.exists()) replaced.renameTo(target)
+                return null
+            }
+            replaced.delete()
             val font = fromFile(target) ?: return null
             synchronized(families) { families.remove(font.id) }
             synchronized(faces) { faces.keys.removeAll { it.startsWith(font.id + "/") } }
             addedFonts = readAdded(app)
+            Restyle.changed()
             return font
         } catch (_: Exception) {
             return null
