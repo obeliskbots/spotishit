@@ -31,7 +31,8 @@ import java.util.Set;
 
 final class SmartPicker {
     private static final String TAG = "SmartPicker";
-    private static final int WINDOW = 3;
+    // A pick can land four rows ahead when it is moved past a song by the same artist.
+    private static final int WINDOW = 4;
     private static final int SEEDS = 3;
     private static final long COOLDOWN_MS = 5000;
     private static final long POOL_TTL_MS = 10L * 60 * 1000;
