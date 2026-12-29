@@ -21,6 +21,7 @@ import com.music.spotui.update.NetworkQualityEngine
 import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TOKEN_WAIT_MS = 8_000L
@@ -64,8 +65,11 @@ internal suspend fun <T> catalogRequest(context: Context, request: suspend () ->
 /** The items of all pages that [fetch] gives, or a failure when one of them is missing or incomplete. */
 internal suspend fun <T> fetchAllPages(fetch: suspend (offset: Int) -> Result<SpotifyPaging<T>>): Result<List<T>> {
     val first: SpotifyPaging<T> = try {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         fetch(0).getOrThrow()
     } catch (error: Throwable) {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (error is kotlinx.coroutines.CancellationException) throw error
         return Result.failure(error)
     }
     if (first.total > 0 && first.consumedRows == 0) {
@@ -75,8 +79,11 @@ internal suspend fun <T> fetchAllPages(fetch: suspend (offset: Int) -> Result<Sp
     var offset = first.nextOffset
     while (offset < first.total) {
         val page: SpotifyPaging<T> = try {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             fetch(offset).getOrThrow()
         } catch (error: Throwable) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (error is kotlinx.coroutines.CancellationException) throw error
             return Result.failure(error)
         }
         val next = page.nextOffset
@@ -86,6 +93,7 @@ internal suspend fun <T> fetchAllPages(fetch: suspend (offset: Int) -> Result<Sp
         items += page.items
         offset = next
     }
+    kotlinx.coroutines.currentCoroutineContext().ensureActive()
     return Result.success(items)
 }
 
