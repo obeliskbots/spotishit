@@ -598,7 +598,7 @@ internal fun StoreAppTile(
 internal fun StoreListingTag(listing: ExtensionListing) {
     when {
         listing.phase is ExtensionPhase.UpdateAvailable -> StoreTag(Lang.t("Update ready"), StoreGlyph.Download, ink = StorePalette.Accent)
-        listing.phase !is ExtensionPhase.NotInstalled && listing.phase !is ExtensionPhase.Installing ->
+        listing.phase !is ExtensionPhase.NotInstalled && listing.phase !is ExtensionPhase.Installing && listing.phase !is ExtensionPhase.Updating ->
             StoreTag(Lang.t("Installed"), StoreGlyph.Check)
         listing.lossless -> LosslessBadge()
         else -> formatExtensionSize(listing.sizeBytes)?.let { StoreTag(it, null) }
