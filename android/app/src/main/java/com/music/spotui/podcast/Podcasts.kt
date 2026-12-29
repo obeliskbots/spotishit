@@ -409,12 +409,21 @@ object Podcasts {
         // account change does not hold back the first request of the account signed in since.
         if (!HomeCache.publish(app, scope.key, scope.generation) { followedReadAt = now }) return@withContext
         if (!SpotifyTokenProvider.ensureToken(app)) return@withContext
+        val shown = _followed.value
         followedSource()
             .onSuccess { shows ->
                 val list = shows.map { it.toInfo(true) }
-                if (HomeCache.publish(app, scope.key, scope.generation) { _followed.value = list }) {
-                    store(app, owner, list)
+                var kept = false
+                HomeCache.publish(app, scope.key, scope.generation) {
+                    // A show followed or unfollowed since the question is not in this answer yet.
+                    if (_followed.value === shown) {
+                        _followed.value = list
+                        kept = true
+                    } else {
+                        followedReadAt = 0L
+                    }
                 }
+                if (kept) store(app, owner, list)
             }
             .onFailure { Log.w(TAG, "followed shows not read: ${it.message}") }
     }
