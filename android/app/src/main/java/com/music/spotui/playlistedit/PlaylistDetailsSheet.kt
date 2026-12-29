@@ -176,11 +176,18 @@ private class PlaylistDetails(private val context: Context, val target: Playlist
         val pending = if (canSave) Triple(name, about.trim(), picture?.first) else null
         changingVisibility = true
         scope.launch {
-            if (pending != null) {
-                PlaylistEdit.save(context, target, pending.first, pending.second, pending.third)
-                    ?.let { AppNotice.error(Lang.t(it)) }
+            try {
+                if (pending != null) {
+                    val problem = PlaylistEdit.save(context, target, pending.first, pending.second, pending.third)
+                    if (problem != null) {
+                        AppNotice.error(Lang.t(problem))
+                        return@launch
+                    }
+                }
+                PlaylistEdit.setPublic(context, target.id, makePublic)
+            } finally {
+                changingVisibility = false
             }
-            PlaylistEdit.setPublic(context, target.id, makePublic)
         }
     }
 
@@ -447,7 +454,7 @@ private fun PlaylistPicture(details: PlaylistDetails, onClick: () -> Unit) {
 @Composable
 private fun NameField(details: PlaylistDetails) = BasicTextField(
     value = details.title,
-    onValueChange = { if (it.text.length <= 100) details.title = it },
+    onValueChange = { if (it.text.length <= maxOf(100, details.title.text.length)) details.title = it },
     singleLine = true,
     enabled = !details.busy,
     cursorBrush = SolidColor(ZiroTextPrimary),
@@ -473,7 +480,7 @@ private fun NameField(details: PlaylistDetails) = BasicTextField(
 @Composable
 private fun AboutField(details: PlaylistDetails) = BasicTextField(
     value = details.about,
-    onValueChange = { if (it.length <= 300) details.about = it },
+    onValueChange = { if (it.length <= maxOf(300, details.about.length)) details.about = it },
     enabled = !details.busy,
     cursorBrush = SolidColor(ZiroTextPrimary),
     textStyle = TextStyle(color = ZiroTextPrimary, fontFamily = AppSans, fontSize = 15.sp, lineHeight = 20.sp),
