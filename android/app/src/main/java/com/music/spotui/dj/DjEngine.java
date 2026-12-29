@@ -1188,9 +1188,21 @@ final class DjEngine {
                 return;
             }
             Set<Integer> planned = new HashSet<Integer>(dealt);
+            // The DJ's songs that are still in its plan; one that was dropped from the plan would
+            // otherwise play without the DJ knowing it.
+            Set<Integer> wanted = null;
+            synchronized (plan) {
+                if (current != null && plan.contains(current)) {
+                    wanted = new HashSet<Integer>();
+                    for (Planned p : plan) {
+                        wanted.add(DjSource.stableId(p.pick.track.sid));
+                    }
+                }
+            }
             List<SongsModel> next = new ArrayList<SongsModel>(queue.subList(0, index + 1));
             for (SongsModel item : queue.subList(index + 1, queue.size())) {
-                if (!replace || !planned.contains(item.getId())) {
+                boolean ours = planned.contains(item.getId());
+                if (!ours || (!replace && (wanted == null || wanted.contains(item.getId())))) {
                     next.add(item);
                 }
             }
