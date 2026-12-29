@@ -193,9 +193,13 @@ private val stillPaint by lazy {
 /** How bright a picture is on average, from 0 to 1. */
 private fun brightness(picture: android.graphics.Bitmap): Float = runCatching {
     val small = android.graphics.Bitmap.createScaledBitmap(picture, 8, 8, true)
-    val pixels = IntArray(64)
-    small.getPixels(pixels, 0, 8, 0, 0, 8, 8)
-    pixels.sumOf { (it shr 16 and 255) * 0.2126 + (it shr 8 and 255) * 0.7152 + (it and 255) * 0.0722 }.toFloat() / (64f * 255f)
+    try {
+        val pixels = IntArray(64)
+        small.getPixels(pixels, 0, 8, 0, 0, 8, 8)
+        pixels.sumOf { (it shr 16 and 255) * 0.2126 + (it shr 8 and 255) * 0.7152 + (it and 255) * 0.0722 }.toFloat() / (64f * 255f)
+    } finally {
+        if (small !== picture) small.recycle()
+    }
 }.getOrDefault(0f)
 
 /**
