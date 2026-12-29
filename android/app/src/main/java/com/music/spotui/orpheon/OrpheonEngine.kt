@@ -214,8 +214,26 @@ class OrpheonEngine(
         if (closed) return false
         if (rhinoContext != null) return true
         if (loadError != null) return false
-        val future = submitPriority(PRIORITY_INTERACTIVE) { ensureLoaded() != null }
-        return runCatching { future.get(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (timeoutMs <= 0L) return false
+        val future = try {
+            submitPriority(PRIORITY_INTERACTIVE) { !closed && ensureLoaded() != null && !closed }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            return false
+        }
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS) && !closed
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (_: java.util.concurrent.ExecutionException) {
+            false
+        } catch (_: java.util.concurrent.CancellationException) {
+            false
+        } catch (_: java.util.concurrent.TimeoutException) {
+            false
+        } finally {
+            if (!future.isDone) future.cancel(false)
+        }
     }
 
     /**
