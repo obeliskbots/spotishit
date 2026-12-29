@@ -14,9 +14,9 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 
 /** Reads a cached prefix by absolute position, then opens upstream at the first unread byte. */
 @OptIn(UnstableApi::class)
@@ -25,13 +25,17 @@ internal class IntroPrefixDataSource(
     private val prefixLength: Long,
     private val contentLength: Long,
     private val readPrefix: (ByteArray, Int, Int, Long) -> Int,
-) : BaseDataSource(false) {
+) : DataSource {
     private var spec: DataSpec? = null
     private var offset = 0L
     private var remaining = 0L
     private var usingPrefix = false
     private var upstreamOpened = false
-    private var localTransfer = false
+
+    /** The player's listener measures network reads, so it goes to the source that reads the network. */
+    override fun addTransferListener(transferListener: TransferListener) {
+        upstream.addTransferListener(transferListener)
+    }
 
     override fun open(dataSpec: DataSpec): Long {
         spec = dataSpec
@@ -40,9 +44,6 @@ internal class IntroPrefixDataSource(
         usingPrefix = offset < prefixLength && dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET
         if (!usingPrefix) return openUpstream()
 
-        transferInitializing(dataSpec)
-        localTransfer = true
-        transferStarted(dataSpec)
         return when {
             remaining != C.LENGTH_UNSET.toLong() -> remaining
             contentLength >= prefixLength -> contentLength - offset
@@ -60,7 +61,6 @@ internal class IntroPrefixDataSource(
             if (count > 0) {
                 this.offset += count
                 if (remaining >= 0) remaining -= count
-                bytesTransferred(count)
                 return count
             }
         }
@@ -70,7 +70,6 @@ internal class IntroPrefixDataSource(
 
     private fun openUpstream(): Long {
         usingPrefix = false
-        endLocalTransfer()
         upstreamOpened = true
         android.util.Log.d("IntroPrefix", "openUpstream offset=$offset remaining=$remaining prefix=$prefixLength")
         return upstream.open(checkNotNull(spec).buildUpon().setPosition(offset).setLength(remaining).build())
@@ -87,14 +86,6 @@ internal class IntroPrefixDataSource(
         } finally {
             upstreamOpened = false
             spec = null
-            endLocalTransfer()
-        }
-    }
-
-    private fun endLocalTransfer() {
-        if (localTransfer) {
-            localTransfer = false
-            transferEnded()
         }
     }
 }
