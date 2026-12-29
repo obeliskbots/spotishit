@@ -161,7 +161,13 @@ final class SpicyGpu {
         work.removeCallbacks(suspend);
         lastFrameAt = 0;
         if (active) {
-            if (program == 0) createContext();
+            try {
+                if (program == 0 && !closed) createContext();
+            } catch (Throwable error) {
+                android.util.Log.w("Spotishit", "lyrics backdrop context not created", error);
+                release();
+                return;
+            }
             draw();
         } else {
             work.postDelayed(suspend, SUSPEND_DELAY_MS);
