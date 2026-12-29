@@ -231,7 +231,7 @@ internal class SaveChoices(
     /** Adds the songs to the playlist [id], just created as [name]. */
     fun fill(id: String, name: String) {
         // The choices made before New playlist are kept as well.
-        if (single) apply()
+        apply()
         PlaylistPicker.fillNew(context, songs, id, name)
         settled = true
     }
