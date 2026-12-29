@@ -440,7 +440,13 @@ class PreviewViewModel @Inject constructor(
                 engine.restoreFeed(page.items.map { ReelItem(it.trackId, it.title, it.artistLine, it.album, it.cover, 0, false) })
                 publish()
                 markLiked(page.items.map { it.trackId })
-                if (_tags.value.size <= 1) _tags.value = _tags.value + page.tags.filter { it.id != from.id }
+                if (_tags.value.size <= 1) {
+                    _tags.value = _tags.value + page.tags.filter { it.id != from.id }
+                } else {
+                    val existing = _tags.value
+                    val extra = page.tags.filter { tag -> tag.id != from.id && existing.none { it.id == tag.id } }
+                    if (extra.isNotEmpty()) _tags.value = existing + extra
+                }
                 tagFeeds[from.id] = TagFeed(engine.items.toList(), nextPage, pagesLeft)
                 _status.value = if (engine.items.isEmpty()) Status.FAILED else Status.READY
                 covered = engine.items.lastIndex
@@ -572,7 +578,8 @@ class PreviewViewModel @Inject constructor(
         }
         taste.repeatSeeds(3).forEachIndexed { i, s ->
             val entry = Triple(s, LaneKind.REPEAT, reason("Because you have “{}” on repeat", s.title))
-            if (i == 0) addSeedLane(s, entry.second, entry.third) else spareSeeds.addFirst(entry)
+            // Keep spare seeds in the order they arrived; addLast matches the other seed path.
+            if (i == 0) addSeedLane(s, entry.second, entry.third) else spareSeeds.addLast(entry)
         }
         taste.favouriteSeeds(10).shuffled(random).take(4).forEachIndexed { i, s ->
             val entry = Triple(s, LaneKind.FAVOURITE, reason("Because you love “{}”", s.title))
