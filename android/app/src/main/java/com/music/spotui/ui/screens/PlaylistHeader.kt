@@ -205,7 +205,7 @@ private fun WeeklyHead(
             modifier = Modifier.padding(start = 16.dp, top = 10.dp, end = 16.dp),
             onClick = onPeople,
         )
-        val facts = listOfNotNull(playlist.length(), if (playlist.trackCount > 0) songCount(playlist.trackCount) else "", "Updated Monday")
+        val facts = listOfNotNull(playlist.length(), if (playlist.trackCount > 0) songCount(playlist.trackCount) else "", Lang.t("Updated Monday"))
             .filter { it.isNotBlank() }
             .joinToString(" • ")
         PlaylistMetaLine(PlaylistReach.NONE, facts, Modifier.padding(start = 16.dp, top = 9.dp, end = 16.dp))
@@ -375,12 +375,12 @@ private fun annotatedPlaylistDescription(description: String, fallback: String):
 }
 
 /** Picks one of four weekly descriptions from the playlist name. */
-private fun discoverWeeklyCopy(name: String): String = listOf(
+private fun discoverWeeklyCopy(name: String): String = Lang.t(listOf(
     "Your weekly mix of fresh finds, deep cuts, and future favorites. Updated every Monday.",
     "A new set of songs picked around what you love, ready for a fresh week of listening.",
     "Hidden gems and familiar sounds chosen for you, refreshed with a new mix every Monday.",
     "Your personal shortcut to new artists, unexpected favorites, and songs worth replaying.",
-)[Math.floorMod(name.hashCode(), 4)]
+)[Math.floorMod(name.hashCode(), 4)])
 
 /** Tag used for the playlist description's link annotations. */
 private const val PLAYLIST_LINK_TAG = "playlist-description-link"
