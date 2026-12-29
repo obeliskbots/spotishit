@@ -113,12 +113,38 @@ final class DirectCacheTranscoder {
      * again, so removing the file under it would end the song there. Package-private for tests.
      */
     static void deleteWhenClosed(File wavFile) {
-        if (SongPlayer.isReadingFile(wavFile.getPath())) {
-            new Handler(Looper.getMainLooper())
-                    .postDelayed(() -> WORKER.execute(() -> deleteWhenClosed(wavFile)), CLOSED_CHECK_MS);
-        } else {
-            wavFile.delete();
+        if (!wavFile.isFile()) return;
+        try {
+            java.nio.file.attribute.BasicFileAttributes initial = java.nio.file.Files.readAttributes(
+                    wavFile.toPath(), java.nio.file.attribute.BasicFileAttributes.class,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            if (initial.isRegularFile()) removeClosed(wavFile, initial, 0);
+        } catch (IOException unavailable) {
+            // Leave an unidentifiable file to the normal cache sweep.
         }
+    }
+
+    private static void removeClosed(File file, java.nio.file.attribute.BasicFileAttributes initial, int retries) {
+        if (!file.isFile()) return;
+        boolean busy = SongPlayer.isReadingFile(file.getPath());
+        if (!busy) {
+            try {
+                java.nio.file.attribute.BasicFileAttributes current = java.nio.file.Files.readAttributes(
+                        file.toPath(), java.nio.file.attribute.BasicFileAttributes.class,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                if (!current.isRegularFile() || !java.util.Objects.equals(initial.fileKey(), current.fileKey())
+                        || initial.size() != current.size() || !initial.lastModifiedTime().equals(current.lastModifiedTime())
+                        || !initial.creationTime().equals(current.creationTime())) return;
+                java.nio.file.Files.deleteIfExists(file.toPath());
+                return;
+            } catch (IOException locked) {
+                // ExoPlayer can report IDLE before its loader releases the file handle.
+                if (!file.exists() || retries >= 16) return;
+            }
+        }
+        long delay = busy ? CLOSED_CHECK_MS : Math.min(5000L, 250L << Math.min(5, retries));
+        new Handler(Looper.getMainLooper()).postDelayed(
+                () -> WORKER.execute(() -> removeClosed(file, initial, busy ? retries : retries + 1)), delay);
     }
 
     /** Encodes a 16-bit PCM WAV file into an AAC-LC MP4 container. Package-private for tests. */
