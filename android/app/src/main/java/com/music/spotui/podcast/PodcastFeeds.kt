@@ -139,8 +139,10 @@ internal object PodcastFeeds {
         val now = System.currentTimeMillis()
         val cached = indexes[feed]?.takeIf { now - it.at < INDEX_TTL_MS }
         if (cached != null) {
-            match(target, cached.entries)?.let { return it }
-            if (cached.complete) return null
+            if (cached.complete) return match(target, cached.entries)
+            // Only the first part of the feed was read: an entry that is merely alike, such as the
+            // next day's episode of a daily show, may stand before the one that is meant.
+            cached.entries.firstOrNull { isExact(target, it) }?.let { return it }
         }
         return runCatching { read(feed, target) }
             .onFailure { Log.w(TAG, "feed not read: ${it.message}") }
