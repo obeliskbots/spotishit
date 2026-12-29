@@ -299,6 +299,8 @@ class OrpheonEngine(
             null
         } catch (error: Exception) {
             callCancelled.set(true)
+            future.cancel(true)
+            if (error is InterruptedException) Thread.currentThread().interrupt()
             if (activeCallCancelled.get() === callCancelled) {
                 activeCallHttp.getAndSet(null)?.cancel()
             }
