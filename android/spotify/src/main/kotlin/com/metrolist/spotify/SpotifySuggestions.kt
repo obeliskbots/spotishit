@@ -69,7 +69,10 @@ object SpotifySuggestions {
     suspend fun similarPlaylists(playlistId: String, language: String, region: String): Result<List<SpotifyPlaylist>> =
         SpotifyTags.request("similar-playlists") { token ->
             val now = java.time.LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
-            SpotifyCanvas.client.get("$SIMILAR?signal=playlistURI:$PLAYLIST$playlistId&region=$region&locale=$language&dt=$now&version=$VERSION") {
+            fun enc(value: Any): String = java.net.URLEncoder.encode(value.toString(), "UTF-8").replace("+", "%20")
+            val query = "signal=" + enc("playlistURI:$PLAYLIST$playlistId") +
+                "&region=" + enc(region) + "&locale=" + enc(language) + "&dt=" + enc(now) + "&version=" + enc(VERSION)
+            SpotifyCanvas.client.get("$SIMILAR?$query") {
                 header("Authorization", "Bearer $token")
                 header("Accept", "application/json")
                 header("Accept-Language", language)
