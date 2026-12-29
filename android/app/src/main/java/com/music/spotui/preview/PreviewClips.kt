@@ -131,7 +131,8 @@ object PreviewClips {
         if (!ReelItem.validId(id)) return null
         val request = Request.Builder().url("https://open.spotify.com/embed/track/$id").header("Accept", "text/html").build()
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
+            if (response.code == 404) return null
+            if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
             return parseEmbed(response.body.string())
         }
     }
@@ -215,7 +216,7 @@ object PreviewClips {
     private fun get(url: String): JSONObject? {
         val request = Request.Builder().url(url).header("Accept", "application/json").build()
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
+            if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
             val text = response.body.string()
             return runCatching { JSONObject(text) }.getOrNull()
         }
