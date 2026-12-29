@@ -25,6 +25,7 @@ public final class PlaybackOfflineWait {
     private static final long LOADING_DELAY = 350L;
     private static final long RETRY_DELAY = 500L;
     private static ConnectivityManager manager;
+    private static boolean listening;
     private static boolean registered;
     private static Context app;
     private static volatile String pending;
@@ -67,11 +68,14 @@ public final class PlaybackOfflineWait {
             return;
         }
         app = context.getApplicationContext();
-        com.music.spotui.net.DataMode.addListener(PlaybackOfflineWait::changed);
-        com.music.spotui.net.ActiveNetwork.addListener(PlaybackOfflineWait::changed);
         manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (manager == null) {
             return;
+        }
+        if (!listening) {
+            com.music.spotui.net.DataMode.addListener(PlaybackOfflineWait::changed);
+            com.music.spotui.net.ActiveNetwork.addListener(PlaybackOfflineWait::changed);
+            listening = true;
         }
         try {
             manager.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
