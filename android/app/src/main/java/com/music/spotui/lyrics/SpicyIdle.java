@@ -449,12 +449,11 @@ public final class SpicyIdle {
             context = activity;
         }
         SongsModel song = queuedSong(id);
-        String localId = song == null ? id : String.valueOf(song.getId());
-        boolean saved = song != null && DownloadCacheKt.isDownloaded(context, song)
-                || DownloadCacheKt.isDownloaded(context, localId);
-        return !saved
-                && !DownloadCacheKt.hasSpotifyCachedTrack(context, localId)
-                && !ProviderBridge.current().streamHolds(localId);
+        boolean saved = song != null ? DownloadCacheKt.isDownloaded(context, song)
+                : DownloadCacheKt.isDownloaded(context, id);
+        boolean cached = song != null ? DownloadCacheKt.findSpotifyCachedPath(context, song, 1L) != null
+                : DownloadCacheKt.hasSpotifyCachedTrack(context, id);
+        return !saved && !cached && !ProviderBridge.current().streamHolds(id);
     }
 
     private static SongsModel queuedSong(String id) {
