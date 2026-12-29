@@ -36,7 +36,7 @@ object SpotifyIds {
 
     /** The id whose gid is [hex], or null when [hex] is not a gid. */
     fun fromGid(hex: String?): String? =
-        hex?.takeIf { it.length == GID_LENGTH }?.toBigIntegerOrNull(16)?.let(::idOf)
+        hex?.takeIf { it.length == GID_LENGTH }?.toBigIntegerOrNull(16)?.takeIf { it.signum() >= 0 }?.let(::idOf)
 
     /** The id whose gid is [bytes], or null when [bytes] is not a gid. */
     fun fromGid(bytes: ByteArray?): String? =
