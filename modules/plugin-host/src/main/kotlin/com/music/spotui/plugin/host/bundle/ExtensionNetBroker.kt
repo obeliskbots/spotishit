@@ -91,9 +91,9 @@ class ExtensionNetBroker(
         val started = System.currentTimeMillis()
         val response = try {
             performRequest(method, url, headers, bodyFd)
-        } catch (error: Throwable) {
-            recordRequest(method, url, null, error.message ?: error.javaClass.simpleName, started)
-            throw error
+        } catch (error: Exception) {
+            // An error must not leave the Binder stub: it would crash the host process.
+            ExtensionNetResponse(statusCode = 0, errorMessage = error.message ?: error.javaClass.simpleName)
         }
         recordRequest(method, url, response, response.errorMessage, started)
         return response
