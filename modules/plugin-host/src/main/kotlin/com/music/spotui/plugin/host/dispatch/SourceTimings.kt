@@ -220,12 +220,17 @@ class SourceTimings(
             }
             runCatching {
                 target.parentFile?.mkdirs()
-                val temp = File(target.parentFile, target.name + ".tmp")
-                temp.writeText(text)
-                if (!temp.renameTo(target)) {
-                    target.delete()
-                    temp.renameTo(target)
+                val next = File.createTempFile(".state-", ".tmp", target.absoluteFile.parentFile)
+            try {
+                java.io.FileOutputStream(next).use {
+                    it.write((text).toByteArray(Charsets.UTF_8))
+                    it.fd.sync()
                 }
+                java.nio.file.Files.move(next.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                next.delete()
+            }
             }
         }
     }

@@ -73,11 +73,16 @@ class SignInMemory(private val file: File?) {
         val target = file ?: return
         runCatching {
             target.parentFile?.mkdirs()
-            val temp = File(target.parentFile, target.name + ".tmp")
-            temp.writeText(states.toSortedMap().entries.joinToString("\n") { "${it.key}\t${if (it.value) 1 else 0}" })
-            if (!temp.renameTo(target)) {
-                target.delete()
-                temp.renameTo(target)
+            val next = File.createTempFile(".state-", ".tmp", target.absoluteFile.parentFile)
+            try {
+                java.io.FileOutputStream(next).use {
+                    it.write((states.toSortedMap().entries.joinToString("\n") { "${it.key}\t${if (it.value) 1 else 0}" }).toByteArray(Charsets.UTF_8))
+                    it.fd.sync()
+                }
+                java.nio.file.Files.move(next.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                next.delete()
             }
         }
     }
