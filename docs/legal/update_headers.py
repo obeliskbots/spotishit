@@ -22,20 +22,26 @@ ROOT = Path(__file__).resolve().parents[2]
 TREES = ["android", "modules", "plugins", "docs"]
 SKIP_PARTS = {"build", ".gradle", ".kotlin", ".git", "repo", "direct-stubs"}
 SUFFIXES = {".kt", ".kts", ".java", ".py", ".xml", ".aidl", ".pro", ".properties", ".gradle", ".js", ".css"}
-OLD = re.compile(r"^(?P<prefix>[ \t]*(?:\*|#|//|<!--)?[ \t]*)Copyright \(C\) 2026 Spotishit contributors\.[ \t]*$", re.M)
+OLD = re.compile(r"^(?P<prefix>[ \t]*(?:\*|#|//|<!--)?[ \t]*)Copyright \(C\) 2026 Spotishit contributors\.[ \t]*(?=\r?$)", re.M)
 
 
 def update(path: Path) -> bool:
-    text = path.read_text(encoding="utf-8")
+    text = path.read_bytes().decode("utf-8")
     if "Portions are derived from the" in text:
         return False
     match = OLD.search(text)
     if not match:
         return False
     prefix = match.group("prefix")
-    replacement = (f"{prefix}Copyright (C) 2026 Spotishit contributors. Portions are derived from the\n"
-                   f"{prefix}upstream projects listed in NOTICE.md, whose authors retain their copyright.")
-    path.write_text(text[:match.start()] + replacement + text[match.end():], encoding="utf-8", newline="")
+    continuation = prefix.replace("<!--", "    ")
+    newline = "\r\n" if text[match.end():].startswith("\r\n") else "\n"
+    replacement = (f"{prefix}Copyright (C) 2026 Spotishit contributors. Portions are derived from the{newline}"
+                   f"{continuation}upstream projects listed in NOTICE.md, whose authors retain their copyright.")
+    updated = text[:match.start()] + replacement + text[match.end():]
+    if path.suffix == ".xml":
+        from xml.etree import ElementTree
+        ElementTree.fromstring(updated)
+    path.write_bytes(updated.encode("utf-8"))
     return True
 
 
