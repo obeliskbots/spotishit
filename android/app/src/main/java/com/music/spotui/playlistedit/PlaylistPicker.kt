@@ -223,7 +223,8 @@ internal object PlaylistPicker {
                         name = playlist.name,
                         cover = playlist.images.firstOrNull { it.url.isNotBlank() }?.url.orEmpty(),
                         songs = playlist.tracks?.total ?: 0,
-                        kept = !playlist.collaborative && me != null && playlist.owner?.id != me,
+                        // Without the account id, treat a playlist that is not collaborative as someone else's.
+                        kept = !playlist.collaborative && (me == null || playlist.owner?.id != me),
                     )
                 }
                 // Discover Weekly holds other songs every week.
