@@ -194,12 +194,12 @@ fun LibraryGridCard(
 }
 
 private fun librarySubtitle(item: LibraryUiItem): String = when (item) {
-    is LibraryUiItem.Artist -> "Artist"
+    is LibraryUiItem.Artist -> Lang.t("Artist")
     is LibraryUiItem.Folder, is LibraryUiItem.Missing -> item.subtitle
     is LibraryUiItem.Entry -> when (item.value.spotifyId) {
-        HomeCache.LIKED_SONGS_ID -> "Playlist"
-        HomeCache.DOWNLOADS_ID -> "Available offline"
-        HomeCache.CACHED_ID -> "Plays offline"
+        HomeCache.LIKED_SONGS_ID -> Lang.t("Playlist")
+        HomeCache.DOWNLOADS_ID -> Lang.t("Available offline")
+        HomeCache.CACHED_ID -> Lang.t("Plays offline")
         else -> item.value.subtitle.removePrefix("Pinned • ")
     }
 }
