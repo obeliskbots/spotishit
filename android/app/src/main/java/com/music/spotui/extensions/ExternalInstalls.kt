@@ -220,7 +220,10 @@ internal class ExternalInstalls(
 
     /** Installs what the sheet shows. */
     suspend fun confirm() {
+        if (_state.value is ExternalInstallState.Installing) return
         val action = pending ?: return
+        // Claim the pending action so a second tap cannot install it twice.
+        pending = null
         val host = hostProvider()
         if (host == null) {
             _state.value = ExternalInstallState.Refused(name = null, reason = "Extension runtime is not ready.")
