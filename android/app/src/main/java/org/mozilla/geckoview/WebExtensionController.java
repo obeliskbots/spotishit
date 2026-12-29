@@ -45,7 +45,10 @@ public class WebExtensionController {
     }
 
     public GeckoResult<WebExtension> ensureBuiltIn(String uri, String id) {
-        return GeckoResult.fromValue(BRIDGE_ID.equals(id) ? bridge : new WebExtension(id, BRIDGE_VERSION, true));
+        if (BRIDGE_ID.equals(id)) return GeckoResult.fromValue(bridge);
+        if (FILTER_ID.equals(id)) return GeckoResult.fromValue(filter);
+        String version = uri != null && uri.contains(FILTER_VERSION) ? FILTER_VERSION : BRIDGE_VERSION;
+        return GeckoResult.fromValue(new WebExtension(id, version, true));
     }
 
     public GeckoResult<WebExtension> install(String uri, String method) {
