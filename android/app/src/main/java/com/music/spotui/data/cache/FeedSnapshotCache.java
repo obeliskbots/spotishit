@@ -990,6 +990,7 @@ public final class FeedSnapshotCache {
      */
     private <T> T readJsonPartOrThrow(File file, String accountKey, String key, FeedSnapshotJson.Codec<T> codec)
             throws IOException {
+        if (Files.notExists(file.toPath())) return null;
         String text;
         try {
             text = new String(AtomicFiles.readBytes(file), StandardCharsets.UTF_8);
@@ -1018,6 +1019,7 @@ public final class FeedSnapshotCache {
     private List<SongsModel> readSongs(String accountKey, String key) {
         if (!matches(accountKey)) return null;
         File file = songFile(key);
+        if (!file.isFile()) return null;
         try (Reader reader = SnapshotFiles.reader(file)) {
             SongListJson.Part part = SongListJson.read(reader);
             if (!accountKey.equals(part.account) || !key.equals(part.key)) return null;
