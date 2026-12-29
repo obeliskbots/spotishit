@@ -84,17 +84,14 @@ final class DjStore {
     }
 
     static boolean write(File file, Collection<String> lines) {
-        File tmp = new File(file.getPath() + ".tmp");
-        try (Writer writer = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            for (String line : lines) {
-                writer.write(line);
-                writer.write('\n');
-            }
-        } catch (Throwable error) {
-            tmp.delete();
+        try {
+            StringBuilder data = new StringBuilder();
+            for (String line : lines) data.append(line).append('\n');
+            com.music.spotui.data.AtomicFiles.writeText(file, data.toString());
+            return true;
+        } catch (Exception error) {
             return false;
         }
-        return tmp.renameTo(file) || (file.delete() && tmp.renameTo(file));
     }
 
     static void append(File file, String line) {
@@ -228,16 +225,12 @@ final class DjStore {
     }
 
     void saveProps(String name, Properties p) {
-        File tmp = file(name + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            p.store(out, null);
-        } catch (Throwable error) {
-            return;
-        }
-        File target = file(name);
-        if (!tmp.renameTo(target)) {
-            target.delete();
-            tmp.renameTo(target);
+        try {
+            java.io.ByteArrayOutputStream stream = new java.io.ByteArrayOutputStream();
+            p.store(stream, null);
+            com.music.spotui.data.AtomicFiles.writeBytes(file(name), stream.toByteArray());
+        } catch (Exception ignored) {
+            // The previous snapshot remains current.
         }
     }
 }

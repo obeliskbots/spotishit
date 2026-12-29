@@ -556,12 +556,7 @@ object YouTubeTrackMatch {
                         put("at", kept.at)
                     })
                 }
-                val temp = File(target.parentFile, "$FILE_NAME.tmp")
-                temp.writeText(root.toString())
-                if (!temp.renameTo(target)) {
-                    target.delete()
-                    temp.renameTo(target)
-                }
+                com.music.spotui.data.AtomicFiles.writeText(target, root.toString())
             }.onFailure { Log.w(TAG, "Could not write YouTube match file", it) }
         }
     }

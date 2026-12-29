@@ -78,12 +78,7 @@ object CachedSongIndex {
         val array = JSONArray()
         values.forEach { array.put(toJson(it)) }
         val file = File(context.filesDir, FILE)
-        val temp = File(context.filesDir, "$FILE.tmp")
-        temp.writeText(array.toString())
-        if (!temp.renameTo(file)) {
-            file.delete()
-            temp.renameTo(file)
-        }
+        com.music.spotui.data.AtomicFiles.writeText(file, array.toString())
     }
 
     internal fun toJson(song: SongsModel): JSONObject = JSONObject()

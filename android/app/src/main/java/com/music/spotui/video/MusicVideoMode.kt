@@ -584,12 +584,7 @@ object MusicVideoMode {
                     offsets.entries.sortedByDescending { it.value.at }.take(MAX_OFFSETS).forEach { (key, kept) ->
                         root.put(key, JSONObject().put("offset", kept.offsetMs).put("measured", kept.measured).put("at", kept.at))
                     }
-                    val temp = File(target.parentFile, "$OFFSETS_FILE.tmp")
-                    temp.writeText(root.toString())
-                    if (!temp.renameTo(target)) {
-                        target.delete()
-                        temp.renameTo(target)
-                    }
+                    com.music.spotui.data.AtomicFiles.writeText(target, root.toString())
                 }.onFailure { Log.w(TAG, "Could not write video offsets", it) }
             }
         }

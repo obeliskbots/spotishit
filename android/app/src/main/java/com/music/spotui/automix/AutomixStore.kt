@@ -109,12 +109,7 @@ object AutomixStore {
     private fun write(shape: TrackShape) {
         val file = file(shape.key) ?: return
         file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeText(shape.json())
-        if (!temp.renameTo(file)) {
-            file.delete()
-            temp.renameTo(file)
-        }
+        com.music.spotui.data.AtomicFiles.writeText(file, shape.json())
         if (++writes % 25 == 1) prune(file.parentFile)
     }
 
