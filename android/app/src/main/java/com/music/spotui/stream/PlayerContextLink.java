@@ -138,6 +138,11 @@ public final class PlayerContextLink {
             SharedPreferences store = MyApplication.Companion.getInstance().getSharedPreferences("playing_from", Context.MODE_PRIVATE);
             String resolved = kept(store, key, name);
             if (resolved.isEmpty()) {
+                if (!NetworkNotice.isOffline(MyApplication.Companion.getInstance())) {
+                    // A lookup can fail while the connection is up; let the next title ask again.
+                    if (key.equals(requested)) requested = null;
+                    return;
+                }
                 NetworkNotice.addConnectivityListener(ASK_AGAIN);
                 return;
             }
