@@ -101,6 +101,8 @@ fun ReplayShareSheet(
     var failed by remember { mutableStateOf(false) }
 
     LaunchedEffect(summary, page) {
+        poster = null
+        failed = false
         poster = runCatching { renderReplayPoster(context, summary, holder, memberSince, page) }
             .onFailure { failed = true }
             .getOrNull()
