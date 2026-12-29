@@ -718,9 +718,15 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
      * that finishes after the limit is logged and its result is not reported to the row.
      */
     private suspend fun saveBounded(appContext: Context, model: SongsModel, outcome: DownloadOutcome): Boolean? {
+        val job = kotlin.coroutines.coroutineContext[Job]
+        if (job != null && !job.isActive) return null
         val done = CompletableDeferred<Boolean>()
         val worker = Thread({
-            done.complete(runCatching { commitOutcome(appContext, model, outcome) }.getOrDefault(false))
+            if (job != null && !job.isActive) {
+                done.complete(false)
+            } else {
+                done.complete(runCatching { commitOutcome(appContext, model, outcome) }.getOrDefault(false))
+            }
         }, "Spotishit-plugin-save")
         worker.isDaemon = true
         worker.start()
