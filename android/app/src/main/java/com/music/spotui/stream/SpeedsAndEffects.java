@@ -252,6 +252,7 @@ public final class SpeedsAndEffects {
         edit.apply();
         SoundFx.updateFx(c);
         SoundFx.poke();
+        SongPlayer.refreshAudioOffload();
     }
 
     /** Where a speed is saved: for a song, for a list, or for all songs. */
@@ -322,6 +323,7 @@ public final class SpeedsAndEffects {
         edit.apply();
         SoundFx.updateFx(c);
         SoundFx.poke();
+        SongPlayer.refreshAudioOffload();
     }
 
     /** Whether the setting [name] belongs to one song or one list. */
