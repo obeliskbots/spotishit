@@ -174,15 +174,24 @@ public final class PlaybackQueue {
         /** Removes a row of the queue. Returns false when that is not possible. */
         boolean removeRow(int row) {
             int split = split();
-            int added = added().size();
-            int firstWaiting = split + added - pending.size();
-            if (row >= firstWaiting && row < split + added) {
-                List<Entry> kept = new ArrayList<>(pending);
-                kept.remove(row - firstWaiting);
-                setPending(kept);
-                return true;
+            int addedCount = added().size();
+            int firstWaiting = split + addedCount - pending.size();
+            if (row >= split && row < split + addedCount) {
+                int addedRow = row - split;
+                if (addedRow < history.size()) {
+                    history.remove(addedRow);
+                    return true;
+                }
+                if (row >= firstWaiting) {
+                    List<Entry> kept = new ArrayList<>(pending);
+                    kept.remove(row - firstWaiting);
+                    setPending(kept);
+                    return true;
+                }
+                // The row that plays cannot be removed.
+                return false;
             }
-            int listRow = row < split ? row : row - added;
+            int listRow = row < split ? row : row - addedCount;
             if (listRow < 0 || listRow >= base.size()) {
                 return false;
             }
