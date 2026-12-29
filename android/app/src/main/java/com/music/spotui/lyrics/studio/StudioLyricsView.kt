@@ -1098,7 +1098,7 @@ private fun Footer(
         Canvas(
             Modifier.fillMaxWidth().height(25.dp)
                 .semantics {
-                    contentDescription = "Playback position"
+                    contentDescription = Lang.t("Playback position")
                     if (duration > 0) {
                         progressBarRangeInfo = ProgressBarRangeInfo(
                             (currentSecond.longValue * 1000f).coerceAtMost(duration.toFloat()), 0f..duration.toFloat(),

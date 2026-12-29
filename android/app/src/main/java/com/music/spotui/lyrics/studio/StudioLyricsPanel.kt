@@ -952,7 +952,7 @@ private fun GapRow(
         modifier = Modifier.fillMaxWidth().height((em * 1.3f * reveal).dp)
             .graphicsLayer { alpha = reveal }
             .redrawnAlone()
-            .semantics { contentDescription = "Instrumental interlude" },
+            .semantics { contentDescription = Lang.t("Instrumental interlude") },
     ) {
         Box(
             Modifier.padding(horizontal = GLOW_ROOM).size(width, (em * 1.3f).dp).drawBehind {
