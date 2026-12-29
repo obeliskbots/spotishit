@@ -123,13 +123,14 @@ object ThermalGuard {
         if (installed || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         synchronized(this) {
             if (installed) return
-            installed = true
+            val app = context.applicationContext
+            runCatching {
+                val power = app.getSystemService(PowerManager::class.java) ?: return
+                power.addThermalStatusListener(ContextCompat.getMainExecutor(app)) { status -> changed(app, status) }
+            }.onSuccess {
+                installed = true
+            }.onFailure { Log.w(TAG, "thermal listener unavailable: ${it.javaClass.simpleName}") }
         }
-        val app = context.applicationContext
-        runCatching {
-            val power = app.getSystemService(PowerManager::class.java) ?: return
-            power.addThermalStatusListener(ContextCompat.getMainExecutor(app)) { status -> changed(app, status) }
-        }.onFailure { Log.w(TAG, "thermal listener unavailable: ${it.javaClass.simpleName}") }
     }
 
     private fun changed(app: Context, status: Int) {
