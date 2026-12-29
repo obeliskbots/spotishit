@@ -22,6 +22,7 @@ import android.util.AtomicFile
 import android.util.Log
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.commitDownloadPrivate
+import com.music.spotui.data.preferences.removeDownload
 import com.music.spotui.data.preferences.savedPlaybackPath
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.downloads.DownloadActivity
@@ -165,17 +166,31 @@ object EpisodeDownloads {
         appContext = app
         val id = EpisodeNow.episodeId(song.url) ?: return done(false)
         val byItself = continued.remove(id)
+        val released = java.util.concurrent.atomic.AtomicBoolean()
+        fun releaseCount() {
+            if (released.compareAndSet(false, true)) runningCount.update { it - 1 }
+        }
+        val delivered = java.util.concurrent.atomic.AtomicBoolean()
+        fun deliver(saved: Boolean) {
+            if (delivered.compareAndSet(false, true)) done(saved)
+        }
         runningCount.update { it + 1 }
-        inTurn(id) {
+        val startedJob = inTurn(id) {
             val entry = pending.computeIfAbsent(id) { read(app, id) ?: Pending(song, System.currentTimeMillis()) }
+            try {
             entry.calledOff = false
             entry.running = true
             if (!byItself && onMetered(app)) entry.metered = true
             write(app, id, entry)
             schedule(app)
-            val outcome = runCatching { slots.withPermit { save(app, id, entry) } }
+            var outcome = runCatching { slots.withPermit { save(app, id, entry) } }
                 .onFailure { Log.w(TAG, "$id not saved: ${it.message}") }
                 .getOrDefault(Outcome.FAILED)
+            if (entry.calledOff && outcome == Outcome.SAVED) {
+                // Cancel won the race with the commit: remove the file and its index row.
+                removeDownload(app, entry.song.id.toString())
+                outcome = Outcome.CALLED_OFF
+            }
             entry.running = false
             entry.transfer = null
             val waits = outcome == Outcome.WAITS_CONNECTION || outcome == Outcome.WAITS_WIFI
@@ -188,15 +203,25 @@ object EpisodeDownloads {
             Log.i(TAG, "$id: $outcome")
             withContext(Dispatchers.Main) {
                 report(outcome, quiet = byItself)
-                done(outcome == Outcome.SAVED)
+                deliver(outcome == Outcome.SAVED)
                 if (waits) DownloadActivity.queued(listOf(song.url))
             }
-            runningCount.update { it - 1 }
+            } finally {
+                entry.running = false
+                entry.transfer = null
+                try { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { deliver(false) } }
+                finally { releaseCount() }
+            }
+        }
+        startedJob.invokeOnCompletion {
+            // A cancelled job may never enter its block, including while waiting on its predecessor.
+            releaseCount()
+            if (!delivered.get()) android.os.Handler(android.os.Looper.getMainLooper()).post { deliver(false) }
         }
     }
 
     /** Runs [work] for the episode [id] after what was begun for it before has ended, so two runs never share a file. */
-    private fun inTurn(id: String, work: suspend () -> Unit) {
+    @Synchronized private fun inTurn(id: String, work: suspend () -> Unit): Job {
         val earlier = jobs[id]
         val job = scope.launch {
             earlier?.join()
@@ -204,6 +229,7 @@ object EpisodeDownloads {
         }
         jobs[id] = job
         job.invokeOnCompletion { jobs.remove(id, job) }
+    return job
     }
 
     /** Waits [ms], or until the download of [entry] is called off. */
@@ -311,8 +337,13 @@ object EpisodeDownloads {
 
     /** Puts the complete file in place and into the list of downloads. */
     private fun keep(app: Context, id: String, entry: Pending, part: File, contentType: String): Boolean {
+        if (entry.calledOff) return false
         val extension = extensionOf(entry.format, contentType, entry.address)
         val file = commitDownloadPrivate(app, entry.song, part, File(folder(app), "$id.$extension")) ?: return false
+        if (entry.calledOff) {
+            file.delete()
+            return false
+        }
         DownloadSources.record(
             app,
             entry.song.url,
@@ -398,15 +429,20 @@ object EpisodeDownloads {
         if (idle.isEmpty()) return schedule(app)
         withContext(Dispatchers.Main) {
             for ((id, entry) in idle) {
-                if (entry.running) continue
+                if (entry.running || pending[id] !== entry || id in continued) continue
                 DownloadActivity.queued(listOf(entry.song.url))
                 if (waitsFor(app, entry) != null) continue
                 continued += id
                 runningCount.update { it + 1 }
-                SongPlayer.downloadSong(entry.song, app, false) {
-                    continued -= id
-                    runningCount.update { it - 1 }
+                val answered = java.util.concurrent.atomic.AtomicBoolean()
+                fun release() {
+                    if (answered.compareAndSet(false, true)) {
+                        continued -= id
+                        runningCount.update { it - 1 }
+                    }
                 }
+                try { SongPlayer.downloadSong(entry.song, app, false) { release() } }
+                catch (error: Throwable) { release(); throw error }
             }
         }
         schedule(app)
@@ -500,8 +536,40 @@ object EpisodeDownloads {
      * with the app in the background, after it was closed and when a connection is back.
      */
     @Suppress("DEPRECATION")
-    private fun schedule(app: Context) {
-        val scheduler = app.getSystemService(JobScheduler::class.java) ?: return
+    private var retrySchedule: Job? = null
+    private fun schedulingMarker(app: Context) = java.io.File(app.noBackupFilesDir, "episode-schedule-pending")
+
+    fun recoverSchedule(context: Context) {
+        val app = context.applicationContext
+        scope.launch {
+            appContext = app
+            readRecords(app)
+            if (pending.isNotEmpty() || schedulingMarker(app).exists()) schedule(app)
+        }
+    }
+    @Synchronized private fun schedule(app: Context, attempt: Int = 0) {
+        val marker = schedulingMarker(app)
+        try {
+            if (pending.isNotEmpty() && !marker.exists()) {
+                runCatching { com.music.spotui.data.AtomicFiles.writeText(marker, "pending") }
+            }
+            scheduleChecked(app)
+            if (marker.exists()) marker.delete()
+            retrySchedule?.cancel()
+            retrySchedule = null
+        } catch (error: Exception) {
+            Log.w(TAG, "not scheduled: ${error.message}")
+            if (attempt < 5 && (attempt != 0 || retrySchedule?.isActive != true)) {
+                retrySchedule = scope.launch {
+                    delay(1000L shl attempt)
+                    schedule(app, attempt + 1)
+                }
+            }
+        }
+    }
+
+    private fun scheduleChecked(app: Context) {
+        val scheduler = checkNotNull(app.getSystemService(JobScheduler::class.java))
         val entries = pending.values.toList()
         if (entries.isEmpty()) {
             scheduler.cancel(JOB_ID)
@@ -514,7 +582,7 @@ object EpisodeDownloads {
             .setBackoffCriteria(TimeUnit.SECONDS.toMillis(30), JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .setPersisted(true)
             .build()
-        runCatching { scheduler.schedule(job) }.onFailure { Log.w(TAG, "not scheduled: ${it.message}") }
+        check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS) { "Job rejected" }
     }
 
     /** Forgets everything read so far, as a new start of the app does. For tests. */
@@ -531,16 +599,35 @@ class EpisodeDownloadJob : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var work: Job? = null
 
+    private var owner: JobParameters? = null
     override fun onStartJob(params: JobParameters): Boolean {
+        work?.cancel()
+        owner = params
         work = scope.launch {
             val finished = runCatching { EpisodeDownloads.finishAll(this@EpisodeDownloadJob) }.getOrDefault(false)
-            jobFinished(params, !finished)
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                if (owner === params) {
+                    owner = null
+                    work = null
+                    jobFinished(params, !finished)
+                }
+            }
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        work?.cancel()
+        if (owner?.jobId == params.jobId) {
+            owner = null
+            work?.cancel()
+            work = null
+        }
         return true
+    }
+
+    override fun onDestroy() {
+        owner = null
+        scope.coroutineContext[Job]?.cancel()
+        super.onDestroy()
     }
 }

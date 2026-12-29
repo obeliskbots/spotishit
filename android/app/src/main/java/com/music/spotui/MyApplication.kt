@@ -157,6 +157,8 @@ class MyApplication : Application() {
         // The work of the next night, for listeners with a bedtime.
         runCatching { com.music.spotui.bedtime.BedtimeJobs.schedule(this) }
         // Podcast episodes whose download was not finished: they go on once the app is in use.
+        com.music.spotui.podcast.EpisodeDownloads.recoverSchedule(this)
+        com.music.spotui.stream.AutoBackup.recoverOnStart(this)
         AppUse.whenUsed { com.music.spotui.podcast.EpisodeDownloads.resume(this) }
         // Automatic settings backup to a file the listener chose: a daily job.
         runCatching { com.music.spotui.stream.AutoBackup.schedule(this) }
