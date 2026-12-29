@@ -571,8 +571,10 @@ private fun ContinueListening(navController: NavController) {
 @Composable
 private fun FacetCard(item: FacetItem, progress: Float? = null, onClick: () -> Unit) {
     val context = LocalContext.current
-    val free = item is FacetItem.Show && item.audiobook && progress == null &&
-        remember(item) { FreeAudiobooks.isKnownFree(context, item.id) }
+    val knownFree = remember(item) {
+        item is FacetItem.Show && item.audiobook && FreeAudiobooks.isKnownFree(context, item.id)
+    }
+    val free = knownFree && progress == null
     val round = item is FacetItem.Artist
     val card = homeCard()
     val subtitle = when (item) {
