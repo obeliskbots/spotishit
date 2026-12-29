@@ -393,26 +393,51 @@ export class Kawarp {
         };
     }
     
+    imageGeneration = 0;
+    pendingImage = null;
+    disposed = false;
+
+    nextImage() {
+        const generation = ++this.imageGeneration;
+        if (this.pendingImage) this.pendingImage();
+        return generation;
+    }
     loadImage(src) {
+        if (this.disposed) return Promise.reject(new Error("Artwork disposed"));
+        const generation = this.nextImage();
         return new Promise((resolve, reject) => {
             const img = new Image();
+            const done = (error) => {
+                img.onload = img.onerror = null;
+                if (this.pendingImage === done) this.pendingImage = null;
+                if (error) reject(error);
+                else resolve();
+            };
+            this.pendingImage = done;
             img.crossOrigin = "anonymous";
             img.onload = () => {
-                this.gl.bindTexture(this.gl.TEXTURE_2D, this.sourceTexture);
-                this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, img);
-                this.processNewImage();
-                resolve();
+                try {
+                    if (generation === this.imageGeneration && !this.disposed) this.uploadImage(img);
+                    done();
+                } catch (error) { done(error); }
             };
-            img.onerror = () => reject(new Error(`Failed to load image: ${src}`));
-            img.src = src;
+            img.onerror = () => done(new Error("Failed to load image"));
+            try { img.src = src; } catch (error) { done(error); }
         });
     }
-    loadImageElement(source) {
+    uploadImage(source) {
         this.gl.bindTexture(this.gl.TEXTURE_2D, this.sourceTexture);
         this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, source);
         this.processNewImage();
     }
+    loadImageElement(source) {
+        if (this.disposed) return;
+        this.nextImage();
+        this.uploadImage(source);
+    }
     loadImageData(data, width, height) {
+        if (this.disposed) return;
+        this.nextImage();
         this.gl.bindTexture(this.gl.TEXTURE_2D, this.sourceTexture);
         this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, width, height, 0, this.gl.RGBA, this.gl.UNSIGNED_BYTE, data instanceof Uint8ClampedArray ? new Uint8Array(data.buffer) : data);
         this.processNewImage();
@@ -421,9 +446,12 @@ export class Kawarp {
         this.loadImageData(imageData.data, imageData.width, imageData.height);
     }
     async loadBlob(blob) {
+        if (this.disposed) return;
+        const generation = this.nextImage();
         const bitmap = await createImageBitmap(blob);
-        this.loadImageElement(bitmap);
-        bitmap.close();
+        try {
+            if (!this.disposed && generation === this.imageGeneration) this.uploadImage(bitmap);
+        } finally { bitmap.close(); }
     }
     loadBase64(base64) {
         const src = base64.startsWith("data:")
@@ -520,11 +548,11 @@ export class Kawarp {
         this.warpFBO = this.createFramebuffer(width, height, true);
     }
     start() {
-        if (this.isPlaying)
+        if (this.disposed || this.isPlaying)
             return;
         this.isPlaying = true;
         this.lastFrameTime = performance.now();
-        requestAnimationFrame(this.renderLoop);
+        this.animationId = requestAnimationFrame(this.renderLoop);
     }
     stop() {
         this.isPlaying = false;
@@ -548,6 +576,9 @@ export class Kawarp {
         }
     }
     dispose() {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.nextImage();
         this.stop();
         const gl = this.gl;
         gl.deleteProgram(this.blurProgram);
