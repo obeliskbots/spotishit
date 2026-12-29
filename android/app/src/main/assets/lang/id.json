@@ -860,6 +860,8 @@
   "{} albums": "{} album",
   "{} folders": "{} folder",
   "Find duplicate downloads": "Cari download duplikat",
+  "Couldn't check for duplicates": "Gagal memeriksa duplikat",
+  "Couldn't delete the file": "Gagal menghapus file",
   "No duplicate downloads found": "Tidak ada download duplikat yang ditemukan",
   "Duplicate downloads": "Download duplikat",
   "Keep": "Simpan",

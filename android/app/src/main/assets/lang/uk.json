@@ -891,6 +891,8 @@
   "{} albums": "Альбомів: {}",
   "{} folders": "Папок: {}",
   "Find duplicate downloads": "Знайти дублікати завантажень",
+  "Couldn't check for duplicates": "Не вдалося знайти дублікати",
+  "Couldn't delete the file": "Не вдалося видалити файл",
   "No duplicate downloads found": "Дублікатів завантажень не знайдено",
   "Duplicate downloads": "Дублікати завантажень",
   "Keep": "Залишити",

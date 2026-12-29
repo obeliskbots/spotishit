@@ -896,6 +896,8 @@
   "{} albums": "{} ألبومات",
   "{} folders": "{} مجلدات",
   "Find duplicate downloads": "البحث عن التنزيلات المكررة",
+  "Couldn't check for duplicates": "تعذّر البحث عن المكررات",
+  "Couldn't delete the file": "تعذّر حذف الملف",
   "No duplicate downloads found": "لم يتم العثور على تنزيلات مكررة",
   "Duplicate downloads": "التنزيلات المكررة",
   "Keep": "احتفاظ",

@@ -845,6 +845,8 @@
   "All songs": "Alle nummers",
   "{} folders": "{} mappen",
   "Find duplicate downloads": "Dubbele downloads zoeken",
+  "Couldn't check for duplicates": "Kan niet op dubbele controleren",
+  "Couldn't delete the file": "Kan het bestand niet verwijderen",
   "No duplicate downloads found": "Geen dubbele downloads gevonden",
   "Duplicate downloads": "Dubbele downloads",
   "Keep": "Bewaren",

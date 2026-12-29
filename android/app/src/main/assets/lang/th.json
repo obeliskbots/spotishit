@@ -847,6 +847,8 @@
   "{} albums": "{} อัลบั้ม",
   "{} folders": "{} โฟลเดอร์",
   "Find duplicate downloads": "ค้นหาไฟล์ดาวน์โหลดที่ซ้ำกัน",
+  "Couldn't check for duplicates": "ตรวจหารายการซ้ำไม่ได้",
+  "Couldn't delete the file": "ลบไฟล์ไม่ได้",
   "No duplicate downloads found": "ไม่พบไฟล์ดาวน์โหลดที่ซ้ำกัน",
   "Duplicate downloads": "ไฟล์ดาวน์โหลดที่ซ้ำกัน",
   "Keep": "เก็บไว้",

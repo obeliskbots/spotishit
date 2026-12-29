@@ -894,6 +894,8 @@
   "{} albums": "{} 张专辑",
   "{} folders": "{} 个文件夹",
   "Find duplicate downloads": "查找重复下载",
+  "Couldn't check for duplicates": "无法检查重复下载",
+  "Couldn't delete the file": "无法删除该文件",
   "No duplicate downloads found": "未找到重复下载",
   "Duplicate downloads": "重复下载",
   "Keep": "保留",

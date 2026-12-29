@@ -853,6 +853,8 @@
   "All songs": "Tous les titres",
   "{} folders": "{} dossiers",
   "Find duplicate downloads": "Rechercher les téléchargements en double",
+  "Couldn't check for duplicates": "Recherche de doublons impossible",
+  "Couldn't delete the file": "Impossible de supprimer le fichier",
   "No duplicate downloads found": "Aucun téléchargement en double trouvé",
   "Duplicate downloads": "Téléchargements en double",
   "Keep": "Conserver",
