@@ -130,13 +130,17 @@ class ShowViewModel @Inject constructor(
         loadShow(context, id)
     }
 
+    private var followRequests = 0
+
     /** Follows or unfollows the show on the listener's account. */
     fun toggleFollow(context: Context, onResult: (Boolean, Boolean) -> Unit) {
         val show = _show.value ?: return
         val follow = !_following.value
+        val request = ++followRequests
         _following.value = follow
         viewModelScope.launch {
             val ok = Podcasts.setFollowed(context.applicationContext, show.copy(followed = follow), follow)
+            if (request != followRequests) return@launch
             if (!ok) _following.value = !follow
             onResult(follow, ok)
         }
