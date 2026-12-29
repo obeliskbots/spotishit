@@ -372,7 +372,9 @@ object NewReleases {
     private fun cover(context: Context, url: String): Bitmap? {
         if (!url.startsWith("http")) return null
         return runCatching {
-            com.bumptech.glide.Glide.with(context).asBitmap().load(url).submit(256, 256).get(15, TimeUnit.SECONDS)
+            val target = com.bumptech.glide.Glide.with(context).asBitmap().load(url).submit(256, 256)
+            try { target.get(15, TimeUnit.SECONDS).copy(android.graphics.Bitmap.Config.ARGB_8888, false) }
+            finally { com.bumptech.glide.Glide.with(context).clear(target) }
         }.getOrNull()
     }
 
