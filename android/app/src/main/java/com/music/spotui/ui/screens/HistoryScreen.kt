@@ -124,7 +124,7 @@ fun HistoryScreen(navController: NavController) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = Lang.t("Back"),
                             tint = ZiroTextPrimary,
                             modifier = Modifier
                                 .size(26.dp)
@@ -134,12 +134,12 @@ fun HistoryScreen(navController: NavController) {
                                 ) { navController.navigateUp() },
                         )
                         Spacer(Modifier.width(16.dp))
-                        Text("Listening history", color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(Lang.t("Listening history"), color = ZiroTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
                     if (history.isNotEmpty()) {
                         val taps = rememberSecondTap()
                         Text(
-                            if (taps.asked) "Tap again to remove" else "Clear all",
+                            Lang.t(if (taps.asked) "Tap again to remove" else "Clear all"),
                             color = if (taps.asked) DownloadColors.Danger else PageGrey,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -160,7 +160,7 @@ fun HistoryScreen(navController: NavController) {
             if (history.isEmpty()) {
                 item {
                     Text(
-                        "Nothing here yet — play something!",
+                        Lang.t("Nothing here yet — play something!"),
                         color = Color.Gray,
                         fontSize = 14.sp,
                         modifier = Modifier.padding(16.dp, 32.dp),
@@ -170,12 +170,12 @@ fun HistoryScreen(navController: NavController) {
                 // ── Stats ──
                 item {
                     Column(modifier = Modifier.padding(16.dp, 8.dp)) {
-                        Text("Stats", color = ZiroTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(Lang.t("Stats"), color = ZiroTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         Text(playsLogged(history.size), color = Color.Gray, fontSize = 13.sp)
                         Spacer(Modifier.height(10.dp))
                         if (topArtists.isNotEmpty()) {
-                            Text("Top artists", color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(Lang.t("Top artists"), color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             topArtists.forEachIndexed { i, e ->
                                 Text(
                                     Lang.name("${i + 1}. ${apart(e.key)} — ${Lang.t(SpotifyCatchup.plays(e.value))}"),
@@ -186,7 +186,7 @@ fun HistoryScreen(navController: NavController) {
                             Spacer(Modifier.height(10.dp))
                         }
                         if (topTracks.isNotEmpty()) {
-                            Text("Top tracks", color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(Lang.t("Top tracks"), color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             topTracks.forEachIndexed { i, e ->
                                 Text(
                                     Lang.name("${i + 1}. ${e.key} — ${Lang.t(SpotifyCatchup.plays(e.value))}"),
@@ -200,7 +200,7 @@ fun HistoryScreen(navController: NavController) {
                 }
                 item {
                     Text(
-                        "History",
+                        Lang.t("History"),
                         color = ZiroTextPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -266,7 +266,7 @@ private fun HistoryRow(entry: HistoryEntry, onPlay: () -> Unit, onRemove: () -> 
         }
         Icon(
             imageVector = Icons.Default.Close,
-            contentDescription = "Remove",
+            contentDescription = Lang.t("Remove"),
             tint = PageGrey,
             modifier = Modifier
                 .size(18.dp)
