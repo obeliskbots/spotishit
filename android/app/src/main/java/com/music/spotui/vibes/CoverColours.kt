@@ -36,9 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Tint colours of covers shown before, by cover address, so a list that scrolls back has them at once. */
-private val tints: MutableMap<String, Color> = Collections.synchronizedMap(
-    object : LinkedHashMap<String, Color>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Color>) = size > 400
+private val tints: MutableMap<String, Long> = Collections.synchronizedMap(
+    object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>) = size > 400
     },
 )
 
@@ -46,16 +46,15 @@ private val tints: MutableMap<String, Color> = Collections.synchronizedMap(
 @Composable
 internal fun rememberCoverColour(url: String?, fallback: Color): Color {
     val context = LocalContext.current
-    var colour by remember(url) { mutableStateOf(url?.let { tints[it] }) }
+    var raw by remember(url) { mutableStateOf(url?.let { tints[it] }) }
     LaunchedEffect(url) {
-        if (url.isNullOrBlank() || colour != null) return@LaunchedEffect
+        if (url.isNullOrBlank() || raw != null) return@LaunchedEffect
         Palette().extractTintColor(context.applicationContext, url) {
-            val tint = Color(DjUi.tint(it.value.toLong()).toULong())
-            tints[url] = tint
-            colour = tint
+            tints[url] = it.value.toLong()
+            raw = it.value.toLong()
         }
     }
-    return colour ?: fallback
+    return raw?.let { Color(DjUi.tint(it).toULong()) } ?: fallback
 }
 
 /** The strongest colour of covers shown before, by cover address. */
