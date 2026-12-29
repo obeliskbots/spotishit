@@ -173,7 +173,8 @@ fun TvLyricsStage(
 
     // The stage keeps the remote's focus for as long as it is open, including across track
     // changes, so Back always reaches it.
-    LaunchedEffect(title) { runCatching { focus.requestFocus() } }
+    // While the control bar is shown its buttons keep the focus, so Next can be pressed again.
+    LaunchedEffect(title) { if (!controlsVisible) runCatching { focus.requestFocus() } }
 
     Box(
         modifier = modifier
@@ -227,8 +228,9 @@ fun TvLyricsStage(
                     }
                     Key.DirectionRight -> {
                         val duration = SongPlayer.getDuration()
-                        val target = SongPlayer.getCurrentPosition() + 10_000L
-                        SongPlayer.seekTo(if (duration > 0L) target.coerceAtMost(duration - 1_000L) else target)
+                        val current = SongPlayer.getCurrentPosition()
+                        val target = current + 10_000L
+                        SongPlayer.seekTo(if (duration > 0L) target.coerceAtMost((duration - 1_000L).coerceAtLeast(current)) else target)
                         true
                     }
                     Key.Back, Key.Escape -> {
