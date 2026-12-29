@@ -85,6 +85,7 @@ class ExtensionNetBroker(
     ): ExtensionNetResponse {
         val from = restStart(method, headers)
         if (from != null && !mayFetchRest(from)) {
+            runCatching { bodyFd?.close() }
             return ExtensionNetResponse(statusCode = 0, errorMessage = "Only the opening is needed for now")
         }
         val started = System.currentTimeMillis()
