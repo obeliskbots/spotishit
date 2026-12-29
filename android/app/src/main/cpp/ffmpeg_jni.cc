@@ -22,6 +22,7 @@
 #include <android/log.h>
 #include <jni.h>
 #include <stdlib.h>
+#include <limits.h>
 
 extern "C" {
 #ifdef __cplusplus
@@ -97,6 +98,9 @@ AVCodecContext* createContext(JNIEnv* env, const AVCodec* codec,
 
 /** What a context needs besides the codec. AVCodecContext.opaque points to it. */
 struct OutputStage {
+  AVChannelLayout layout;
+  int rate;
+  int format;
   SwrContext* resampler;
   PeakLimiter* limiter;  // Null when the decoded samples are passed on as they are.
 };
@@ -225,10 +229,12 @@ AUDIO_DECODER_FUNC(jint, ffmpegDecode, jlong context, jobject inputData,
   }
   uint8_t* inputBuffer = (uint8_t*)env->GetDirectBufferAddress(inputData);
   uint8_t* outputBuffer = (uint8_t*)env->GetDirectBufferAddress(outputData);
+  if (!inputBuffer || !outputBuffer || inputSize > env->GetDirectBufferCapacity(inputData) ||
+      outputSize > env->GetDirectBufferCapacity(outputData)) return AUDIO_DECODER_ERROR_OTHER;
   AVPacket* packet = av_packet_alloc();
   if (!packet) {
     LOGE("Failed to allocate packet.");
-    return -1;
+    return AUDIO_DECODER_ERROR_OTHER;
   }
   packet->data = inputBuffer;
   packet->size = inputSize;
@@ -310,6 +316,7 @@ const AVCodec* getCodecByName(JNIEnv* env, jstring codecName) {
     return NULL;
   }
   const char* codecNameChars = env->GetStringUTFChars(codecName, NULL);
+  if (!codecNameChars) return NULL;
   const AVCodec* codec = avcodec_find_decoder_by_name(codecNameChars);
   env->ReleaseStringUTFChars(codecName, codecNameChars);
   return codec;
@@ -329,13 +336,17 @@ AVCodecContext* createContext(JNIEnv* env, const AVCodec* codec,
     jsize size = env->GetArrayLength(extraData);
     context->extradata_size = size;
     context->extradata =
-        (uint8_t*)av_malloc(size + AV_INPUT_BUFFER_PADDING_SIZE);
+        (uint8_t*)av_mallocz(static_cast<size_t>(size) + AV_INPUT_BUFFER_PADDING_SIZE);
     if (!context->extradata) {
       LOGE("Failed to allocate extradata.");
       releaseContext(context);
       return NULL;
     }
     env->GetByteArrayRegion(extraData, 0, size, (jbyte*)context->extradata);
+    if (env->ExceptionCheck()) {
+      releaseContext(context);
+      return NULL;
+    }
   }
   if (context->codec_id == AV_CODEC_ID_PCM_MULAW ||
       context->codec_id == AV_CODEC_ID_PCM_ALAW) {
@@ -367,7 +378,7 @@ int decodePacket(AVCodecContext* context, AVPacket* packet, bool lastPacket,
     AVFrame* frame = av_frame_alloc();
     if (!frame) {
       LOGE("Failed to allocate output frame.");
-      return AUDIO_DECODER_ERROR_INVALID_DATA;
+      return AUDIO_DECODER_ERROR_OTHER;
     }
     result = avcodec_receive_frame(context, frame);
     if (result) {
@@ -379,7 +390,18 @@ int decodePacket(AVCodecContext* context, AVPacket* packet, bool lastPacket,
       return transformError(result);
     }
 
-    result = context->opaque ? 0 : createOutputStage(context);
+    // A different format needs a new decoder and a matching Java audio sink.
+    const auto* active = static_cast<const OutputStage*>(context->opaque);
+    if (frame->format != context->sample_fmt ||
+        frame->sample_rate != context->sample_rate ||
+        av_channel_layout_compare(&frame->ch_layout, &context->ch_layout) != 0 ||
+        (active && (active->rate != frame->sample_rate ||
+                    active->format != frame->format ||
+                    av_channel_layout_compare(&active->layout, &frame->ch_layout) != 0))) {
+      av_frame_free(&frame);
+      return AUDIO_DECODER_ERROR_OTHER;
+    }
+    result = active ? 0 : createOutputStage(context);
     if (!result) {
       const uint8_t* const* samples = frame->extended_data;
       int sampleCount = frame->nb_samples;
@@ -420,6 +442,12 @@ int createOutputStage(AVCodecContext* context) {
     return AUDIO_DECODER_ERROR_OTHER;
   }
   context->opaque = stage;
+  stage->rate = context->sample_rate;
+  stage->format = context->sample_fmt;
+  if (av_channel_layout_copy(&stage->layout, &context->ch_layout) < 0) {
+    releaseOutputStage(context);
+    return AUDIO_DECODER_ERROR_OTHER;
+  }
   int result =
       swr_alloc_set_opts2(&stage->resampler,            // ps
                           &context->ch_layout,          // out_ch_layout
@@ -454,8 +482,13 @@ int appendSamples(AVCodecContext* context, const uint8_t* const* samples,
   }
   SwrContext* resampler = static_cast<OutputStage*>(context->opaque)->resampler;
   const int outSamples = swr_get_out_samples(resampler, sampleCount);
-  const int size = av_get_bytes_per_sample(context->request_sample_fmt) *
-                   context->ch_layout.nb_channels * outSamples;
+  const int width = av_get_bytes_per_sample(context->request_sample_fmt);
+  const int channels = context->ch_layout.nb_channels;
+  if (outSamples < 0 || width <= 0 || channels <= 0 ||
+      channels > INT_MAX / width || output->size < 0) return AUDIO_DECODER_ERROR_OTHER;
+  const int stride = width * channels;
+  if (outSamples > (INT_MAX - output->size) / stride) return AUDIO_DECODER_ERROR_OTHER;
+  const int size = stride * outSamples;
   if (output->size + size > output->capacity) {
     LOGD(
         "Output buffer size (%d) too small for output data (%d), "
@@ -481,7 +514,8 @@ int appendSamples(AVCodecContext* context, const uint8_t* const* samples,
          available);
     return AUDIO_DECODER_ERROR_INVALID_DATA;
   }
-  output->size += size;
+  if (result > outSamples) return AUDIO_DECODER_ERROR_OTHER;
+  output->size += stride * result;
   return 0;
 }
 
@@ -491,10 +525,9 @@ int transformError(int errorNumber) {
 }
 
 void logError(const char* functionName, int errorNumber) {
-  char* buffer = (char*)malloc(ERROR_STRING_BUFFER_LENGTH * sizeof(char));
+  char buffer[ERROR_STRING_BUFFER_LENGTH] = {};
   av_strerror(errorNumber, buffer, ERROR_STRING_BUFFER_LENGTH);
   LOGE("Error in %s: %s", functionName, buffer);
-  free(buffer);
 }
 
 void releaseContext(AVCodecContext* context) {
@@ -510,6 +543,7 @@ void releaseOutputStage(AVCodecContext* context) {
   if (!stage) {
     return;
   }
+  av_channel_layout_uninit(&stage->layout);
   swr_free(&stage->resampler);
   PeakLimiter::destroy(stage->limiter);
   free(stage);
