@@ -91,6 +91,7 @@ internal object YouTubeHeat {
         } ?: return stored[videoId]?.heatmap()
         val heat = runCatching { BestPart.parseHeatmap(answer) }.getOrNull()
         stored[videoId] = Stored(heat?.segmentMs ?: 0L, heat?.intensity.orEmpty(), now)
+        trimStored()
         save()
         return heat
     }
@@ -148,6 +149,14 @@ internal object YouTubeHeat {
                 Log.w(TAG, "Discarding unreadable replay curve file", it)
                 target.delete()
             }
+        }
+    }
+
+    /** Keeps the in-memory map as small as the file, removing the oldest entries. */
+    private fun trimStored() {
+        while (stored.size > MAX_KEPT) {
+            val oldest = stored.entries.minByOrNull { it.value.at } ?: break
+            if (!stored.remove(oldest.key, oldest.value)) break
         }
     }
 
