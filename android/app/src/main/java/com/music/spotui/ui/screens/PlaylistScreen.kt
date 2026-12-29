@@ -73,6 +73,7 @@ import com.music.spotui.downloads.KeptDownloads
 import com.music.spotui.playlistedit.AddedBy
 import com.music.spotui.playlistedit.PlaylistEdit
 import com.music.spotui.stream.DownloadPanel
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.stream.NativePrefetch
 import com.music.spotui.stream.PlaybackPlaylistTop
@@ -171,7 +172,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
         when {
             response is Response.Loading -> Loader()
             response is Response.Error && songs.isEmpty() ->
-                CatalogUnavailable("Couldn't load this playlist", Modifier.fillMaxSize()) { model.loadPlaylist(playlistId) }
+                CatalogUnavailable(Lang.t("Couldn't load this playlist"), Modifier.fillMaxSize()) { model.loadPlaylist(playlistId) }
             else -> PlaylistPage(navController, model, player, playlist, sort, skipUnavailable, menus, onSort = { sorting = true })
         }
     }
@@ -273,7 +274,7 @@ private fun PlaylistPage(
                         rights = rights,
                         actions = actions,
                         palette = palette.value,
-                        others = othersWhoAdded(adders),
+                        others = othersWhoAdded(adders, playlist.details.artists),
                         downloaded = downloaded,
                         playing = playing,
                         shuffleMode = shuffleMode,
@@ -378,9 +379,12 @@ private fun ReadAddListsAhead(playlist: ShownPlaylist, rights: PlaylistRights, a
 }
 
 /** How many people beside the owner added songs. */
-private fun othersWhoAdded(adders: Map<String, AddedBy>): Int =
-    adders.values.map { it.userUri.ifBlank { it.name } }.distinct()
-        .count { it.isNotBlank() }.minus(1).coerceAtLeast(0)
+private fun othersWhoAdded(adders: Map<String, AddedBy>, ownerName: String): Int =
+    adders.values
+        .filterNot { it.name.equals(ownerName, ignoreCase = true) }
+        .map { it.userUri.ifBlank { it.name } }
+        .distinct()
+        .count { it.isNotBlank() }
 
 @Composable
 private fun LazyItemScope.PlaylistSongRow(
