@@ -88,7 +88,7 @@ class HiltInputStamp(
     }
 
     private companion object {
-        val MARKERS = listOf("dagger.", "javax.inject.")
+        val MARKERS = listOf("dagger.", "javax.inject.", "androidx.hilt.")
         const val OUTPUTS_PRESENT = "outputs"
     }
 }
