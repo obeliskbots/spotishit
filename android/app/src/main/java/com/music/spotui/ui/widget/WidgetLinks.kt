@@ -71,7 +71,8 @@ internal object WidgetLinks {
         name: String = "",
         artist: String = "",
     ): PendingIntent {
-        val action = "com.music.spotui.widget.OPEN:$kind:$id:$name"
+        // An album can come without an id, so the artist tells two albums with one name apart.
+        val action = "com.music.spotui.widget.OPEN:$kind:$id:$name:$artist"
         val intent = Intent(context, MainActivity::class.java)
             .setAction(action)
             .putExtra(EXTRA_KIND, kind)
