@@ -265,17 +265,28 @@ class ExtensionNetBroker(
         val pipe = ParcelFileDescriptor.createReliablePipe()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
-        pipeExecutor.execute {
+        try {
+            pipeExecutor.execute {
             try {
                 stream.use { input ->
-                    ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { output ->
+                    val output = ParcelFileDescriptor.AutoCloseOutputStream(writeEnd)
+                    var closeOutput = true
+                    try {
                         val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            output.write(buf, 0, n)
+                        try {
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                            }
+                            output.flush()
+                        } catch (err: IOException) {
+                            // Reported before the pipe is closed, or the extension reads a complete body.
+                            closeOutput = false
+                            runCatching { writeEnd.closeWithError(err.message ?: "Stream transfer error") }
                         }
-                        output.flush()
+                    } finally {
+                        if (closeOutput) runCatching { output.close() }
                     }
                 }
             } catch (err: IOException) {
@@ -283,6 +294,13 @@ class ExtensionNetBroker(
             } finally {
                 runCatching { closeHandle() }
             }
+            }
+        } catch (err: Throwable) {
+            runCatching { stream.close() }
+            runCatching { writeEnd.close() }
+            runCatching { readEnd.close() }
+            runCatching { closeHandle() }
+            throw err
         }
         return readEnd
     }
