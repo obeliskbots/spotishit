@@ -319,12 +319,12 @@ object AppNotice {
 
     private fun enqueue(item: Item) {
         val showing = current
-        if (showing != null && showing.text == item.text && showing.kind == item.kind) {
+        if (showing != null && showing.text == item.text && showing.kind == item.kind && item.action == null) {
             main.removeCallbacks(finish)
             main.postDelayed(finish, item.durationMs)
             return
         }
-        if (waiting.any { it.text == item.text && it.kind == item.kind }) return
+        if (waiting.any { it.text == item.text && it.kind == item.kind && it.action == null }) return
         waiting.addLast(item)
         while (waiting.size > MAX_WAITING) waiting.removeFirst()
         if (showing == null) {
