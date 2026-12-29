@@ -1440,16 +1440,7 @@ fun GreetingSection(
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold
             )
-            // The fallback screen passes an empty greeting; the real feed has its
-            // own time-of-day greeting and shows no subtitle.
-            if (greeting.isEmpty()) {
-                Text(
-                    text = "Have a Nice Day",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = greetingColour,
-                    fontSize = 13.sp
-                )
-            }
+
         }
         // Data saver or Offline, beside the profile picture; nothing while online.
         com.music.spotui.net.DataModeTag(suggestions, Modifier.padding(end = 10.dp))
