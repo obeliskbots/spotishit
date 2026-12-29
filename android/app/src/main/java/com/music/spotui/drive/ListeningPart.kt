@@ -18,6 +18,7 @@ import com.music.spotui.stream.SettingsBackup
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -112,10 +113,12 @@ internal object ListeningPart : BackupPart("listening", "Listening history", "hi
 
     /** Moves what [restore] unpacked into [folder] to its places. */
     fun take(context: Context, folder: File) {
-        for (file in folder.walk().filter { it.isFile }) {
+        for (file in folder.walk().filter { it.isFile }.toList()) {
             val name = file.relativeTo(folder).invariantSeparatorsPath
             if (name == CHOICES) {
                 SettingsBackup.unpack(context, JSONObject(file.readText()), *CHOICE_FILES)
+                // Another try must not undo what the listener chose since.
+                file.delete()
                 continue
             }
             // Songs played since the app was installed again are less than what is restored; where
@@ -123,7 +126,14 @@ internal object ListeningPart : BackupPart("listening", "Listening history", "hi
             val target = File(context.filesDir, name)
             if (target.length() >= file.length()) continue
             target.parentFile?.mkdirs()
-            file.copyTo(target, overwrite = true)
+            // Written beside its place first, so a full phone keeps the file it has.
+            val part = File(target.path + ".restored")
+            try {
+                file.copyTo(part, overwrite = true)
+                if (!part.renameTo(target)) throw IOException("${file.name} could not be put in its place")
+            } finally {
+                part.delete()
+            }
         }
     }
 }
