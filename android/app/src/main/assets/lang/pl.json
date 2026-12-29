@@ -399,6 +399,7 @@
   "Source: {}": "Źródło: {}",
   "{} monthly listeners": "Słuchacze miesięcznie: {}",
   "{} plays": "Odtworzenia: {}",
+  "No plays": "Brak odtworzeń",
   "Using your TTML for {}": "Używany jest Twój TTML dla {}",
   "I'm out of fresh ideas for {}": "Skończyły mi się nowe pomysły na {}",
   "Equalizer: {} · Tap to forget": "Korektor: {} · Dotknij, aby zapomnieć",

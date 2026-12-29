@@ -401,6 +401,7 @@
   "Source: {}": "来源：{}",
   "{} monthly listeners": "{} 位月度听众",
   "{} plays": "播放 {} 次",
+  "No plays": "无播放记录",
   "Using your TTML for {}": "正在为 {} 使用你的 TTML",
   "I'm out of fresh ideas for {}": "我对 {} 已经没有新点子了",
   "Equalizer: {} · Tap to forget": "均衡器：{} · 点按以忘记",

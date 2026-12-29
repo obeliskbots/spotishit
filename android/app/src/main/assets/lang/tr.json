@@ -398,6 +398,7 @@
   "Source: {}": "Kaynak: {}",
   "{} monthly listeners": "Aylık {} dinleyici",
   "{} plays": "{} dinleme",
+  "No plays": "Hiç çalınmadı",
   "Using your TTML for {}": "{} için TTML’in kullanılıyor",
   "I'm out of fresh ideas for {}": "{} için yeni fikirlerim tükendi",
   "Equalizer: {} · Tap to forget": "Equalizer: {} · Unutmak için dokun",

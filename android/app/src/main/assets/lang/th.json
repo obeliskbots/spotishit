@@ -401,6 +401,7 @@
   "Source: {}": "แหล่งที่มา: {}",
   "{} monthly listeners": "ผู้ฟังรายเดือน {} คน",
   "{} plays": "เล่น {} ครั้ง",
+  "No plays": "ยังไม่มีการเล่น",
   "Using your TTML for {}": "กำลังใช้ TTML ของคุณสำหรับ {}",
   "I'm out of fresh ideas for {}": "ฉันหมดไอเดียใหม่สำหรับ {} แล้ว",
   "Equalizer: {} · Tap to forget": "อีควอไลเซอร์: {} · แตะเพื่อลืม",

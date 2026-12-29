@@ -401,6 +401,7 @@
   "Source: {}": "ソース：{}",
   "{} monthly listeners": "{}人の月間リスナー",
   "{} plays": "{}回再生",
+  "No plays": "再生なし",
   "Using your TTML for {}": "{}にあなたのTTMLを使用中",
   "I'm out of fresh ideas for {}": "{}向けの新しいアイデアが尽きました",
   "Equalizer: {} · Tap to forget": "イコライザー：{} · タップして削除",

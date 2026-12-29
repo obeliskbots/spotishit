@@ -401,6 +401,7 @@
   "Source: {}": "출처: {}",
   "{} monthly listeners": "월별 청취자 {}명",
   "{} plays": "재생 {}회",
+  "No plays": "재생 없음",
   "Using your TTML for {}": "{}에 내 TTML 사용 중",
   "I'm out of fresh ideas for {}": "{}에 대한 새로운 아이디어가 떨어졌어요",
   "Equalizer: {} · Tap to forget": "이퀄라이저: {} · 탭하여 삭제",
