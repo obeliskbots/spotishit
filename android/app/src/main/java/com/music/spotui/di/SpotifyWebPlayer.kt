@@ -862,24 +862,8 @@ object SpotifyWebPlayer {
         return changed
     }
 
-    /** The web player always offers shuffle; the framework decides whether it is used. */
-    val canUseSpotifyShuffle: Boolean
-        get() = true
-
-    /** True while shuffling is active for the page. */
-    fun isSpotifyShuffleActive(): Boolean = false
-
-    /** The page advances shuffled queues itself, so there is no shuffled next step to request. */
-    fun nextShuffled(): Boolean = false
-
-    /** The page advances shuffled queues itself, so there is no shuffled previous step to request. */
-    fun previousShuffled(): Boolean = false
-
-    /** The page advances shuffled queues itself, so no successor can be awaited. */
-    fun prepareShuffledNext(): Boolean = false
-
-    /** The page advances shuffled queues itself, so there is no successor to await. */
-    fun awaitShuffledSuccessor(completedTrackId: String): Boolean = false
+    /** The shuffle controls always edit the local queue, even during web playback. */
+    val canUseSpotifyShuffle: Boolean get() = true
 
     /**
      * Sends the current crossfade duration to the page.
