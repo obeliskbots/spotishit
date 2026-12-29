@@ -283,11 +283,12 @@ class ProviderRegistry(
      */
     fun lineup(capability: ProviderCapability, qualityTier: String? = null): ProviderLineup.Lineup {
         val available = lineupCandidates(capability, qualityTier).map { it.id }
+        val stored = orderingStore.getLineup(capability, qualityTier)
         return ProviderLineup.arrange(
-            saved = orderingStore.getSavedOrder(capability, qualityTier),
+            saved = stored.order,
             seed = ProviderDefaults.seedFor(capability, qualityTier),
             available = available,
-            leftOut = orderingStore.getLeftOut(capability, qualityTier),
+            leftOut = stored.leftOut,
         )
     }
 
