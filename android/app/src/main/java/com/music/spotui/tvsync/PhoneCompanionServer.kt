@@ -11,6 +11,9 @@
 
 package com.music.spotui.tvsync
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.LinkedBlockingQueue
 import android.content.Context
 import android.util.Log
 import com.music.spotui.stream.Lang
@@ -27,7 +30,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.UUID
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -50,11 +52,14 @@ object PhoneCompanionServer {
 
     private const val TAG = "PhoneCompanionServer"
     const val DEFAULT_PORT = 47891
+    private const val MAX_REQUEST_BODY_BYTES = 1024 * 1024
 
     private val running = AtomicBoolean(false)
-    private val workerPool = Executors.newCachedThreadPool { r ->
-        Thread(r, "SpotishitPhoneLanWorker").apply { isDaemon = true }
-    }
+    // A request body is read before its sender is checked, so only so many are taken at once.
+    private val workerPool = ThreadPoolExecutor(
+        16, 16, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(32),
+        { r -> Thread(r, "SpotishitPhoneLanWorker").apply { isDaemon = true } },
+    ).apply { allowCoreThreadTimeOut(true) }
 
     @Volatile
     private var appContext: Context? = null
@@ -92,7 +97,9 @@ object PhoneCompanionServer {
                     if (!running.get()) break
                     continue
                 }
-                workerPool.execute { handleClient(client) }
+                runCatching { workerPool.execute { handleClient(client) } }.onFailure {
+                    runCatching { client.close() }
+                }
             }
         }, "SpotishitPhoneLanAccept").apply { isDaemon = true }.start()
 
@@ -365,7 +372,8 @@ object PhoneCompanionServer {
                 sock.tcpNoDelay = true
                 val input = BufferedInputStream(sock.getInputStream())
                 val output = BufferedOutputStream(sock.getOutputStream())
-                val req = TvLanHttp.readRequest(input) ?: return
+                // A TV only sends the phone short reports.
+                val req = TvLanHttp.readRequest(input, MAX_REQUEST_BODY_BYTES) ?: return
                 val app = appContext ?: return
                 val auth = verifyRequest(app, req)
                 if (auth == null) {
