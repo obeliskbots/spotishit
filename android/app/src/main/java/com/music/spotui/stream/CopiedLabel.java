@@ -23,13 +23,19 @@ public final class CopiedLabel {
     public static final long SHOWN_MS = 1_600L;
 
     private CopiedLabel() { }
+private static final java.util.WeakHashMap<TextView, Object> generations = new java.util.WeakHashMap<>();
 
     /** Shows "Copied!" on {@code control}, which otherwise reads {@code label}. */
     static void show(TextView control, String label) {
         String copied = Lang.t(TEXT);
-        if (copied.contentEquals(control.getText())) return;
+        Object token = new Object();
+        generations.put(control, token);
         Lang.setText(control, TEXT);
         control.announceForAccessibility(copied);
-        control.postDelayed(() -> Lang.setText(control, label), SHOWN_MS);
+        control.postDelayed(() -> {
+            if (generations.get(control) != token) return;
+            generations.remove(control);
+            if (copied.contentEquals(control.getText())) Lang.setText(control, label);
+        }, SHOWN_MS);
     }
 }
