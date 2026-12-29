@@ -176,11 +176,16 @@ internal class LyricsSearch(
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(8192)
                 var total = 0
-                while (total < MAX_LYRICS_FD_BYTES) {
-                    val read = input.read(buf, 0, minOf(buf.size, MAX_LYRICS_FD_BYTES - total))
-                    if (read <= 0) break
-                    out.write(buf, 0, read)
-                    total += read
+                try {
+                    while (total < MAX_LYRICS_FD_BYTES) {
+                        val read = input.read(buf, 0, minOf(buf.size, MAX_LYRICS_FD_BYTES - total))
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        total += read
+                    }
+                } catch (err: IOException) {
+                    // No readable lyrics from this extension; the caller asks the next one.
+                    return@withContext null
                 }
                 out.toString(StandardCharsets.UTF_8.name())
             }
