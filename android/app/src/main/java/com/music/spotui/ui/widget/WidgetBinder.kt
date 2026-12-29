@@ -146,7 +146,7 @@ internal class WidgetBinder(
         } ?: return WidgetArt.placeholder(app, sizePx, radiusPx, WidgetRules.withAlpha(colors.chip, 0x33), colors.secondary)
         if (!glow || !style.glow || file == null) return art
         val round = style.art == WidgetConfig.ART_CIRCLE || style.art == WidgetConfig.ART_VINYL
-        return WidgetArt.glow(art, glowColor, round, file.path + "|" + style.art)
+        return WidgetArt.glow(art, glowColor, round, file.path + "|" + style.art + "|" + radiusPx.toInt())
     }
 
     /**
@@ -194,7 +194,9 @@ internal class WidgetBinder(
                     WidgetCommands.EXTRA_IDS to tracks.map { it.id }.toTypedArray(),
                     WidgetCommands.EXTRA_INDEX to tracks.indexOf(item).coerceAtLeast(0),
                 ),
-                "$key:$index",
+                // With the song and the whole row list in the key: two widgets with different rows
+                // would otherwise share one action, and a tap would play the row the other one drew last.
+                "$key:$index:${item.id}:${tracks.joinToString(",") { it.id }.hashCode()}",
             )
         }
         style.tilePlays -> command(
@@ -205,7 +207,7 @@ internal class WidgetBinder(
                 WidgetCommands.EXTRA_NAME to item.name,
                 WidgetCommands.EXTRA_ARTIST to item.artist,
             ),
-            "${item.kind}:${item.id}:${item.name}",
+            "${item.kind}:${item.id}:${item.name}:${item.artist}",
         )
         else -> open(item.kind, item.id, item.name, item.artist)
     }
