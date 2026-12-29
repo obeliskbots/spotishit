@@ -91,6 +91,11 @@ object TvRemote {
             }
         }
         val cmd = command.optString("cmd")
+        if (cmd == "sound") {
+            // Disk commit and audio rebuild stay on this worker, not on the UI thread.
+            applySound(context, command.optJSONObject("prefs"))
+            return state(context, full = command.optBoolean("full", false))
+        }
         onMain {
             val c = controller
             when (cmd) {
