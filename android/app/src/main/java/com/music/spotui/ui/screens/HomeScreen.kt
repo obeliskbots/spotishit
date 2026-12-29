@@ -1224,7 +1224,7 @@ private fun HomeProfileButton(onOpenControlPanel: () -> Unit, modifier: Modifier
                 requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                 model = avatarUrl,
                 contentScale = ContentScale.Crop,
-                contentDescription = "Profile and controls",
+                contentDescription = Lang.t("Profile and controls"),
                 modifier = Modifier.size(34.dp),
             )
         }
@@ -1501,7 +1501,7 @@ fun HomePlaylistGrid(navController: NavController, albums: List<AlbumsModel>) {
                             model = chunkedAlbums[it][album].coverUri,
                             loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                             failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
-                            contentDescription = "Profile")
+                            contentDescription = Lang.t("Profile"))
                         Text(modifier = Modifier.padding(5.dp),
                             text = Lang.name(chunkedAlbums[it][album].name),
                             style = MaterialTheme.typography.bodyMedium,
@@ -1548,7 +1548,7 @@ private fun <T> HomeFallbackRow(
                         model = coverOf(entry),
                         loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                         failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
-                        contentDescription = "Albums",
+                        contentDescription = Lang.t("Albums"),
                     )
                     caption(entry)
                 }
@@ -1560,7 +1560,7 @@ private fun <T> HomeFallbackRow(
 @Composable
 fun HomeAlbums(album: List<AlbumsModel>, navController: NavController) {
     HomeFallbackRow(
-        heading = "Albums",
+        heading = Lang.t("Albums"),
         headingSize = 22.sp,
         cardHeight = 195.dp,
         items = album.reversed().dropLast(1),
@@ -1575,7 +1575,7 @@ fun HomeAlbums(album: List<AlbumsModel>, navController: NavController) {
 @Composable
 fun HomeArtists(artists: List<ArtistsModel>, navController: NavController) {
     HomeFallbackRow(
-        heading = "Best of Artists",
+        heading = Lang.t("Best of Artists"),
         headingSize = 23.sp,
         cardHeight = 200.dp,
         items = artists,
@@ -1596,7 +1596,7 @@ fun ImageCard(
     val albums = allAlbums.takeLast(3)
     Text(modifier = Modifier
         .padding(20.dp, 10.dp, 0.dp, 0.dp),
-        text = "Discover",
+        text = Lang.t("Discover"),
         color = ZiroTextPrimary,
         fontSize = 22.sp,
         fontWeight = FontWeight.Bold)
@@ -1628,7 +1628,7 @@ fun ImageCard(
                         modifier = Modifier.fillMaxSize(),
                         requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
                         model = albums[album].coverUri,
-                        contentDescription = "artists",
+                        contentDescription = Lang.t("artists"),
                         loading = placeholder(com.music.spotui.ui.components.artworkSkeleton()),
                         failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
                         contentScale = ContentScale.Crop
