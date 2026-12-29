@@ -36,6 +36,9 @@ final class LyricsScrubber extends View {
     private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float progress;
 
+    /** Whether a finger is on the bar; the thumb then follows the finger and not the song. */
+    private boolean held;
+
     /** Where the layout runs from right to left, the song begins at the right, as the times above it do. */
     private boolean mirrored() { return getLayoutDirection() == LAYOUT_DIRECTION_RTL; }
 
@@ -55,6 +58,10 @@ final class LyricsScrubber extends View {
     }
 
     void updateProgress(float value) {
+        if (!held) showProgress(value);
+    }
+
+    private void showProgress(float value) {
         float clamped = Math.max(0f, Math.min(1f, value));
         if (Math.abs(clamped - progress) >= 0.001f) {
             progress = clamped;
@@ -90,12 +97,14 @@ final class LyricsScrubber extends View {
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             float ratio = getWidth() > 0 ? Math.max(0f, Math.min(1f, event.getX() / getWidth())) : 0f;
             if (mirrored()) ratio = 1f - ratio;
-            updateProgress(ratio);
+            held = action != MotionEvent.ACTION_UP;
+            showProgress(ratio);
             if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
                 seekTo.accept(ratio);
             }
             return true;
         }
+        if (action == MotionEvent.ACTION_CANCEL) held = false;
         return super.onTouchEvent(event);
     }
 
