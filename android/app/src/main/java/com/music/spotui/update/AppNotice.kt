@@ -298,8 +298,19 @@ object AppNotice {
     }
 
     /** Ends the message with [id] early, for example after a tap. */
+    internal fun postToast(text: String, kind: AppNoticeKind, durationMs: Long, live: java.util.concurrent.atomic.AtomicBoolean): Long {
+        val id = ids.incrementAndGet()
+        if (text.isNotBlank()) {
+            val item = Item(id = id, text = Lang.view(text.trim()), kind = kind, durationMs = durationMs,
+                actionLabel = null, action = null, createdAt = SystemClock.elapsedRealtime())
+            main.post { if (live.get()) enqueue(item) }
+        }
+        return id
+    }
+
     internal fun dismiss(id: Long) {
         main.post {
+            waiting.removeAll { it.id == id }
             if (current?.id == id) {
                 main.removeCallbacks(finish)
                 advance()
@@ -403,17 +414,18 @@ object AppNotice {
 
     private fun advance() {
         val item = current ?: return
+        main.removeCallbacks(finish)
+        main.removeCallbacks(nextRunnable)
         current = null
         if (item.inHost) {
-            // With another message waiting, the pill switches straight to it.
-            if (waiting.isEmpty()) _hosted.value = null
+            // Hand off directly to a visible successor. If the app is paused, keep the
+            // queue intact but never leave the finished item in the replaying flow.
+            next()
+            if (_hosted.value === item) _hosted.value = null
         } else {
             overlay?.hide()
             overlay = null
-        }
-        main.removeCallbacks(nextRunnable)
-        if (waiting.isNotEmpty()) {
-            if (item.inHost) next() else main.postDelayed(nextRunnable, GAP_MS)
+            if (waiting.isNotEmpty()) main.postDelayed(nextRunnable, GAP_MS)
         }
     }
 
@@ -493,9 +505,16 @@ private class NoticeToast(
     private var length: Int,
 ) : Toast(appContext) {
 
-    override fun show() {
-        val kind = classify(text?.toString().orEmpty())
-        AppNotice.show(text, kind, if (length == LENGTH_LONG) AppNotice.LONG_MS else AppNotice.SHORT_MS)
+    private var pending: java.util.concurrent.atomic.AtomicBoolean? = null
+    private var noticeId: Long? = null
+
+    @Synchronized override fun show() {
+        cancel()
+        val live = java.util.concurrent.atomic.AtomicBoolean(true)
+        pending = live
+        val value = text?.toString().orEmpty()
+        noticeId = AppNotice.postToast(value, classify(value),
+            if (length == LENGTH_LONG) AppNotice.LONG_MS else AppNotice.SHORT_MS, live)
     }
 
     override fun setText(s: CharSequence?) {
@@ -512,7 +531,12 @@ private class NoticeToast(
 
     override fun getDuration(): Int = length
 
-    override fun cancel() = Unit
+    @Synchronized override fun cancel() {
+        pending?.set(false)
+        pending = null
+        noticeId?.let { AppNotice.dismiss(it) }
+        noticeId = null
+    }
 
     private fun classify(value: String): AppNoticeKind {
         val lower = value.lowercase()
