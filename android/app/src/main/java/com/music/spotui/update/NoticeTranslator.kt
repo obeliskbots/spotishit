@@ -80,7 +80,7 @@ object NoticeTranslator {
     }
 
     private fun post(app: Context, text: String, kind: AppNoticeKind, durationMs: Long, actionLabel: String?, action: Runnable?) {
-        if (action == null) AppNotice.show(app, text, kind, durationMs)
+        if (action == null && actionLabel == null) AppNotice.show(app, text, kind, durationMs)
         else AppNotice.show(text, kind, durationMs, actionLabel, action)
     }
 
@@ -112,11 +112,11 @@ object NoticeTranslator {
         if (loaded) return
         synchronized(memory) {
             if (loaded) return
-            loaded = true
             val saved = runCatching {
                 JSONObject(String(AtomicFile(file(app)).readFully(), Charsets.UTF_8))
-            }.getOrNull() ?: return
-            saved.keys().forEach { key -> memory[key] = saved.optString(key) }
+            }.getOrNull()
+            if (saved != null) saved.keys().forEach { key -> memory[key] = saved.optString(key) }
+            loaded = true
         }
     }
 
