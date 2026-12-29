@@ -3070,6 +3070,12 @@ object SongPlayer {
         if (networkErr) {
             lastFailureWasNetwork = true
         }
+        if (PlaybackRecoveryPolicy.missingWithLongQuota(error) && !NetworkNotice.isPoorOrOffline(appContext)) {
+            // Do not carry an earlier transient failure into a definitive final response.
+            if (serverFailedFor == query) serverFailedFor = null
+            lastFailureWasNetwork = false
+            if (networkRecoveryActive) cancelNetworkRecovery()
+        }
         if (networkErr || PlaybackRecoveryPolicy.isPassingPluginError(error)) serverFailedFor = query
         if (error is PluginHostError.RemoteDead ||
             (error is PluginHostError.AllProvidersFailed && error.attempts.any { it.error is PluginHostError.RemoteDead })
@@ -3090,6 +3096,12 @@ object SongPlayer {
             return
         }
         if (!pinned && song != null && !NetworkNotice.isPoorOrOffline(appContext) && playWebFallback(appContext, query, song, token)) return
+        val signInOnly = PlaybackRecoveryPolicy.isSignInOnlyError(error)
+        notices.signInFailure = if (signInOnly) {
+            query to (PlaybackRecoveryPolicy.signInMessage(error) ?: com.music.spotui.stream.Lang.t("Sign in needed"))
+        } else {
+            null
+        }
         notices.pinnedFailure = (error as? PluginHostError.PinnedUnavailable)
             ?.userMessage?.takeIf { pinned && it.isNotBlank() }
             ?.let { query to it }
@@ -3097,7 +3109,7 @@ object SongPlayer {
         failTerminally(
             appContext,
             query,
-            allowQueueAdvance = !(pinned && listenerChosenRequest == query) && !rateLimited,
+            allowQueueAdvance = !(pinned && listenerChosenRequest == query) && !rateLimited && !signInOnly,
             networkFailure = networkErr || lastFailureWasNetwork,
         )
     }
@@ -4146,8 +4158,10 @@ object SongPlayer {
         // A limit on the requests ends by itself, and servers that failed work again later: neither
         // says anything about the song, unlike a refused license.
         val providerReturns = blockedByProvider && (PlaybackStart.isHttpRateLimited() || DirectFailureCause.mayPlayLater(query))
-        val isNetworkCause = !isLocalFile &&
-            (offline || networkFailure || lastFailureWasNetwork || serverFailedFor == query || providerReturns)
+        // A source that wants a sign-in answers the same however often it is asked.
+        val needsSignIn = notices.signInFailure?.first == query
+        val connectionFailed = offline || networkFailure || lastFailureWasNetwork || serverFailedFor == query
+        val isNetworkCause = !isLocalFile && (offline || (!needsSignIn && (connectionFailed || providerReturns)))
         if (blockedByProvider) {
             val msg = "Stopping on current track after rate-limit or license refusal for $query (skip cascade prevented)"
             Log.w(TAG, msg)

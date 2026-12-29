@@ -64,6 +64,9 @@ internal class FailureNotices(
     /** The last failure of a source the current song is pinned to: the request and its reason. */
     var pinnedFailure: Pair<String, String>? = null
 
+    /** The last request that only failed because its sources want a sign-in, and what to say. */
+    var signInFailure: Pair<String, String>? = null
+
     /**
      * Tells the user that [title] could not be played. The foreground app shows an in-app message.
      * In the background, the failure is posted as a silent notification. Must run on the main thread.
@@ -155,7 +158,9 @@ internal class FailureNotices(
         val directRateLimited = !offline && PlaybackStart.isHttpRateLimited()
         // A pinned source's own reason, for example "Lossless FLAC has no stream for this song".
         val pinnedReason = pinnedFailure?.takeIf { it.first == query && pinnedProvider != null }?.second
-        pinnedFailure = null
+        if (pinnedFailure?.first == query) pinnedFailure = null
+        val signInReason = signInFailure?.takeIf { it.first == query && !offline }?.second
+        if (signInFailure?.first == query) signInFailure = null
         if (isAppForeground()) {
             if (signIn == null && pin !is PluginRoutes.Pin.None && pinnedSong != null && !directRateLimited && !offline) {
                 // The song has a source chosen under This song and that source did not play it.
@@ -174,7 +179,10 @@ internal class FailureNotices(
                 }
                 return
             }
-            if (signIn != null) {
+            if (signIn == null && signInReason != null && !directRateLimited) {
+                // The source's own words, for example that it requires sign-in.
+                NoticeTranslator.show(appContext, signInReason, AppNoticeKind.WARNING, AppNotice.LONG_MS)
+            } else if (signIn != null) {
                 ExtensionEvents.emit(
                     ExtensionEvent.PlaybackSignInPrompt(
                         extensionId = signIn.extensionId,
