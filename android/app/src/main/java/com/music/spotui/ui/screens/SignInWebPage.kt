@@ -83,11 +83,12 @@ internal class LoginPageClient(private val signIn: SignIn, private val allowGoog
                 }, LOGIN_DNS_RETRY_DELAYS_MS[attempt - 1])
                 return
             }
-            signIn.loadError =
-                "Spotify's login address could not be resolved. Check your VPN, Private DNS, or network, then try again."
+            signIn.loadError = Lang.t(
+                "Spotify's login address could not be resolved. Check your VPN, Private DNS, or network, then try again.",
+            )
             return
         }
-        signIn.loadError = "Spotify's login page could not load. Check your connection and try again."
+        signIn.loadError = Lang.t("Spotify's login page could not load. Check your connection and try again.")
     }
 
     /** Android ends the app with the page's renderer unless the page handles its loss. */
