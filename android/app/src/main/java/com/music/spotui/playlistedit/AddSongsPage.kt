@@ -383,7 +383,7 @@ private fun AddSearchField(
         Icon(Icons.Filled.Search, contentDescription = null, tint = ZiroTextPrimary, modifier = Modifier.size(20.dp))
         BasicTextField(
             value = query,
-            onValueChange = { if (it.length <= 120) onChange(it) },
+            onValueChange = { if (it.length <= maxOf(120, query.length)) onChange(it) },
             singleLine = true,
             cursorBrush = SolidColor(ZiroTextPrimary),
             textStyle = TextStyle(color = ZiroTextPrimary, fontFamily = AppSans, fontSize = 16.sp),
