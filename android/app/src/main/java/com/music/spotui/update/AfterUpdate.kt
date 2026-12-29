@@ -31,10 +31,12 @@ class AfterUpdate : BroadcastReceiver() {
         val result = goAsync()
         Workers.background("spotishit-after-update").execute {
             try {
-                AppUpdate.clean(app)
-                Lang.init(app)
-                AppFonts.face(app, weight = 400)
-                AppFonts.montserrat(app, weight = 400)
+                runCatching {
+                    AppUpdate.clean(app)
+                    Lang.init(app)
+                    AppFonts.face(app, weight = 400)
+                    AppFonts.montserrat(app, weight = 400)
+                }
             } finally {
                 result.finish()
             }
