@@ -683,8 +683,9 @@ final class DjEngine {
                 break;
             }
             try {
-                Thread.sleep(6000);
+                if (b + 1 < maxBatches && (b + 1) * 12 < want.size()) Thread.sleep(6000);
             } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
                 break;
             }
         }
