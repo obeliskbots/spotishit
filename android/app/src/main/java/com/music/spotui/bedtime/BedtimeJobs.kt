@@ -129,23 +129,67 @@ internal object BedtimeJobs {
 class BedtimeJob : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var work: Job? = null
+    private var owner: JobParameters? = null
+
+    private fun endRun() {
+        owner = null
+        work?.cancel()
+        work = null
+    }
+
+    override fun onNetworkChanged(params: JobParameters) {
+        val active = owner ?: return
+        if (active.jobId != params.jobId) return
+        // Android selects another matching network. Do not duplicate work on a
+        // usable handoff. Stop if connectivity no longer satisfies this job.
+        val network = params.network
+        val caps = network?.let {
+            getSystemService(android.net.ConnectivityManager::class.java)?.getNetworkCapabilities(it)
+        }
+        if (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
+            endRun()
+            jobFinished(active, true)
+        }
+    }
+
+    override fun onDestroy() {
+        endRun()
+        scope.coroutineContext[Job]?.cancel()
+        super.onDestroy()
+    }
 
     override fun onStartJob(params: JobParameters): Boolean {
+        endRun()
+        owner = params
         work = scope.launch {
-            val plan = Bedtime.now(this@BedtimeJob)
-            val now = LocalTime.now()
-            // The clock may have been changed since the night was planned.
-            val isNight = plan.on && plan.holds(now)
-            val powered = !isNight || enoughPower()
-            val left = if (isNight && powered) withTimeoutOrNull(plan.untilEnd(now).toMillis()) { night(plan) } ?: Left.NOTHING else Left.NOTHING
-            Log.i(BedtimeJobs.TAG, if (!powered) "waits for a charger" else if (left == Left.NOTHING) "nothing left" else "goes on later")
-            withContext(Dispatchers.Main) {
-                jobFinished(params, false)
-                if (powered) {
-                    val tries = if (left == Left.PLAYS) BedtimeJobs.tries(params) + 1 else 0
-                    BedtimeJobs.next(this@BedtimeJob, unfinished = left != Left.NOTHING, tries)
-                } else {
-                    BedtimeJobs.waitForCharger(this@BedtimeJob)
+            var powered = true
+            var left = Left.PLAYS
+            try {
+                val plan = Bedtime.now(this@BedtimeJob)
+                val now = LocalTime.now()
+                // The clock may have been changed since the night was planned.
+                val isNight = plan.on && plan.holds(now)
+                powered = !isNight || enoughPower()
+                left = if (isNight && powered) withTimeoutOrNull(plan.untilEnd(now).toMillis()) { night(plan) } ?: Left.NOTHING else Left.NOTHING
+                Log.i(BedtimeJobs.TAG, if (!powered) "waits for a charger" else if (left == Left.NOTHING) "nothing left" else "goes on later")
+            } catch (stopped: kotlinx.coroutines.CancellationException) {
+                throw stopped
+            } catch (error: Throwable) {
+                // An unexpected failure must still finish the job and plan the next try.
+                left = Left.PLAYS
+            } finally {
+                withContext(Dispatchers.Main) {
+                    if (owner !== params) return@withContext
+                    owner = null
+                    work = null
+                    jobFinished(params, false)
+                    if (powered) {
+                        val tries = if (left == Left.PLAYS) BedtimeJobs.tries(params) + 1 else 0
+                        BedtimeJobs.next(this@BedtimeJob, unfinished = left != Left.NOTHING, tries)
+                    } else {
+                        BedtimeJobs.waitForCharger(this@BedtimeJob)
+                    }
                 }
             }
         }
@@ -154,7 +198,7 @@ class BedtimeJob : JobService() {
 
     /** Android ends a job after some minutes; it then starts it again until the work is done. */
     override fun onStopJob(params: JobParameters): Boolean {
-        work?.cancel()
+        if (owner?.jobId == params.jobId) endRun()
         return true
     }
 
