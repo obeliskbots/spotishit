@@ -323,9 +323,11 @@ class OrpheonPageActivity : Activity() {
             if (raw.length > MAX_MESSAGE) return
             val value: Any? = runCatching { fromJson(JSONTokener(raw).nextValue()) }.getOrNull() ?: raw
             val engine = OrpheonRuntime.engineFor(extensionId) ?: return
-            worker.execute {
-                val reply = engine.callHookValue("message", value, MESSAGE_TIMEOUT_MS, OrpheonEngine.PRIORITY_INTERACTIVE)
-                if (reply != null) runOnUiThread { deliver(reply) }
+            runCatching {
+                worker.execute {
+                    val reply = engine.callHookValue("message", value, MESSAGE_TIMEOUT_MS, OrpheonEngine.PRIORITY_INTERACTIVE)
+                    if (reply != null) runOnUiThread { deliver(reply) }
+                }
             }
         }
     }
