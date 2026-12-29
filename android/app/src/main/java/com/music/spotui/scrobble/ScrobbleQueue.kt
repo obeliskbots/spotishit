@@ -174,13 +174,7 @@ class ScrobbleQueue(private val file: File) {
         val array = JSONArray()
         loaded().forEach { array.put(it.toJson()) }
         runCatching {
-            file.parentFile?.mkdirs()
-            val temp = File(file.parentFile, file.name + ".tmp")
-            temp.writeText(array.toString())
-            if (!temp.renameTo(file)) {
-                file.delete()
-                temp.renameTo(file)
-            }
+            com.music.spotui.data.AtomicFiles.writeText(file, array.toString())
         }
     }
 
