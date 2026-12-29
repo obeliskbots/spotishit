@@ -228,13 +228,14 @@ object PreviewClips {
         if (loaded) return
         val file = File(context.filesDir, FILE)
         if (file.isFile) {
-            runCatching {
+            val read = runCatching {
                 val root = JSONObject(file.readText())
                 for (key in root.keys()) {
                     val item = root.optJSONObject(key) ?: continue
                     memory[key] = Entry(item.optString("u"), item.optString("s"), item.optInt("c"), item.optInt("y"), item.optLong("t"))
                 }
             }
+            if (read.isFailure) return
         }
         loaded = true
     }
@@ -268,12 +269,7 @@ object PreviewClips {
                 memory.keys.retainAll(keep)
             }
             val file = File(context.filesDir, FILE)
-            val temp = File(context.filesDir, "$FILE.tmp")
-            temp.writeText(root.toString())
-            if (!temp.renameTo(file)) {
-                file.delete()
-                temp.renameTo(file)
-            }
+            com.music.spotui.data.AtomicFiles.writeText(file, root.toString())
         }
     }
 }
