@@ -362,6 +362,9 @@ final class LyricsRemote {
             if (getHostToken() == null || getDisplay() == null) return;
             requested = true;
             if (host != null) create();
+            // The other process could not be started, so nothing would ever answer this frame. It
+            // hands over to the page in the app instead of staying empty.
+            else if (!available()) MAIN.post(this::fail);
             else if (!WAITING.contains(this)) WAITING.add(this);
         }
 
