@@ -82,7 +82,7 @@ public class MediaSession {
     }
 
     public void stop() {
-        send("pause", 0d, false);
+        send("stop", 0d, false);
     }
 
     public void seekTo(double time, boolean fast) {
