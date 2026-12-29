@@ -802,7 +802,8 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
         val host = PluginRoutes.host() ?: return
         val songs = (queue as? List<*>)?.filterIsInstance<SongsModel>().orEmpty()
         if (songs.isEmpty()) return
-        val currentIndex = songs.indexOfFirst { it.id == id }
+        val currentIndex = SongPlayer.occurrence(songs, id)
+        if (currentIndex < 0) return
         val tail = if (currentIndex >= 0) songs.drop(currentIndex + 1) else songs
         if (tail.isEmpty()) return
         val appContext = context.applicationContext

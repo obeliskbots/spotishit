@@ -135,7 +135,8 @@ object PredictiveCache {
      */
     fun onQueue(context: Context, queue: List<SongsModel>, currentSongId: Int) {
         if (queue.isEmpty()) return
-        val index = queue.indexOfFirst { it.id == currentSongId }
+        val index = com.music.spotui.di.SongPlayer.occurrence(queue, currentSongId)
+        if (index < 0) return
         val conditions = BackgroundBudget.conditions(context)
         val lookahead = PrefetchPlan.queueIntroCount(conditions)
         val upcoming = queue.drop(index + 1).take(lookahead)

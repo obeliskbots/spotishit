@@ -2168,7 +2168,7 @@ object SongPlayer {
         }
 
         val stateQueue = boundState?.queue?.value.orEmpty()
-        val curIdx = if (song != null) stateQueue.indexOfFirst { it.id == song.id } else -1
+        val curIdx = if (song != null) occurrence(stateQueue, song.id) else -1
         val nextCover = if (curIdx >= 0) stateQueue.getOrNull(curIdx + 1)?.coverUri else null
         NowArtwork.preload(appContext, song?.coverUri, nextCover)
 
@@ -5061,17 +5061,16 @@ object SongPlayer {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
-    fun onSpotifyWebTrackEnded(kind: String, id: String) {
-        if (kind != "track") return
-        val state = boundState ?: return
-        val queue = state.queue.value
-        val index = queue.indexOfFirst { it.spotifyTrackId == id }.takeIf { it >= 0 } ?: return
-        val next = queue.getOrNull(index + 1) ?: return
-        if (next.spotifyTrackId != id) {
-            val context = appCtx ?: return
-            val playbackContext = state.spotifyPlaybackContext.value ?: return
-            continueSpotifyContext(id, next, index + 1, playbackContext, context)
-        }
+    internal fun webSelection(): Triple<Long, Int, Int> {
+        val state = boundState
+        return Triple(currentRequestToken, state?.songIndex?.value ?: -1, state?.songId?.value ?: -1)
+    }
+
+    fun occurrence(queue: List<SongsModel>, id: Int): Int {
+        val row = boundState?.songIndex?.value ?: -1
+        if (queue.getOrNull(row)?.id == id) return row
+        val first = queue.indexOfFirst { it.id == id }
+        return if (first >= 0 && queue.indexOfLast { it.id == id } == first) first else -1
     }
 
     /**
@@ -5155,7 +5154,7 @@ object SongPlayer {
         // caller runs this once the Spotify web player plays the current song.
         PlaybackStart.next(context, queue, currentSongId, true)
         if (!isAutoDownloadAfterPlayEnabled(context) || DataMode.saverNow(context)) return
-        val index = queue.indexOfFirst { it.id == currentSongId }.takeIf { it >= 0 } ?: return
+        val index = occurrence(queue, currentSongId).takeIf { it >= 0 } ?: return
         val next = queue.getOrNull(index + 1) ?: return
         if (!isDownloaded(context, next) && !EpisodeDownloads.isEpisode(next.url)) {
             downloadSong(next, context) { }

@@ -428,7 +428,28 @@ object SpotifyWebPlayer {
     /**
      * An item whose playback has reached its end and is waiting for the page to confirm the pause.
      */
-    private data class PendingPlaybackEnd(val kind: String, val id: String)
+    private var requestEpoch = 0L
+    private var confirmedSelection: Triple<Long, Int, Int>? = null
+    private var deliveredEpoch = -1L
+    private var previousRoute: String? = null
+    private var repeatedRoute = false
+    private fun startCompletionEpoch() {
+        ++requestEpoch
+        confirmedSelection = null
+        playbackEndWaitingForPause = null
+        endedHandledForRequest = null
+        val route = lastRequestedTrack?.let { "$lastRequestedKind:$it" }
+        repeatedRoute = route != null && route == previousRoute
+        if (route != null) previousRoute = route
+    }
+    private data class PendingPlaybackEnd(val kind: String, val id: String, val epoch: Long, val selection: Triple<Long, Int, Int>)
+    private fun completion(kind: String, id: String): PendingPlaybackEnd? {
+        val selection = confirmedSelection ?: return null
+        if (!ownsPlaybackState || kind != lastRequestedKind || id != lastRequestedTrack ||
+            requestEpoch == deliveredEpoch || endedHandledForRequest != null ||
+            selection != SongPlayer.webSelection()) return null
+        return PendingPlaybackEnd(kind, id, requestEpoch, selection)
+    }
 
     /**
      * What a caller must do after handing playback back from the web player to the native player.
@@ -1114,9 +1135,16 @@ object SpotifyWebPlayer {
     }
 
     private fun postPlaybackEnded(completed: PendingPlaybackEnd) {
+        val callback = onPlaybackEndedCallback
         mainHandler.post {
+            if (!ownsPlaybackState || completed.selection != SongPlayer.webSelection()) return@post
+            if (completed.epoch != requestEpoch || deliveredEpoch == completed.epoch) return@post
+            if (callback != null) {
+                if (callback !== onPlaybackEndedCallback) return@post
+                deliveredEpoch = completed.epoch
+                callback(completed.kind, completed.id)
+            }
             onStateChangedCallback?.invoke()
-            onPlaybackEndedCallback?.invoke(completed.kind, completed.id)
         }
     }
 
@@ -1477,6 +1505,7 @@ object SpotifyWebPlayer {
         if (id.isBlank()) return
         lastRequestedKind = kind
         lastRequestedTrack = id
+        startCompletionEpoch()
         if (expectedMediaTitle.isBlank()) {
             expectedMediaTitle = nativeMediaTitle
         }
@@ -1725,6 +1754,9 @@ object SpotifyWebPlayer {
     }
 
     private fun markPlaybackHealthy() {
+        if (confirmedSelection == null && ownsPlaybackState && lastRequestedTrack != null) {
+            confirmedSelection = SongPlayer.webSelection()
+        }
         exactPlaybackEverConfirmed = true
         if (exactPlaybackStartedAt == 0L) {
             exactPlaybackStartedAt = SystemClock.elapsedRealtime()
@@ -2402,8 +2434,7 @@ object SpotifyWebPlayer {
         lastRequestedContextIndex = if (context != null && index >= 0) index else -1
         lastRequestedContextSize = if (lastRequestedContextIndex >= 0 && size > 0) size else 0
         lastSuppressedMismatchedItem = null
-        endedHandledForRequest = null
-        playbackEndWaitingForPause = null
+        startCompletionEpoch()
         lastRouteCommandDispatchKey = ""
         silentRouteCommandPendingSince = 0L
         isPlayingState = false
@@ -2493,8 +2524,7 @@ object SpotifyWebPlayer {
         lastRequestedContextIndex = -1
         lastRequestedContextSize = 0
         lastSuppressedMismatchedItem = null
-        endedHandledForRequest = null
-        playbackEndWaitingForPause = null
+        startCompletionEpoch()
         lastRouteCommandDispatchKey = ""
         silentRouteCommandPendingSince = 0L
         isPlayingState = false
@@ -2754,7 +2784,7 @@ object SpotifyWebPlayer {
         resetVerifiedProgress()
         lastConfirmedPlaybackKey = ""
         lastSuppressedMismatchedItem = null
-        endedHandledForRequest = null
+        startCompletionEpoch()
         preparedTransition = null
         dispatchedPreparedTransition = null
         preparedTransitionAllowsSpotifyAutoNext = false
@@ -2826,8 +2856,7 @@ object SpotifyWebPlayer {
         browserShownForLogin = false
         mobileLoginViewport = false
         lastLoggedState = ""
-        endedHandledForRequest = null
-        playbackEndWaitingForPause = null
+        startCompletionEpoch()
         pageErrorRecoveryAttempts = 0
         lastPageErrorRecoveryAt = 0L
         preparedTransition = null
@@ -2887,8 +2916,7 @@ object SpotifyWebPlayer {
         lastRequestedContextIndex = -1
         lastRequestedContextSize = 0
         lastSuppressedMismatchedItem = null
-        endedHandledForRequest = null
-        playbackEndWaitingForPause = null
+        startCompletionEpoch()
         lastRouteCommandDispatchKey = ""
         silentRouteCommandPendingSince = 0L
         isPlayingState = false
@@ -3070,8 +3098,7 @@ object SpotifyWebPlayer {
         lastRequestedContextIndex = contextIndex.coerceAtLeast(0)
         lastRequestedContextSize = contextSize.coerceAtLeast(0)
         lastSuppressedMismatchedItem = null
-        endedHandledForRequest = null
-        playbackEndWaitingForPause = null
+        startCompletionEpoch()
         lastRouteCommandDispatchKey = ""
         silentRouteCommandPendingSince = 0L
         isPlayingState = false
@@ -3302,8 +3329,7 @@ object SpotifyWebPlayer {
         val kind = lastRequestedKind ?: return false
         val id = lastRequestedTrack ?: return false
         Log.d(TAG, "completing verified Spotify item at native endpoint item=" + kind + ":" + id)
-        completeEndpoint(mediaSession, kind, id)
-        return true
+        return completeEndpoint(mediaSession, kind, id)
     }
 
     /**
@@ -3329,13 +3355,12 @@ object SpotifyWebPlayer {
         val kind = lastRequestedKind ?: return false
         val id = lastRequestedTrack ?: return false
         Log.d(TAG, "completing Spotify item before autoplay at native endpoint item=" + kind + ":" + id)
-        completeEndpoint(mediaSession, kind, id)
-        return true
+        return completeEndpoint(mediaSession, kind, id)
     }
 
     /** Reports the end of [kind]:[id] and pauses the page when the framework must advance itself. */
-    private fun completeEndpoint(mediaSession: MediaSession?, kind: String, id: String) {
-        if (endedHandledForRequest == "$kind:$id") return
+    private fun completeEndpoint(mediaSession: MediaSession?, kind: String, id: String): Boolean {
+        val end = completion(kind, id) ?: return false
         endedHandledForRequest = "$kind:$id"
         val handoff = SpotifyPlaybackGuard.completionHandoff(guardedNativeHandoff)
         if (handoff == SpotifyPlaybackGuard.CompletionHandoff.PAUSE_THEN_ADVANCE) {
@@ -3349,7 +3374,8 @@ object SpotifyWebPlayer {
         isAudibleState = false
         rawBrowserPlaying = false
         freezeVerifiedProgress()
-        postPlaybackEnded(PendingPlaybackEnd(kind, id))
+        postPlaybackEnded(end)
+        return true
     }
 
     /**
@@ -4387,17 +4413,19 @@ object SpotifyWebPlayer {
             mainHandler.post { stopSilentPrefetch() }
             return GeckoResult.fromValue(JSONObject().put("ok", true))
         }
-        if (ownsPlaybackState && endedId.isNotBlank() && endedId == lastRequestedTrack &&
-            endedHandledForRequest != endedId
-        ) {
+        val completed = completion(endedKind, endedId)
+        // Untagged events from a previous occurrence must not end a replay near its start.
+        val duration = durationState.takeIf { it > 0L } ?: expectedMediaDurationMs
+        // An unknown duration cannot place a repeated track near its start, so the end counts.
+        val atEnd = duration <= 0L || positionState >= duration - minOf(2000L, duration / 5L)
+        if (completed != null && endedId.isNotBlank() && (!repeatedRoute || atEnd)) {
             cancelVerifiedNativeEndGuard()
             cancelInitialBridgeUnmute(false)
-            endedHandledForRequest = endedId
+            endedHandledForRequest = "$endedKind:$endedId"
             guardedNativeHandoff = false
             playbackRequestedState = false
             isPlayingState = false
             postMute()
-            val completed = PendingPlaybackEnd(endedKind, endedId)
             if (SpotifyPlaybackGuard.completionHandoff(handoffGuarded) ==
                 SpotifyPlaybackGuard.CompletionHandoff.ADVANCE
             ) {

@@ -120,7 +120,7 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
     private var preparedWebTransitionKey: String? = null
     private var spotifyShuffleSuccessorFallback: Job? = null
     private var lastHandledNativeCompletionToken = Long.MIN_VALUE
-    private var lastAutoCacheCurrentSongId = Int.MIN_VALUE
+    private var lastCacheSelection: Triple<Long, Int, Int>? = null
 
     /** Pauses web player audio that the app does not present. */
     private val strayWebAudio by lazy { StrayWebAudio(currentSongState) }
@@ -578,7 +578,6 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
         webStateChanged()
 
         SpotifyWebPlayer.onPlaybackEnded = { kind, id ->
-            SongPlayer.onSpotifyWebTrackEnded(kind, id)
             if (SpotifyWebPlayer.ownsPlayback) {
                 preparedWebTransitionKey = null
                 val selection = PlaybackTransitionGuard.spotifyCompletion(
@@ -632,9 +631,9 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
                 currentSongState.updatePreparingState(SpotifyWebPlayer.isPreparing)
                 maybePrepareWebTransition()
                 if (SpotifyWebPlayer.isPlaying) {
-                    val songId = currentSongState.songId.value
-                    if (lastAutoCacheCurrentSongId != songId) {
-                        lastAutoCacheCurrentSongId = songId
+                    val selection = SongPlayer.webSelection()
+                    if (lastCacheSelection != selection) {
+                        lastCacheSelection = selection
                         SongPlayer.autoCacheNextTrack(
                             applicationContext,
                             currentSongState.queue.value,
@@ -883,7 +882,10 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
     ) {
         if (currentSongState.songId.value != expectedSongId) return
         val queue = currentSongState.queue.value
-        val song = queue.firstOrNull { it.id == expectedSongId } ?: return
+        val occurrence = SongPlayer.occurrence(queue, expectedSongId).let { index ->
+            if (index >= 0) index else queue.indexOfFirst { it.id == expectedSongId }
+        }
+        val song = queue.getOrNull(occurrence) ?: return
 
         if (isAutoDownloadAfterPlayEnabled(applicationContext)) {
             Log.d(TAG, "auto-download after play id=$expectedSongId")
