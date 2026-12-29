@@ -694,7 +694,7 @@ internal fun PlaylistTopBar(
                         if (playShown) {
                             Modifier
                                 .semantics {
-                                    contentDescription = if (playing) "Pause" else "Play"
+                                    contentDescription = Lang.t(if (playing) "Pause" else "Play")
                                     role = Role.Button
                                 }
                                 .clickable(
@@ -743,7 +743,7 @@ private fun BarMoreControl(collapse: PlaylistCollapse, statusDp: Dp, onMore: () 
                     if (tappable) {
                         Modifier
                             .semantics {
-                                contentDescription = "More options"
+                                contentDescription = Lang.t("More options")
                                 role = Role.Button
                             }
                             .clickable(
@@ -788,7 +788,7 @@ private fun BarBackControl(collapse: PlaylistCollapse, statusDp: Dp, onBack: () 
             .padding(start = 11.dp, top = statusDp + 5.dp)
             .size(48.dp)
             .semantics {
-                contentDescription = "Back"
+                contentDescription = Lang.t("Back")
                 role = Role.Button
             }
             .clickable(
