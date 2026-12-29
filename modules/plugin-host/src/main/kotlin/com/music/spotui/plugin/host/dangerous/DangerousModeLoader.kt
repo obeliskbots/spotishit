@@ -91,6 +91,7 @@ class DangerousModeLoader(
 ) : Closeable {
 
     private val lock = Any()
+    private val loadLock = Any()
     private val loaded = linkedMapOf<String, LoadedDangerousPlugin>()
 
     /** Value latched at process start so disabling takes effect on the next process start. */
@@ -147,6 +148,7 @@ class DangerousModeLoader(
      * - [PluginTrustStore] confirms explicit Dangerous Mode consent for its exact signing cert
      */
     fun loadIfApproved(plugin: DiscoveredPlugin): PluginHostResult<LoadedDangerousPlugin> {
+        return synchronized(loadLock) {
         if (!enabledForCurrentProcess || !switchStorage.isGloballyEnabled()) {
             return PluginHostResult.Failure(
                 PluginHostError.DangerousModeNotApproved(
@@ -217,6 +219,7 @@ class DangerousModeLoader(
                     error,
                 ),
             )
+        }
         }
     }
 
