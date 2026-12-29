@@ -139,7 +139,6 @@ internal class CustomizeStage(context: Context) : FrameLayout(context) {
         val width = width.toFloat()
         val height = height.toFloat()
         val end = next ?: StageFrame.full(width, height)
-        if (end == target && animator?.isRunning == true) return
         val start = frame ?: StageFrame.full(width, height)
         target = end
         animator?.cancel()
