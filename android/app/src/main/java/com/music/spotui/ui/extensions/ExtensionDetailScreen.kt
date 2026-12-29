@@ -500,8 +500,8 @@ private fun DetailDialogs(
     }
     questions.choosing?.let { setting ->
         ChoiceBottomSheet(
-            title = setting.title,
-            choices = setting.choiceValues.mapIndexed { index, value -> value to (setting.choiceLabels.getOrNull(index) ?: value) },
+            title = translate(setting.title),
+            choices = setting.choiceValues.mapIndexed { index, value -> value to translate(setting.choiceLabels.getOrNull(index) ?: value) },
             chosen = setting.stringValue,
             onSelect = { value ->
                 questions.choosing = null
@@ -1031,11 +1031,11 @@ private fun TextSettingDialog(
         containerColor = ZiroSurface,
         titleContentColor = ZiroTextPrimary,
         textContentColor = ZiroTextSecondary,
-        title = { Text(setting.title) },
+        title = { Text(xt(setting.title)) },
         text = {
             Column {
                 setting.summary?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, fontSize = 13.sp, lineHeight = 18.sp)
+                    Text(xt(it), fontSize = 13.sp, lineHeight = 18.sp)
                 }
                 OutlinedTextField(
                     value = draft,
@@ -1239,7 +1239,7 @@ private fun OrpheonSettingsSection(
             onDismissRequest = { editingChoice = null },
             containerColor = ZiroSurface,
             titleContentColor = ZiroTextPrimary,
-            title = { Text(setting.label) },
+            title = { Text(xt(setting.label)) },
             text = {
                 Column {
                     setting.options.forEach { option ->
@@ -1257,7 +1257,7 @@ private fun OrpheonSettingsSection(
                                 colors = RadioButtonDefaults.colors(selectedColor = AppPalette),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(option, color = ZiroTextPrimary, fontSize = 14.sp)
+                            Text(xt(option), color = ZiroTextPrimary, fontSize = 14.sp)
                         }
                     }
                 }
@@ -1273,7 +1273,7 @@ private fun OrpheonSettingsSection(
             onDismissRequest = { editingText = null },
             containerColor = ZiroSurface,
             titleContentColor = ZiroTextPrimary,
-            title = { Text(setting.label) },
+            title = { Text(xt(setting.label)) },
             text = {
                 OutlinedTextField(
                     value = textDraft,
@@ -1285,8 +1285,11 @@ private fun OrpheonSettingsSection(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        saveValue(setting, if (setting.type == "number") textDraft.toDoubleOrNull() ?: 0 else textDraft)
-                        editingText = null
+                        val number = textDraft.trim().toDoubleOrNull()
+                        if (setting.type != "number" || number != null) {
+                            saveValue(setting, if (setting.type == "number") number!! else textDraft)
+                            editingText = null
+                        }
                     },
                 ) {
                     Text(Lang.t("Save"), color = AppPalette, fontWeight = FontWeight.Bold)
@@ -1319,7 +1322,9 @@ private fun isDestructiveAction(item: SettingItem): Boolean {
 
 private fun launchActivity(context: Context, packageName: String, action: String) {
     try {
-        context.startActivity(Intent(action).setPackage(packageName))
+        val intent = Intent(action).setPackage(packageName)
+        if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
         com.music.spotui.update.AppNotice.error(Lang.t("Couldn't open this page"))
     }
