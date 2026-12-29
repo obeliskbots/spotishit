@@ -1978,42 +1978,41 @@ object SongPlayer {
     }
 
     fun release() {
-        rateLimitRetryJob?.cancel()
+        runCatching { rateLimitRetryJob?.cancel() }.onFailure { Log.w(TAG, "Release failed", it) }
         rateLimitRetryJob = null
-        cancelNetworkRecovery()
+        runCatching { cancelNetworkRecovery() }.onFailure { Log.w(TAG, "Release failed", it) }
         userPausedRequestToken = -1L
-        reassertJob?.cancel()
+        runCatching { reassertJob?.cancel() }.onFailure { Log.w(TAG, "Release failed", it) }
         awaitingStart = false
-        NetworkNotice.playbackStartEnded(currentRequestToken, false, false)
-        startWatchdog?.cancel()
+        runCatching { NetworkNotice.playbackStartEnded(currentRequestToken, false, false) }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { startWatchdog?.cancel() }.onFailure { Log.w(TAG, "Release failed", it) }
         // A source resolution still running belongs to the session being released, as in stop().
-        pluginResolveJob?.cancel()
+        runCatching { pluginResolveJob?.cancel() }.onFailure { Log.w(TAG, "Release failed", it) }
         currentRequestToken = playbackRequestSequence.incrementAndGet()
-        cancelCrossfade()
+        runCatching { cancelCrossfade() }.onFailure { Log.w(TAG, "Release failed", it) }
         // A version switch that is still blending keeps the outgoing player; it ends with the rest.
-        if (blendHolder != null) releaseBlendHolder(appCtx)
-        positionWatchJob?.cancel()
-        stopPositionWatch()
+        runCatching { if (blendHolder != null) releaseBlendHolder(appCtx) }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { positionWatchJob?.cancel() }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { stopPositionWatch() }.onFailure { Log.w(TAG, "Release failed", it) }
         // A seek still waiting to be saved belongs to the player being released.
-        ResumePoint.forgetSeek()
+        runCatching { ResumePoint.forgetSeek() }.onFailure { Log.w(TAG, "Release failed", it) }
         val releasingPlayer = player
-        clearRadioTitleWatcher()
-        if (releasingPlayer != null) {
-            PlaybackStart.DirectPcmTap.onTrackStopping(releasingPlayer, appCtx, currentRequest)
-            nativeIdentityByPlayer.remove(releasingPlayer)
-            PlaybackStart.forgetPlayer(releasingPlayer)
-            releaseDecodedHold(releasingPlayer)
-            releasingPlayer.release()
-        }
+        val deferred = activeDeferredFactory
+        val plugin = activePluginStreamSource
         player = null
-        activeDeferredFactory?.cancel()
         activeDeferredFactory = null
-        activePluginStreamSource?.close()
         activePluginStreamSource = null
-        // The released player no longer reads its cache entry, so the entry may be trimmed again.
-        setActiveCacheKey(null)
-        secondaryPlayer?.release()
-        secondaryPlayer = null
+        runCatching { clearRadioTitleWatcher() }.onFailure { Log.w(TAG, "Release failed", it) }
+        if (releasingPlayer != null) {
+            runCatching { PlaybackStart.DirectPcmTap.onTrackStopping(releasingPlayer, appCtx, currentRequest) }.onFailure { Log.w(TAG, "Release failed", it) }
+            nativeIdentityByPlayer.remove(releasingPlayer)
+            runCatching { PlaybackStart.forgetPlayer(releasingPlayer) }.onFailure { Log.w(TAG, "Release failed", it) }
+            runCatching { releaseDecodedHold(releasingPlayer) }.onFailure { Log.w(TAG, "Release failed", it) }
+            runCatching { releasingPlayer.release() }.onFailure { Log.w(TAG, "Release failed", it) }
+        }
+        runCatching { deferred?.cancel() }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { plugin?.close() }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { setActiveCacheKey(null) }.onFailure { Log.w(TAG, "Release failed", it) }
     }
 
     /**
