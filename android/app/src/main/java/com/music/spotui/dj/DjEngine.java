@@ -257,15 +257,35 @@ final class DjEngine {
      * Loads the stored listening model on the engine's worker thread and returns a current taste
      * snapshot for playlist building. Returns null when the model cannot be loaded in time.
      */
+    private java.util.concurrent.Future<DjTaste> snapshotTask;
+    private int snapshotWaiters;
     DjTaste tasteForPlaylist(long timeoutMs) {
-        try {
-            return work.submit(() -> {
-                load();
-                return taste(false);
-            }).get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
-        } catch (Throwable error) {
-            return null;
+        if (timeoutMs <= 0) return null;
+        java.util.concurrent.Future<DjTaste> task;
+        synchronized (work) {
+            try {
+                if (snapshotTask == null || snapshotTask.isDone()) {
+                    snapshotTask = work.submit(() -> { load(); return taste(false); });
+                }
+            } catch (java.util.concurrent.RejectedExecutionException stopped) { return null; }
+            task = snapshotTask;
+            snapshotWaiters++;
         }
+        try {
+            return task.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException | java.util.concurrent.CancellationException e) {
+           
+        } finally {
+            synchronized (work) {
+                if (--snapshotWaiters == 0 && snapshotTask != null) {
+                    snapshotTask.cancel(false);
+                    snapshotTask = null;
+                }
+            }
+        }
+        return null;
     }
 
     /** Stored audio features for [sid], or null when the DJ has not described the track yet. */
