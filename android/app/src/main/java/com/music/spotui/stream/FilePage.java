@@ -121,10 +121,13 @@ abstract class FilePage extends Activity {
         working = true;
         Handler main = new Handler(Looper.getMainLooper());
         WORKER.execute(() -> {
-            Runnable end = task.get();
+            Runnable end = null;
+            try { end = task.get(); }
+            catch (Throwable error) { android.util.Log.w("Spotishit", "page task failed", error); }
+            final Runnable finish = end;
             main.post(() -> {
                 working = false;
-                end.run();
+                if (finish != null) finish.run();
                 FilePage page = current.get();
                 if (page != null) {
                     page.finish();
