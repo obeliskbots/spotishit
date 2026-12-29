@@ -62,8 +62,8 @@ object Spotify {
     @Volatile
     var accessToken: String? = null
         set(value) {
+            if (field != value) knownUserId = null
             field = value
-            if (value == null) knownUserId = null
             hooks.accessTokenChanged()
         }
 
