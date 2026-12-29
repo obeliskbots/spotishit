@@ -108,12 +108,17 @@ internal object WidgetCovers {
         artWorker.execute {
             var loaded = false
             for (url in todo) {
-                if (WidgetArt.fetch(app, url, WidgetArt.TILE_PX) != null) {
-                    loaded = true
-                } else {
+                try {
+                    if (WidgetArt.fetch(app, url, WidgetArt.TILE_PX) != null) {
+                        loaded = true
+                    } else {
+                        failedFetches[url] = SystemClock.elapsedRealtime()
+                    }
+                } catch (error: Exception) {
                     failedFetches[url] = SystemClock.elapsedRealtime()
+                } finally {
+                    fetching.remove(url)
                 }
-                fetching.remove(url)
             }
             if (loaded) SpotishitWidgets.requestRender(app)
         }
