@@ -411,7 +411,8 @@ public final class TuneUi {
     /** Whether {@code track}, or without one a song of {@code artist}, plays now. */
     private static boolean plays(String track, String artist) {
         PlayingSong now = PlayingSong.now();
-        return track == null ? artist.equals(SongTag.lead(now.artist)) : track.equals(now.track);
+        String lead = SongTag.lead(now.artist);
+        return track == null ? artist.equals(lead) : track.equals(now.track);
     }
 
     static void rules(Context context, SoundSettings.Host host, String parent) {
@@ -436,13 +437,13 @@ public final class TuneUi {
         PlayingSong now = PlayingSong.now();
         if (now.track == null) return;
         boolean songBlocked = Tune.blockedTrack(context, now.track);
-        String song = now.title + (now.artist.isEmpty() ? "" : " · " + now.artist);
+        String song = now.title + (now.artist == null || now.artist.isEmpty() ? "" : " · " + now.artist);
         SettingsRows.navRow(
                 context, content, SoundIcons.SONG,
                 songBlocked ? "Allow this song again" : "Never play this song", now.title,
                 () -> changeBlock(context, now.track, song, songBlocked, redraw));
         String artist = SongTag.lead(now.artist);
-        if (artist.isEmpty()) return;
+        if (artist == null || artist.isEmpty()) return;
         boolean artistBlocked = Tune.blockedArtist(context, artist);
         SettingsRows.navRow(
                 context, content, SoundIcons.MIC,
@@ -816,9 +817,10 @@ public final class TuneUi {
         String button = Controls.button(context, slot);
         boolean custom = "sleep".equals(button);
         int selected = Controls.index(Controls.BUTTONS, button);
+        boolean known = selected >= 0 && selected < BUTTON_ICONS.length && selected < Controls.BUTTON_NAMES.length;
         SettingsRows.navRow(
-                context, content, custom ? SoundIcons.BELL : BUTTON_ICONS[selected], name,
-                custom ? "Custom" : Controls.BUTTON_NAMES[selected],
+                context, content, custom || !known ? SoundIcons.BELL : BUTTON_ICONS[selected], name,
+                custom ? "Custom" : known ? Controls.BUTTON_NAMES[selected] : "",
                 () -> choose(
                         context, host, name, Controls.BUTTONS, Controls.BUTTON_NAMES, BUTTON_ICONS,
                         selected,
