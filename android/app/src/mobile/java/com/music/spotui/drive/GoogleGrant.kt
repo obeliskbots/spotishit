@@ -81,7 +81,7 @@ internal object GoogleGrant {
         val token = result.accessToken
         when {
             result.hasResolution() && sheet != null -> Answer.Ask(sheet)
-            token.isNullOrBlank() || FILES !in result.grantedScopes -> Answer.Refused
+            token.isNullOrBlank() || FILES !in result.grantedScopes || HIDDEN !in result.grantedScopes -> Answer.Refused
             else -> Answer.Granted(token)
         }
     } catch (error: Exception) {
