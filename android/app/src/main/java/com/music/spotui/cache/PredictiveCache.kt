@@ -96,9 +96,14 @@ object PredictiveCache {
         timer.scheduleWithFixedDelay({ runCatching { predictPass(startup = false) } }, 20, 20, TimeUnit.MINUTES)
     }
 
+    private val foregroundPasses = RepeatGate(gapNanos = TimeUnit.SECONDS.toNanos(2))
+
     /** Resumes cache coverage from saved playlist snapshots when the app returns. */
     fun onForeground() {
         val context = appContext ?: return
+        // A start reaches this twice within moments: from the screen and from the connection's
+        // first report. One pass serves both, unless the queue was cleared in between.
+        if (!foregroundPasses.claim(waiting.generation)) return
         timer.execute { runCatching { library.run(context) } }
     }
 
