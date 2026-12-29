@@ -132,9 +132,17 @@ class OrpheonPackageStore(context: Context) {
             }
             File(staging, "source.txt").writeText(source)
             val target = root.resolve(manifest.id)
+            val old = File(root, manifest.id + ".old")
             root.mkdirs()
-            target.deleteRecursively()
-            check(staging.renameTo(target)) { "The package could not be moved into place" }
+            old.deleteRecursively()
+            if (target.exists() && !target.renameTo(old)) {
+                error("The package could not be moved into place")
+            }
+            if (!staging.renameTo(target)) {
+                if (old.exists()) old.renameTo(target)
+                error("The package could not be moved into place")
+            }
+            old.deleteRecursively()
             return read(target) ?: error("The package could not be read after installing")
         } finally {
             staging.deleteRecursively()
