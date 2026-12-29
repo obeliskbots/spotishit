@@ -164,22 +164,36 @@ public class WebExtension {
     public static class SessionController {
         private WebExtension bridge;
         private MessageDelegate messageDelegate;
+        private final java.util.Map<String, MessageDelegate> messageDelegates = new java.util.HashMap<>();
         private SessionTabDelegate tabDelegate;
+        private final java.util.Map<String, SessionTabDelegate> tabDelegates = new java.util.HashMap<>();
 
         public void setMessageDelegate(WebExtension extension, MessageDelegate delegate, String nativeApp) {
             bridge = extension;
             messageDelegate = delegate;
+            if (extension != null) messageDelegates.put(extension.id, delegate);
         }
 
         public void setTabDelegate(WebExtension extension, SessionTabDelegate delegate) {
             tabDelegate = delegate;
+            if (extension != null) tabDelegates.put(extension.id, delegate);
         }
 
         public MessageDelegate getMessageDelegate() {
             return messageDelegate;
         }
 
+        public MessageDelegate getMessageDelegate(WebExtension extension) {
+            if (extension != null && messageDelegates.containsKey(extension.id)) return messageDelegates.get(extension.id);
+            return messageDelegate;
+        }
+
         public SessionTabDelegate getTabDelegate() {
+            return tabDelegate;
+        }
+
+        public SessionTabDelegate getTabDelegate(WebExtension extension) {
+            if (extension != null && tabDelegates.containsKey(extension.id)) return tabDelegates.get(extension.id);
             return tabDelegate;
         }
 
