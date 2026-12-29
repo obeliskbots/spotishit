@@ -40,7 +40,11 @@ class DriveActivity : ComponentActivity() {
 
     companion object {
         /** Opens the page for a listener who wants to put songs into Drive. */
-        fun open(context: Context) = context.startActivity(Intent(context, DriveActivity::class.java))
+        fun open(context: Context) {
+            val intent = Intent(context, DriveActivity::class.java)
+            if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
 
         /** How long the first screen of the app is shown before the offer covers it. */
         private const val INTRO_AFTER_MS = 900L
