@@ -30,7 +30,7 @@ public final class PlaybackOfflineLibrary {
         try {
             Pair<SongsModel, String> entry = DownloadCacheKt.indexedDownload(context, id);
             return entry != null && DownloadFolder.present(context, entry.getSecond()) || DownloadRecognition.findMatchForId(context, id) != null;
-        } catch (RuntimeException unreadable) { return recorded; }
+        } catch (RuntimeException unreadable) { return false; }
     }
 
     /** The saved file of [song]: [existing] when it is known, else the one the download list or the music folders hold, or the phone's copy of a playlist's local file. */
