@@ -702,15 +702,25 @@ class OrpheonEngine(
                 val method = (map["method"] as? String)?.uppercase() ?: "GET"
                 Triple(method, url, map)
             }
-            val answers = specs.map { (method, url, options) ->
-                parallelHttpPool.submit(java.util.concurrent.Callable {
-                    runCatching {
-                        performRequest(method, url, options["body"], options)
-                    }.getOrElse { error ->
-                        RawResponse(0, emptyMap(), "", error = error.message ?: error.javaClass.simpleName)
-                    }
-                })
-            }.map { future -> future.get(25, TimeUnit.SECONDS) }
+            val batch = RequestBatch()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+            val futures = ArrayList<java.util.concurrent.Future<RawResponse>>()
+            val answers = try {
+                for ((method, url, options) in specs) {
+                    futures.add(parallelHttpPool.submit(java.util.concurrent.Callable {
+                        runCatching { performRequest(method, url, options["body"], options, batch) }
+                            .getOrElse { RawResponse(0, emptyMap(), "", error = it.message ?: it.javaClass.simpleName) }
+                    }))
+                }
+                futures.map { it.get((deadline - System.nanoTime()).coerceAtLeast(0L), TimeUnit.NANOSECONDS) }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
+            } finally {
+                batch.closed.set(true)
+                batch.calls.forEach { it.cancel() }
+                futures.forEach { if (!it.isDone) it.cancel(true) }
+            }
             // Rhino accepts only an Object[] here; an array typed Scriptable[] is refused.
             return context.newArray(
                 scope,
@@ -740,7 +750,12 @@ class OrpheonEngine(
         return responseObject(answer.status, answer.headers, answer.body)
     }
 
-    private fun performRequest(method: String, url: String, body: Any?, options: Any?): RawResponse {
+    private class RequestBatch {
+        val calls = java.util.concurrent.ConcurrentHashMap.newKeySet<okhttp3.Call>()
+        val closed = AtomicBoolean()
+    }
+
+    private fun performRequest(method: String, url: String, body: Any?, options: Any?, batch: RequestBatch? = null): RawResponse {
         val map = optionMap(options)
         val headers = optionMap(map["headers"]).entries.associate { it.key.lowercase() to it.value.toString() }
         val timeoutMs = ((map["timeout"] as? Number)?.toLong() ?: 15_000L).coerceIn(1_000L, 20_000L)
@@ -786,12 +801,16 @@ class OrpheonEngine(
             throw HookAbortedError()
         }
         val call = client.newCall(builder.build())
+        batch?.calls?.add(call)
         activeCallHttp.set(call)
         if (isPrefetchCall) {
             activePrefetchCall.set(call)
         }
-        if (callCancelFlag?.get() == true || (isPrefetchCall && cancelPrefetch.get())) {
+        if (batch?.closed?.get() == true || callCancelFlag?.get() == true || (isPrefetchCall && cancelPrefetch.get())) {
             call.cancel()
+            batch?.calls?.remove(call)
+            activeCallHttp.compareAndSet(call, null)
+            activePrefetchCall.compareAndSet(call, null)
             throw HookAbortedError()
         }
         val startedAt = System.currentTimeMillis()
@@ -836,6 +855,7 @@ class OrpheonEngine(
             )
             throw RhinoContext.reportRuntimeError("http: ${error.message ?: error.javaClass.simpleName}")
         } finally {
+            batch?.calls?.remove(call)
             activeCallHttp.compareAndSet(call, null)
             if (isPrefetchCall) {
                 activePrefetchCall.compareAndSet(call, null)
