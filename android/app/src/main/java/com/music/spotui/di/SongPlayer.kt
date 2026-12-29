@@ -1967,7 +1967,10 @@ object SongPlayer {
     fun togglePlayback() {
         if (connectionWaitState.value == ConnectionWait.RETRY_AVAILABLE) {
             play()
-        } else if (networkRecoveryActive || rateLimitRetryJob?.isActive == true || isPlaying()) {
+        } else if (networkRecoveryActive || rateLimitRetryJob?.isActive == true || isPlaying() ||
+            // Rebuffering: play is already requested, so a toggle must pause.
+            (!webPlaybackActive() && player?.playWhenReady == true && player?.playbackState == Player.STATE_BUFFERING)
+        ) {
             pause()
         } else {
             play()
