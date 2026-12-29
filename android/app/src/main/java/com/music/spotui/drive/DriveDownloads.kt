@@ -364,13 +364,13 @@ internal object DriveDownloads : DownloadPlace {
     /** What to say when [error] ended the way of a song of about [bytes] to the phone, which has [free] bytes left. */
     internal fun reason(error: IOException, bytes: Long, free: Long): String? {
         val refused = generateSequence<Throwable>(error) { it.cause }.any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
-        return if (refused || free < bytes) PHONE_FULL else error.message
+        return if (refused || free < bytes) PHONE_FULL else error.message ?: "Download failed. Try again."
     }
 
     /** Leaves [song] alone for a while, because no source has it, and returns what [error] says. */
     private fun missing(context: Context, song: SongsModel, error: NobodyHasSong): String? {
         DriveNotFound.add(context, song.spotifyTrackId)
-        return error.message
+        return error.message ?: "No source has this song"
     }
 
     /**
