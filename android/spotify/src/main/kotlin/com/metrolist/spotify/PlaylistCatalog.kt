@@ -93,8 +93,9 @@ internal object PlaylistCatalog {
             val content = contentPage(playlistId, offset, ADDERS_PAGE)
             val items = content.arr("items") ?: break
             out += parsePlaylistAdders(items)
-            offset += items.size
-            if (items.isEmpty() || offset >= (content.int("totalCount") ?: 0)) break
+            if (items.isEmpty()) break
+            offset = content.int("nextOffset")?.takeIf { it > offset } ?: (offset + items.size)
+            if (offset >= (content.int("totalCount") ?: 0)) break
         }
         log("D", "playlistAdders: ${out.size} items with a user in $playlistId")
         return out
