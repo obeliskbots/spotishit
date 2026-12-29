@@ -20,7 +20,7 @@ final class ProtectedRequestClock {
     ProtectedRequestClock() {
     }
 
-    long select(String str, long j) {
+    synchronized long select(String str, long j) {
         if (this.waiting && str != null && str.equals(this.query)) {
             long j2 = this.startedAt;
             if (j < j2 || j - j2 > 120000) {
@@ -38,7 +38,7 @@ final class ProtectedRequestClock {
         return this.sequence;
     }
 
-    long elapsed(String str, long j) {
+    synchronized long elapsed(String str, long j) {
         if (str == null || !str.equals(this.query)) {
             return -1L;
         }
@@ -49,7 +49,7 @@ final class ProtectedRequestClock {
         return -1L;
     }
 
-    void output(String str) {
+    synchronized void output(String str) {
         if (str == null || !str.equals(this.query)) {
             return;
         }
