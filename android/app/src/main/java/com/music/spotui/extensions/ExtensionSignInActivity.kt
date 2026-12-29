@@ -134,7 +134,7 @@ class ExtensionSignInActivity : Activity() {
             settings.databaseEnabled = true
             // Pages that return a one-time grant to the app can hand it to this bridge instead of
             // relying on a script-initiated custom-scheme navigation, which WebView drops.
-            addJavascriptInterface(GrantBridge(), "SpotiflacGrant")
+            addGrantBridge(this)
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
@@ -205,6 +205,23 @@ class ExtensionSignInActivity : Activity() {
             WebViewCompat.addDocumentStartJavaScript(wv, script, setOf(origin))
             Log.i(TAG, "Sign-in for $extensionId passes on the page's ${capture.substringBefore(':')} result")
         }.onFailure { Log.w(TAG, "Could not add the sign-in result script for $extensionId", it) }
+    }
+
+    /**
+     * Adds the bridge the page reports its result to. Only the sign-in page's own site can reach it
+     * where the WebView supports that; an older WebView gets the bridge every frame can reach.
+     */
+    private fun addGrantBridge(wv: WebView) {
+        val origins = com.music.spotui.orpheon.orpheonBridgeOrigins(signInUrl)
+        if (origins.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            val added = runCatching {
+                WebViewCompat.addWebMessageListener(wv, "SpotiflacGrant", origins) { _, message, _, _, _ ->
+                    message.data?.trim()?.takeIf { it.isNotEmpty() }?.let { completeFromBridge(it) }
+                }
+            }
+            if (added.isSuccess) return
+        }
+        wv.addJavascriptInterface(GrantBridge(), "SpotiflacGrant")
     }
 
     private fun checkAndCompleteIfSignedIn(url: String) {
