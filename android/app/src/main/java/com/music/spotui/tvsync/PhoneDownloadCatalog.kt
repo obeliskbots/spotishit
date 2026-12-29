@@ -54,13 +54,14 @@ object PhoneDownloadCatalog {
     private var lastRefreshMs = 0L
 
     /** Loads the persisted download manifest once per process. */
+    @Synchronized
     fun hydrate(context: Context) {
         if (hydrated) return
-        hydrated = true
         val cached = TvSyncStore.loadCachedPhoneDownloads(context)
         if (cached.isNotEmpty()) {
             replaceIndex(cached)
         }
+        hydrated = true
     }
 
     /** Updates both the in-memory lookup maps and the persisted manifest. */
@@ -76,6 +77,7 @@ object PhoneDownloadCatalog {
         byUrl.clear()
         byTitleArtist.clear()
         _entries.value = emptyList()
+        lastRefreshMs = 0L
         TvSyncStore.saveCachedPhoneDownloads(context, emptyList())
     }
 
@@ -257,8 +259,9 @@ object PhoneDownloadCatalog {
             if (entry.url.isNotBlank()) {
                 byUrl[entry.url] = entry
             }
-            if (entry.title.isNotBlank()) {
-                byTitleArtist[titleArtistKey(entry.title, entry.singer)] = entry
+            val key = titleArtistKey(entry.title, entry.singer)
+            if (key.isNotEmpty()) {
+                byTitleArtist[key] = entry
             }
         }
         // Cached copies are streamed like downloads but are not listed as the phone's downloads.
@@ -277,13 +280,15 @@ object PhoneDownloadCatalog {
 
     internal fun titleArtistKey(title: String, artist: String): String {
         val t = normalizeMatch(title)
+        // A title with nothing left to compare must not match other songs.
+        if (t.isEmpty()) return ""
         val a = normalizeMatch(artist.substringBefore(','))
         return "$t|$a"
     }
 
     private fun normalizeMatch(raw: String): String =
         raw.lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9]+"), " ")
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), " ")
             .trim()
 }
 
