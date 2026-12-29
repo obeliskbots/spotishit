@@ -276,8 +276,9 @@ fun TvNowPlayingScreen(
     val backdrop by rememberTvBackdrop(backdropKey, coverUri)
     // The next tracks' artist photos are resolved and downloaded ahead, so the backdrop changes
     // with the track instead of after a lookup.
-    LaunchedEffect(songId, queue) {
-        val index = queue.indexOfFirst { it.id == songId }
+    val selectedRow by playerViewModel.currentSongIndex
+    LaunchedEffect(songId, queue, selectedRow) {
+        val index = selectedRow.takeIf { queue.getOrNull(it)?.id == songId } ?: -1
         if (index >= 0) {
             val upcoming = queue.drop(index + 1).take(3).map { TvBackdropKey.Track(it.spotifyTrackId, it.singer) }
             TvBackdrops.prefetch(context, upcoming)
@@ -688,10 +689,11 @@ private fun TvSeekBar(
     }
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    var pendingMs by remember { mutableStateOf<Long?>(null) }
+    val currentSongId = SongPlayer.currentState()?.songId?.value ?: 0
+    var pendingMs by remember(currentSongId) { mutableStateOf<Long?>(null) }
     val accent = TvColors.accent()
 
-    LaunchedEffect(pendingMs) {
+    LaunchedEffect(pendingMs, currentSongId) {
         val target = pendingMs ?: return@LaunchedEffect
         delay(220L)
         SongPlayer.seekTo(target)
