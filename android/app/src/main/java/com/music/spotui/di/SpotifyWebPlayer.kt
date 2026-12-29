@@ -2789,21 +2789,21 @@ object SpotifyWebPlayer {
     /** Disconnects the bridge and shuts the browser down, keeping nothing warm. */
     fun release() {
         polling = false
-        resetPlaybackRecoveryForNewRequest()
-        cancelVerifiedNativeEndGuard()
-        navigationFallback?.let { mainHandler.removeCallbacks(it) }
+        runCatching { resetPlaybackRecoveryForNewRequest() }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { cancelVerifiedNativeEndGuard() }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { navigationFallback?.let { mainHandler.removeCallbacks(it) } }.onFailure { Log.w(TAG, "Release failed", it) }
         mainHandler.removeCallbacksAndMessages(null)
         try {
             geckoSession?.let { ResourceBrowser.setActive(it, false) }
         } catch (error: Throwable) {
             Log.w(TAG, "deactivating the session during release failed", error)
         }
-        bridgePort?.disconnect()
+        runCatching { bridgePort?.disconnect() }.onFailure { Log.w(TAG, "Release failed", it) }
         bridgePort = null
         bridgeConnected = false
-        detachSurface()
-        geckoSession?.close()
-        geckoRuntime?.shutdown()
+        runCatching { detachSurface() }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { geckoSession?.close() }.onFailure { Log.w(TAG, "Release failed", it) }
+        runCatching { geckoRuntime?.shutdown() }.onFailure { Log.w(TAG, "Release failed", it) }
         geckoRuntime = null
         bridgeExtension = null
         geckoSession = null
