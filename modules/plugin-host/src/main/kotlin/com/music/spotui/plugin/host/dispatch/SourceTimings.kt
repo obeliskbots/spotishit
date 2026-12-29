@@ -182,8 +182,13 @@ class SourceTimings(
 
     private fun load() {
         if (loaded) return
+        val source = file?.takeIf { it.isFile }
+        if (source == null) {
+            loaded = true
+            return
+        }
+        val text = runCatching { source.readText() }.getOrNull() ?: return
         loaded = true
-        val text = runCatching { file?.takeIf { it.isFile }?.readText() }.getOrNull() ?: return
         runCatching {
             val root = JSONObject(text)
             for (name in root.keys()) {
