@@ -43,15 +43,34 @@ object AtomicFiles {
      * straight into an array of that size and is not collected in a growing buffer and copied again.
      */
     internal fun readAll(stream: InputStream): ByteArray {
-        val bytes = ByteArray(stream.available())
+        val bytes = ByteArray(stream.available().coerceIn(0, 8 * 1024 * 1024))
         var filled = 0
         while (filled < bytes.size) {
             val read = stream.read(bytes, filled, minOf(PIECE, bytes.size - filled))
             if (read < 0) return bytes.copyOf(filled)
-            filled += read
+            if (read == 0) {
+                val one = stream.read()
+                if (one < 0) return bytes.copyOf(filled)
+                bytes[filled++] = one.toByte()
+            } else filled += read
         }
         val more = stream.read()
-        return if (more < 0) bytes else bytes + more.toByte() + stream.readBytes()
+        if (more < 0) return bytes
+        val out = java.io.ByteArrayOutputStream(bytes.size + PIECE)
+        out.write(bytes)
+        out.write(more)
+        val block = ByteArray(PIECE)
+        while (true) {
+            val count = stream.read(block)
+            if (count < 0) break
+            if (count > 0) out.write(block, 0, count)
+            else {
+                val one = stream.read()
+                if (one < 0) break
+                out.write(one)
+            }
+        }
+        return out.toByteArray()
     }
 
     /** Writes [bytes] to [target] atomically, removing the temporary copy if any step fails. */
@@ -64,7 +83,7 @@ object AtomicFiles {
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val tmp = File(parent, "${target.name}.tmp")
+        val tmp = File.createTempFile(".atomic-", ".tmp", target.absoluteFile.parentFile)
         try {
             FileOutputStream(tmp).use { out ->
                 val buffered = out.buffered()
@@ -79,7 +98,7 @@ object AtomicFiles {
                     StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING,
                 )
-            } catch (_: IOException) {
+            } catch (unsupported: java.nio.file.AtomicMoveNotSupportedException) {
                 Files.move(
                     tmp.toPath(),
                     target.toPath(),
