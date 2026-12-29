@@ -88,7 +88,7 @@ internal class DownloadsNow {
         while (true) {
             val snap = SongPlayer.downloadingSnapshot()
             // A download leaving the list means it finished, so the saved list is read again.
-            if (snap.size != running.size) reload++
+            if (snap.map { it.first }.toSet() != running.map { it.first }.toSet()) reload++
             running = snap
             // Progress moves every 400 ms while something downloads; otherwise a new download only
             // needs to appear, so the list is looked at less often.
