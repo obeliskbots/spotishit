@@ -5171,7 +5171,7 @@ object SongPlayer {
         val index = occurrence(queue, currentSongId).takeIf { it >= 0 } ?: return
         val next = queue.getOrNull(index + 1) ?: return
         if (!isDownloaded(context, next) && !EpisodeDownloads.isEpisode(next.url)) {
-            downloadSong(next, context) { }
+            downloadSong(next, context, false) { }
         }
     }
 
@@ -5181,13 +5181,31 @@ object SongPlayer {
         val enabled = isAutoDownloadAfterPlayEnabled(ctx) && !EpisodeDownloads.isEpisode(song.url)
         val downloaded = isDownloaded(ctx, song)
         Log.d(TAG, "autoDownloadAfterPlayback id=${song.id} '${song.title}' enabled=$enabled downloaded=$downloaded")
-        if (!enabled || downloaded || DataMode.saverNow(ctx)) return
-        downloadSong(song, ctx, true, onComplete)
+        if (!enabled || downloaded || DataMode.saverNow(ctx)) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onComplete(downloaded) }
+            return
+        }
+        downloadSong(song, ctx, false, onComplete)
     }
 
     /** Downloads one song and reports the result once, on the main thread (see [SongDownloads.start]). */
-    fun downloadSong(song: SongsModel, context: Context, showFailureToast: Boolean = true, onComplete: (Boolean) -> Unit) =
-        downloads.start(song, context, onComplete)
+    fun downloadSong(song: SongsModel, context: Context, showFailureToast: Boolean = true, onComplete: (Boolean) -> Unit) {
+        val app = context.applicationContext
+        val notified = java.util.concurrent.atomic.AtomicBoolean()
+        fun notifyOnce(ok: Boolean) {
+            if (notified.compareAndSet(false, true)) onComplete(ok)
+        }
+        scope.launch(Dispatchers.Main.immediate) {
+            downloads.start(song, app) { saved ->
+                if (!saved && showFailureToast && downloads.failure(song.url) != null) {
+                    android.widget.Toast.makeText(app, downloads.failure(song.url), android.widget.Toast.LENGTH_SHORT).show()
+                }
+                notifyOnce(saved)
+            }
+        }.invokeOnCompletion { cause ->
+            if (cause != null) android.os.Handler(android.os.Looper.getMainLooper()).post { notifyOnce(false) }
+        }
+    }
 
     /** Waits for the [result] of the download of [query] (see [SongDownloads.await]). */
     internal suspend fun awaitDownload(query: String, result: Deferred<Boolean>): Boolean = downloads.await(query, result)
