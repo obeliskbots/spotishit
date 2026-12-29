@@ -87,8 +87,9 @@ object PreviewClips {
     /** Keeps the clip [url] of the song [id], learned from the preview feed service. */
     fun keep(context: Context, id: String, url: String) {
         val now = System.currentTimeMillis()
-        memory[id]?.let { if (it.url.isNotEmpty() && fresh(it, now)) return }
-        memory[id] = Entry(url, SPOTIFY, 0, 0, now)
+        val old = memory[id]
+        if (old != null && old.url.isNotEmpty() && fresh(old, now)) return
+        memory[id] = Entry(url, SPOTIFY, old?.color ?: 0, old?.year ?: 0, now)
         scheduleSave(context)
     }
 
