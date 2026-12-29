@@ -89,6 +89,7 @@ class AlbumViewModel @Inject constructor(
     }
 
     private var albumKey: String? = null
+    private var songsJob: Job? = null
 
     /** Loads the album that was asked for last again; null before the first one. */
     private var loadAgain: (() -> Unit)? = null
@@ -102,6 +103,7 @@ class AlbumViewModel @Inject constructor(
         val key = "$name|$artist|$id"
         if (albumKey == key) return
         albumKey = key
+        songsJob?.cancel()
         list = PhoneList(name, albumRoute(name, artist, id = id))
         loadAgain = { loadAlbumSongs(name, artist, id) }
         _details.value = null
@@ -111,8 +113,9 @@ class AlbumViewModel @Inject constructor(
             return
         }
         _songs.value = Response.Loading()
-        viewModelScope.launch(Dispatchers.IO) {
+        songsJob = viewModelScope.launch(Dispatchers.IO) {
             repository.provideAlbumPage(name, artist, id).collect { response ->
+                if (albumKey != key) return@collect
                 _songs.value = when (response) {
                     is Response.Success -> {
                         _details.value = response.data.details
