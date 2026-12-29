@@ -1331,6 +1331,7 @@ object PlaylistEdit {
      */
     suspend fun setPublic(context: Context, playlistId: String, public: Boolean): Boolean {
         val app = context.applicationContext
+        val generation = HomeCache.generation()
         val wanted = if (public) PlaylistVisibility.PUBLIC else PlaylistVisibility.PRIVATE
         // Open pages show the new visibility at once; it is taken back when the change fails.
         withContext(Dispatchers.Main) { shownVisibilities[playlistId] = wanted }
@@ -1351,8 +1352,12 @@ object PlaylistEdit {
             }
         }
         if (applied) {
-            visibilities[playlistId] = if (public) PlaylistVisibility.PUBLIC else PlaylistVisibility.PRIVATE
-            changed(app, playlistId)
+            if (HomeCache.generation() == generation) {
+                synchronized(roles) {
+                    visibilities[playlistId] = if (public) PlaylistVisibility.PUBLIC else PlaylistVisibility.PRIVATE
+                }
+                changed(app, playlistId)
+            }
         } else {
             withContext(Dispatchers.Main) { if (shownVisibilities[playlistId] == wanted) shownVisibilities.remove(playlistId) }
             AppNotice.error(Lang.t("Couldn't change who can see it"))
