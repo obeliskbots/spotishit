@@ -24,6 +24,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.Closeable
 
 /**
@@ -34,10 +36,12 @@ import java.io.Closeable
  * receive events. State transitions and track changes bypass rate limiting; high-frequency
  * progress snapshots are coalesced to at most one dispatch per [minStateIntervalMs].
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PlaybackObserverFanOut(
-    private val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(2),
+    // One at a time: with two, an older state could reach an extension after a newer one.
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
     private val minStateIntervalMs: Long = DEFAULT_MIN_STATE_INTERVAL_MS,
-    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -55,6 +59,9 @@ class PlaybackObserverFanOut(
     private var lastDeliveredSnapshot: PlaybackSnapshot? = null
     private var pendingSnapshot: PlaybackSnapshot? = null
     private var trailingFlushJob: Job? = null
+    private var stateSequence: Long = 0L
+    private var deliveredStateSequence: Long = 0L
+    private val deliveryMutex = Mutex()
 
     private val _subscribers = MutableStateFlow(0)
 
@@ -73,17 +80,16 @@ class PlaybackObserverFanOut(
         } catch (_: Throwable) {
             null
         }
+        lateinit var added: Subscription
         val deathRecipient = if (binder != null) {
-            IBinder.DeathRecipient { unregister(pluginId) }
+            IBinder.DeathRecipient { unregisterIfCurrent(pluginId, added) }
         } else {
             null
         }
+        added = Subscription(pluginId, observer, binder, deathRecipient)
 
         val previous = synchronized(lock) {
-            val prev = subscriptions.put(
-                pluginId,
-                Subscription(pluginId, observer, binder, deathRecipient),
-            )
+            val prev = subscriptions.put(pluginId, added)
             _subscribers.value = subscriptions.size
             prev
         }
@@ -91,8 +97,9 @@ class PlaybackObserverFanOut(
         if (binder != null && deathRecipient != null) {
             try {
                 binder.linkToDeath(deathRecipient, 0)
+                if (synchronized(lock) { subscriptions[pluginId] !== added }) unlinkQuietly(added)
             } catch (_: RemoteException) {
-                unregister(pluginId)
+                unregisterIfCurrent(pluginId, added)
             } catch (_: UnsupportedOperationException) {
                 // Local in-memory test binders may not support linkToDeath.
             }
@@ -103,9 +110,19 @@ class PlaybackObserverFanOut(
     fun unregister(pluginId: String, observer: IPlaybackObserver? = null) {
         val removed = synchronized(lock) {
             val current = subscriptions[pluginId] ?: return
-            if (observer != null && current.observer.asBinderOrNull() !== observer.asBinderOrNull()) {
+            if (observer != null && current.observer !== observer &&
+                (current.binder == null || current.binder !== observer.asBinderOrNull())) {
                 return
             }
+            subscriptions.remove(pluginId).also { _subscribers.value = subscriptions.size }
+        }
+        unlinkQuietly(removed)
+    }
+
+    /** Removes the subscription only when it is still the current one. */
+    private fun unregisterIfCurrent(pluginId: String, expected: Subscription) {
+        val removed = synchronized(lock) {
+            if (subscriptions[pluginId] !== expected) return
             subscriptions.remove(pluginId).also { _subscribers.value = subscriptions.size }
         }
         unlinkQuietly(removed)
@@ -118,6 +135,7 @@ class PlaybackObserverFanOut(
     fun notifyPlaybackStateChanged(snapshot: PlaybackSnapshot) {
         val snapshotTargets: List<Subscription>
         val flushDelayMs: Long?
+        var snapshotSequence = 0L
 
         synchronized(lock) {
             if (subscriptions.isEmpty()) {
@@ -136,6 +154,7 @@ class PlaybackObserverFanOut(
                 lastDeliveredAtMs = now
                 lastDeliveredSnapshot = snapshot
                 snapshotTargets = subscriptions.values.toList()
+                snapshotSequence = ++stateSequence
                 flushDelayMs = null
             } else {
                 pendingSnapshot = snapshot
@@ -149,7 +168,7 @@ class PlaybackObserverFanOut(
         }
 
         if (snapshotTargets.isNotEmpty()) {
-            dispatchState(snapshotTargets, snapshot)
+            dispatchState(snapshotTargets, snapshot, snapshotSequence)
         } else if (flushDelayMs != null) {
             scheduleTrailingFlush(flushDelayMs)
         }
@@ -162,10 +181,11 @@ class PlaybackObserverFanOut(
         val copy = queueUris.toList()
         scope.launch {
             for (sub in targets) {
+                if (synchronized(lock) { subscriptions[sub.pluginId] !== sub }) continue
                 try {
                     sub.observer.onQueueChanged(copy, currentIndex)
                 } catch (_: RemoteException) {
-                    unregister(sub.pluginId, sub.observer)
+                    unregisterIfCurrent(sub.pluginId, sub)
                 }
             }
         }
@@ -192,6 +212,7 @@ class PlaybackObserverFanOut(
                 delay(delayMs)
                 val flushTargets: List<Subscription>
                 val snapshotToFlush: PlaybackSnapshot?
+                var flushSequence = 0L
                 synchronized(lock) {
                     trailingFlushJob = null
                     snapshotToFlush = pendingSnapshot
@@ -200,24 +221,37 @@ class PlaybackObserverFanOut(
                         lastDeliveredAtMs = clockMs()
                         lastDeliveredSnapshot = snapshotToFlush
                         flushTargets = subscriptions.values.toList()
+                        flushSequence = ++stateSequence
                     } else {
                         flushTargets = emptyList()
                     }
                 }
                 if (snapshotToFlush != null && flushTargets.isNotEmpty()) {
-                    dispatchState(flushTargets, snapshotToFlush)
+                    dispatchState(flushTargets, snapshotToFlush, flushSequence)
                 }
             }
         }
     }
 
-    private fun dispatchState(targets: List<Subscription>, snapshot: PlaybackSnapshot) {
+    private fun dispatchState(targets: List<Subscription>, snapshot: PlaybackSnapshot, sequence: Long) {
         scope.launch {
-            for (sub in targets) {
-                try {
-                    sub.observer.onPlaybackStateChanged(snapshot)
-                } catch (_: RemoteException) {
-                    unregister(sub.pluginId, sub.observer)
+            deliveryMutex.withLock {
+                val newest = synchronized(lock) {
+                    if (sequence <= deliveredStateSequence) {
+                        false
+                    } else {
+                        deliveredStateSequence = sequence
+                        true
+                    }
+                }
+                if (!newest) return@withLock
+                for (sub in targets) {
+                    if (synchronized(lock) { subscriptions[sub.pluginId] !== sub }) continue
+                    try {
+                        sub.observer.onPlaybackStateChanged(snapshot)
+                    } catch (_: RemoteException) {
+                        unregisterIfCurrent(sub.pluginId, sub)
+                    }
                 }
             }
         }
