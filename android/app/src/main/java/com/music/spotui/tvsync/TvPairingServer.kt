@@ -11,6 +11,9 @@
 
 package com.music.spotui.tvsync
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.LinkedBlockingQueue
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +31,6 @@ import java.net.DatagramSocket
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -67,9 +69,11 @@ object TvPairingServer {
 
     private val running = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val workerPool = Executors.newCachedThreadPool { r ->
-        Thread(r, "SpotishitTvPairWorker").apply { isDaemon = true }
-    }
+    // A request body is read before its sender is checked, so only so many are taken at once.
+    private val workerPool = ThreadPoolExecutor(
+        4, 4, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(16),
+        { r -> Thread(r, "SpotishitTvPairWorker").apply { isDaemon = true } },
+    ).apply { allowCoreThreadTimeOut(true) }
 
     @Volatile
     private var appContext: Context? = null
@@ -111,7 +115,9 @@ object TvPairingServer {
                     if (!running.get()) break
                     continue
                 }
-                workerPool.execute { handleClient(client) }
+                runCatching { workerPool.execute { handleClient(client) } }.onFailure {
+                    runCatching { client.close() }
+                }
             }
         }, "SpotishitTvPairAccept").apply { isDaemon = true }.start()
 
@@ -215,7 +221,7 @@ object TvPairingServer {
 
     private fun broadcastOfferOnce(session: ActivePairingSession) {
         if (session.host.isBlank()) return
-        workerPool.execute {
+        Thread({
             runCatching {
                 val bytes = TvLanDiscovery.buildPairOfferPacket(
                     tvDeviceId = session.tvDeviceId,
@@ -232,7 +238,7 @@ object TvPairingServer {
                     }
                 }
             }
-        }
+        }, "SpotishitTvOffer").apply { isDaemon = true }.start()
     }
 
     private fun handleClient(client: Socket) {
@@ -275,6 +281,7 @@ object TvPairingServer {
         TvLanHttp.writeResponse(output, 200, contentType = "application/json", body = body)
     }
 
+    @Synchronized
     private fun handlePairCommit(req: TvLanHttp.Request, remoteIp: String, output: BufferedOutputStream) {
         val context = appContext ?: return
         val session = _activeSession.value
@@ -303,7 +310,10 @@ object TvPairingServer {
         val commit = runCatching {
             TvSyncStore.json.decodeFromString<PairCommitPayload>(String(decrypted, StandardCharsets.UTF_8))
         }.getOrNull()
-        if (commit == null || commit.pairId.isBlank() || commit.pairKeyBase64.isBlank()) {
+        val keySize = commit?.let {
+            runCatching { TvSyncCrypto.decodeBase64Url(it.pairKeyBase64).size }.getOrNull()
+        }
+        if (commit == null || commit.pairId.isBlank() || commit.pairKeyBase64.isBlank() || keySize != 32) {
             TvLanHttp.writeResponse(output, 400, contentType = "application/json", body = """{"error":"bad_payload"}""".toByteArray())
             return
         }
@@ -320,7 +330,7 @@ object TvPairingServer {
             streamDownloadsEnabled = commit.snapshot.streamDownloadsEnabled,
         )
         TvSyncStore.savePairedPhone(context, pairedPhone)
-        _activeSession.value = null
+        if (_activeSession.value === session) _activeSession.value = null
 
         val responseJson = JSONObject()
             .put("ok", true)
