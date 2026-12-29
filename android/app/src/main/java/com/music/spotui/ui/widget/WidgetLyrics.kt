@@ -132,12 +132,18 @@ internal object WidgetLyrics {
                 val shown = if (songOffset == 0L || data == null) data
                 else runCatching { com.music.spotui.lyrics.LyricsTiming.shifted(data, songOffset) }.getOrDefault(data)
                 val parsed = shown?.let { runCatching { parse(it) }.getOrNull() }.orEmpty()
-                if (parsed.isEmpty()) return@Callback
+                if (parsed.isEmpty()) {
+                    if (key == wanted) key = ""
+                    return@Callback
+                }
                 lines = parsed
                 generation++
                 loaded()
             })
-        }.onFailure { Log.w(TAG, "Widget lyrics were not requested: ${it.javaClass.simpleName}") }
+        }.onFailure {
+            if (key == wanted) key = ""
+            Log.w(TAG, "Widget lyrics were not requested: ${it.javaClass.simpleName}")
+        }
     }
 
     /** True when synced lines are loaded for the current track. */
