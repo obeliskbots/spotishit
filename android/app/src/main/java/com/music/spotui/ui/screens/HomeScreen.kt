@@ -1473,10 +1473,10 @@ fun HomePlaylistGrid(navController: NavController, albums: List<AlbumsModel>) {
                         horizontalArrangement = Arrangement.Start,
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
+                            .weight(1f)
                             .padding(2.dp)
                             .clip(LookUi.round(5f))
                             .themedBackground(GridBackground, LookUi.round(5f))
-                            .width(180.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
