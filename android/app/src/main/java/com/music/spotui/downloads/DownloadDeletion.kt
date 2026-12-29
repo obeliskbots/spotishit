@@ -10,6 +10,8 @@
  */
 package com.music.spotui.downloads
 
+import com.music.spotui.stream.MusicFolder
+import com.music.spotui.data.preferences.indexedDownloadPath
 import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
@@ -69,9 +71,21 @@ object DownloadDeletion {
     fun targetsFor(context: Context, songs: List<SongsModel>): List<Target> {
         val app = context.applicationContext
         return songs.mapNotNull { song ->
-            val path = runCatching { savedPlaybackPath(app, song, song.url) }.getOrNull()
+            // A file that only plays as this song can be the listener's own music elsewhere on the
+            // phone. It is removed only when it sits where Spotishit saves.
+            val path = runCatching {
+                indexedDownloadPath(app, song, song.url)
+                    ?: savedPlaybackPath(app, song, song.url)?.takeIf { DownloadFolder.isDocument(it) || inSaveFolder(app, it) }
+            }.getOrNull()
             path?.takeIf { it.isNotBlank() && (!it.startsWith("content://") || DownloadFolder.isDocument(it)) }?.let { Target(song, it) }
         }
+    }
+
+    private fun inSaveFolder(context: Context, path: String): Boolean {
+        val file = File(path).canonicalFile
+        if (file.path.startsWith(MusicFolder.directory(context).path + File.separator)) return true
+        return DownloadRecognition.isAppPrivatePath(context, file) ||
+            DownloadRecognition.isInManagedPublicFolder(context, file)
     }
 
     /** Removes [targets]. Reads and writes the disk; call off the main thread. */
