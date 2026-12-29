@@ -98,5 +98,7 @@ abstract class LanguageResourcesTask : DefaultTask() {
 
     /** [text] as the content of a string resource. */
     private fun escaped(text: String): String =
-        text.replace("&", "&amp;").replace("<", "&lt;").replace("'", "\\'").replace("\"", "\\\"").replace("\n", "\\n")
+        text.replace("\\", "\\\\").replace("&", "&amp;").replace("<", "&lt;")
+            .replace("'", "\\'").replace("\"", "\\\"").replace("\n", "\\n")
+            .replace("@", "\\@").replace("?", "\\?")
 }
