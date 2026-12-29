@@ -18,7 +18,7 @@ import com.music.spotui.AppProcess;
 /** Framework component for playback profile. */
 public final class PlaybackProfile {
     private static boolean initialized;
-    private static int owners;
+    private static volatile int owners;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Runnable EXIT = () -> {
         if (!secondaryProcess() || owners != 0) { return; }
@@ -44,7 +44,7 @@ public final class PlaybackProfile {
         if (!secondaryProcess()) { throw new IllegalStateException("Separate Spotify browser profile required"); }
         initialize();
     }
-    public static void acquire() {
+    public static synchronized void acquire() {
         if (!secondaryProcess()) { return; }
         owners++; MAIN.removeCallbacks(EXIT);
     }
@@ -53,7 +53,7 @@ public final class PlaybackProfile {
      * waits 2 s: its WebView holds about 90 MB, and a preparation that starts after the process
      * has ended only pays a new process start and WebView load.
      */
-    public static void release() {
+    public static synchronized void release() {
         if (!secondaryProcess() || owners == 0) { return; }
         if (--owners == 0) { MAIN.postDelayed(EXIT, lyricsProcess() ? 3000L : 2000L); }
     }
