@@ -89,14 +89,14 @@ fun LikedSongsScreen(
     val albumViewModel : AlbumViewModel =  hiltViewModel()
 
 
-    val album = albums.filter { it.name == "Liked Songs" }
+    val album = albums.firstOrNull { it.name == "Liked Songs" }
     val likesSongIds = getLikedSongIds(context)
     var likedSongs  by remember { mutableStateOf(emptyList<SongsModel>()) }
 
     var dominentColor by remember {
         mutableStateOf(Color(AppBackground.toArgb()))
     }
-    val coverUrl = album[0].coverUri
+    val coverUrl = album?.coverUri.orEmpty()
     LaunchedEffect(coverUrl) {
         Palette().extractTintColor(context = context, coverUrl) { color ->
             dominentColor = color
@@ -167,7 +167,7 @@ fun LikedSongsScreen(
                     GlideImage(
                         modifier = Modifier.size(180.dp),
                         requestBuilderTransform = com.music.spotui.ui.components.LeanArtwork.transform,
-                        model = album[0].coverUri,
+                        model = album?.coverUri.orEmpty(),
                         failure = placeholder(com.music.spotui.ui.components.ArtworkSkeleton.failed),
                         //loading = placeholder(R.drawable.album),
                         //contentScale = ContentScale.Crop,
