@@ -181,9 +181,8 @@ object AutomaticChecks {
             if (plugin.signInRuntimeUrl && plugin.signInUrl.isNullOrBlank() && waitedMs < RUNTIME_URL_WAIT_MS) {
                 main.postDelayed({
                     if (OrpheonAuthHost.busy()) return@postDelayed
-                    if (!open(app, plugin, quiet, visible, waitedMs + RUNTIME_URL_RETRY_MS)) {
-                        onStartUnavailable(app, plugin, quiet)
-                    }
+                    // open() itself reports when the address is still not ready.
+                    open(app, plugin, quiet, visible, waitedMs + RUNTIME_URL_RETRY_MS)
                 }, RUNTIME_URL_RETRY_MS)
                 return true
             }
