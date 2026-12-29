@@ -220,6 +220,16 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
                 running.remove(model.url, coroutineContext[Job])
             }
         }
+        // A download stopped before its work began never reaches the code above that reports it.
+        job.invokeOnCompletion { cause ->
+            if (!reported.compareAndSet(false, true)) return@invokeOnCompletion
+            PluginRoutes.endDownload(track.spotishitTrackId)
+            val stopped = cause == null || cause is kotlinx.coroutines.CancellationException
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (stopped) SongPlayer.lastDownloadError = STOPPED_MESSAGE
+                runCatching { DownloadReuse.complete(callback, false) }
+            }
+        }
         running[model.url] = job
         job.start()
         return true
@@ -304,6 +314,11 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
             } finally {
                 running.remove(song.url, coroutineContext[Job])
             }
+        }
+        job.invokeOnCompletion {
+            if (!reported.compareAndSet(false, true)) return@invokeOnCompletion
+            PluginRoutes.endDownload(track.spotishitTrackId)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { done(false, null) }
         }
         running[song.url] = job
         job.start()
