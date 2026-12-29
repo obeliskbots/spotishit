@@ -12,6 +12,8 @@
 package com.music.spotui.stream;
 
 final class ProtectedContinuity {
+    private long progressPosition;
+    private int progressBuffers;
     private int lastBuffers;
     private long lastPosition;
     private long lastProgressAt;
@@ -34,21 +36,24 @@ final class ProtectedContinuity {
     }
 
     void reset(long j, long j2, int i) {
+        this.progressPosition = j2;
+        this.progressBuffers = i;
         this.lastProgressAt = j;
         this.lastPosition = j2;
         this.lastBuffers = i;
     }
 
     boolean stalled(long j, boolean z, int i, boolean z2, long j2, int i2, long j3, boolean z3) {
-        long j4 = this.lastPosition;
-        boolean z4 = j2 < j4 || i2 < this.lastBuffers;
-        boolean z5 = j2 > j4 + 50 && i2 > this.lastBuffers;
-        boolean z6 = !z || i != 0 || !z2 || z3 || j3 <= 0 || j2 >= j3 - 2000;
-        if (z4 || z5 || z6) {
-            this.lastProgressAt = j;
+        boolean inactive = !z || i != 0 || !z2 || z3 || j3 <= 0 || j2 >= j3 - 2000;
+        boolean reset = j < lastProgressAt || j2 < lastPosition || i2 < lastBuffers;
+        // Buffer counts and timestamps can update on alternating polls.
+        boolean progressed = j2 - progressPosition > 50L && i2 > progressBuffers;
+        if (inactive || reset || progressed) {
+            reset(j, j2, i2);
+            return false;
         }
-        this.lastPosition = j2;
-        this.lastBuffers = i2;
-        return (z6 || z4 || j - this.lastProgressAt < 6000) ? false : true;
+        lastPosition = j2;
+        lastBuffers = i2;
+        return j - lastProgressAt >= 6000L;
     }
 }
