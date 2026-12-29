@@ -206,8 +206,8 @@ public final class SpicyArt {
 
     /**
      * Hands the cover to {@code callback}: at once when it is in memory, otherwise later on the main
-     * thread, with null when it cannot be loaded. Nobody is called for an address that is not
-     * {@link #loadable}, or that failed within the last 30 seconds.
+     * thread, with null when it cannot be loaded, at once when that failed within the last
+     * 30 seconds. Nobody is called for an address that is not {@link #loadable}.
      */
     public static void request(Context context, String address, Callback callback) {
         attach(context);
@@ -217,9 +217,17 @@ public final class SpicyArt {
             return;
         }
         if (!loadable(address)) return;
+        boolean failedLately;
         synchronized (PENDING) {
             Long failedAt = FAILED.get(address);
-            if (failedAt != null && SystemClock.uptimeMillis() - failedAt < RETRY_AFTER_MS) return;
+            failedLately = failedAt != null && SystemClock.uptimeMillis() - failedAt < RETRY_AFTER_MS;
+        }
+        if (failedLately) {
+            // The caller is told, so that it asks again later instead of waiting for no answer.
+            if (callback != null) callback.ready(null);
+            return;
+        }
+        synchronized (PENDING) {
             boolean loading = PENDING.containsKey(address);
             List<Callback> waiting = PENDING.computeIfAbsent(address, missing -> new ArrayList<>());
             if (callback != null) waiting.add(callback);
@@ -280,14 +288,15 @@ public final class SpicyArt {
     }
 
     private static void keepOffered(String address, Bitmap copy) {
+        Entry entry = null;
         try {
-            Entry entry = prepare(address, jpeg(copy));
+            entry = prepare(address, jpeg(copy));
             CACHE.put(address, entry);
-            complete(address, entry);
         } catch (Throwable ignored) {
         } finally {
             copy.recycle();
             COPIES.release();
+            complete(address, entry);
         }
     }
 

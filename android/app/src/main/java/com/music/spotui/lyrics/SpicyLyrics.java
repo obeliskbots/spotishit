@@ -981,10 +981,10 @@ public final class SpicyLyrics extends FrameLayout {
         });
     }
 
-    /** Shows a cover that has arrived; without one, the next tick asks again. */
+    /** Shows a cover that has arrived; without one, the next tick asks again after the retry delay. */
     private void showCover(SpicyArt.Entry entry) {
         if (entry == null) {
-            cover = "";
+            coverRequestedAt = SystemClock.uptimeMillis();
             return;
         }
         currentArt = entry;
