@@ -263,15 +263,29 @@ internal object WidgetStudio {
                 thumbTintList = android.content.res.ColorStateList.valueOf(INK)
                 progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x55ffffff)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    private var held = false
+                    private val keep = Runnable { commit(style) }
+
                     override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
                         if (!user) return
                         style = style.copy(opacity = value, look = WidgetConfig.LOOK_CUSTOM)
                         preview.render(style, animate = false)
+                        // Keys and screen readers move the slider without a touch that ends.
+                        if (!held) {
+                            bar.removeCallbacks(keep)
+                            bar.postDelayed(keep, SettingsRows.KEYS_DONE_MS)
+                        }
                     }
 
-                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                    override fun onStartTrackingTouch(bar: SeekBar) {
+                        held = true
+                        bar.removeCallbacks(keep)
+                    }
 
-                    override fun onStopTrackingTouch(bar: SeekBar) = commit(style)
+                    override fun onStopTrackingTouch(bar: SeekBar) {
+                        held = false
+                        commit(style)
+                    }
                 })
             }
             row.addView(opacity, LinearLayout.LayoutParams(0, -2, 1f))
