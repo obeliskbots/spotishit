@@ -44,7 +44,9 @@ internal object RootlistRequests {
     }
 
     suspend fun addPlaylist(playlistId: String) {
-        if (listed(playlistId).orEmpty().isNotEmpty()) return
+        // A failed read is not an empty list: adding then could put the playlist in twice.
+        val listed = listed(playlistId) ?: throw SpotifyException(500, "rootlist read failed")
+        if (listed.isNotEmpty()) return
         change(listOf(SpotifyFolders.add("spotify:playlist:$playlistId", System.currentTimeMillis())))
     }
 
