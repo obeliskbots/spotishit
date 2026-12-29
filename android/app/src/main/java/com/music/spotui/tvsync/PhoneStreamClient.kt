@@ -207,6 +207,7 @@ object PhoneStreamClient {
     /** Forgets confirmed streams, for example after the phone was unpaired. */
     fun clear() {
         confirmed.clear()
+        declined.clear()
     }
 
     private fun relayPath(song: SongsModel): String {
