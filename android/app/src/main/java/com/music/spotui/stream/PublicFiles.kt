@@ -154,11 +154,18 @@ object PublicFiles {
                 output.flush()
                 output.fd.sync()
             }
-            val file = freeName(directory, name)
-            if (!unfinished.renameTo(file)) throw IOException("Public file could not be named")
-            return scan(context, file) ?: run {
+            require(File(name).name == name && name.isNotBlank())
+            var file = freeName(directory, name)
+            while (!file.createNewFile()) file = freeName(directory, name)
+            try {
+                // The destination is our exclusive reservation. File.renameTo cannot
+                // replace an existing destination on Windows.
+                java.nio.file.Files.move(unfinished.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                return scan(context, file) ?: throw IOException("Public file could not be registered")
+            } catch (error: Throwable) {
                 file.delete()
-                throw IOException("Public file could not be registered")
+                throw error
             }
         } finally {
             unfinished.delete()
