@@ -342,6 +342,8 @@ private fun exportFile(context: Context, song: SongsModel, path: String): Boolea
         "wav", "wave" -> "audio/wav"
         "m4a", "mp4" -> "audio/mp4"
         "mp3" -> "audio/mpeg"
+        "ogg", "opus" -> "audio/ogg"
+        "aac" -> "audio/aac"
         else -> "audio/*"
     }
     val displayName = "${sanitizeFileName("${song.singer} - ${song.title}")}.$extension"
