@@ -116,7 +116,7 @@ final class DjEngine {
     private long lastRefresh;
     private volatile boolean refilling;
     /** The song of the plan whose listening was recorded when a song added by hand followed it. */
-    private Planned finished;
+    private volatile Planned finished;
     private String lastCurateKey = "";
 
     static synchronized DjEngine get(Context context) {
@@ -1018,8 +1018,14 @@ final class DjEngine {
         });
     }
 
+    /** The DJ's song that plays, or null while a song added by hand does. */
+    private Planned playingNow() {
+        Planned p = current;
+        return p == finished ? null : p;
+    }
+
     void thumb(final boolean up) {
-        final Planned p = current;
+        final Planned p = playingNow();
         final DjTrack track = p != null ? p.pick.track : nowPlaying();
         if (track == null) {
             return;
@@ -1071,7 +1077,7 @@ final class DjEngine {
     }
 
     int currentThumb() {
-        Planned p = current;
+        Planned p = playingNow();
         String sid = p != null ? p.pick.track.sid : "";
         if (sid.length() == 0) {
             return 0;
@@ -1225,6 +1231,12 @@ final class DjEngine {
             }
         }
         if (found != null && found == current) {
+            if (finished == current) {
+                // Back at the DJ's song after one that was added by hand: it is playing again.
+                finished = null;
+                currentStart = System.currentTimeMillis();
+                listenStart = currentStart;
+            }
             return;
         }
         final Planned previous = current;
