@@ -1284,7 +1284,7 @@ class VibeDecor(private val density: Float) {
         val key = width * 131f + height * 17f + r * 7f + seed
         if (key != capKey) {
             capKey = key
-            buildCap(width, r, seed)
+            buildCap(width, r, Math.floorMod(seed, 97))
         }
         fill.color = 0x40A9C8E8
         canvas.save()
