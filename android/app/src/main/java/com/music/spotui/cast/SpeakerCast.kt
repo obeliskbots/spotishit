@@ -93,6 +93,7 @@ object SpeakerCast {
     @Volatile private var loadedSong: SongsModel? = null
     @Volatile private var loadingSince = 0L
     @Volatile private var skips = 0
+    @Volatile private var loadTurn = 0
     @Volatile private var appContext: Context? = null
 
     /** Counts the outputs the listener chose, so a speaker that answers after the next choice is left again. */
@@ -226,6 +227,7 @@ object SpeakerCast {
         applyVolume(receiver)
         opened.connectTo(launched.transportId)
         if (!wanted()) return unwanted
+        wantsPlay = autoplay
         val loaded = load(media, song, positionMs, autoplay)
         return if (loaded) {
             StartOutcome(true, "")
@@ -241,13 +243,15 @@ object SpeakerCast {
         loadedUrl = media.url
         loadedSong = song
         loadingSince = SystemClock.elapsedRealtime()
-        wantsPlay = autoplay
+        // A pause pressed while the description or LOAD is in flight must survive.
+        val play = autoplay && wantsPlay
+        wantsPlay = play
         remember(CastMediaStatus(-1, CastMediaStatus.BUFFERING, "", positionMs, media.durationMs, media.url))
         settleUntilMs = SystemClock.elapsedRealtime() + 1_500L
         val answer = link.request(
             CastMessages.NS_MEDIA,
             launched.transportId,
-            CastMessages.load(launched.sessionId, media, positionMs, autoplay),
+            CastMessages.load(launched.sessionId, media, positionMs, play),
             30_000L,
         )
         val parsed = answer?.let(CastMessages::mediaStatus)
@@ -256,6 +260,10 @@ object SpeakerCast {
             return false
         }
         remember(parsed)
+        if (!wantsPlay && parsed.mediaSessionId >= 0 &&
+            (parsed.playing || parsed.playerState == CastMediaStatus.PLAYING)) {
+            sendMedia(CastMessages.mediaCommand("PAUSE", parsed.mediaSessionId))
+        }
         return true
     }
 
@@ -411,9 +419,11 @@ object SpeakerCast {
         remember(CastMediaStatus(-1, CastMediaStatus.BUFFERING, "", positionMs, song.durationMs.toLong(), ""))
         settleUntilMs = SystemClock.elapsedRealtime() + 2_000L
         sessionChanged()
+        val mine = ++loadTurn
         scope.launch(commands) {
             if (!active) return@launch
             val description = CastMediaServer.describe(app, song)
+            if (mine != loadTurn) return@launch
             val media = description.media
             if (media == null) {
                 val name = device?.name.orEmpty()
@@ -422,9 +432,11 @@ object SpeakerCast {
                 return@launch
             }
             if (!load(media, song, positionMs, autoplay = true)) {
+                if (mine != loadTurn) return@launch
                 main.post { skipUnplayable(song, Lang.format("{} couldn't play “{}”", device?.name.orEmpty(), song.title)) }
                 return@launch
             }
+            if (mine != loadTurn) return@launch
             skips = 0
             main.post { sessionChanged() }
             prepareNext()

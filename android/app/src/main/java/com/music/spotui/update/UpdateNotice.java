@@ -280,7 +280,7 @@ public final class UpdateNotice {
                             prefs(app).edit().putString("latest", found).putString(DOWNLOAD, link).putString(SUM, sum)
                                     .putLong("checked", System.currentTimeMillis()).apply();
                         }
-                        schedule();
+                        if (inFront) schedule(); else handler().removeCallbacks(tick);
                         Activity a = host.get();
                         if (a != null && found != null) {
                             show(a, found);

@@ -119,6 +119,7 @@ final class SoundIcons extends Drawable {
     private final int color;
     private final int size;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private int alpha = 255;
     private final Path path = new Path();
     private final RectF bounds = new RectF();
 
@@ -158,6 +159,7 @@ final class SoundIcons extends Drawable {
 
     @Override
     public void setAlpha(int alpha) {
+        this.alpha = alpha;
         paint.setAlpha(alpha);
         invalidateSelf();
     }
@@ -877,9 +879,9 @@ final class SoundIcons extends Drawable {
         stroke(2f);
         box(4.5f, 6.5f, 19.5f, 21.5f, 2.6f);
         fill();
-        paint.setAlpha(110);
+        paint.setAlpha(alpha * 110 / 255);
         box(6f, 8f, 18f, 13f, 1.4f);
-        paint.setAlpha(255);
+        paint.setAlpha(alpha);
         circle(12f, 3.6f, 1.7f);
         stroke(1.4f);
         line(7.5f, 3.6f, 9f, 3.6f);

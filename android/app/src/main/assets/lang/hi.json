@@ -896,6 +896,8 @@
   "{} albums": "{} एल्बम",
   "{} folders": "{} फ़ोल्डर",
   "Find duplicate downloads": "डुप्लिकेट डाउनलोड खोजें",
+  "Couldn't check for duplicates": "डुप्लिकेट जाँचे नहीं जा सके",
+  "Couldn't delete the file": "फ़ाइल हटाई नहीं जा सकी",
   "No duplicate downloads found": "कोई डुप्लिकेट डाउनलोड नहीं मिला",
   "Duplicate downloads": "डुप्लिकेट डाउनलोड",
   "Keep": "रखें",

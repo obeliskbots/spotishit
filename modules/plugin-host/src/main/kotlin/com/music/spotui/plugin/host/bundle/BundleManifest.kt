@@ -120,6 +120,8 @@ data class BundleManifest(
         }
         if (version.isBlank()) {
             errors += "Missing extension version"
+        } else if (version in RESERVED_VERSIONS) {
+            errors += "Invalid extension version '$version'"
         }
         if (apiVersion < 1) {
             errors += "Invalid API version"
@@ -182,6 +184,9 @@ data class BundleManifest(
 
     companion object {
         private val ID_REGEX = Regex("^[a-zA-Z0-9._-]{3,128}$")
+
+        /** Each version is unpacked into a folder of that name, so these would replace other files. */
+        private val RESERVED_VERSIONS = setOf(".", "..", "data", "current.json", "current.json.tmp")
         private val CLASS_REGEX = Regex("^[a-zA-Z_][a-zA-Z0-9_.$]*$")
         private val VALID_SIGN_IN_VALUES = setOf(
             PluginContract.SignIn.NONE,

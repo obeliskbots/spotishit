@@ -21,6 +21,7 @@ import com.music.spotui.ui.plugins.PluginsActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -36,13 +37,19 @@ object LosslessSetupNotice {
     @JvmStatic
     fun afterLosslessOn(context: Context) {
         val host = SpotishitPlugins.host ?: return
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
-            val pending = withContext(Dispatchers.Default) {
-                runCatching {
-                    ExtensionSetups.pending(host, LosslessSources.active(LosslessSources.Use.PLAYBACK)).map { inAppLanguage(context, it) }
-                }.getOrDefault(emptyList())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        scope.launch {
+            try {
+                val pending = withContext(Dispatchers.Default) {
+                    runCatching {
+                        ExtensionSetups.pending(host, LosslessSources.active(LosslessSources.Use.PLAYBACK)).map { inAppLanguage(context, it) }
+                    }.getOrDefault(emptyList())
+                }
+                // The activity may have closed while the setups were read.
+                if (pending.isNotEmpty()) runCatching { show(context, pending) }
+            } finally {
+                scope.cancel()
             }
-            if (pending.isNotEmpty()) show(context, pending)
         }
     }
 
@@ -63,7 +70,7 @@ object LosslessSetupNotice {
                     ExtensionSetup.Kind.ACCOUNT -> Lang.format("{} needs an account", first.name)
                     ExtensionSetup.Kind.OTHER -> Lang.format("{} needs setting up", first.name)
                 },
-                body = first.setup.summary + " Until then, your other sources play your songs.",
+                body = Lang.format("{} Until then, your other sources play your songs.", first.setup.summary),
                 points = first.setup.steps,
                 primary = Lang.format("Set up {}", first.name),
                 secondary = "Later",

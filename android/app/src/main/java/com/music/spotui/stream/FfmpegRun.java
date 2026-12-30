@@ -86,6 +86,40 @@ final class FfmpegRun {
     }
 
     /**
+     * Splits a command line at its spaces. Inside double quotes a space is kept, {@code \"} is a
+     * quote and {@code \\} is a backslash. FFmpegKit's own parser keeps those backslashes, so a
+     * song called {@code "Heroes"} was tagged with them.
+     */
+    static String[] split(String command) {
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        StringBuilder part = new StringBuilder();
+        char quote = 0;
+        boolean started = false;
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (c == '\\' && quote == '"' && i + 1 < command.length()
+                    && (command.charAt(i + 1) == '"' || command.charAt(i + 1) == '\\')) {
+                part.append(command.charAt(++i));
+            } else if (quote == 0 && (c == '"' || c == '\'')) {
+                quote = c;
+                started = true;
+            } else if (c == quote) {
+                quote = 0;
+                started = true;
+            } else if (c == ' ' && quote == 0) {
+                if (started) parts.add(part.toString());
+                part.setLength(0);
+                started = false;
+            } else {
+                part.append(c);
+                started = true;
+            }
+        }
+        if (started) parts.add(part.toString());
+        return parts.toArray(new String[0]);
+    }
+
+    /**
      * Runs {@code arguments} with the given time limit. See {@link #run(String)}.
      *
      * @param arguments the FFmpeg command line without the leading {@code ffmpeg}
@@ -98,7 +132,7 @@ final class FfmpegRun {
         final long started = SystemClock.elapsedRealtime();
         final FFmpegSession session;
         try {
-            session = FFmpegKit.executeAsync("-loglevel debug " + arguments, ignored -> finished.countDown());
+            session = FFmpegKit.executeWithArgumentsAsync(split("-loglevel debug " + arguments), ignored -> finished.countDown());
         } catch (Throwable error) {
             Log.w(TAG, "ffmpeg did not start: " + error.getClass().getSimpleName() + " " + error.getMessage());
             return false;

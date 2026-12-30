@@ -72,7 +72,7 @@ object TvSyncStore {
     val phoneOnline: StateFlow<Boolean> = _phoneOnline.asStateFlow()
 
     fun bumpThemeRevision() {
-        _themeRevision.value = _themeRevision.value + 1
+        _themeRevision.update { it + 1 }
     }
 
     fun updateSyncProgress(progress: TvSyncProgress) {
@@ -173,6 +173,7 @@ object TvSyncStore {
         prefs(context).edit().putString(KEY_MOBILE_OPTIONS, json.encodeToString(options)).apply()
     }
 
+    @Synchronized
     fun nextSyncRevision(context: Context): Long {
         val p = prefs(context)
         val next = p.getLong(KEY_SYNC_REVISION, 0L) + 1L

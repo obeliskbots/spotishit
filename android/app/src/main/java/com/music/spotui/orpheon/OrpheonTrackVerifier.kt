@@ -355,7 +355,7 @@ object OrpheonTrackVerifier {
         }
         return runCatching {
             client.newCall(reqBuilder.build()).execute().use { response ->
-                if (response.code != 206 && response.code != 200) return@use null
+                if (response.code != 206 && !(response.code == 200 && startByte == 0L)) return@use null
                 val stream = response.body?.byteStream() ?: return@use null
                 val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
                 val buf = ByteArray(16 * 1024)

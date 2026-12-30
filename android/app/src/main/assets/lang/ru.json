@@ -879,6 +879,8 @@
   "{} albums": "Альбомов: {}",
   "{} folders": "Папок: {}",
   "Find duplicate downloads": "Найти дубликаты загрузок",
+  "Couldn't check for duplicates": "Не удалось найти дубликаты",
+  "Couldn't delete the file": "Не удалось удалить файл",
   "No duplicate downloads found": "Дубликаты загрузок не найдены",
   "Duplicate downloads": "Дубликаты загрузок",
   "Keep": "Оставить",

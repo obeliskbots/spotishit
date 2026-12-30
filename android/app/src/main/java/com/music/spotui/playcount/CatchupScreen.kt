@@ -292,23 +292,23 @@ private fun StatusGroup(state: SpotifyCatchup.Snapshot, countingOn: Boolean) {
     val context = LocalContext.current
     val running = state.running
     val headline = when {
-        running != null -> if (running.title.isBlank()) "Song" else Lang.name(running.title)
-        !state.enabled -> "Catchup is off"
+        running != null -> if (running.title.isBlank()) Lang.t("Song") else Lang.name(running.title)
+        !state.enabled -> Lang.t("Catchup is off")
         state.pending.isNotEmpty() -> Lang.view(SpotifyCatchup.plays(state.pending.size) + " to send")
-        state.sentCount > 0 -> "All caught up"
-        else -> "Nothing to send"
+        state.sentCount > 0 -> Lang.t("All caught up")
+        else -> Lang.t("Nothing to send")
     }
     val status = when {
-        !countingOn -> "Count plays on Spotify is off"
-        else -> state.status
+        !countingOn -> Lang.t("Count plays on Spotify is off")
+        else -> Lang.view(state.status)
     }
     val detail = when {
         running != null -> Lang.format("Sending {} of {} · {} / {}", running.number, running.total, clock(running.heardMs), clock(running.targetMs))
-        !state.enabled -> "Plays you miss offline are not kept"
+        !state.enabled -> Lang.t("Plays you miss offline are not kept")
         state.pending.isNotEmpty() -> listOf(duration(state.pendingMs), status).filter { it.isNotEmpty() }.joinToString(" · ")
-        state.savingNow -> "Keeping this song for later"
+        state.savingNow -> Lang.t("Keeping this song for later")
         state.sentCount > 0 -> Lang.view(SpotifyCatchup.plays(state.sentCount) + " · " + duration(state.sentMs) + " sent")
-        else -> "Plays Spotify misses show up here"
+        else -> Lang.t("Plays Spotify misses show up here")
     }
 
     // With nothing to send or being sent, the group leads with a centred emblem; otherwise one

@@ -62,8 +62,8 @@ object Spotify {
     @Volatile
     var accessToken: String? = null
         set(value) {
+            if (field != value) knownUserId = null
             field = value
-            if (value == null) knownUserId = null
             hooks.accessTokenChanged()
         }
 
@@ -480,7 +480,7 @@ object Spotify {
     suspend fun artistTopTracks(
         artistId: String,
         market: String = "US",
-    ): Result<ArtistTopTracksResponse> = answer { ArtistTopTracksResponse(tracks = ArtistCatalog.topTracks(artistId)) }
+    ): Result<ArtistTopTracksResponse> = answer { ArtistTopTracksResponse(tracks = ArtistCatalog.topTracks(artistId, market)) }
 
     /** The artists listed under "Fans also like" on an artist's page. */
     suspend fun artistRelatedArtists(artistId: String): Result<List<SpotifyArtist>> =
@@ -524,10 +524,22 @@ object Spotify {
 
     suspend fun search(
         query: String,
-        types: List<String> = listOf("track"),
+        types: List<String> = emptyList(),
         limit: Int = 20,
         offset: Int = 0,
-    ): Result<SpotifySearchResult> = answer { SearchCatalog.search(query, limit, offset) }
+    ): Result<SpotifySearchResult> = answer {
+        val result = SearchCatalog.search(query, limit, offset)
+        val wanted = types.map { it.lowercase() }.toSet()
+        val all = wanted.isEmpty()
+        result.copy(
+            tracks = if (all || "track" in wanted || "tracks" in wanted) result.tracks else null,
+            albums = if (all || "album" in wanted || "albums" in wanted) result.albums else null,
+            artists = if (all || "artist" in wanted || "artists" in wanted) result.artists else null,
+            playlists = if (all || "playlist" in wanted || "playlists" in wanted) result.playlists else null,
+            shows = if (all || "show" in wanted || "shows" in wanted || "podcast" in wanted || "podcasts" in wanted) result.shows else emptyList(),
+            episodes = if (all || "episode" in wanted || "episodes" in wanted) result.episodes else emptyList(),
+        )
+    }
 
     /**
      * Shows matching [query] from the catalog search: podcasts, or audiobooks when [audiobooks]

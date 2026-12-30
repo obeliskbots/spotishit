@@ -124,7 +124,7 @@ fun DangerousModeScreen(
             }
 
             Spacer(Modifier.height(16.dp))
-            PluginSectionTitle("Device setting")
+            PluginSectionTitle(Lang.t("Device setting"))
             PluginCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -145,14 +145,14 @@ fun DangerousModeScreen(
                     PluginSwitch(
                         checked = state.globalEnabledForNextStart,
                         onCheckedChange = { stateHolder.setGlobalEnabled(it) },
-                        modifier = Modifier.semantics { contentDescription = "Allow Dangerous Mode" },
+                        modifier = Modifier.semantics { contentDescription = Lang.t("Allow Dangerous Mode") },
                         enabled = state.available,
                     )
                 }
             }
 
             Spacer(Modifier.height(16.dp))
-            PluginSectionTitle("This plugin")
+            PluginSectionTitle(Lang.t("This plugin"))
             when {
                 state.approved -> {
                     PluginCard {
@@ -171,7 +171,7 @@ fun DangerousModeScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         PluginSecondaryButton(
-                            text = "Turn off Dangerous Mode for this plugin",
+                            text = Lang.t("Turn off Dangerous Mode for this plugin"),
                             onClick = { stateHolder.disableForPlugin() },
                             contentColor = extensionWarningColor(),
                         )
@@ -204,7 +204,7 @@ fun DangerousModeScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         PluginPrimaryButton(
-                            text = "Enable Dangerous Mode",
+                            text = Lang.t("Enable Dangerous Mode"),
                             onClick = { stateHolder.confirm() },
                             enabled = state.canConfirm,
                             color = extensionWarningColor(),

@@ -302,7 +302,7 @@ internal class DownloadBatch(val app: Context, val place: DownloadPlace, tracks:
             try {
                 val saved = place.saved(app, tracks)
                 main.post { applySaved(saved) }
-            } catch (error: RuntimeException) {
+            } catch (error: Throwable) {
                 DownloadPanel.log("Unable to check saved tracks", error)
                 main.post { scanFailed = true }
             }

@@ -148,15 +148,23 @@ object PlaylistImport {
             withContext(Dispatchers.Main) { progress(finished, found.get()) }
             return ImportRow(track, match)
         }
-        tracks.map { track -> async(Dispatchers.IO) { runCatching { lookUp(track) }.getOrNull() } }
+        tracks.map { track ->
+            async(Dispatchers.IO) {
+                runCatching { lookUp(track) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull()
+            }
+        }
             .awaitAll()
             .mapIndexed { index, row ->
                 async(Dispatchers.IO) {
-                    row ?: runCatching { lookUp(tracks[index]) }.getOrElse {
-                        // A server that refuses one song must not keep the others from the listener.
-                        if (it !is Spotify.SpotifyException || refused.incrementAndGet() == tracks.size) throw unreachable()
-                        ImportRow(tracks[index], null)
-                    }
+                    row ?: runCatching { lookUp(tracks[index]) }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        .getOrElse {
+                            // A server that refuses one song must not keep the others from the listener.
+                            if (it !is Spotify.SpotifyException || refused.incrementAndGet() == tracks.size) throw unreachable()
+                            ImportRow(tracks[index], null)
+                        }
                 }
             }
             .awaitAll()

@@ -878,6 +878,8 @@
   "{} albums": "Albumy: {}",
   "{} folders": "Foldery: {}",
   "Find duplicate downloads": "Znajdź zduplikowane pobrania",
+  "Couldn't check for duplicates": "Nie można sprawdzić duplikatów",
+  "Couldn't delete the file": "Nie można usunąć pliku",
   "No duplicate downloads found": "Nie znaleziono zduplikowanych pobrań",
   "Duplicate downloads": "Zduplikowane pobrania",
   "Keep": "Zachowaj",

@@ -21,6 +21,7 @@ import com.music.spotui.plugin.host.bundle.ExternalLinkDecision
 import com.music.spotui.plugin.host.discovery.ApiCompatibilityChecker
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +50,12 @@ internal class ExternalInstalls(
     @Volatile
     private var pending: Pending? = null
 
+    /**
+     * Grows each time the sheet closes or opens for something else, so a check that is still running
+     * then does not bring the closed sheet back.
+     */
+    private val turn = AtomicInteger()
+
     /** The files that are deleted when the sheet closes: a copy of the opened file, and its icon. */
     @Volatile
     private var temporaryFiles: List<File> = emptyList()
@@ -62,9 +69,11 @@ internal class ExternalInstalls(
             return
         }
         _state.value = ExternalInstallState.Loading
+        val mine = turn.get()
         if (catalogs.current?.extensions.orEmpty().none { it.id == cleanId }) {
             refreshCatalog(true)
         }
+        if (turn.get() != mine) return
         val catalog = catalogs.current
         val decision = ExternalBundleVerifier.verifyCatalogLink(
             extensionId = cleanId,
@@ -92,15 +101,31 @@ internal class ExternalInstalls(
         if (deleteFileOnDismiss) temporary += file
         temporaryFiles = temporary
         _state.value = ExternalInstallState.Loading
+        val mine = turn.get()
         if (catalogs.current == null) {
             refreshCatalog(false)
         }
-        val checked = withContext(Dispatchers.IO) { check(file, displayName, temporary) }
+        val result = withContext(Dispatchers.IO) { runCatching { check(file, displayName, temporary) } }
+        if (turn.get() != mine) {
+            temporary.forEach { left -> runCatching { left.delete() } }
+            return
+        }
+        val (action, checked) = result.getOrElse { error ->
+            temporary.forEach { left -> runCatching { left.delete() } }
+            pending = null
+            _state.value = ExternalInstallState.Refused(
+                name = displayName,
+                reason = "Extension file could not be read.",
+            )
+            return
+        }
         temporaryFiles = temporary.toList()
+        pending = action
         _state.value = checked
     }
 
-    private fun check(file: File, displayName: String?, temporary: MutableList<File>): ExternalInstallState {
+    /** What a tap on Install does with [file], or null, and what the sheet shows for it. */
+    private fun check(file: File, displayName: String?, temporary: MutableList<File>): Pair<Pending?, ExternalInstallState> {
         val catalog = catalogs.current
         val decision = ExternalBundleVerifier.verifyBundleFile(
             bundleFile = file,
@@ -111,7 +136,7 @@ internal class ExternalInstalls(
             compatibilityChecker = hostProvider()?.compatibilityChecker ?: ApiCompatibilityChecker(),
         )
         return when (decision) {
-            is ExternalBundleDecision.Refused -> ExternalInstallState.Refused(
+            is ExternalBundleDecision.Refused -> null to ExternalInstallState.Refused(
                 name = decision.name,
                 reason = decision.reason,
                 iconUrl = decision.catalogEntry?.iconUrl?.ifBlank { null } ?: iconFile(decision.iconBytes, temporary),
@@ -121,8 +146,7 @@ internal class ExternalInstalls(
                 val iconUrl = decision.catalogEntry?.iconUrl?.ifBlank { null }
                     ?: iconFile(decision.inspection.iconBytes, temporary)
                 val preview = previewOf(decision, iconUrl)
-                pending = Pending.FromFile(file, decision.verified, decision.publisherId, preview)
-                ExternalInstallState.Ready(preview)
+                Pending.FromFile(file, decision.verified, decision.publisherId, preview) to ExternalInstallState.Ready(preview)
             }
         }
     }
@@ -196,7 +220,10 @@ internal class ExternalInstalls(
 
     /** Installs what the sheet shows. */
     suspend fun confirm() {
+        if (_state.value is ExternalInstallState.Installing) return
         val action = pending ?: return
+        // Claim the pending action so a second tap cannot install it twice.
+        pending = null
         val host = hostProvider()
         if (host == null) {
             _state.value = ExternalInstallState.Refused(name = null, reason = "Extension runtime is not ready.")
@@ -219,6 +246,14 @@ internal class ExternalInstalls(
         val preview = action.preview
         if (preview.publisherKind == ExtensionPublisherKind.Unverified && !preferences.developerMode) {
             refused(preview, ExternalBundleVerifier.REFUSED_UNTRUSTED_MESSAGE)
+            return
+        }
+        // An unverified file would take over the logins and data saved for a verified extension.
+        val existing = host.bundleRepository.findInstalled(preview.id)
+        if (preview.publisherKind == ExtensionPublisherKind.Unverified && existing != null &&
+            !existing.signerKeyHex.startsWith("unverified:")
+        ) {
+            refused(preview, "A verified extension with this ID is installed. Remove it first to install this file.")
             return
         }
         _state.value = ExternalInstallState.Installing(preview, null)
@@ -264,6 +299,7 @@ internal class ExternalInstalls(
     }
 
     private fun reset() {
+        turn.incrementAndGet()
         pending = null
         val files = temporaryFiles
         temporaryFiles = emptyList()

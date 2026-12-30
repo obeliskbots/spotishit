@@ -148,8 +148,19 @@ object OrpheonInstaller {
         client.newCall(request).execute().use { response ->
             require(response.isSuccessful) { "The address answered HTTP ${response.code}" }
             val body = response.body ?: error("The address returned no file")
-            target.outputStream().use { output -> body.byteStream().copyTo(output) }
-            require(target.length() <= 20L * 1024 * 1024) { "The package is larger than 20 MB" }
+            val limit = 20L * 1024 * 1024
+            var total = 0L
+            target.outputStream().use { output ->
+                val input = body.byteStream()
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    require(total <= limit) { "The package is larger than 20 MB" }
+                    output.write(buffer, 0, read)
+                }
+            }
         }
     }
 }

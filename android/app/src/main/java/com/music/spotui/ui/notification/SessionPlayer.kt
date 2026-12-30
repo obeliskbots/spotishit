@@ -157,6 +157,8 @@ internal class SessionPlayer(base: Player, private val service: PlaybackService)
             durationUs,
             seekable,
             state.title.value,
+            state.singer.value,
+            state.album.value,
             state.coverUri.value,
         )
         val cached = carTimeline
@@ -546,9 +548,9 @@ internal class SessionPlayer(base: Player, private val service: PlaybackService)
         return showsStart() || super.getPlayWhenReady()
     }
 
-    override fun hasNextMediaItem(): Boolean = true
+    override fun hasNextMediaItem(): Boolean = getNextMediaItemIndex() != C.INDEX_UNSET
 
-    override fun hasPreviousMediaItem(): Boolean = true
+    override fun hasPreviousMediaItem(): Boolean = getPreviousMediaItemIndex() != C.INDEX_UNSET
 
     /**
      * Seeks the current song to [positionMs]. While the session wraps the phone's own player,

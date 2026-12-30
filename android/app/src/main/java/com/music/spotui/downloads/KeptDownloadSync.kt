@@ -10,6 +10,7 @@
  */
 package com.music.spotui.downloads
 
+import kotlinx.coroutines.CancellationException
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
@@ -226,7 +227,11 @@ object KeptDownloadSync {
         if (last != null && now - last < OPEN_GAP_MS) return
         scope.launch {
             if (!KeptDownloads.isKept(app, kind, id) || KeptDownloads.paused(app, kind, id) || !allowedNow(app)) return@launch
-            openedAt[key] = now
+            synchronized(openedAt) {
+                val opened = openedAt[key]
+                if (opened != null && now - opened < OPEN_GAP_MS) return@launch
+                openedAt[key] = now
+            }
             val missing = KeptDownloads.toDownload(app, songs, saved + DownloadFolder.outOfReach(app), SONGS_ON_OPEN)
             KeptDownloads.record(app, kind, id, songs.size, songs.count { it.id in saved }, 0, null)
             if (missing.isEmpty()) return@launch
@@ -250,10 +255,16 @@ object KeptDownloadSync {
         val flow = if (list.kind == KeptDownloads.LIKED) LikedAdditions.joined(app, api.getLikedSongs())
         else Additions.joined(app, list.id, api.getPlaylistSongs(list.id))
         var last: List<SongsModel>? = null
-        runCatching {
+        try {
             flow.collect { response -> if (response is Response.Success) last = response.data }
-        }.onFailure { Log.w(TAG, "${list.name} not read: ${it.message}") }
-        last
+            last
+        } catch (stopped: CancellationException) {
+            // The time limit ran out: a list read only in part must not count as the whole list.
+            throw stopped
+        } catch (error: Exception) {
+            Log.w(TAG, "${list.name} not read: ${error.message}")
+            null
+        }
     }
 
     /**

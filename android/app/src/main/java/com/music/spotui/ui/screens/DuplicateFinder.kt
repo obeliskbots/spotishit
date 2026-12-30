@@ -87,15 +87,23 @@ internal class DuplicateFinder(private val context: Context, private val scope: 
         if (scanning) return
         scanning = true
         scope.launch {
-            val found = withContext(Dispatchers.IO) { DownloadRecognition.scanDuplicates(context) }
-            // An empty result needs no decision, so it is reported on the notice pill.
-            if (found.isEmpty()) {
-                groups = null
-                AppNotice.show(Lang.t("No duplicate downloads found"), AppNoticeKind.SUCCESS)
-            } else {
-                groups = found
+            try {
+                val found = withContext(Dispatchers.IO) { DownloadRecognition.scanDuplicates(context) }
+                // An empty result needs no decision, so it is reported on the notice pill.
+                if (found.isEmpty()) {
+                    groups = null
+                    AppNotice.show(Lang.t("No duplicate downloads found"), AppNoticeKind.SUCCESS)
+                } else {
+                    groups = found
+                }
+            } catch (stopped: kotlinx.coroutines.CancellationException) {
+                throw stopped
+            } catch (failed: Exception) {
+                android.util.Log.w("Spotishit", "duplicate downloads step failed", failed)
+                AppNotice.error(Lang.t("Couldn't check for duplicates"))
+            } finally {
+                scanning = false
             }
-            scanning = false
         }
     }
 
@@ -138,7 +146,14 @@ internal class DuplicateFinder(private val context: Context, private val scope: 
         val tail = waiting.drop(1)
         scope.launch {
             if (head != null) {
-                withContext(Dispatchers.IO) { runCatching { PublicFiles.delete(context, head) } }
+                val removed = withContext(Dispatchers.IO) { runCatching { PublicFiles.delete(context, head) } }
+                if (removed.isFailure || removed.getOrDefault(0) <= 0) {
+                    removing = emptyList()
+                    waiting = emptyList()
+                    groups = chosen
+                    AppNotice.error(Lang.t("Couldn't delete the file"))
+                    return@launch
+                }
             }
             if (tail.isEmpty()) finish(chosen) else removeEach(tail, chosen)
         }
@@ -147,14 +162,24 @@ internal class DuplicateFinder(private val context: Context, private val scope: 
     /** Deletes [uris] one after the other, up to one that the system has to ask about. */
     private fun removeEach(uris: List<Uri>, chosen: List<DownloadRecognitionRules.DuplicateGroup>) {
         scope.launch {
-            withContext(Dispatchers.IO) { PublicFiles.allowed(context, true) }
-            for ((index, uri) in uris.withIndex()) {
-                val question = withContext(Dispatchers.IO) { questionFor(uri) } ?: continue
-                waiting = uris.subList(index, uris.size)
-                ask(question)
-                return@launch
+            try {
+                withContext(Dispatchers.IO) { PublicFiles.allowed(context, true) }
+                for ((index, uri) in uris.withIndex()) {
+                    val question = withContext(Dispatchers.IO) { questionFor(uri) } ?: continue
+                    waiting = uris.subList(index, uris.size)
+                    ask(question)
+                    return@launch
+                }
+                finish(chosen)
+            } catch (stopped: kotlinx.coroutines.CancellationException) {
+                throw stopped
+            } catch (failed: Exception) {
+                android.util.Log.w("Spotishit", "duplicate downloads step failed", failed)
+                removing = emptyList()
+                waiting = emptyList()
+                groups = chosen
+                AppNotice.error(Lang.t("Couldn't delete the file"))
             }
-            finish(chosen)
         }
     }
 
@@ -171,14 +196,22 @@ internal class DuplicateFinder(private val context: Context, private val scope: 
     private fun finish(chosen: List<DownloadRecognitionRules.DuplicateGroup>) {
         val extras = chosen.flatMap { it.remove }
         scope.launch {
-            withContext(Dispatchers.IO) {
-                DownloadRecognition.deleteConfirmedPrivateDuplicates(extras)
-                DownloadRecognition.onDuplicatesDeleted(context, chosen)
+            try {
+                withContext(Dispatchers.IO) {
+                    DownloadRecognition.deleteConfirmedPrivateDuplicates(extras)
+                    DownloadRecognition.onDuplicatesDeleted(context, chosen)
+                }
+                onRemoved()
+            } catch (stopped: kotlinx.coroutines.CancellationException) {
+                throw stopped
+            } catch (failed: Exception) {
+                android.util.Log.w("Spotishit", "duplicate downloads step failed", failed)
+                AppNotice.error(Lang.t("Couldn't delete the file"))
+            } finally {
+                removing = emptyList()
+                waiting = emptyList()
+                groups = null
             }
-            onRemoved()
-            removing = emptyList()
-            waiting = emptyList()
-            groups = null
         }
     }
 }
@@ -208,7 +241,7 @@ internal fun DuplicateDialog(
         onDismissRequest = onDismiss,
         containerColor = ZiroSurfaceRaised,
         shape = RoundedCornerShape(16.dp),
-        title = { DownloadText("Duplicate downloads", 18.sp, weight = FontWeight.SemiBold) },
+        title = { DownloadText(Lang.t("Duplicate downloads"), 18.sp, weight = FontWeight.SemiBold) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),

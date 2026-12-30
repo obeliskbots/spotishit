@@ -85,7 +85,6 @@ object CastMediaServer {
         val executor = ThreadPoolExecutor(0, 6, 30, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue()) { r ->
             Thread(r, "Spotishit-cast-serve").apply { isDaemon = true }
         }
-        executor.rejectedExecutionHandler = ThreadPoolExecutor.DiscardPolicy()
         pool = executor
         Thread({ acceptLoop(socket) }, "Spotishit-cast-accept").apply { isDaemon = true }.start()
         Log.i(TAG, "serving on port ${socket.localPort}")
@@ -173,7 +172,12 @@ object CastMediaServer {
                 runCatching { client.close() }
                 break
             }
-            executor.execute { handle(client) }
+            try {
+                executor.execute { handle(client) }
+            } catch (error: java.util.concurrent.RejectedExecutionException) {
+                // All workers are busy: close the connection so the receiver can retry.
+                runCatching { client.close() }
+            }
         }
     }
 
@@ -248,12 +252,28 @@ object CastMediaServer {
         val resolver = app.contentResolver
         val type = resolver.getType(uri) ?: "audio/mpeg"
         val length = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-        if (length <= 0L) {
+        if (length == 0L) {
             TvLanHttp.writeResponse(output, 404, contentType = "text/plain")
             return
         }
+        if (length < 0L) {
+            val input = resolver.openInputStream(uri)
+            if (input == null) {
+                TvLanHttp.writeResponse(output, 404, contentType = "text/plain")
+                return
+            }
+            input.use { stream ->
+                val head = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nConnection: close\r\n\r\n"
+                output.write(head.toByteArray(StandardCharsets.ISO_8859_1))
+                if (!headOnly) stream.copyTo(output)
+                output.flush()
+            }
+            return
+        }
         TvLanHttp.writeRangedResponse(output, length, type, rangeHeader, headOnly, mapOf(TvLanHttp.HEADER_MIME to type)) { start, count, sink ->
-            resolver.openInputStream(uri)?.use { TvLanHttp.copyRange(it, start, count, sink) }
+            val input = resolver.openInputStream(uri)
+                ?: throw java.io.IOException("Cannot open $uri")
+            input.use { TvLanHttp.copyRange(it, start, count, sink) }
         }
     }
 

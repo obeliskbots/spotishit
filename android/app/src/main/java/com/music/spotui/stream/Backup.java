@@ -93,7 +93,8 @@ public final class Backup extends FilePage {
         "Home glow",
         "Vibes",
         "Followed podcasts",
-        "Podcast progress"
+        "Podcast progress",
+        "Pages"
     };
 
     /**

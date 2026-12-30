@@ -55,11 +55,12 @@ object SourceColors {
     val sources: StateFlow<Map<String, Source>> = sourcesNow.asStateFlow()
 
     /** Reads the picked colours once. */
+    @Synchronized
     fun load(context: Context) {
         if (loaded) return
-        loaded = true
         val prefs = context.applicationContext.getSharedPreferences(PREFS, 0)
         chosenNow.value = prefs.all.mapNotNull { (key, value) -> (value as? Long)?.let { key to it } }.toMap()
+        loaded = true
     }
 
     /** Stores [color] for extension [id]; null returns it to the extension's default. */

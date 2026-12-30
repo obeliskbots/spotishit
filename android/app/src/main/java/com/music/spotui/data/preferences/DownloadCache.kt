@@ -277,6 +277,14 @@ fun savedFilesLoaded(context: Context, query: String): Boolean =
 fun savedPlaybackPath(context: Context, song: SongsModel?, query: String): String? {
     // A file of the phone's music library plays from its own address.
     if (query.startsWith("content://")) return query
+    indexedDownloadPath(context, song, query)?.let { return it }
+    if (EpisodeDownloads.isEpisode(query)) return null
+    return com.music.spotui.stream.DownloadRecognition.playbackPath(context, song, query)
+        ?: PlaylistFiles.address(context, query)
+}
+
+/** The file the download index holds for a song, leaving out files only recognised as that song. */
+fun indexedDownloadPath(context: Context, song: SongsModel?, query: String): String? {
     val index = index(context)
     val exact = song?.let { index.get(it.id.toString()) }
     if (exact != null && opens(context, exact.path)) return exact.path
@@ -285,9 +293,7 @@ fun savedPlaybackPath(context: Context, song: SongsModel?, query: String): Strin
             entry.song.spotifyTrackId == song?.spotifyTrackId)) &&
             opens(context, entry.path)
     }?.let { return it.path }
-    if (EpisodeDownloads.isEpisode(query)) return null
-    return com.music.spotui.stream.DownloadRecognition.playbackPath(context, song, query)
-        ?: PlaylistFiles.address(context, query)
+    return null
 }
 
 /** The addresses of the podcast episodes saved on the phone. Reads the disk; call off the main thread. */
@@ -336,6 +342,8 @@ private fun exportFile(context: Context, song: SongsModel, path: String): Boolea
         "wav", "wave" -> "audio/wav"
         "m4a", "mp4" -> "audio/mp4"
         "mp3" -> "audio/mpeg"
+        "ogg", "opus" -> "audio/ogg"
+        "aac" -> "audio/aac"
         else -> "audio/*"
     }
     val displayName = "${sanitizeFileName("${song.singer} - ${song.title}")}.$extension"

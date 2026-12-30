@@ -200,6 +200,8 @@ object AppUpdate {
         refused("not handed over: ${error.message}")
     } catch (error: SecurityException) {
         refused("not allowed: ${error.message}")
+    } catch (error: Exception) {
+        refused("not handed over: ${error.message}")
     }
 
     /** Gives [file] to Android's installer. The [InstallProfile] only makes the new version faster, so the file goes alone without it. */

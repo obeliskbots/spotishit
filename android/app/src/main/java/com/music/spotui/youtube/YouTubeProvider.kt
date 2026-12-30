@@ -233,7 +233,7 @@ internal class YouTubeProvider(context: Context) : BuiltInProvider {
             val mimeType = format.mimeType.substringBefore(';').trim()
             val opus = "opus" in format.mimeType
             val codec = if (opus) "opus" else "aac"
-            val kbps = (format.averageBitrate ?: format.bitrate) / 1000
+            val kbps = (format.averageBitrate?.takeIf { it > 0 } ?: format.bitrate) / 1000
             return AudioMetadata(
                 mimeType = mimeType,
                 container = if (mimeType.endsWith("webm")) "webm" else "m4a",

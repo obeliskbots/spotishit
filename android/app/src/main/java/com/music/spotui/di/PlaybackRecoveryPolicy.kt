@@ -155,6 +155,9 @@ internal object PlaybackRecoveryPolicy {
         }
         is PluginHostError.PinnedUnavailable -> error.causeError?.let(::isNetworkPluginError) == true
         is PluginHostError.PluginReported -> {
+            // An explicit quota deadline is more specific than HTTP 429 in the message.
+            if (error.pluginError.code == PluginContract.ErrorCode.ERROR_RATE_LIMITED &&
+                error.pluginError.retryAfterMs > SHORT_LIMIT_MS) return false
             if (error.pluginError.code == PluginContract.ErrorCode.ERROR_NETWORK) return true
             val text = "${error.pluginError.message} ${error.pluginError.userMessage.orEmpty()}".lowercase()
             if (ServerFailures.named(text)) return true
@@ -203,7 +206,53 @@ internal object PlaybackRecoveryPolicy {
         else -> isNetworkPluginError(error)
     }
 
+    /** A definitive miss plus long quota waits is different from an all-provider outage. */
+    fun missingWithLongQuota(error: PluginHostError): Boolean {
+        if (error !is PluginHostError.AllProvidersFailed) return false
+        var missing = false
+        var longWait = false
+        for (leaf in leafErrors(error)) {
+            if (leaf !is PluginHostError.PluginReported) return false
+            when (leaf.pluginError.code) {
+                PluginContract.ErrorCode.ERROR_NOT_FOUND -> {
+                    if (isNetworkPluginError(leaf)) return false
+                    missing = true
+                }
+                PluginContract.ErrorCode.ERROR_RATE_LIMITED -> {
+                    if (leaf.pluginError.retryAfterMs <= SHORT_LIMIT_MS) return false
+                    longWait = true
+                }
+                else -> return false
+            }
+        }
+        return missing && longWait
+    }
+
     private const val SHORT_LIMIT_MS = 10L * 60_000L
+
+    /**
+     * True when the sources gave no answer about the song because they want a sign-in or a key: at
+     * least one refused for that reason, and every other one only takes no requests for now. The
+     * next song would meet the same refusal, so the queue stays and the listener is told why.
+     */
+    fun isSignInOnlyError(error: PluginHostError): Boolean =
+        leafErrors(error).let { leaves ->
+            leaves.any(::isSignInRefusal) && leaves.all { isSignInRefusal(it) || isRateLimitPluginError(it) }
+        }
+
+    /** The text of the first sign-in refusal in [error], or null when it gave none. */
+    fun signInMessage(error: PluginHostError): String? =
+        leafErrors(error).firstOrNull(::isSignInRefusal)?.userMessage?.takeIf { it.isNotBlank() }
+
+    private fun isSignInRefusal(error: PluginHostError): Boolean =
+        error is PluginHostError.PluginReported &&
+            error.pluginError.code == PluginContract.ErrorCode.ERROR_AUTH_REQUIRED
+
+    private fun leafErrors(error: PluginHostError): List<PluginHostError> = when (error) {
+        is PluginHostError.AllProvidersFailed -> error.attempts.flatMap { leafErrors(it.error) }
+        is PluginHostError.PinnedUnavailable -> error.causeError?.let(::leafErrors) ?: listOf(error)
+        else -> listOf(error)
+    }
 
     /**
      * Whether a failed playback request may advance to the next queue track.

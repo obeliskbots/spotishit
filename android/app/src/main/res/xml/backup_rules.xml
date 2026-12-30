@@ -4,5 +4,6 @@
 <full-backup-content>
     <exclude domain="root" path="app_webview/" />
     <exclude domain="sharedpref" path="spotify_playback_secrets.xml" />
+    <exclude domain="sharedpref" path="spotify_session.xml" />
     <exclude domain="root" path="app_webview_spotify_playback/" />
 </full-backup-content>

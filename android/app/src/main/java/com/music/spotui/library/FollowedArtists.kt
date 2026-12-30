@@ -202,7 +202,7 @@ object FollowedArtists {
         changedAt[artistId] = SystemClock.elapsedRealtime()
         _states.value += artistId to follow
         // The record on the phone also names the artists whose new releases are announced.
-        if (follow) addFollowedArtist(app, artistId, name) else removeFollowedArtist(app, artistId)
+        if (follow) addFollowedArtist(app, artistId, name, HomeCache.scope(app).owner) else removeFollowedArtist(app, artistId)
     }
 
     private fun followedStates(ids: Collection<String>): Map<String, Boolean> = ids.filter { it.isNotBlank() }.associateWith { true }

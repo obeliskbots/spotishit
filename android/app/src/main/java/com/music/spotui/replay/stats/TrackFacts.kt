@@ -77,15 +77,21 @@ object TrackFacts {
      * or are not Spotify track ids. Ids queued within [BATCH_DELAY_MS] of each other share a request.
      */
     fun request(context: Context, trackIds: Collection<String>) {
-        if (!pending.addAll(trackIds.filter(::isMissing))) return
+        val added = pending.addAll(trackIds.filter(::isMissing))
         if (drain?.isActive == true) return
+        if (!added && pending.isEmpty()) return
         val app = context.applicationContext
         drain = scope.launch {
             delay(BATCH_DELAY_MS)
-            while (pending.isNotEmpty()) {
-                val batch = pending.take(Spotify.TRACKS_PER_DECORATE)
-                pending.removeAll(batch.toSet())
-                if (!fetch(app, batch)) break
+            try {
+                while (pending.isNotEmpty()) {
+                    val batch = pending.take(Spotify.TRACKS_PER_DECORATE)
+                    pending.removeAll(batch.toSet())
+                    if (!fetch(app, batch)) break
+                }
+            } catch (error: Exception) {
+                android.util.Log.w("Spotishit", "track facts not read", error)
+                pending.clear()
             }
         }
     }

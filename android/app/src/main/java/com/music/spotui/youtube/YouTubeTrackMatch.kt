@@ -242,6 +242,10 @@ object YouTubeTrackMatch {
     private suspend fun keep(target: Target, wanted: Wanted, key: String, best: Candidate?, of: Int) {
         Log.i(TAG, "${wanted.name} match for ${target.trackId}: ${best?.videoId ?: "none"} of $of")
         stored[key] = Stored(best, System.currentTimeMillis())
+        if (stored.size > MAX_KEPT) {
+            stored.entries.sortedBy { it.value.at }.take(stored.size - MAX_KEPT)
+                .forEach { stored.remove(it.key, it.value) }
+        }
         save()
     }
 

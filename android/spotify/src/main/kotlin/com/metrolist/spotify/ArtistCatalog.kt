@@ -36,8 +36,8 @@ internal object ArtistCatalog {
         )
     }
 
-    suspend fun topTracks(artistId: String): List<SpotifyTrack> =
-        topTrackObjects(artistUnion(artistId)).map { parseGqlTrack(it) }
+    suspend fun topTracks(artistId: String, market: String? = null): List<SpotifyTrack> =
+        topTrackObjects(artistUnion(artistId, market)).map { parseGqlTrack(it) }
 
     suspend fun relatedArtists(artistId: String): List<SpotifyArtist> = relatedArtistsIn(artistUnion(artistId))
 
@@ -71,10 +71,11 @@ internal object ArtistCatalog {
     }
 
     /** The answer of the query behind an artist's page. */
-    private suspend fun artistUnion(artistId: String): JsonObject {
+    private suspend fun artistUnion(artistId: String, market: String? = null): JsonObject {
         val variables = buildJsonObject {
             put("uri", "spotify:artist:$artistId")
             put("locale", "")
+            if (!market.isNullOrBlank()) put("market", market)
         }
         return queryData("queryArtistOverview", variables, allowPublicToken = true)?.obj("artistUnion")
             ?: throw invalidAnswer("queryArtistOverview")

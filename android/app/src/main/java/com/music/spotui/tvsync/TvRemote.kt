@@ -91,6 +91,11 @@ object TvRemote {
             }
         }
         val cmd = command.optString("cmd")
+        if (cmd == "sound") {
+            // Disk commit and audio rebuild stay on this worker, not on the UI thread.
+            applySound(context, command.optJSONObject("prefs"))
+            return state(context, full = command.optBoolean("full", false))
+        }
         onMain {
             val c = controller
             when (cmd) {
@@ -101,9 +106,13 @@ object TvRemote {
                 "previous" -> c?.previous()
                 "seek" -> SongPlayer.seekTo(command.optLong("positionMs", 0L).coerceAtLeast(0L))
                 "seekBy" -> {
-                    val target = SongPlayer.getCurrentPosition() + command.optLong("deltaMs", 0L)
+                    val current = SongPlayer.getCurrentPosition()
+                    val delta = command.optLong("deltaMs", 0L)
+                    val target = current + delta
                     val duration = SongPlayer.getDuration()
-                    SongPlayer.seekTo(if (duration > 0L) target.coerceIn(0L, (duration - 500L).coerceAtLeast(0L)) else target.coerceAtLeast(0L))
+                    val end = if (duration > 0L) (duration - 500L).coerceAtLeast(current) else Long.MAX_VALUE
+                    val wanted = if (delta >= 0L) target.coerceIn(current, end) else target.coerceAtLeast(0L)
+                    SongPlayer.seekTo(wanted)
                 }
                 "volume" -> {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager

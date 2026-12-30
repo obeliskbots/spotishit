@@ -68,7 +68,8 @@ internal class SongDownloads(
     private var batchJob: Job? = null
 
     /** The songs that were stopped since their request began, for one that has not reached its source yet. */
-    private val stopped = HashSet<String>()
+    private val activeTokens = mutableMapOf<String, Long>()
+    private val stopped = mutableSetOf<Long>()
 
     /** The songs of playlists and albums that wait for their turn, and those that had it and are on their way. */
     private val batchQueue = ArrayDeque<SongsModel>()
@@ -127,6 +128,7 @@ internal class SongDownloads(
 
     /** Ends the row of [query], whose download the listener called off, without a result. */
     fun calledOff(query: String) {
+        activeTokens.remove(query)?.let { stopped.remove(it) }
         rows.forget(query)
         running.remove(query)
         percents.remove(query)
@@ -142,6 +144,7 @@ internal class SongDownloads(
         val expired = rows.expire(System.currentTimeMillis(), DownloadRules.rowLimitMs())
         if (expired.isEmpty()) return
         expired.forEach { query ->
+            activeTokens.remove(query)?.let { stopped.remove(it) }
             running.remove(query)
             percents.remove(query)
             DownloadActivity.finished(query, false)
@@ -193,22 +196,42 @@ internal class SongDownloads(
             onComplete(false)
             return
         }
-        KeptDownloads.wanted(appContext, query)
         // An episode stays in the app's own storage, which needs no permission.
-        if (!episode) PublicFiles.ask(appContext)
-        stopped -= query
-        showRow(query, song)
+        activeTokens[query] = token
+        val delivered = java.util.concurrent.atomic.AtomicBoolean()
         val finish: (Boolean) -> Unit = { ok ->
-            finishRow(query, token, ok)
-            onComplete(ok)
+            if (delivered.compareAndSet(false, true)) {
+                scope.launch(Dispatchers.Main.immediate) {
+                    val current = activeTokens.remove(query, token)
+                    val accepted = ok && token !in stopped && current
+                    stopped.remove(token)
+                    try { if (current) finishRow(query, token, accepted) }
+                    finally { onComplete(accepted) }
+                }
+            }
+        }
+        fun live() = activeTokens[query] == token && token !in stopped && rows.isDownloading(query)
+        // Publish the row before returning. A cancellation may arrive before dispatch.
+        try {
+            showRow(query, song)
+        } catch (failure: Throwable) {
+            finish(false)
+            throw failure
         }
         scope.launch(Dispatchers.Main) {
+            try {
+            if (!live()) {
+                finish(false)
+                return@launch
+            }
+            KeptDownloads.wanted(appContext, query)
+            if (!episode) PublicFiles.ask(appContext)
             // A download again keeps the saved file until the new one replaces it, so a saved
             // song is not treated as done.
             val again = PluginRoutes.isRedownload(query) && PluginRoutes.downloadRouted(query)
             val saved = !again && withContext(Dispatchers.IO) { isDownloaded(appContext, song) }
-            if (saved || query in stopped) {
-                finish(saved)
+            if (saved || !live()) {
+                finish(saved && live())
                 return@launch
             }
             if (episode) {
@@ -228,7 +251,11 @@ internal class SongDownloads(
             val reused = !PluginRoutes.downloadRouted(query) && withContext(Dispatchers.IO) {
                 DownloadReuse.start(appContext, resolved, finish)
             }
-            if (!reused && !DownloadRequest.start(appContext, resolved, finish)) finish(false)
+                if (!reused && (!live() || !DownloadRequest.start(appContext, resolved, finish))) finish(false)
+            } catch (failure: Throwable) {
+                finish(false)
+                if (failure is kotlinx.coroutines.CancellationException || failure is Error) throw failure
+            }
         }
     }
 
@@ -269,6 +296,7 @@ internal class SongDownloads(
         val appContext = context.applicationContext
         scope.launch(Dispatchers.Main) {
             val queued = batchQueue.mapTo(HashSet()) { it.url }
+            queued += batchOnTheWay
             songs.filterIsInstance<SongsModel>().filterTo(batchQueue) {
                 it.url.isNotBlank() && queued.add(it.url) && !isDownloading(it.url)
             }
@@ -331,7 +359,7 @@ internal class SongDownloads(
         batchQueue.removeAll { it.url in wanted }
         val (episodes, songs) = wanted.partition { EpisodeDownloads.isEpisode(it) }
         episodes.forEach { EpisodeDownloads.cancel(it) }
-        stopped += songs.filter(rows::isDownloading)
+        songs.mapNotNullTo(stopped) { activeTokens[it] }
         (ProviderBridge.current() as? PluginProviderBridge)?.cancelDownloads(songs)
     }
 

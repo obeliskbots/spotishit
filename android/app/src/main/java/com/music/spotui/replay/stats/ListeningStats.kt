@@ -227,7 +227,7 @@ object ListeningStats {
      * than writing every time a track ticks over.
      */
     fun flush() {
-        if (ready && synchronized(lock) { dirty }) writer.launch { store(whole = false) }
+        if (ready && (failedBuckets.isNotEmpty() || synchronized(lock) { dirty })) writer.launch { store(whole = false) }
     }
 
     /** Has the file of the open month hold everything, for a caller that is about to read it. */
@@ -239,7 +239,9 @@ object ListeningStats {
     internal fun writeWhole() = runBlocking { flushAndAwait() }
 
     /** Adds what was heard to the list beside the open month, or writes the [whole] month when that is asked for or needed. */
+    private val failedBuckets = java.util.concurrent.ConcurrentHashMap<String, StoredBucket>()
     private suspend fun store(whole: Boolean) = writeLock.withLock {
+        failedBuckets.values.toList().forEach { write(it.month, it) }
         val key: String
         val new: List<Heard>
         synchronized(lock) {
@@ -293,7 +295,13 @@ object ListeningStats {
             changesOf(key).clear()
             version++
         }.onFailure { Log.w(TAG, "Could not write listening bucket $key", it) }
-        synchronized(lock) { if (open?.key == key) rewrite = written.isFailure }
+        if (written.isFailure) failedBuckets[key] = snapshot else failedBuckets.remove(key)
+        synchronized(lock) {
+            if (open?.key == key) {
+                rewrite = written.isFailure
+                if (rewrite) dirty = true
+            }
+        }
     }
 
     /**
@@ -303,14 +311,8 @@ object ListeningStats {
      */
     @OptIn(ExperimentalSerializationApi::class)
     private fun writeTo(folder: File, key: String, bucket: StoredBucket) {
-        val file = File(folder, "$key.json")
-        val temporary = File(folder, "$key.json.tmp")
-        // The buffer matters: the encoder passes on every name and value by itself.
-        temporary.outputStream().buffered().use { json.encodeToStream(StoredBucket.serializer(), bucket, it) }
-        if (!temporary.renameTo(file)) {
-            // renameTo will not replace on some filesystems; the delete is
-            // the only thing standing between that and a .tmp per flush.
-            if (file.delete() && temporary.renameTo(file)) Unit else temporary.delete()
+        AtomicFiles.write(File(folder, "$key.json")) { stream ->
+            json.encodeToStream(StoredBucket.serializer(), bucket, stream)
         }
     }
 
@@ -324,13 +326,14 @@ object ListeningStats {
             val stale = previous.snapshot()
             writer.launch { writeLock.withLock { write(previous.key, stale) } }
         } ?: writer.launch { writeLock.withLock { completeEarlier(month) } }
-        val loaded = read(key) ?: StoredBucket(month = key)
+        val unsaved = failedBuckets[key]
+        val loaded = unsaved ?: read(key) ?: StoredBucket(month = key)
         return OpenBucket.of(key, loaded).also {
             open = it
             heard.clear()
-            dirty = false
-            rewrite = false
-            listed = addListed(it)
+            dirty = unsaved != null
+            rewrite = unsaved != null
+            listed = unsaved == null && addListed(it)
             prune()
         }
     }
@@ -342,6 +345,7 @@ object ListeningStats {
     private fun completeEarlier(month: YearMonth) {
         for (key in months().filter { it < month }.map(YearMonth::toString)) {
             if (!ChangeList(File(directory, "$key.json")).isNotEmpty()) continue
+            if (failedBuckets.containsKey(key)) continue
             val bucket = OpenBucket.of(key, read(key) ?: continue)
             if (addListed(bucket)) write(key, bucket.snapshot())
         }
@@ -633,8 +637,10 @@ object ListeningStats {
      */
     @JvmStatic
     fun clear() {
-        importAll(emptyList())
-        if (ready) importedDirectory.listFiles()?.forEach { it.delete() }
+        synchronized(lock) {
+            importAll(emptyList())
+            if (ready) importedDirectory.listFiles()?.forEach { it.delete() }
+        }
         HistoryImporter.cleared()
         sourcesChanged()
     }
@@ -652,25 +658,32 @@ object ListeningStats {
      */
     fun importAll(buckets: List<StoredBucket>) {
         if (!ready) return
-        synchronized(lock) {
-            open = null
-            dirty = false
-            heard.clear()
-            listed = false
-            rewrite = false
-            directory.listFiles()?.forEach { it.delete() }
-            directory.mkdirs()
-            version++
-            cached = null
-            buckets.forEach { bucket ->
-                val key = runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
-                    ?: return@forEach
-                runCatching {
-                    AtomicFiles.writeText(
-                        File(directory, "$key.json"),
-                        json.encodeToString(StoredBucket.serializer(), bucket),
-                    )
-                }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
+        // Serialize with the writer, so a write that is already running cannot put cleared months back.
+        runBlocking {
+            writeLock.withLock {
+                synchronized(lock) {
+                    open = null
+                    dirty = false
+                    heard.clear()
+                    listed = false
+                    rewrite = false
+                    changes = null
+                    failedBuckets.clear()
+                    directory.listFiles()?.forEach { it.delete() }
+                    directory.mkdirs()
+                    version++
+                    cached = null
+                    buckets.forEach { bucket ->
+                        val key = runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
+                            ?: return@forEach
+                        runCatching {
+                            AtomicFiles.writeText(
+                                File(directory, "$key.json"),
+                                json.encodeToString(StoredBucket.serializer(), bucket),
+                            )
+                        }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
+                    }
+                }
             }
         }
     }

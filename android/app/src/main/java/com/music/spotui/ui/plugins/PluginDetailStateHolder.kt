@@ -78,7 +78,10 @@ class PluginDetailStateHolder(private val host: PluginHost) {
         } else {
             emptyList()
         }
-        _state.update { it.copy(settings = settings) }
+        // Another page may have been loaded while the extension answered.
+        _state.update { state ->
+            if (state.detail?.pluginId == pluginId) state.copy(settings = settings) else state
+        }
     }
 
     suspend fun updateBool(pluginId: String, key: String, value: Boolean) =

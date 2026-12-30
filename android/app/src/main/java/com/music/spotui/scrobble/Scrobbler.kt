@@ -109,12 +109,13 @@ object Scrobbler {
 
     /** Starts listening to playback and sends anything left from earlier. Safe to call twice. */
     @JvmStatic
+    @Synchronized
     fun start(context: Context) {
         if (started) return
-        started = true
         app = context.applicationContext
         prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         queue = ScrobbleQueue(File(app.filesDir, "scrobble/pending.json"))
+        started = true
         PlaybackObserver.addListener(object : PlaybackObserver.Listener {
             override fun onSample(song: SongsModel, positionMs: Long, durationMs: Long) =
                 sample(song, positionMs, durationMs)

@@ -220,6 +220,16 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
                 running.remove(model.url, coroutineContext[Job])
             }
         }
+        // A download stopped before its work began never reaches the code above that reports it.
+        job.invokeOnCompletion { cause ->
+            if (!reported.compareAndSet(false, true)) return@invokeOnCompletion
+            PluginRoutes.endDownload(track.spotishitTrackId)
+            val stopped = cause == null || cause is kotlinx.coroutines.CancellationException
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (stopped) SongPlayer.lastDownloadError = STOPPED_MESSAGE
+                runCatching { DownloadReuse.complete(callback, false) }
+            }
+        }
         running[model.url] = job
         job.start()
         return true
@@ -304,6 +314,11 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
             } finally {
                 running.remove(song.url, coroutineContext[Job])
             }
+        }
+        job.invokeOnCompletion {
+            if (!reported.compareAndSet(false, true)) return@invokeOnCompletion
+            PluginRoutes.endDownload(track.spotishitTrackId)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { done(false, null) }
         }
         running[song.url] = job
         job.start()
@@ -703,9 +718,15 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
      * that finishes after the limit is logged and its result is not reported to the row.
      */
     private suspend fun saveBounded(appContext: Context, model: SongsModel, outcome: DownloadOutcome): Boolean? {
+        val job = kotlin.coroutines.coroutineContext[Job]
+        if (job != null && !job.isActive) return null
         val done = CompletableDeferred<Boolean>()
         val worker = Thread({
-            done.complete(runCatching { commitOutcome(appContext, model, outcome) }.getOrDefault(false))
+            if (job != null && !job.isActive) {
+                done.complete(false)
+            } else {
+                done.complete(runCatching { commitOutcome(appContext, model, outcome) }.getOrDefault(false))
+            }
         }, "Spotishit-plugin-save")
         worker.isDaemon = true
         worker.start()
@@ -802,7 +823,8 @@ class PluginProviderBridge(private val host: PluginHost) : ProviderBridge {
         val host = PluginRoutes.host() ?: return
         val songs = (queue as? List<*>)?.filterIsInstance<SongsModel>().orEmpty()
         if (songs.isEmpty()) return
-        val currentIndex = songs.indexOfFirst { it.id == id }
+        val currentIndex = SongPlayer.occurrence(songs, id)
+        if (currentIndex < 0) return
         val tail = if (currentIndex >= 0) songs.drop(currentIndex + 1) else songs
         if (tail.isEmpty()) return
         val appContext = context.applicationContext

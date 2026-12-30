@@ -25,7 +25,6 @@ import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -36,7 +35,7 @@ public final class ProtectedBrowser {
     private static final String OWNER = "com.music.spotui.di.SpotifyWebPlayer";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ProtectedBrowserPolicy POLICY = new ProtectedBrowserPolicy();
-    private static final Set<View> WATCHED = Collections.newSetFromMap(new WeakHashMap());
+    private static final Set<View> WATCHED = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
 
     private ProtectedBrowser() {
     }
@@ -54,11 +53,11 @@ public final class ProtectedBrowser {
             return;
         }
         try {
-            Object objInvoke = obj.getClass().getMethod("getSettings", null).invoke(obj, null);
-            if (((Number) objInvoke.getClass().getMethod("getUserAgentMode", null).invoke(objInvoke, null)).intValue() != 1) {
+            Object objInvoke = obj.getClass().getMethod("getSettings").invoke(obj);
+            if (((Number) objInvoke.getClass().getMethod("getUserAgentMode").invoke(objInvoke)).intValue() != 1) {
                 objInvoke.getClass().getMethod("setUserAgentMode", Integer.TYPE).invoke(objInvoke, 1);
             }
-            if (((Number) objInvoke.getClass().getMethod("getViewportMode", null).invoke(objInvoke, null)).intValue() != 1) {
+            if (((Number) objInvoke.getClass().getMethod("getViewportMode").invoke(objInvoke)).intValue() != 1) {
                 objInvoke.getClass().getMethod("setViewportMode", Integer.TYPE).invoke(objInvoke, 1);
             }
             set("mobileLoginViewport", false);
@@ -68,6 +67,12 @@ public final class ProtectedBrowser {
     }
 
     public static void install(final Activity activity) {
+        if (activity == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            MAIN.post(new Runnable() { @Override public void run() { install(activity); } });
+            return;
+        }
+        if (activity.isFinishing() || activity.isDestroyed()) return;
         try {
             View decorView = activity.getWindow().getDecorView();
             if (decorView instanceof ViewGroup) {
@@ -118,11 +123,10 @@ public final class ProtectedBrowser {
                 textView.requestApplyInsets();
                 View view = (View) field("geckoView");
                 if (view != null && WATCHED.add(view)) {
-                    final WeakReference weakReference = new WeakReference(activity);
                     view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-                        @Override
-                        public final void onLayoutChange(View view2, int i, int i2, int i3, int i4, int i5, int i6, int i7, int i8) {
-                            ProtectedBrowser.lambda$install$2(weakReference, view2, i, i2, i3, i4, i5, i6, i7, i8);
+                        @Override public void onLayoutChange(View current, int l, int t, int r, int b,
+                                int ol, int ot, int oright, int ob) {
+                            if (current.isAttachedToWindow()) sync();
                         }
                     });
                 }
@@ -144,12 +148,6 @@ public final class ProtectedBrowser {
             }
         }
         return windowInsets;
-    }
-
-    static /* synthetic */ void lambda$install$2(WeakReference weakReference, View view, int i, int i2, int i3, int i4, int i5, int i6, int i7, int i8) {
-        if (weakReference.get() != null) {
-            sync();
-        }
     }
 
     public static void sync() {
@@ -215,8 +213,28 @@ public final class ProtectedBrowser {
     }
 
     public static boolean dismiss() {
-        Throwable th = null;
-        boolean z = false;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            java.util.concurrent.FutureTask<Boolean> task =
+                    new java.util.concurrent.FutureTask<>(ProtectedBrowser::dismissOnMain);
+            if (!MAIN.post(task)) return false;
+            try {
+                return task.get(1500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failed) {
+                return false;
+            } finally {
+                if (!task.isDone()) {
+                    task.cancel(false);
+                    MAIN.removeCallbacks(task);
+                }
+            }
+        }
+        return dismissOnMain();
+    }
+
+    private static boolean dismissOnMain() {
         try {
             View view = (View) field("geckoView");
             boolean z2 = Boolean.TRUE.equals(field("browserVisible")) || Boolean.TRUE.equals(field("browserShownForLogin")) || (view != null && view.getTranslationX() == 0.0f);
@@ -236,17 +254,25 @@ public final class ProtectedBrowser {
                     }
                     ProtectedDiagnostics.record(view.getContext(), "Firefox dismissed to app; desktop retained; no reload");
                 }
-                sync();
                 Class<?> cls = Class.forName(OWNER);
                 Method declaredMethod = cls.getDeclaredMethod("setStatus", String.class, String.class);
                 declaredMethod.setAccessible(true);
                 declaredMethod.invoke(cls.getField("INSTANCE").get(null), "Firefox Spotify player in background", null);
-                return z2;
             } catch (Throwable thCaught) {
-                z = z2;
                 Log.w("SpotishitBrowser", "dismiss unavailable=" + thCaught.getClass().getSimpleName());
-                return z;
+            } finally {
+                sync();
             }
+            View current = (View) field("geckoView");
+            View button = (View) field("returnToAppControl");
+            return z2 && !POLICY.allowShow()
+                    && Boolean.FALSE.equals(field("browserVisible"))
+                    && Boolean.FALSE.equals(field("browserShownForLogin"))
+                    && (current == null || !current.isAttachedToWindow()
+                        || current.getVisibility() != View.VISIBLE
+                        || current.getTranslationX() >= ProtectedBrowserPolicy.hiddenOffset(
+                                current.getResources().getDisplayMetrics().widthPixels, current.getWidth()))
+                    && (button == null || !button.isAttachedToWindow() || button.getVisibility() != View.VISIBLE);
         } catch (Throwable error) {
             Log.w("SpotishitBrowser", "dismiss unavailable=" + error.getClass().getSimpleName());
             return false;

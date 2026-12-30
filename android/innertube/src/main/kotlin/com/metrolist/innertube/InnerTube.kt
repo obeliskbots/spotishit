@@ -91,6 +91,10 @@ class InnerTube {
         }
     
     var proxyAuth: String? = null
+        set(value) {
+            field = value
+            httpClient = createClient()
+        }
 
     var useLoginForBrowse: Boolean = false
 
@@ -166,6 +170,7 @@ class InnerTube {
             try {
                 return block()
             } catch (e: IOException) {
+                if (!networkAllowed()) throw e
                 attempt++
                 if (attempt >= maxAttempts) throw e
                 delay(currentDelay)

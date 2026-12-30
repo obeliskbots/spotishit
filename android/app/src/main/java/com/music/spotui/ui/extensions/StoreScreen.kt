@@ -393,7 +393,7 @@ private fun StoreDiscover(
         }
         if (extras.isNotEmpty()) {
             item(key = "extras_header") {
-                StoreSectionHeader(Lang.t("Lyrics and looks"), modifier = Modifier.padding(top = 18.dp)) { onCategory(CATEGORY_LYRICS) }
+                StoreSectionHeader(Lang.t("Lyrics and looks"), modifier = Modifier.padding(top = 18.dp)) { onCategory(CATEGORY_LYRICS_LOOK) }
             }
             item(key = "extras") { TileRow(extras.take(10), onOpen) }
         }
@@ -696,6 +696,7 @@ internal const val CATEGORY_PLAY = "play"
 internal const val CATEGORY_DOWNLOAD = "download"
 internal const val CATEGORY_LYRICS = "lyrics"
 internal const val CATEGORY_LOOK = "look"
+internal const val CATEGORY_LYRICS_LOOK = "lyrics_look"
 
 @Composable
 private fun StoreCategoryPage(
@@ -713,6 +714,9 @@ private fun StoreCategoryPage(
         CATEGORY_DOWNLOAD -> Lang.t("Downloads") to all.filter { ExtensionFeature.Download in it.features }
         CATEGORY_LYRICS -> Lang.t("Lyrics") to all.filter { ExtensionFeature.Lyrics in it.features }
         CATEGORY_LOOK -> Lang.t("Looks") to all.filter { ExtensionFeature.Look in it.features || ExtensionFeature.Blocks in it.features }
+        CATEGORY_LYRICS_LOOK -> Lang.t("Lyrics and looks") to all.filter {
+            ExtensionFeature.Lyrics in it.features || ExtensionFeature.Look in it.features || ExtensionFeature.Blocks in it.features
+        }
         else -> Lang.t("All extensions") to all.sortedBy { it.name.lowercase() }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding(bottom = 24.dp)) {
@@ -759,7 +763,13 @@ private fun StoreLossless(
     val all = remember(state) { storeListings(state).filter { it.lossless } }
     val installed = all.filter { it.phase !is ExtensionPhase.NotInstalled }
     val available = all.filter { it.phase is ExtensionPhase.NotInstalled }
-    var losslessOn by remember { mutableStateOf(LosslessPrompt.losslessChosen(context)) }
+    var losslessOn by remember {
+        mutableStateOf(
+            LosslessPrompt.losslessChosen(context) ||
+                context.getSharedPreferences("settings_prefs", android.content.Context.MODE_PRIVATE)
+                    .getString("stream_quality_cellular", "HIGH") == "LOSSLESS",
+        )
+    }
     var pendingKey by remember { mutableStateOf(LosslessPrompt.pending(context)) }
     val pending = pendingKey != null
     val installedButOff = installed.isNotEmpty() && installed.none { it.enabled }
@@ -767,7 +777,9 @@ private fun StoreLossless(
     val switchLossless: () -> Unit = {
         LosslessPrompt.switchToLossless(context)
         pendingKey = null
-        losslessOn = LosslessPrompt.losslessChosen(context)
+        losslessOn = LosslessPrompt.losslessChosen(context) ||
+            context.getSharedPreferences("settings_prefs", android.content.Context.MODE_PRIVATE)
+                .getString("stream_quality_cellular", "HIGH") == "LOSSLESS"
         onChanged()
         LosslessSetupNotice.afterLosslessOn(context)
     }

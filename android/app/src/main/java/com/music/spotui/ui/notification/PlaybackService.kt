@@ -116,11 +116,9 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
     private var lastSystemControlTrackId: String? = null
     private var lastSystemShuffleMode: SpotifyShuffleMode? = null
     private var lastPublishedSystemButtons: List<CommandButton>? = null
-    private var pendingSpotifyShuffleEndSongId: Int? = null
     private var preparedWebTransitionKey: String? = null
-    private var spotifyShuffleSuccessorFallback: Job? = null
     private var lastHandledNativeCompletionToken = Long.MIN_VALUE
-    private var lastAutoCacheCurrentSongId = Int.MIN_VALUE
+    private var lastCacheSelection: Triple<Long, Int, Int>? = null
 
     /** Pauses web player audio that the app does not present. */
     private val strayWebAudio by lazy { StrayWebAudio(currentSongState) }
@@ -578,7 +576,6 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
         webStateChanged()
 
         SpotifyWebPlayer.onPlaybackEnded = { kind, id ->
-            SongPlayer.onSpotifyWebTrackEnded(kind, id)
             if (SpotifyWebPlayer.ownsPlayback) {
                 preparedWebTransitionKey = null
                 val selection = PlaybackTransitionGuard.spotifyCompletion(
@@ -594,9 +591,6 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
             }
         }
 
-        SpotifyWebPlayer.onContextSuccessor = { successor ->
-            serviceScope.launch { adoptSpotifyShuffledSuccessor(successor) }
-        }
     }
 
     /** Shows the state of the web player, or that of the player that took over from it. */
@@ -632,9 +626,9 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
                 currentSongState.updatePreparingState(SpotifyWebPlayer.isPreparing)
                 maybePrepareWebTransition()
                 if (SpotifyWebPlayer.isPlaying) {
-                    val songId = currentSongState.songId.value
-                    if (lastAutoCacheCurrentSongId != songId) {
-                        lastAutoCacheCurrentSongId = songId
+                    val selection = SongPlayer.webSelection()
+                    if (lastCacheSelection != selection) {
+                        lastCacheSelection = selection
                         SongPlayer.autoCacheNextTrack(
                             applicationContext,
                             currentSongState.queue.value,
@@ -755,15 +749,11 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
         else advance(false)
     }
 
-    /** Advance the in-app queue, then the Spotify shuffle transport, then adjacent. */
+    /** The local queue owns shuffle and navigation. */
     private fun advance(
         forward: Boolean,
         expectedCurrentSongId: Int? = null,
-        useSpotifyShuffleTransport: Boolean = true,
     ) {
-        spotifyShuffleSuccessorFallback?.cancel()
-        spotifyShuffleSuccessorFallback = null
-        pendingSpotifyShuffleEndSongId = null
         preparedWebTransitionKey = null
         // A Next or Previous the listener asked for (no expected song: not an automatic advance)
         // counts as a choice at the request, whichever path below plays it.
@@ -777,14 +767,6 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
             return
         }
 
-        if (useSpotifyShuffleTransport && SpotifyWebPlayer.isSpotifyShuffleActive()) {
-            val moved = if (forward) {
-                SpotifyWebPlayer.nextShuffled()
-            } else {
-                SpotifyWebPlayer.previousShuffled()
-            }
-            if (moved) return
-        }
 
         preparedWebTransitionKey = null
         if (expectedCurrentSongId != null &&
@@ -883,41 +865,16 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
     ) {
         if (currentSongState.songId.value != expectedSongId) return
         val queue = currentSongState.queue.value
-        val song = queue.firstOrNull { it.id == expectedSongId } ?: return
+        val occurrence = SongPlayer.occurrence(queue, expectedSongId).let { index ->
+            if (index >= 0) index else queue.indexOfFirst { it.id == expectedSongId }
+        }
+        val song = queue.getOrNull(occurrence) ?: return
 
         if (isAutoDownloadAfterPlayEnabled(applicationContext)) {
             Log.d(TAG, "auto-download after play id=$expectedSongId")
             SongPlayer.autoDownloadAfterPlayback(song, applicationContext)
         }
 
-        if (webPlayback &&
-            completedKind == "track" &&
-            !currentSongState.repeat.value
-        ) {
-            val context = currentSongState.spotifyPlaybackContext.value
-            if (context != null &&
-                context.isSupported() &&
-                SpotifyWebPlayer.isSpotifyShuffleActive() &&
-                SpotifyWebPlayer.awaitShuffledSuccessor(completedId)
-            ) {
-                pendingSpotifyShuffleEndSongId = expectedSongId
-                spotifyShuffleSuccessorFallback?.cancel()
-                spotifyShuffleSuccessorFallback = serviceScope.launch {
-                    delay(9_000L)
-                    if (pendingSpotifyShuffleEndSongId == expectedSongId &&
-                        currentSongState.songId.value == expectedSongId
-                    ) {
-                        pendingSpotifyShuffleEndSongId = null
-                    }
-                }
-                Log.d(
-                    TAG,
-                    "awaiting Spotify-owned ${SpotifyWebPlayer.spotifyShuffleMode.wireValue} " +
-                        "successor after=$completedId",
-                )
-                return
-            }
-        }
 
         val contextSuccessor = if (webPlayback) {
             PlaybackTransitionGuard.spotifyContextSuccessor(
@@ -970,7 +927,7 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
         if (currentSongState.consumeTrackReplay()) {
             replayCurrent(expectedSongId)
         } else if (queue.size > 1) {
-            advance(true, expectedSongId, useSpotifyShuffleTransport = false)
+            advance(true, expectedSongId)
         } else if (currentSongState.repeatList) {
             // Repeat list on a list of one song plays it again.
             replayCurrent(expectedSongId)
@@ -981,129 +938,6 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
         }
     }
 
-    private fun adoptSpotifyShuffledSuccessor(successor: SpotifyWebPlayer.ContextSuccessor) {
-        if (SongPlayer.holdingFailedTrack || SongPlayer.awaitingStart) return
-        val context = currentSongState.spotifyPlaybackContext.value
-            ?.takeIf { it.isSupported() }
-            ?: return
-        if (!SpotifyWebPlayer.ownsPlayback ||
-            !SpotifyWebPlayer.isSpotifyShuffleActive() ||
-            !successor.shuffleMode.isEnabled()
-        ) {
-            return
-        }
-        if (currentSongState.shuffle.value) {
-            currentSongState.updateShuffleState(false)
-        }
-        val queue = currentSongState.queue.value
-        val completed = PlaybackTransitionGuard.spotifyCompletion(
-            queue,
-            currentSongState.songId.value,
-            "track",
-            successor.previousId,
-            currentSongState.songIndex.value,
-        ) ?: return
-        var candidate = PlaybackTransitionGuard.spotifyShuffledQueueCandidate(
-            queue,
-            completed.song.id,
-            completed.index,
-            successor.previousId,
-            successor.id,
-        )
-
-        val smartInsert = if (candidate == null &&
-            successor.shuffleMode == SpotifyShuffleMode.SMART_SHUFFLE &&
-            successor.title.isNotBlank()
-        ) {
-            SongsModel(
-                id = stableSpotifySmartShuffleSongId(successor.id, queue),
-                title = successor.title,
-                album = successor.album,
-                singer = successor.artist,
-                coverUri = successor.artwork,
-                url = SongPlayer.buildSpotifyPlayQuery(
-                    successor.id,
-                    successor.title,
-                    successor.artist,
-                ),
-                spotifyTrackId = successor.id,
-                explicit = false,
-                durationMs = successor.durationState.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
-            )
-        } else {
-            null
-        }
-
-        if (candidate == null) {
-            candidate = smartInsert?.let {
-                PlaybackTransitionGuard.Selection(queue.size, it)
-            }
-            if (candidate == null) {
-                Log.w(
-                    TAG,
-                    "rejected Spotify ${successor.shuffleMode.wireValue} successor " +
-                        "outside queue previous=${successor.previousId} next=${successor.id}",
-                )
-                return
-            }
-        }
-
-        if (smartInsert != null) {
-            currentSongState.updateQueue(queue + smartInsert, context)
-        } else if (candidate.song.durationMs <= 0 && successor.durationState in 1..Int.MAX_VALUE.toLong()) {
-            // The Spotify web player reports the length of the track that follows; it fills a song
-            // whose length is still unknown and is not part of the queue update above.
-            val duration = successor.durationState.toInt()
-            currentSongState.updateMissingDuration(candidate.song.url, duration)
-            candidate = candidate.copy(song = candidate.song.copy(durationMs = duration))
-        }
-        if (!SongPlayer.continueSpotifyContext(
-                successor.previousId,
-                candidate.song,
-                candidate.index,
-                context,
-                applicationContext,
-                true,
-            )
-        ) {
-            if (smartInsert != null) {
-                currentSongState.updateQueue(queue, context)
-            }
-            return
-        }
-
-        spotifyShuffleSuccessorFallback?.cancel()
-        spotifyShuffleSuccessorFallback = null
-        pendingSpotifyShuffleEndSongId = null
-        preparedWebTransitionKey = null
-        val next = candidate.song
-        currentSongState.updateSongState(
-            next.coverUri,
-            next.title,
-            next.singer,
-            true,
-            next.id,
-            candidate.index,
-            next.album,
-        )
-        Log.d(
-            TAG,
-            "adopted Spotify ${successor.shuffleMode.wireValue} successor " +
-                "previous=${successor.previousId} next=${successor.id} " +
-                "index=${candidate.index} smartInserted=${smartInsert != null}",
-        )
-    }
-
-    private fun stableSpotifySmartShuffleSongId(spotifyId: String, queue: List<SongsModel>): Int {
-        var id = ("spotify-smart:$spotifyId").hashCode() and Int.MAX_VALUE
-        if (id < 1) id = 1
-        queue.forEach { song ->
-            if (song.id == id && song.spotifyTrackId != spotifyId) {
-                id = if (id == Int.MAX_VALUE) 1 else id + 1
-            }
-        }
-        return id
-    }
 
     /** Preload the next Spotify item when the web engine will own the next track. */
     private fun maybePrepareWebTransition() {
@@ -1121,22 +955,6 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
             currentIndex = queue.indexOfFirst { it.id == currentSongState.songId.value }
         }
         currentIndex = currentIndex.coerceIn(0, queue.lastIndex)
-        val context = currentSongState.spotifyPlaybackContext.value
-
-        if (!currentSongState.repeat.value &&
-            context != null &&
-            context.isSupported() &&
-            SpotifyWebPlayer.isSpotifyShuffleActive()
-        ) {
-            if (Regex("[A-Za-z0-9]{22}").matches(queue[currentIndex].spotifyTrackId)) {
-                val key = "${currentSongState.songId.value}:spotify:" +
-                    SpotifyWebPlayer.spotifyShuffleMode.wireValue
-                if (preparedWebTransitionKey == key) return
-                preparedWebTransitionKey = key
-                SpotifyWebPlayer.prepareShuffledNext()
-                return
-            }
-        }
 
         // After the last row the list ends unless Repeat list is on, so nothing is prepared then.
         val next = if (currentSongState.repeat.value) {
@@ -1500,8 +1318,6 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
         strayWebAudio.cancel()
         SpicyNotification.detach(this)
         ForegroundWatch.detach(this)
-        spotifyShuffleSuccessorFallback?.cancel()
-        spotifyShuffleSuccessorFallback = null
         serviceScope.cancel()
         WidgetCommands.handler = null
         SpotishitWidgets.playbackStopped(this)

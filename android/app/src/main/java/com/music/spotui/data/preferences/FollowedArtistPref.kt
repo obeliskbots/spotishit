@@ -17,17 +17,37 @@ import android.content.Context
 // announcements of new releases, and as the only record while nobody is signed in. What the
 // Follow buttons show is held by [com.music.spotui.library.FollowedArtists].
 
-fun addFollowedArtist(context: Context, artistId: String, name: String) {
+fun addFollowedArtist(context: Context, artistId: String, name: String, owner: String = "") {
     if (artistId.isBlank()) return
+    // The logins that followed the artist, so that another account does not get its announcements.
+    val owners = followedOwners(context, artistId).toMutableSet()
+    if (owner.isNotEmpty()) owners.add(owner)
+    context.getSharedPreferences("FollowedArtistOwners", Context.MODE_PRIVATE)
+        .edit().putStringSet(artistId, owners).apply()
     context.getSharedPreferences("FollowedArtists", Context.MODE_PRIVATE)
         .edit().putString(artistId, name).apply()
 }
 
 fun removeFollowedArtist(context: Context, artistId: String) {
     if (artistId.isBlank()) return
+    context.getSharedPreferences("FollowedArtistOwners", Context.MODE_PRIVATE)
+        .edit().remove(artistId).apply()
     context.getSharedPreferences("FollowedArtists", Context.MODE_PRIVATE)
         .edit().remove(artistId).apply()
 }
+
+private fun followedOwners(context: Context, artistId: String): Set<String> {
+    val value = context.getSharedPreferences("FollowedArtistOwners", Context.MODE_PRIVATE).all[artistId]
+    return when (value) {
+        is Set<*> -> value.mapNotNull { it as? String }.toSet()
+        is String -> if (value.isEmpty()) emptySet() else setOf(value)
+        else -> emptySet()
+    }
+}
+
+/** Whether the artist was followed by another login than [owner]. */
+fun followedByOther(context: Context, artistId: String, owner: String): Boolean =
+    followedOwners(context, artistId).any { it.isNotEmpty() && it != owner }
 
 fun followedArtistIds(context: Context): Set<String> =
     context.getSharedPreferences("FollowedArtists", Context.MODE_PRIVATE).all.keys.toSet()

@@ -891,6 +891,8 @@
   "{} albums": "{}枚のアルバム",
   "{} folders": "{}個のフォルダ",
   "Find duplicate downloads": "重複ダウンロードを検索",
+  "Couldn't check for duplicates": "重複を確認できませんでした",
+  "Couldn't delete the file": "ファイルを削除できませんでした",
   "No duplicate downloads found": "重複ダウンロードは見つかりませんでした",
   "Duplicate downloads": "重複ダウンロード",
   "Keep": "残す",

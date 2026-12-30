@@ -893,6 +893,8 @@
   "{} albums": "{} 張專輯",
   "{} folders": "{} 個資料夾",
   "Find duplicate downloads": "尋找重複下載",
+  "Couldn't check for duplicates": "無法檢查重複下載",
+  "Couldn't delete the file": "無法刪除該檔案",
   "No duplicate downloads found": "找不到重複下載",
   "Duplicate downloads": "重複下載",
   "Keep": "保留",

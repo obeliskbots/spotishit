@@ -1185,6 +1185,9 @@ internal class SongMirror(private val host: MirrorHost, private val borrower: Pa
         startingSince = 0L
         pageList = null
         ownStarts.clear()
+        askedUri = null
+        askedAt = 0L
+        lastTrackState = null
         optionSync.reset()
         endedUri = null
         listOf(aheadCheck, stoppedCheck, endCheck).forEach(host::removeCallbacks)

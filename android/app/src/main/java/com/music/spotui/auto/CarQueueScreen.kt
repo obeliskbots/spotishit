@@ -20,6 +20,7 @@ import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -39,6 +40,7 @@ class CarQueueScreen(carContext: CarContext, link: CarLink) : CarScreen(carConte
 
     private var rows: List<MediaItem>? = null
     private var currentId: String? = null
+    private var attached: Player? = null
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -52,14 +54,26 @@ class CarQueueScreen(carContext: CarContext, link: CarLink) : CarScreen(carConte
         }
     }
 
+    private fun attach(player: Player?) {
+        if (player == null || attached === player) return
+        attached?.removeListener(listener)
+        player.addListener(listener)
+        attached = player
+    }
+
+    private fun detach() {
+        attached?.removeListener(listener)
+        attached = null
+    }
+
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                link.connected()?.addListener(listener)
+                attach(link.connected())
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                link.connected()?.removeListener(listener)
+                detach()
             }
         })
         scope.launch {
@@ -67,7 +81,7 @@ class CarQueueScreen(carContext: CarContext, link: CarLink) : CarScreen(carConte
             if (browser == null) {
                 rows = emptyList()
             } else {
-                browser.addListener(listener)
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) attach(browser)
                 rows = snapshot(browser)
                 currentId = browser.currentMediaItem?.mediaId
             }

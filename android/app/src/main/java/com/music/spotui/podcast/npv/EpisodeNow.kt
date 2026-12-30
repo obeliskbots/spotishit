@@ -70,6 +70,7 @@ object EpisodeNow {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val kept = LinkedHashMap<String, Extras>()
     private var job: Job? = null
+    private val loadingMore = HashSet<String>()
 
     /** The id of the episode in [request] (`episode:<id>`), or null for any other item. */
     fun episodeId(request: String?): String? =
@@ -84,8 +85,14 @@ object EpisodeNow {
         job?.cancel()
         val app = context.applicationContext
         job = scope.launch {
-            // The episode's own page may have read everything but the comments already.
-            if (known?.loaded != true) load(app, episodeId)
+            try {
+                // The episode's own page may have read everything but the comments already.
+                if (known?.loaded != true) load(app, episodeId)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                android.util.Log.w("Spotishit", "episode page not loaded", error)
+            }
             loadComments(app, episodeId)
         }
     }
@@ -171,13 +178,20 @@ object EpisodeNow {
     }
 
     private suspend fun loadComments(app: Context, episodeId: String) {
-        val signedIn = withContext(Dispatchers.IO) { SpotifyTokenProvider.ensureToken(app) }
-        if (signedIn && PodcastExtras.showComments(app)) {
-            val page = withContext(Dispatchers.IO) {
-                Spotify.episodeComments(episodeId).onFailure { Log.d(TAG, "comments: ${it.message}") }.getOrNull()
+        try {
+            val signedIn = withContext(Dispatchers.IO) { SpotifyTokenProvider.ensureToken(app) }
+            if (signedIn && PodcastExtras.showComments(app)) {
+                val page = withContext(Dispatchers.IO) {
+                    Spotify.episodeComments(episodeId).onFailure { Log.d(TAG, "comments: ${it.message}") }.getOrNull()
+                }
+                update(episodeId) { it.copy(comments = EpisodeParsers.comments(page), commentsLoaded = true) }
+            } else {
+                update(episodeId) { it.copy(commentsLoaded = true) }
             }
-            update(episodeId) { it.copy(comments = EpisodeParsers.comments(page), commentsLoaded = true) }
-        } else {
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            android.util.Log.w("Spotishit", "episode comments not loaded", error)
             update(episodeId) { it.copy(commentsLoaded = true) }
         }
     }
@@ -186,11 +200,16 @@ object EpisodeNow {
     fun moreComments() {
         val shown = current ?: return
         val token = shown.comments?.nextToken ?: return
+        if (!loadingMore.add(shown.episodeId)) return
         scope.launch {
-            val page = withContext(Dispatchers.IO) { EpisodeParsers.comments(Spotify.episodeComments(shown.episodeId, token).getOrNull()) } ?: return@launch
-            update(shown.episodeId) { now ->
-                val before = now.comments ?: return@update now
-                now.copy(comments = before.copy(comments = (before.comments + page.comments).distinctBy { it.uri }, nextToken = page.nextToken))
+            try {
+                val page = withContext(Dispatchers.IO) { EpisodeParsers.comments(Spotify.episodeComments(shown.episodeId, token).getOrNull()) } ?: return@launch
+                update(shown.episodeId) { now ->
+                    val before = now.comments ?: return@update now
+                    now.copy(comments = before.copy(comments = (before.comments + page.comments).distinctBy { it.uri }, nextToken = page.nextToken))
+                }
+            } finally {
+                loadingMore.remove(shown.episodeId)
             }
         }
     }

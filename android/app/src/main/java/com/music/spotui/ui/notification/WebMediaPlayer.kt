@@ -269,9 +269,9 @@ internal fun webMediaPlayerCommands(): Player.Commands =
             Player.COMMAND_SEEK_TO_MEDIA_ITEM,
             Player.COMMAND_SEEK_BACK,
             Player.COMMAND_SEEK_FORWARD,
-            Player.COMMAND_SET_SPEED_AND_PITCH,
+            // Speed and volume are not offered: this player has no handler for them, and Media3
+            // throws when a controller uses a command that is offered without a handler.
             Player.COMMAND_SET_SHUFFLE_MODE,
-            Player.COMMAND_SET_VOLUME,
         )
         .build()
 

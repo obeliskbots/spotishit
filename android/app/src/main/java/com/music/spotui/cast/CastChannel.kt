@@ -73,20 +73,25 @@ class CastChannel(
 
     /** Connects and opens the virtual connection to the receiver platform. Blocks; call off the main thread. */
     fun open() {
-        val s = connector(host, port)
-        s.soTimeout = 0
-        s.tcpNoDelay = true
-        socket = s
-        output = s.getOutputStream()
-        lastHeardMs = awakeMs()
-        val input = DataInputStream(BufferedInputStream(s.getInputStream()))
-        // Sent before anything can be answered: the receiver ignores a sender it has no connection to.
-        connectTo(CastMessages.RECEIVER_ID)
-        // Before the reader, whose end stops the timer: a receiver may close the connection at once.
-        timer = Workers.timer("Spotishit-cast-heartbeat").also { t ->
-            t.scheduleWithFixedDelay({ heartbeat() }, HEARTBEAT_MS, HEARTBEAT_MS, TimeUnit.MILLISECONDS)
+        try {
+            val s = connector(host, port)
+            s.soTimeout = 0
+            s.tcpNoDelay = true
+            socket = s
+            output = s.getOutputStream()
+            lastHeardMs = awakeMs()
+            val input = DataInputStream(BufferedInputStream(s.getInputStream()))
+            // Sent before anything can be answered: the receiver ignores a sender it has no connection to.
+            connectTo(CastMessages.RECEIVER_ID)
+            // Before the reader, whose end stops the timer: a receiver may close the connection at once.
+            timer = Workers.timer("Spotishit-cast-heartbeat").also { t ->
+                t.scheduleWithFixedDelay({ heartbeat() }, HEARTBEAT_MS, HEARTBEAT_MS, TimeUnit.MILLISECONDS)
+            }
+            Thread({ readLoop(input) }, "Spotishit-cast-read").apply { isDaemon = true }.start()
+        } catch (error: Throwable) {
+            shutdown(error)
+            throw error
         }
-        Thread({ readLoop(input) }, "Spotishit-cast-read").apply { isDaemon = true }.start()
     }
 
     /** Opens a virtual connection to [destination] (the receiver platform or an app's transport). */

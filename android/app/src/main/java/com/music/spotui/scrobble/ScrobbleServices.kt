@@ -144,7 +144,17 @@ class LastFmService(
             if (t.album.isNotBlank()) params["album[$i]"] = t.album
             if (t.durationMs > 0) params["duration[$i]"] = (t.durationMs / 1000).toString()
         }
-        return send(params, listens.map { it.id }) { json -> scrobbleOutcome(json, listens) }
+        val result = send(params, listens.map { it.id }) { json -> scrobbleOutcome(json, listens) }
+        // One bad listen has the whole request refused, so the others are sent without it.
+        if (listens.size == 1 || result !is SendResult.Done || result.accepted.isNotEmpty() ||
+            result.refused.size != listens.size
+        ) return result
+        val (first, second) = listens.chunked((listens.size + 1) / 2)
+        val begun = submit(first)
+        if (begun !is SendResult.Done) return begun
+        val rest = submit(second)
+        if (rest !is SendResult.Done) return begun
+        return SendResult.Done(begun.accepted + rest.accepted, begun.refused + rest.refused)
     }
 
     private fun send(params: Map<String, String>, ids: List<String>, onSuccess: (JSONObject) -> SendResult): SendResult {

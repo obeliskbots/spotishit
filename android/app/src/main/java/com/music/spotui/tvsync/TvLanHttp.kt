@@ -55,6 +55,7 @@ object TvLanHttp {
     private const val TIME_ANSWER = "TIME"
     private const val MAX_HEADER_BYTES = 32 * 1024
     private const val MAX_BODY_BYTES = 24 * 1024 * 1024
+    private val usedSignedTimes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     data class Request(
         val method: String,
@@ -141,7 +142,7 @@ object TvLanHttp {
         extraHeaders: Map<String, String> = emptyMap(),
     ) {
         if (!file.isFile || file.length() <= 0L) {
-            writeResponse(output, 404, "Not Found", "text/plain", "Track file missing".toByteArray())
+            writeResponse(output, 404, "Not Found", "text/plain", "Track file missing".toByteArray(), headOnly = headOnly)
             return
         }
         writeRangedResponse(output, file.length(), contentType, rangeHeader, headOnly, extraHeaders) { start, length, sink ->
@@ -182,7 +183,7 @@ object TvLanHttp {
         copy: (start: Long, length: Long, sink: OutputStream) -> Unit,
     ) {
         if (total <= 0L) {
-            writeResponse(output, 404, "Not Found", "text/plain", "Track file missing".toByteArray())
+            writeResponse(output, 404, "Not Found", "text/plain", "Track file missing".toByteArray(), headOnly = headOnly)
             return
         }
         val parsedRange = parseByteRange(rangeHeader, total)
@@ -193,6 +194,7 @@ object TvLanHttp {
                 reason = "Range Not Satisfiable",
                 contentType = "text/plain",
                 extraHeaders = mapOf("Content-Range" to "bytes */$total"),
+                headOnly = headOnly,
             )
             return
         }
@@ -367,7 +369,15 @@ object TvLanHttp {
     private fun signedTime(answer: Response, pairKey: ByteArray, pathAndQuery: String): Long? {
         val seconds = answer.header(HEADER_TIMESTAMP)?.toLongOrNull() ?: return null
         val signature = answer.header(HEADER_AUTH) ?: return null
-        return seconds.takeIf { TvSyncCrypto.verifyRequest(pairKey, TIME_ANSWER, pathAndQuery, it, signature, nowSec = it) }
+        val valid = seconds.takeIf {
+            TvSyncCrypto.verifyRequest(pairKey, TIME_ANSWER, pathAndQuery, it, signature, nowSec = it)
+        } ?: return null
+        val key = "${pairKey.contentHashCode()}:$pathAndQuery:$valid"
+        synchronized(usedSignedTimes) {
+            if (usedSignedTimes.size > 256) usedSignedTimes.clear()
+            if (!usedSignedTimes.add(key)) return null
+        }
+        return valid
     }
 
     /** Parses `bytes=start-end`, `bytes=start-`, or `bytes=-suffix` against [totalBytes]. */

@@ -71,7 +71,13 @@ final class SpeedPage {
     private final SoundSettings.Host host;
     private final LinearLayout content;
     private final SharedPreferences prefs;
-    private final PlayingSong now;
+    private PlayingSong now;
+
+    /** True for a podcast episode or an audiobook, whose speed is kept apart from music. */
+    private boolean spoken;
+
+    /** The playlist or album whose speed can be set, or null. An episode has none. */
+    private String list;
 
     /**
      * What the speed is kept for: {@link #ALL_MUSIC}, {@link #THIS_CONTEXT} or {@link
@@ -105,8 +111,10 @@ final class SpeedPage {
         content = host.content();
         prefs = SoundFx.prefs(context);
         now = PlayingSong.now();
-        scope = SpeedsAndEffects.speedScope(context, now.track, now.context);
-        float[] saved = SpeedsAndEffects.speedFor(context, now.track, now.context);
+        spoken = SongTag.isSpoken(now.track);
+        list = spoken ? null : now.context;
+        scope = SpeedsAndEffects.speedScope(context, now.track, list);
+        float[] saved = SpeedsAndEffects.speedFor(context, now.track, list);
         speed = saved[0];
         pitch = saved[1];
         linked = prefs.getBoolean("pitch_link", false);
@@ -135,8 +143,17 @@ final class SpeedPage {
         render();
     }
 
+    private void refreshNow() {
+        now = PlayingSong.now();
+        spoken = SongTag.isSpoken(now.track);
+        list = spoken ? null : now.context;
+        if (scope == THIS_SONG && now.track == null) scope = ALL_MUSIC;
+        if (scope == THIS_CONTEXT && list == null) scope = ALL_MUSIC;
+    }
+
     private void store() {
-        SpeedsAndEffects.setSpeed(context, scope, now.track, now.context, speed, pitch);
+        refreshNow();
+        SpeedsAndEffects.setSpeed(context, scope, now.track, list, speed, pitch);
     }
 
     private void setSpeed(float value) {
@@ -297,13 +314,17 @@ final class SpeedPage {
     }
 
     private void renderScopes() {
+        refreshNow();
         scopes.removeAllViews();
-        boolean hasContext = now.context != null;
+        boolean hasContext = list != null;
         boolean hasSong = now.track != null;
         addScope(
-                ALL_MUSIC, SoundIcons.ALL, "All music",
-                "Used unless a playlist or song has its own speed", true);
-        addScope(
+                ALL_MUSIC, SoundIcons.ALL, spoken ? "All podcasts" : "All music",
+                spoken
+                        ? "Applies to all podcasts and books"
+                        : "Used unless a playlist or song has its own speed",
+                true);
+        if (!spoken) addScope(
                 THIS_CONTEXT, SoundIcons.PLAYLIST,
                 now.contextKind == null ? "This playlist" : now.contextKind,
                 hasContext
@@ -312,8 +333,13 @@ final class SpeedPage {
                 hasContext);
         String artist = now.artist.isEmpty() ? "" : " · " + Lang.name(now.artist);
         addScope(
-                THIS_SONG, SoundIcons.SONG, "This song",
+                THIS_SONG, SoundIcons.SONG, songScope(),
                 hasSong ? Lang.name(now.title) + artist : "Play a song first", hasSong);
+    }
+
+    private String songScope() {
+        if (!spoken) return "This song";
+        return now.track.startsWith(SongTag.AUDIOBOOK) ? "This book" : "This episode";
     }
 
     private void addScope(int pick, int icon, String title, String detail, boolean enabled) {
@@ -326,10 +352,10 @@ final class SpeedPage {
             }
             // A narrower choice made before would still come first.
             if (pick < THIS_SONG && now.track != null) {
-                SpeedsAndEffects.clearSpeed(context, THIS_SONG, now.track, now.context);
+                SpeedsAndEffects.clearSpeed(context, THIS_SONG, now.track, list);
             }
-            if (pick < THIS_CONTEXT && now.context != null) {
-                SpeedsAndEffects.clearSpeed(context, THIS_CONTEXT, now.track, now.context);
+            if (pick < THIS_CONTEXT && list != null) {
+                SpeedsAndEffects.clearSpeed(context, THIS_CONTEXT, now.track, list);
             }
             scope = pick;
             store();
@@ -344,10 +370,11 @@ final class SpeedPage {
                 context, content, SoundIcons.RESET, "Back to normal speed",
                 "1× with natural pitch",
                 () -> {
+                    refreshNow();
                     if (scope > ALL_MUSIC) {
-                        SpeedsAndEffects.clearSpeed(context, scope, now.track, now.context);
+                        SpeedsAndEffects.clearSpeed(context, scope, now.track, list);
                     }
-                    SpeedsAndEffects.setSpeed(context, ALL_MUSIC, null, null, 1f, 1f);
+                    SpeedsAndEffects.setSpeed(context, ALL_MUSIC, spoken ? now.track : null, null, 1f, 1f);
                     open(context, host);
                 });
         int saved = SpeedsAndEffects.savedSpeeds(context);

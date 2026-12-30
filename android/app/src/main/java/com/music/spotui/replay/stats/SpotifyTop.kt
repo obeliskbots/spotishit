@@ -206,24 +206,24 @@ object SpotifyTop {
 
     private fun load(context: Context) {
         if (loaded) return
-        loaded = true
         val file = file(context)
-        if (!file.isFile) return
-        runCatching { json.decodeFromString(Stored.serializer(), file.readText()) }
-            .getOrNull()
-            ?.tops
-            ?.forEach { held[it.range] = it }
+        if (!file.isFile) {
+            loaded = true
+            return
+        }
+        val stored = runCatching { json.decodeFromString(Stored.serializer(), file.readText()) }
+            .getOrNull() ?: return
+        stored.tops.forEach { held[it.range] = it }
+        loaded = true
     }
 
     private fun save(context: Context) {
         runCatching {
             val file = file(context)
-            val temporary = File(file.parentFile, file.name + ".tmp")
-            temporary.writeText(json.encodeToString(Stored.serializer(), Stored(held.values.toList())))
-            if (!temporary.renameTo(file)) {
-                file.delete()
-                temporary.renameTo(file)
-            }
+            com.music.spotui.data.AtomicFiles.writeText(
+                file,
+                json.encodeToString(Stored.serializer(), Stored(held.values.toList())),
+            )
         }
     }
 

@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.ui.components.CatchupPink
 import com.music.spotui.ui.components.CatchupViolet
@@ -72,12 +73,12 @@ fun CatchupBar(snapshot: SpotifyCatchup.Snapshot, frame: MiniFrame = MiniFrame.o
     val title = running?.title?.takeIf { it.isNotBlank() } ?: "Spotify Catchup"
     val number = running?.number ?: snapshot.sessionNumber
     val total = running?.total ?: snapshot.sessionTotal
-    val count = if (total > 1 && number > 0) " · $number of $total" else ""
+    val count = if (total > 1 && number > 0) " · " + Lang.format("{} of {}", number, total) else ""
     val line = when {
-        running != null && running.playing -> "Catching up on Spotify$count"
-        running != null -> "Starting on Spotify$count"
-        else -> snapshot.status.ifBlank { "Opening Spotify" } +
-            if (total > 0) " · " + SpotifyCatchup.plays(total) else ""
+        running != null && running.playing -> Lang.view("Catching up on Spotify") + count
+        running != null -> Lang.view("Starting on Spotify") + count
+        else -> Lang.view(snapshot.status.ifBlank { "Opening Spotify" }) +
+            if (total > 0) " · " + Lang.view(SpotifyCatchup.plays(total)) else ""
     }
     val target = if (running != null && running.targetMs > 0L) {
         (running.heardMs.toFloat() / running.targetMs).coerceIn(0f, 1f)
@@ -176,7 +177,7 @@ fun CatchupBar(snapshot: SpotifyCatchup.Snapshot, frame: MiniFrame = MiniFrame.o
             }
             Spacer(Modifier.width(10.dp))
             Text(
-                text = "Stop",
+                text = Lang.t("Stop"),
                 color = ZiroTextPrimary,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,

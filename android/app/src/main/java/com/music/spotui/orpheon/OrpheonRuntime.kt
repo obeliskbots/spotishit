@@ -340,6 +340,7 @@ object OrpheonRuntime {
     /** Removes an extension and unregisters its provider. */
     fun remove(idOrProviderId: String) {
         store?.remove(idOrProviderId.removePrefix(PROVIDER_PREFIX))
+        settings?.clear(idOrProviderId.removePrefix(PROVIDER_PREFIX))
         refresh()
     }
 

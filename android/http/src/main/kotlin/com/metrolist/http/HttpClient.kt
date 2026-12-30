@@ -55,10 +55,20 @@ class HttpClient(
             val call = client.newCall(request)
             waiting.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) = waiting.resumeWithException(e)
+                override fun onFailure(call: Call, e: IOException) {
+                    if (waiting.isActive) waiting.resumeWithException(e)
+                }
 
-                override fun onResponse(call: Call, response: Response) =
-                    waiting.resumeWith(runCatching { response.use { HttpResponse(HttpStatusCode(it.code), it.headers, it.body.bytes()) } })
+                override fun onResponse(call: Call, response: Response) {
+                    if (!waiting.isActive) {
+                        response.close()
+                        return
+                    }
+                    val result = runCatching {
+                        response.use { HttpResponse(HttpStatusCode(it.code), it.headers, it.body?.bytes() ?: ByteArray(0)) }
+                    }
+                    if (waiting.isActive) waiting.resumeWith(result)
+                }
             })
         }
     }

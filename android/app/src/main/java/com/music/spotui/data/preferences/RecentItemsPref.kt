@@ -92,7 +92,9 @@ fun addRecentItem(context: Context, item: RecentItem) {
 }
 
 fun removeRecentItem(context: Context, item: RecentItem) {
-    save(context, getRecentItems(context).filterNot { it.type == item.type && it.key == item.key })
+    save(context, getRecentItems(context).filterNot {
+        it.type == item.type && (it.key == item.key || it.catalogId.isEmpty() && it.name == item.name && it.singer == item.singer)
+    })
 }
 
 fun clearRecentItems(context: Context) {

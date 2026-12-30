@@ -786,6 +786,8 @@
   "{} albums": "{} album",
   "{} folders": "{} folder",
   "Find duplicate downloads": "Maghanap ng dobleng download",
+  "Couldn't check for duplicates": "Hindi masuri ang mga duplicate",
+  "Couldn't delete the file": "Hindi mabura ang file",
   "No duplicate downloads found": "Walang nakitang dobleng download",
   "Duplicate downloads": "Mga dobleng download",
   "Keep": "Panatilihin",

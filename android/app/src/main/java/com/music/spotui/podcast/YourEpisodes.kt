@@ -83,11 +83,15 @@ object YourEpisodes {
     /** Saves [episodeId] or takes it out, and returns whether the account confirmed it. The state follows at once. */
     suspend fun set(context: Context, episodeId: String, save: Boolean): Boolean {
         val generation = HomeCache.generation()
+        val before = known(episodeId)
         keep(episodeId, generation, save)
         val ok = withContext(Dispatchers.IO) {
             session(context) && sender(uri(episodeId), save).onFailure { Log.w(TAG, "episode not saved: ${it.message}") }.isSuccess
         }
-        if (!ok) keep(episodeId, generation, !save)
+        // A newer tap or an account change wins over the rollback of an older failed request.
+        if (!ok && HomeCache.generation() == generation && known(episodeId) == save) {
+            keep(episodeId, generation, before ?: !save)
+        }
         return ok
     }
 

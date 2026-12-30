@@ -879,6 +879,8 @@
   "{} albums": "{} album",
   "{} folders": "{} thư mục",
   "Find duplicate downloads": "Tìm tệp tải xuống trùng lặp",
+  "Couldn't check for duplicates": "Không kiểm tra được bản trùng",
+  "Couldn't delete the file": "Không xóa được tệp",
   "No duplicate downloads found": "Không tìm thấy tệp tải xuống trùng lặp",
   "Duplicate downloads": "Tệp tải xuống trùng lặp",
   "Keep": "Giữ lại",

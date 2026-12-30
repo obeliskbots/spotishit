@@ -25,6 +25,7 @@ import com.music.spotui.podcast.npv.EpisodeNow
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -58,27 +59,37 @@ class EpisodeViewModel @Inject constructor(
     val failed: StateFlow<Boolean> = _failed
 
     private var id: String? = null
+    private var pageJob: Job? = null
+    private var nowJob: Job? = null
 
     /** The moment a link to this page asks to start from, until the first play used it. */
     private var linkedMs: Long? = null
 
-    /** Loads [episodeId] unless it is already shown. Its first play starts at [startMs] when that is not 0. */
+    /** Loads [episodeId] unless it is already shown. Its first play starts from [startMs] when that is not 0. */
     fun load(context: Context, episodeId: String, startMs: Long = 0L) {
         if (id == episodeId) return
         id = episodeId
-        if (startMs > 0L) linkedMs = startMs
+        linkedMs = startMs.takeIf { it > 0L }
         val app = context.applicationContext
+        pageJob?.cancel()
+        nowJob?.cancel()
         _episode.value = EpisodePages.known(episodeId)?.episode
         _extras.value = null
         _failed.value = false
-        viewModelScope.launch {
+        pageJob = viewModelScope.launch {
             // A saved episode has its page without a connection, too.
             if (_episode.value == null) _episode.value = withContext(Dispatchers.IO) { EpisodePages.saved(app, episodeId) }
             Podcasts.episode(app, episodeId)
                 .onSuccess { found -> _episode.value = _episode.value?.let { found.over(it) } ?: found }
                 .onFailure { if (_episode.value == null) _failed.value = true }
         }
-        viewModelScope.launch { EpisodeNow.page(app, episodeId).collect { _extras.value = it } }
+        nowJob = viewModelScope.launch { EpisodeNow.page(app, episodeId).collect { _extras.value = it } }
+    }
+
+    override fun onCleared() {
+        pageJob?.cancel()
+        nowJob?.cancel()
+        super.onCleared()
     }
 
     /** Asks the catalog again after a failure. */

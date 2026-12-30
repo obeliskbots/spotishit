@@ -173,13 +173,13 @@ object ShowDates {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
-            runCatching {
+            val read = runCatching {
                 val stored = JSONObject(prefs(app).getString(KEY, null) ?: "{}")
                 put(stored.keys().asSequence().associateWith { id ->
                     stored.getJSONArray(id).let { Entry(it.getLong(0), it.getLong(1)) }
                 } + entries.value)
             }
-            loaded = true
+            if (read.isSuccess) loaded = true
         }
     }
 

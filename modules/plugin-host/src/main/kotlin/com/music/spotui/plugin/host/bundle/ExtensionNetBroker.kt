@@ -85,14 +85,15 @@ class ExtensionNetBroker(
     ): ExtensionNetResponse {
         val from = restStart(method, headers)
         if (from != null && !mayFetchRest(from)) {
+            runCatching { bodyFd?.close() }
             return ExtensionNetResponse(statusCode = 0, errorMessage = "Only the opening is needed for now")
         }
         val started = System.currentTimeMillis()
         val response = try {
             performRequest(method, url, headers, bodyFd)
-        } catch (error: Throwable) {
-            recordRequest(method, url, null, error.message ?: error.javaClass.simpleName, started)
-            throw error
+        } catch (error: Exception) {
+            // An error must not leave the Binder stub: it would crash the host process.
+            ExtensionNetResponse(statusCode = 0, errorMessage = error.message ?: error.javaClass.simpleName)
         }
         recordRequest(method, url, response, response.errorMessage, started)
         return response
@@ -170,9 +171,11 @@ class ExtensionNetBroker(
             return ExtensionNetResponse(statusCode = 0, errorMessage = LocalNetworkAccess.REFUSED)
         }
 
+        var openResponse: HopResponse? = null
         try {
             for (hop in 0..MAX_REDIRECTS) {
                 val resp = transport.executeHop(currentMethod, currentUrl, currentHeaders, currentBody)
+                openResponse = resp
                 val location = resp.headers.firstOrNull {
                     it.name.equals("Location", ignoreCase = true)
                 }?.value?.trim()
@@ -180,6 +183,7 @@ class ExtensionNetBroker(
                 if (resp.statusCode in REDIRECT_CODES && !location.isNullOrEmpty() && hop < MAX_REDIRECTS) {
                     runCatching { resp.bodyStream?.close() }
                     runCatching { resp.closeHandle() }
+                    openResponse = null
                     val resolved = resolveRedirect(currentUrl, location)
                     val redirectDecision = SitePolicy.evaluate(resolved, sites())
                     if (redirectDecision is SitePolicy.Decision.Denied) {
@@ -217,6 +221,7 @@ class ExtensionNetBroker(
                     null
                 }
 
+                openResponse = null
                 return ExtensionNetResponse(
                     statusCode = resp.statusCode,
                     statusMessage = resp.statusMessage,
@@ -227,6 +232,9 @@ class ExtensionNetBroker(
             }
             return ExtensionNetResponse(statusCode = 0, errorMessage = "Too many redirects")
         } catch (err: Throwable) {
+            // Close the response that was open when the failure happened.
+            runCatching { openResponse?.bodyStream?.close() }
+            runCatching { openResponse?.closeHandle() }
             return ExtensionNetResponse(
                 statusCode = 0,
                 errorMessage = err.message ?: err.javaClass.simpleName,
@@ -257,17 +265,28 @@ class ExtensionNetBroker(
         val pipe = ParcelFileDescriptor.createReliablePipe()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
-        pipeExecutor.execute {
+        try {
+            pipeExecutor.execute {
             try {
                 stream.use { input ->
-                    ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { output ->
+                    val output = ParcelFileDescriptor.AutoCloseOutputStream(writeEnd)
+                    var closeOutput = true
+                    try {
                         val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            output.write(buf, 0, n)
+                        try {
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                            }
+                            output.flush()
+                        } catch (err: IOException) {
+                            // Reported before the pipe is closed, or the extension reads a complete body.
+                            closeOutput = false
+                            runCatching { writeEnd.closeWithError(err.message ?: "Stream transfer error") }
                         }
-                        output.flush()
+                    } finally {
+                        if (closeOutput) runCatching { output.close() }
                     }
                 }
             } catch (err: IOException) {
@@ -275,6 +294,13 @@ class ExtensionNetBroker(
             } finally {
                 runCatching { closeHandle() }
             }
+            }
+        } catch (err: Throwable) {
+            runCatching { stream.close() }
+            runCatching { writeEnd.close() }
+            runCatching { readEnd.close() }
+            runCatching { closeHandle() }
+            throw err
         }
         return readEnd
     }

@@ -835,6 +835,8 @@
   "{} albums": "{} Alben",
   "{} folders": "{} Ordner",
   "Find duplicate downloads": "Doppelte Downloads suchen",
+  "Couldn't check for duplicates": "Duplikatsuche fehlgeschlagen",
+  "Couldn't delete the file": "Datei konnte nicht gelöscht werden",
   "No duplicate downloads found": "Keine doppelten Downloads gefunden",
   "Duplicate downloads": "Doppelte Downloads",
   "Keep": "Behalten",

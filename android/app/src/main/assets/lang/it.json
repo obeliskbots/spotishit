@@ -865,6 +865,8 @@
   "{} albums": "{} album",
   "{} folders": "{} cartelle",
   "Find duplicate downloads": "Trova download duplicati",
+  "Couldn't check for duplicates": "Impossibile cercare duplicati",
+  "Couldn't delete the file": "Impossibile eliminare il file",
   "No duplicate downloads found": "Nessun download duplicato trovato",
   "Duplicate downloads": "Download duplicati",
   "Keep": "Mantieni",

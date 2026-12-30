@@ -237,19 +237,33 @@ final class ScrobbleSettings {
     private static void watchWhileShown(LinearLayout content, Runnable redraw) {
         View marker = new View(content.getContext());
         content.addView(marker, new LinearLayout.LayoutParams(0, 0));
+        final boolean[] watching = {false};
         Scrobbler.Watcher watcher = () -> {
             if (marker.isAttachedToWindow()) redraw.run();
+        };
+        Runnable start = () -> {
+            if (!watching[0]) {
+                watching[0] = true;
+                Scrobbler.watch(watcher);
+            }
+        };
+        Runnable stop = () -> {
+            if (watching[0]) {
+                watching[0] = false;
+                Scrobbler.unwatch(watcher);
+            }
         };
         marker.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View attached) {
-                Scrobbler.watch(watcher);
+                start.run();
             }
 
             @Override
             public void onViewDetachedFromWindow(View detached) {
-                Scrobbler.unwatch(watcher);
+                stop.run();
             }
         });
+        if (marker.isAttachedToWindow()) start.run();
     }
 }

@@ -161,7 +161,6 @@ class PlayerViewModel @Inject constructor(
         if (queueSongs.isEmpty()) return
         // A handoff without a blend is already moving the queue on.
         if (SongPlayer.isCrossfadeActive()) return
-        if (SpotifyWebPlayer.nextShuffled()) return
         val skip = PlaybackTransitionGuard.refresh(context)
         val cur = currentPositionIn(queueSongs)
         // On the last playable row, Autoplay continues into recommendations when it can;
@@ -176,7 +175,6 @@ class PlayerViewModel @Inject constructor(
     /** The Previous button: the song before, or the current one from its beginning (see [PreviousSong]). */
     fun playPreviousSong(queueSongs: List<SongsModel>, context: Context) {
         if (queueSongs.isEmpty()) return
-        if (SpotifyWebPlayer.previousShuffled()) return
         PlaybackTransitionGuard.refresh(context)
         val moved = !PreviousSong.restarts() && playGuarded(
             queueSongs, currentPositionIn(queueSongs), forward = false, context = context, wrap = currentSongState.repeatList,

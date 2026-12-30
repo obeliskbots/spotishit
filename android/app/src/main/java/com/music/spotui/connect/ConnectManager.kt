@@ -252,8 +252,10 @@ object ConnectManager {
         coordinator?.queryRemoteTrackPosition(spotifyTrackId) ?: 0L
 
     @JvmStatic
-    fun onPlayerPlayingChanged(playing: Boolean, pauseReason: Int = ConnectPauseReason.NONE) {
-        playerBridge?.recordPauseReason(pauseReason)
+    fun onPlayerPlayingChanged(playing: Boolean, pauseReason: Int? = null) {
+        // A caller that knows no reason must not erase the one the player gave for this pause.
+        val reason = if (playing) ConnectPauseReason.NONE else pauseReason
+        if (reason != null) playerBridge?.recordPauseReason(reason)
         notifyPlaybackChanged()
     }
 

@@ -88,6 +88,8 @@ internal class CatchupRecorder(private val host: CatchupHost, private val sender
     /** Catchup was turned off: the listen in progress is not kept. */
     fun forget() {
         listen = null
+        recovered = null
+        host.removeCallbacks(finishRecovered)
         host.store.saveDraft(null)
     }
 

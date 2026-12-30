@@ -863,6 +863,8 @@
   "{} albums": "{} album",
   "{} folders": "{} mappar",
   "Find duplicate downloads": "Hitta duplicerade nedladdningar",
+  "Couldn't check for duplicates": "Kunde inte söka efter dubbletter",
+  "Couldn't delete the file": "Det gick inte att ta bort filen",
   "No duplicate downloads found": "Inga dubbletter hittades",
   "Duplicate downloads": "Duplicerade nedladdningar",
   "Keep": "Behåll",

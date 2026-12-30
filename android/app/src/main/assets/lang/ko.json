@@ -893,6 +893,8 @@
   "{} albums": "앨범 {}개",
   "{} folders": "폴더 {}개",
   "Find duplicate downloads": "중복 다운로드 찾기",
+  "Couldn't check for duplicates": "중복 항목을 확인할 수 없음",
+  "Couldn't delete the file": "파일을 삭제할 수 없음",
   "No duplicate downloads found": "중복 다운로드가 없습니다",
   "Duplicate downloads": "중복 다운로드",
   "Keep": "유지",

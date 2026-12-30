@@ -392,8 +392,22 @@ fun TvHomeScreen(
                 ) { sectionIndex, section ->
                     TvShelf(title = section.title, modifier = Modifier.focusRequester(shelfFocus[sectionIndex]), rowBringIntoView = rowSpec) {
                         items(
-                            items = section.items.distinctBy { "${it.name}:${it.imageUrl}" },
-                            key = { item -> "${item.name}:${item.imageUrl}" },
+                            items = section.items.distinctBy { item ->
+                                when (item) {
+                                    is HomeItem.Album -> "album:${item.id.ifBlank { item.name }}:${item.artists}"
+                                    is HomeItem.Playlist -> "playlist:${item.id.ifBlank { item.name }}"
+                                    is HomeItem.Artist -> "artist:${item.id.ifBlank { item.name }}"
+                                    HomeItem.LikedSongs -> "liked"
+                                }
+                            },
+                            key = { item ->
+                                when (item) {
+                                    is HomeItem.Album -> "album:${item.id.ifBlank { item.name }}:${item.artists}"
+                                    is HomeItem.Playlist -> "playlist:${item.id.ifBlank { item.name }}"
+                                    is HomeItem.Artist -> "artist:${item.id.ifBlank { item.name }}"
+                                    HomeItem.LikedSongs -> "liked"
+                                }
+                            },
                         ) { item ->
                             TvHomeCarouselCard(
                                 title = item.name,
@@ -439,10 +453,10 @@ private class TvFocusedShelf {
 
 /** The line under a Home card's title. */
 private fun HomeItem.tvSubtitle(): String = when (this) {
-    is HomeItem.Playlist -> subtitle.ifBlank { "Playlist" }
-    is HomeItem.Album -> if (artists.isNotBlank()) Lang.name(artists) else subtitle.ifBlank { "Album" }
-    is HomeItem.Artist -> "Artist"
-    HomeItem.LikedSongs -> "Playlist"
+    is HomeItem.Playlist -> subtitle.ifBlank { Lang.t("Playlist") }
+    is HomeItem.Album -> if (artists.isNotBlank()) Lang.name(artists) else subtitle.ifBlank { Lang.t("Album") }
+    is HomeItem.Artist -> Lang.t("Artist")
+    HomeItem.LikedSongs -> Lang.t("Playlist")
 }
 
 /**

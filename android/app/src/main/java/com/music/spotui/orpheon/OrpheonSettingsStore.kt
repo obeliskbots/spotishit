@@ -58,5 +58,13 @@ class OrpheonSettingsStore(context: Context) {
             (valueFor(id, setting) as? String).orEmpty().isNotBlank()
         }
 
+    /** Removes everything stored for the extension, its saved keys included. */
+    fun clear(id: String) {
+        val prefix = key(id, "")
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.startsWith(prefix) }.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
     private fun key(id: String, name: String): String = "$id:$name"
 }

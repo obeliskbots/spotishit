@@ -884,6 +884,8 @@
   "{} albums": "{} albüm",
   "{} folders": "{} klasör",
   "Find duplicate downloads": "Yinelenen indirmeleri bul",
+  "Couldn't check for duplicates": "Kopyalar denetlenemedi",
+  "Couldn't delete the file": "Dosya silinemedi",
   "No duplicate downloads found": "Yinelenen indirme bulunamadı",
   "Duplicate downloads": "Yinelenen indirmeler",
   "Keep": "Koru",

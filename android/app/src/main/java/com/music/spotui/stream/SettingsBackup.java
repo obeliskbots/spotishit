@@ -33,7 +33,7 @@ public final class SettingsBackup {
     private static final String LOOK_KEYS = "spicy_lyrics_";
     /** What {@link Backup} calls the parts of the look on the page "What is included". */
     private static final Set<String> LOOK_NAMES = new HashSet<>(Arrays.asList(
-            "Now Playing layout", "Home layout", "Themes", "Looks", "Font", "Seek bar", "Home glow", "Vibes", "Lyrics look"));
+            "Now Playing layout", "Home layout", "Themes", "Looks", "Font", "Seek bar", "Home glow", "Vibes", "Lyrics look", "Pages"));
 
     private SettingsBackup() { }
 

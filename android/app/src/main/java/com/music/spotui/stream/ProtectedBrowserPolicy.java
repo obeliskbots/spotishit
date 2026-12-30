@@ -12,7 +12,7 @@
 package com.music.spotui.stream;
 
 final class ProtectedBrowserPolicy {
-    private boolean dismissed;
+    private volatile boolean dismissed;
 
     ProtectedBrowserPolicy() {
     }

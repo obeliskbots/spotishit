@@ -26,6 +26,8 @@ import com.music.spotui.stream.Looks
 import com.music.spotui.stream.ThemeStore
 import com.music.spotui.stream.TvSyncStreamBridge
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -42,7 +44,24 @@ object TvSyncApplier {
 
     private const val TAG = "TvSyncApplier"
 
+    /** One snapshot is applied at a time, so an older one cannot overwrite a newer one. */
+    private val applyLock = Mutex()
+
     suspend fun apply(
+        context: Context,
+        phone: PairedPhone,
+        snapshot: TvSyncSnapshot,
+        onProgress: (TvSyncProgress) -> Unit = { TvSyncStore.updateSyncProgress(it) },
+    ): Result<String> = applyLock.withLock {
+        val stored = TvSyncStore.pairedPhone(context.applicationContext) ?: phone
+        if (snapshot.revision > 0L && snapshot.revision <= stored.lastSyncRevision) {
+            // This snapshot was already applied, or a newer one came first.
+            return@withLock Result.success(Lang.format("Synced with {}", phone.phoneName))
+        }
+        applySnapshot(context, phone, snapshot, onProgress)
+    }
+
+    private suspend fun applySnapshot(
         context: Context,
         phone: PairedPhone,
         snapshot: TvSyncSnapshot,

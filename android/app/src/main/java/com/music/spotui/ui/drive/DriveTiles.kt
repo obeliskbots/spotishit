@@ -111,8 +111,9 @@ internal class DriveTile(val light: Color, private val dark: Color, private val 
             CachedSongIndex.all(context).map { it.coverUri }.filter(String::isNotBlank).distinct().take(SONG_LIGHTS.size)
                 .mapNotNull { cover ->
                     runCatching {
-                        Glide.with(context.applicationContext).asBitmap().load(PlaybackArtwork.model(cover))
-                            .disallowHardwareConfig().centerCrop().submit(size, size).get(4, TimeUnit.SECONDS)
+                        val target = Glide.with(context.applicationContext).asBitmap().load(PlaybackArtwork.model(cover)).disallowHardwareConfig().centerCrop().submit(size, size)
+                        try { target.get(4, TimeUnit.SECONDS).copy(android.graphics.Bitmap.Config.ARGB_8888, false) }
+                        finally { com.bumptech.glide.Glide.with(context.applicationContext).clear(target) }
                     }.getOrNull()
                 }
     }

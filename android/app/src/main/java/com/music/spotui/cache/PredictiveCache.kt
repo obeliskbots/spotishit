@@ -96,9 +96,14 @@ object PredictiveCache {
         timer.scheduleWithFixedDelay({ runCatching { predictPass(startup = false) } }, 20, 20, TimeUnit.MINUTES)
     }
 
+    private val foregroundPasses = RepeatGate(gapNanos = TimeUnit.SECONDS.toNanos(2))
+
     /** Resumes cache coverage from saved playlist snapshots when the app returns. */
     fun onForeground() {
         val context = appContext ?: return
+        // A start reaches this twice within moments: from the screen and from the connection's
+        // first report. One pass serves both, unless the queue was cleared in between.
+        if (!foregroundPasses.claim(waiting.generation)) return
         timer.execute { runCatching { library.run(context) } }
     }
 
@@ -135,7 +140,8 @@ object PredictiveCache {
      */
     fun onQueue(context: Context, queue: List<SongsModel>, currentSongId: Int) {
         if (queue.isEmpty()) return
-        val index = queue.indexOfFirst { it.id == currentSongId }
+        val index = com.music.spotui.di.SongPlayer.occurrence(queue, currentSongId)
+        if (index < 0) return
         val conditions = BackgroundBudget.conditions(context)
         val lookahead = PrefetchPlan.queueIntroCount(conditions)
         val upcoming = queue.drop(index + 1).take(lookahead)

@@ -129,7 +129,7 @@ public final class MusicFolder {
         Saved(File file, Uri uri, boolean created) { this.file = file; this.uri = uri; this.created = created; }
     }
 
-    static File directory(Context context) throws IOException {
+    public static File directory(Context context) throws IOException {
         return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
                 folder(context).substring(6)).getCanonicalFile();
     }

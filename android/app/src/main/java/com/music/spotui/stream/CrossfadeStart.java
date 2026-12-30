@@ -308,6 +308,7 @@ public final class CrossfadeStart {
             if (p.player != SongPlayer.INSTANCE.activeExoPlayer()) return;
             SongPlayer.INSTANCE.setCurrentRequest(p.query);
             NativePrefetch.claim(p.query);
+            p.transferred = true;
             SongPlayer.INSTANCE.adoptCrossfadePluginSource(
                     p.query,
                     p.cachedLocal ? null : p.providerId,
@@ -317,7 +318,6 @@ public final class CrossfadeStart {
                     p.streamSource,
                     p.cachedLocal);
             p.streamSource = null;
-            p.transferred = true;
             // The main player now holds the key; the standby's own hold ends.
             com.music.spotui.cache.PlaybackCache.INSTANCE.drop(p.cacheHold);
             p.cacheHold = null;

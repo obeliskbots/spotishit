@@ -84,6 +84,7 @@ class AudiobookViewModel @Inject constructor(
 
     private fun start(app: Context, book: BookRef) {
         job?.cancel()
+        _details.value = null
         _recording.value = Recording.Loading
         _suggestions.value = emptyList()
         _suggestionsByAuthor.value = false

@@ -14,7 +14,6 @@ package com.music.spotui.stream;
 final class ProtectedTimeline {
     private double expected;
     private long last;
-    private long position;
     private float rate = 1.0f;
     private long trusted;
 
@@ -23,20 +22,19 @@ final class ProtectedTimeline {
 
     void reset(long j, long j2) {
         this.last = j;
-        this.position = j2;
         this.trusted = j2;
         this.expected = j2;
         this.rate = 1.0f;
     }
 
     boolean invalid(long j, long j2, float f) {
-        float fMax = Math.max(0.1f, f);
-        this.expected += Math.max(0L, j - this.last) * ((double) Math.max(this.rate, fMax));
+        if (j < this.last || j2 < 0 || !Float.isFinite(f) || f <= 0f) return true;
+        double upper = this.expected + (j - this.last) * (double) Math.max(this.rate, f);
+        if (j2 > upper + 2000.0 || j2 < this.trusted - 1000L) return true;
+        // Do not accumulate unused time while the player is buffering.
+        this.expected = Math.min(upper, (double) j2);
         this.last = j;
-        this.rate = fMax;
-        if (j2 > this.expected + 2000.0d || j2 < this.position - 1000) {
-            return true;
-        }
+        this.rate = f;
         this.trusted = j2;
         return false;
     }

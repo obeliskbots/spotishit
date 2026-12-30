@@ -278,7 +278,12 @@ private fun ColumnScope.Setups(step: LinkStep, link: DriveLink) {
             .background(Color.White.copy(alpha = 0.08f)),
     ) {
         SetupRow(DriveBackup.phoneName(context), ThisDevice.name(), chosen == null, !busy) { chosen = null }
-        for (backup in choice.backups.take(MOST_BACKUPS)) {
+        val shownBackups = if (choice.suggested == null || choice.backups.take(MOST_BACKUPS).any { it === choice.suggested }) {
+            choice.backups.take(MOST_BACKUPS)
+        } else {
+            choice.backups.take(MOST_BACKUPS - 1) + choice.suggested
+        }
+        for (backup in shownBackups) {
             SetupRow(backup.name, backupDate(backup.savedAt), chosen === backup, !busy) { chosen = backup }
         }
     }

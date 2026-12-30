@@ -38,8 +38,10 @@ class CarSearches {
     fun page(browser: String, query: String, page: Int): List<MediaItem>? {
         val held = found[browser]?.takeIf { it.query == query } ?: return null
         if (page <= 0) {
-            if (held.shown) return null
-            held.shown = true
+            synchronized(held) {
+                if (held.shown) return null
+                held.shown = true
+            }
         }
         return held.items
     }

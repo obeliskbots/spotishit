@@ -485,13 +485,15 @@ class CarTree(
         val owned = CarVoice.best(name, albums.map { it.name }, 80)
         if (owned >= 0) return list(CarIds.album(albums[owned].name, albums[owned].artists), shuffle, null)
         val results = search(if (artist.isBlank()) name else "$name $artist") ?: return null
-        val album = results.albums.maxByOrNull { CarVoice.score(name, it.name) } ?: return null
+        val album = results.albums.filter { CarVoice.score(name, it.name) >= 50 }
+            .maxByOrNull { CarVoice.score(name, it.name) } ?: return null
         return list(CarIds.album(album.name, album.artists), shuffle, null)
     }
 
     private suspend fun artistNamed(name: String, shuffle: Boolean): Start? {
         val results = search(name)
-        val artist = results?.artists?.maxByOrNull { CarVoice.score(name, it.name) } ?: return null
+        val artist = results?.artists?.filter { CarVoice.score(name, it.name) >= 50 }
+            ?.maxByOrNull { CarVoice.score(name, it.name) } ?: return null
         return artistStart(artist.id, artist.name, shuffle)
     }
 
@@ -507,7 +509,8 @@ class CarTree(
         val shows = followedShows()
         val followed = CarVoice.best(name, shows.map { it.name }, 80)
         if (followed >= 0) return showStart(shows[followed].id)
-        val show = search(name)?.shows?.firstOrNull { it.id.isNotBlank() } ?: return null
+        val show = search(name)?.shows?.firstOrNull { it.id.isNotBlank() && CarVoice.score(name, it.name) >= 50 }
+            ?: return null
         return showStart(show.id)
     }
 
@@ -525,13 +528,16 @@ class CarTree(
         val results = search(spoken)
         val songs = results?.songs.orEmpty()
         if (songs.isEmpty()) return null
-        val best = songs.indices.maxByOrNull { index ->
+        val best = songs.indices.filter { index ->
+            val song = songs[index]
+            maxOf(CarVoice.score(request.text, song.title), CarVoice.score(spoken, song.title)) >= 50
+        }.maxByOrNull { index ->
             val song = songs[index]
             val titleScore = maxOf(CarVoice.score(request.text, song.title), CarVoice.score(spoken, song.title))
             val artistScore = if (request.artist.isBlank()) 0 else CarVoice.score(request.artist, song.singer) / 2
             // Earlier results are preferred when the words match equally.
             titleScore * 4 + artistScore * 4 - index
-        } ?: 0
+        } ?: return null
         return Start(listOf(songs[best]), 0, false, null, radio = true, trackList = null)
     }
 

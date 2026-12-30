@@ -50,12 +50,16 @@ internal object AppUse {
     /** Begins with the first page of the app that opens, before that page is built. */
     fun watch(app: Application) {
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+            override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) = opened()
+
+            // Android 8 and 9 don't make the call above.
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = opened()
+
+            private fun opened() {
                 app.unregisterActivityLifecycleCallbacks(this)
                 begin()
             }
 
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivityResumed(activity: Activity) = Unit
             override fun onActivityPaused(activity: Activity) = Unit

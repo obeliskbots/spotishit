@@ -605,6 +605,19 @@ public final class AudioTagReader {
         return raw.replace("\0", "").trim();
     }
 
+    /** Frames stated by the Xing, Info or VBRI header in the MP3 frame at {@code frame}, or 0. */
+    private static long mp3FrameCount(byte[] probe, int frame, boolean version1) {
+        boolean mono = ((probe[frame + 3] >>> 6) & 3) == 3;
+        int at = frame + 4 + (version1 ? (mono ? 17 : 32) : (mono ? 9 : 17));
+        if (at + 12 <= probe.length
+                && (startsWithAsciiOffset(probe, at, "Xing") || startsWithAsciiOffset(probe, at, "Info"))) {
+            return (probe[at + 7] & 1) != 0 ? u32(probe, at + 8) : 0L;
+        }
+        int vbri = frame + 36;
+        if (vbri + 18 <= probe.length && startsWithAsciiOffset(probe, vbri, "VBRI")) return u32(probe, vbri + 14);
+        return 0L;
+    }
+
     private static void parseMpegFrame(byte[] probe, long audioBytes, Builder builder) {
         for (int i = 0; i + 4 <= probe.length; i++) {
             if ((probe[i] & 0xFF) != 0xFF || (probe[i + 1] & 0xE0) != 0xE0) continue;
@@ -621,7 +634,15 @@ public final class AudioTagReader {
                 bitrate = versionBits == 3 ? MP3_BITRATES_V1_L3[bitrateIdx] : MP3_BITRATES_V2_L3[bitrateIdx];
             }
             if (sampleRate > 0) builder.sampleRateHz = sampleRate;
-            if (bitrate > 0) {
+            // A file with a changing bitrate states its frame count here; the bitrate of its first
+            // frame says nothing about the rest.
+            long frames = layerBits == 1 ? mp3FrameCount(probe, i, versionBits == 3) : 0L;
+            long exactMs = frames > 0L && sampleRate > 0
+                    ? frames * (versionBits == 3 ? 1152L : 576L) * 1000L / sampleRate : 0L;
+            if (exactMs > 0L && audioBytes > 0L) {
+                builder.bitrateBps = (int) Math.min(Integer.MAX_VALUE, audioBytes * 8000L / exactMs);
+                if (builder.durationMs <= 0L) builder.durationMs = exactMs;
+            } else if (bitrate > 0) {
                 builder.bitrateBps = bitrate;
                 if (builder.durationMs <= 0L && audioBytes > 0L) {
                     builder.durationMs = (audioBytes * 8000L) / bitrate;

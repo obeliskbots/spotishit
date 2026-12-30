@@ -304,7 +304,8 @@ public final class Controls {
         long position = Tune.position();
         if (position < 0) return;
         long goal = position + JUMP_MS;
-        Tune.seek(duration > 0 ? Math.min(duration - 1000, goal) : goal);
+        long target = duration > 0 ? Math.max(0L, Math.min(duration - 1000, goal)) : goal;
+        Tune.seek(Math.max(position, target));
     }
 
     /** Ends the sleep timer, or starts it as it was used last. */

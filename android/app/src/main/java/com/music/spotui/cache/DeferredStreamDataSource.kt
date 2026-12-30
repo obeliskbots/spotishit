@@ -90,7 +90,7 @@ class DeferredStreamDataSource(
     override fun open(dataSpec: DataSpec): Long {
         val started = System.nanoTime()
         val resolved = try {
-            early?.take() ?: resolver()
+            early?.take() ?: if (Thread.currentThread().isInterrupted) null else resolver()
         } catch (error: Throwable) {
             throw IOException("Could not resolve a stream for $label", error)
         } ?: throw SourceUnavailableException("No stream available for $label")
@@ -198,7 +198,14 @@ class DeferredStreamDataSource(
                     return null
                 }
             }
-            val result = runCatching { future.get(waitMs, TimeUnit.MILLISECONDS) }.getOrNull()
+            val result = try {
+                future.get(waitMs, TimeUnit.MILLISECONDS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                null
+            } catch (_: Throwable) {
+                null
+            }
             if (result == null) {
                 val late: Resolved?
                 synchronized(lock) {

@@ -147,19 +147,25 @@ object TvBackdrops {
         // The lookup runs in this object's scope: when the caller's screen goes away the request
         // still finishes and its result is cached for the next visit.
         scope.launch {
-            val result = try {
-                permits.withPermit { lookup(app, key) }
+            var url = ""
+            try {
+                val result = try {
+                    permits.withPermit { lookup(app, key) }
+                } catch (error: Exception) {
+                    Log.d(TAG, "lookup ${key.cacheKey} failed: ${error.message}")
+                    null
+                }
+                url = result.orEmpty()
+                Log.i(TAG, "resolved ${key.cacheKey} -> ${if (result == null) "failed" else url.ifBlank { "none" }.take(80)}")
+                // Network failures are not remembered, so the next focus tries again.
+                if (result != null) store(app, key, url)
+                if (url.isNotBlank()) warmImage(app, url)
             } catch (error: Exception) {
-                Log.d(TAG, "lookup ${key.cacheKey} failed: ${error.message}")
-                null
+                Log.d(TAG, "keeping ${key.cacheKey} failed: ${error.message}")
+            } finally {
+                inFlight.remove(key.cacheKey)
+                deferred.complete(url)
             }
-            val url = result.orEmpty()
-            Log.i(TAG, "resolved ${key.cacheKey} -> ${if (result == null) "failed" else url.ifBlank { "none" }.take(80)}")
-            // Network failures are not remembered, so the next focus tries again.
-            if (result != null) store(app, key, url)
-            if (url.isNotBlank()) warmImage(app, url)
-            inFlight.remove(key.cacheKey)
-            deferred.complete(url)
         }
         return deferred.await()
     }
@@ -200,8 +206,11 @@ object TvBackdrops {
                     .optionalCenterCrop()
                 val request = if (TvPerf.lowEnd) base.format(DecodeFormat.PREFER_RGB_565) else base
                 val picture = request.submit(TvPerf.backdropWidthPx, TvPerf.backdropHeightPx)
-                picture.get(timeoutMs, TimeUnit.MILLISECONDS)
-                requests.clear(picture)
+                try {
+                    picture.get(timeoutMs, TimeUnit.MILLISECONDS)
+                } finally {
+                    requests.clear(picture)
+                }
             }
         }
     }

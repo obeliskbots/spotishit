@@ -494,25 +494,31 @@ public final class Tune {
         leads.add(artistKey(SongTag.lead(song.getSinger())));
         while (leads.size() > LEADS_KEPT) leads.remove(0);
         SharedPreferences history = history(c);
-        if (historyCount < 0) historyCount = history.getAll().size();
+        if (historyCount < 0) historyCount = countedPlays(history.getAll());
         if (!history.contains(track)) historyCount++;
         SharedPreferences.Editor edit = history.edit();
         edit.putString(LEAD_ARTISTS, new JSONArray(leads).toString());
         edit.putLong(track, System.currentTimeMillis());
-        if (historyCount > HISTORY_SONGS) dropOld(history.getAll(), edit);
+        if (historyCount > HISTORY_SONGS) dropOld(history.getAll(), edit, track);
         edit.apply();
     }
 
-    private static void dropOld(Map<String, ?> history, SharedPreferences.Editor edit) {
+    private static int countedPlays(Map<String, ?> values) {
+        int count = 0;
+        for (Object value : values.values()) if (value instanceof Long) count++;
+        return count;
+    }
+
+    private static void dropOld(Map<String, ?> history, SharedPreferences.Editor edit, String now) {
         long oldest = System.currentTimeMillis() - HISTORY_DAYS * DAY_MS;
         int removed = 0;
         for (Map.Entry<String, ?> entry : history.entrySet()) {
-            if (entry.getValue() instanceof Long played && played < oldest) {
+            if (!entry.getKey().equals(now) && entry.getValue() instanceof Long played && played < oldest) {
                 edit.remove(entry.getKey());
                 removed++;
             }
         }
-        historyCount = Math.max(0, history.size() - removed);
+        historyCount = countedPlays(history) - removed + (history.get(now) instanceof Long ? 0 : 1);
     }
 
     static boolean shuffled(CurrentSongState state) {

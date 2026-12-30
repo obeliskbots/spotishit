@@ -62,7 +62,8 @@ object LyricsApi {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     private fun cacheKey(title: String, artist: String) =
-        "${cleanTitle(title).lowercase()}|${artist.substringBefore(",").trim().lowercase()}"
+        // The whole title: "Song" and "Song - Live" are different recordings with different timing.
+        "${title.trim().lowercase()}|${artist.substringBefore(",").trim().lowercase()}"
 
     // Removes decorations that LRCLIB titles usually omit, such as
     // "Song - 2011 Remaster", "Song (feat. X)" or "Song [Bonus Track]".
@@ -119,7 +120,26 @@ object LyricsApi {
             val songs = synchronized(waiting) { waiting.removeFirstOrNull() } ?: break
             for (song in songs) trackIds[cacheKey(song.title, song.singer)] = song.spotifyTrackId
         }
-        trackIds[key]
+        trackIds[key] ?: run {
+            // Keep exact recordings distinct. A simplified title is usable only when
+            // the recent queues identify a single recording by this artist.
+            val wanted = lookupKey(key)
+            var match: String? = null
+            for ((registered, id) in trackIds) {
+                if (lookupKey(registered) != wanted) continue
+                if (match != null && match != id) return@synchronized null
+                match = id
+            }
+            match
+        }
+    }
+
+    private val editionSuffix = Regex("""(?i)\s+-\s+(?:\d{4}\s+)?(?:remaster(?:ed)?|live|mono|stereo|radio edit)(?:\s+\d{4})?$""")
+
+    private fun lookupKey(key: String): String {
+        val title = key.substringBeforeLast('|').replace(editionSuffix, "")
+            .replace(featTag, "").replace(bracketTag, "").trim()
+        return title + "|" + key.substringAfterLast('|')
     }
 
     /**

@@ -156,10 +156,18 @@ class DriveJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         if (!Drive.connected(this)) return false
         val work = scope.launch(start = CoroutineStart.LAZY) {
-            val wished = wishes()
-            val done = if (params.jobId == DriveJobs.BACKUP) DriveTasks.backup(this@DriveJob) else DriveTasks.songs(this@DriveJob)
-            if (running.remove(params.jobId, coroutineContext.job)) DriveJobs.running -= params.jobId
-            jobFinished(params, !done)
+            var done = false
+            var wished = emptySet<String>()
+            try {
+                wished = wishes()
+                done = if (params.jobId == DriveJobs.BACKUP) DriveTasks.backup(this@DriveJob) else DriveTasks.songs(this@DriveJob)
+            } finally {
+                if (running.remove(params.jobId, coroutineContext.job)) {
+                    DriveJobs.running -= params.jobId
+                    jobFinished(params, !done)
+                }
+            }
+            // Planned only once this job has ended: ending it would take the new plan with it.
             if (done && params.jobId == DriveJobs.SONGS) {
                 val left = wishes()
                 val more = DriveWishes.all(this@DriveJob).any { it.song.spotifyTrackId !in wished && !DriveWishes.rests(it.song) }

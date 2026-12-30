@@ -17,9 +17,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+import androidx.media3.datasource.HttpUtil
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
@@ -57,9 +59,21 @@ class PooledHttpDataSource(
             throw HttpDataSourceException.createForIOException(e, dataSpec, HttpDataSourceException.TYPE_OPEN)
         }
         response = answer
+        if (answer.code == RANGE_REFUSED && startsAtTheEnd(answer, dataSpec)) {
+            // Nothing is left to read, which is the end of the file and no failure.
+            remaining = 0L
+            transferring = true
+            transferStarted(dataSpec)
+            return remaining
+        }
         if (answer.code != 200 && answer.code != 206) {
+            val beyondEnd = if (answer.code == RANGE_REFUSED) {
+                DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+            } else {
+                null
+            }
             val failure = InvalidResponseCodeException(
-                answer.code, answer.message, null, answer.headers.toMultimap(), dataSpec, ByteArray(0),
+                answer.code, answer.message, beyondEnd, answer.headers.toMultimap(), dataSpec, ByteArray(0),
             )
             release()
             throw failure
@@ -132,6 +146,10 @@ class PooledHttpDataSource(
     }.build()
 
     /** Waits for the answer to [call]; the player interrupts its loading thread to stop a load, which cancels the call. */
+    /** Whether [answer] refused the range of [dataSpec] only because it begins where the file ends. */
+    private fun startsAtTheEnd(answer: Response, dataSpec: DataSpec): Boolean =
+        HttpUtil.getDocumentSize(answer.header("Content-Range")) == dataSpec.position
+
     private fun answerOf(call: Call): Response {
         val answer = CompletableFuture<Response>()
         call.enqueue(object : Callback {
@@ -161,7 +179,7 @@ class PooledHttpDataSource(
         var left = count
         while (left > 0L) {
             val read = input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt())
-            if (read == -1) {
+            if (read <= 0) {
                 throw HttpDataSourceException(
                     requireNotNull(spec), PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE, HttpDataSourceException.TYPE_OPEN,
                 )
@@ -173,5 +191,10 @@ class PooledHttpDataSource(
     /** Creates sources that share [calls] and send [headers]. */
     class Factory(private val calls: Call.Factory, private val headers: Map<String, String>) : DataSource.Factory {
         override fun createDataSource(): DataSource = PooledHttpDataSource(calls, headers)
+    }
+
+    private companion object {
+        /** The status of a range that lies outside the file. */
+        const val RANGE_REFUSED = 416
     }
 }

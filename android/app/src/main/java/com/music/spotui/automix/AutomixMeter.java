@@ -41,6 +41,7 @@ public final class AutomixMeter {
     private volatile int hops;
     private volatile byte[] level = new byte[0], low = new byte[0];
     private final int[] histogram = new int[256];
+    private final Object histogramLock = new Object();
     private int rate, hopFrames, inHop;
     private double sum, lowSum, lp1, lp2, lpCoefficient;
     private volatile long framesInRun;
@@ -93,7 +94,7 @@ public final class AutomixMeter {
         lp1 = 0;
         lp2 = 0;
         inHop = 0;
-        Arrays.fill(histogram, 0);
+        synchronized (histogramLock) { Arrays.fill(histogram, 0); }
         level = new byte[rate > 0 ? 6000 : 0];
         low = new byte[level.length];
         hops = 0;
@@ -164,7 +165,7 @@ public final class AutomixMeter {
             byte q = AutomixLevels.quantize(10 * Math.log10(sum / inHop + 1e-12));
             levels[count] = q;
             lows[count] = AutomixLevels.quantize(10 * Math.log10(lowSum / inHop + 1e-12));
-            if (q != 0) histogram[q & 0xff]++;
+            if (q != 0) synchronized (histogramLock) { histogram[q & 0xff]++; }
             hops = count + 1;
             framesInRun = (long) (count + 1) * hopFrames;
         }
@@ -222,7 +223,8 @@ public final class AutomixMeter {
      */
     public float referenceDb() {
         int total = 0;
-        int[] bins = histogram.clone();
+        int[] bins;
+        synchronized (histogramLock) { bins = histogram.clone(); }
         for (int b : bins) total += b;
         if (total < 2000) return Float.NaN;
         int target = (int) Math.floor((total - 1) * 0.85);

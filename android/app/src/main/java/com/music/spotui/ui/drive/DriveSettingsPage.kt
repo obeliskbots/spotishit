@@ -268,8 +268,12 @@ private class DriveWork(private val context: Context, private val scope: Corouti
     }
 
     fun remove(backup: DriveBackup.Found) {
-        backups = backups?.minus(backup)
-        run({}, "removing a backup") { api -> DriveBackup.remove(api, backup) }
+        scope.launch {
+            val removed = withContext(Dispatchers.IO) {
+                Drive.attempt(context, "removing a backup") { api -> DriveBackup.remove(api, backup) }
+            }
+            if (removed) backups = backups?.minus(backup)
+        }
     }
 
     fun restore(backup: DriveBackup.Found, parts: Set<BackupPart>) {

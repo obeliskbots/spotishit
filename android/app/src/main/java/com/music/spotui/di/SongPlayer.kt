@@ -2168,7 +2168,7 @@ object SongPlayer {
         }
 
         val stateQueue = boundState?.queue?.value.orEmpty()
-        val curIdx = if (song != null) stateQueue.indexOfFirst { it.id == song.id } else -1
+        val curIdx = if (song != null) occurrence(stateQueue, song.id) else -1
         val nextCover = if (curIdx >= 0) stateQueue.getOrNull(curIdx + 1)?.coverUri else null
         NowArtwork.preload(appContext, song?.coverUri, nextCover)
 
@@ -3070,6 +3070,12 @@ object SongPlayer {
         if (networkErr) {
             lastFailureWasNetwork = true
         }
+        if (PlaybackRecoveryPolicy.missingWithLongQuota(error) && !NetworkNotice.isPoorOrOffline(appContext)) {
+            // Do not carry an earlier transient failure into a definitive final response.
+            if (serverFailedFor == query) serverFailedFor = null
+            lastFailureWasNetwork = false
+            if (networkRecoveryActive) cancelNetworkRecovery()
+        }
         if (networkErr || PlaybackRecoveryPolicy.isPassingPluginError(error)) serverFailedFor = query
         if (error is PluginHostError.RemoteDead ||
             (error is PluginHostError.AllProvidersFailed && error.attempts.any { it.error is PluginHostError.RemoteDead })
@@ -3090,6 +3096,12 @@ object SongPlayer {
             return
         }
         if (!pinned && song != null && !NetworkNotice.isPoorOrOffline(appContext) && playWebFallback(appContext, query, song, token)) return
+        val signInOnly = PlaybackRecoveryPolicy.isSignInOnlyError(error)
+        notices.signInFailure = if (signInOnly) {
+            query to (PlaybackRecoveryPolicy.signInMessage(error) ?: com.music.spotui.stream.Lang.t("Sign in needed"))
+        } else {
+            null
+        }
         notices.pinnedFailure = (error as? PluginHostError.PinnedUnavailable)
             ?.userMessage?.takeIf { pinned && it.isNotBlank() }
             ?.let { query to it }
@@ -3097,7 +3109,7 @@ object SongPlayer {
         failTerminally(
             appContext,
             query,
-            allowQueueAdvance = !(pinned && listenerChosenRequest == query) && !rateLimited,
+            allowQueueAdvance = !(pinned && listenerChosenRequest == query) && !rateLimited && !signInOnly,
             networkFailure = networkErr || lastFailureWasNetwork,
         )
     }
@@ -4146,8 +4158,10 @@ object SongPlayer {
         // A limit on the requests ends by itself, and servers that failed work again later: neither
         // says anything about the song, unlike a refused license.
         val providerReturns = blockedByProvider && (PlaybackStart.isHttpRateLimited() || DirectFailureCause.mayPlayLater(query))
-        val isNetworkCause = !isLocalFile &&
-            (offline || networkFailure || lastFailureWasNetwork || serverFailedFor == query || providerReturns)
+        // A source that wants a sign-in answers the same however often it is asked.
+        val needsSignIn = notices.signInFailure?.first == query
+        val connectionFailed = offline || networkFailure || lastFailureWasNetwork || serverFailedFor == query
+        val isNetworkCause = !isLocalFile && (offline || (!needsSignIn && (connectionFailed || providerReturns)))
         if (blockedByProvider) {
             val msg = "Stopping on current track after rate-limit or license refusal for $query (skip cascade prevented)"
             Log.w(TAG, msg)
@@ -5061,17 +5075,16 @@ object SongPlayer {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
-    fun onSpotifyWebTrackEnded(kind: String, id: String) {
-        if (kind != "track") return
-        val state = boundState ?: return
-        val queue = state.queue.value
-        val index = queue.indexOfFirst { it.spotifyTrackId == id }.takeIf { it >= 0 } ?: return
-        val next = queue.getOrNull(index + 1) ?: return
-        if (next.spotifyTrackId != id) {
-            val context = appCtx ?: return
-            val playbackContext = state.spotifyPlaybackContext.value ?: return
-            continueSpotifyContext(id, next, index + 1, playbackContext, context)
-        }
+    internal fun webSelection(): Triple<Long, Int, Int> {
+        val state = boundState
+        return Triple(currentRequestToken, state?.songIndex?.value ?: -1, state?.songId?.value ?: -1)
+    }
+
+    fun occurrence(queue: List<SongsModel>, id: Int): Int {
+        val row = boundState?.songIndex?.value ?: -1
+        if (queue.getOrNull(row)?.id == id) return row
+        val first = queue.indexOfFirst { it.id == id }
+        return if (first >= 0 && queue.indexOfLast { it.id == id } == first) first else -1
     }
 
     /**
@@ -5155,10 +5168,10 @@ object SongPlayer {
         // caller runs this once the Spotify web player plays the current song.
         PlaybackStart.next(context, queue, currentSongId, true)
         if (!isAutoDownloadAfterPlayEnabled(context) || DataMode.saverNow(context)) return
-        val index = queue.indexOfFirst { it.id == currentSongId }.takeIf { it >= 0 } ?: return
+        val index = occurrence(queue, currentSongId).takeIf { it >= 0 } ?: return
         val next = queue.getOrNull(index + 1) ?: return
         if (!isDownloaded(context, next) && !EpisodeDownloads.isEpisode(next.url)) {
-            downloadSong(next, context) { }
+            downloadSong(next, context, false) { }
         }
     }
 
@@ -5168,13 +5181,31 @@ object SongPlayer {
         val enabled = isAutoDownloadAfterPlayEnabled(ctx) && !EpisodeDownloads.isEpisode(song.url)
         val downloaded = isDownloaded(ctx, song)
         Log.d(TAG, "autoDownloadAfterPlayback id=${song.id} '${song.title}' enabled=$enabled downloaded=$downloaded")
-        if (!enabled || downloaded || DataMode.saverNow(ctx)) return
-        downloadSong(song, ctx, true, onComplete)
+        if (!enabled || downloaded || DataMode.saverNow(ctx)) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onComplete(downloaded) }
+            return
+        }
+        downloadSong(song, ctx, false, onComplete)
     }
 
     /** Downloads one song and reports the result once, on the main thread (see [SongDownloads.start]). */
-    fun downloadSong(song: SongsModel, context: Context, showFailureToast: Boolean = true, onComplete: (Boolean) -> Unit) =
-        downloads.start(song, context, onComplete)
+    fun downloadSong(song: SongsModel, context: Context, showFailureToast: Boolean = true, onComplete: (Boolean) -> Unit) {
+        val app = context.applicationContext
+        val notified = java.util.concurrent.atomic.AtomicBoolean()
+        fun notifyOnce(ok: Boolean) {
+            if (notified.compareAndSet(false, true)) onComplete(ok)
+        }
+        scope.launch(Dispatchers.Main.immediate) {
+            downloads.start(song, app) { saved ->
+                if (!saved && showFailureToast && downloads.failure(song.url) != null) {
+                    android.widget.Toast.makeText(app, downloads.failure(song.url), android.widget.Toast.LENGTH_SHORT).show()
+                }
+                notifyOnce(saved)
+            }
+        }.invokeOnCompletion { cause ->
+            if (cause != null) android.os.Handler(android.os.Looper.getMainLooper()).post { notifyOnce(false) }
+        }
+    }
 
     /** Waits for the [result] of the download of [query] (see [SongDownloads.await]). */
     internal suspend fun awaitDownload(query: String, result: Deferred<Boolean>): Boolean = downloads.await(query, result)

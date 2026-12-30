@@ -494,18 +494,30 @@
       !!(item.metadata && (item.metadata.is_advertisement === "true" || item.metadata.is_advertisement === true)));
   };
 
-  var localActive = null;
-  // Reads whether this page is Spotify Connect's active device. The answer arrives
-  // asynchronously; the returned promise settles once localActive holds it.
+  var localActive = null, reads = 0;
+  // An unknown device must never authorize a command. Invalidate old replies on timeout.
   var readActive = function () {
-    if (!services || !services.devices || typeof services.devices.getDevices !== "function") return Promise.resolve();
-    return Promise.resolve(services.devices.getDevices()).then(function (list) {
-      var me = (list || []).find(function (d) { return d && d.isLocal; });
-      if (!me) return;
-      localActive = !!me.isActive;
-      // A fallback for a registration that was not seen: the device list names it later.
-      if (me.id && Date.now() - started > 15000) reportDevice(me.id, me.name);
-    }).catch(function () {});
+    var id = ++reads;
+    var devices = services && services.devices;
+    localActive = null;
+    return new Promise(function (resolve) {
+      var settled = false;
+      function finish(me) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (id !== reads || !services || services.devices !== devices) { resolve(false); return; }
+        localActive = me && typeof me.isActive === "boolean" ? me.isActive : null;
+        resolve(localActive === true);
+        if (me && me.id && Date.now() - started > 15000) reportDevice(me.id, me.name);
+      }
+      var timer = setTimeout(function () { finish(null); }, 400);
+      Promise.resolve().then(function () {
+        return devices && typeof devices.getDevices === "function" ? devices.getDevices() : [];
+      }).then(function (list) {
+        finish(Array.isArray(list) ? list.find(function (d) { return d && d.isLocal; }) : null);
+      }).catch(function () { finish(null); });
+    });
   };
 
   var lastJson = "";
@@ -537,27 +549,83 @@
     post(state);
   };
 
-  // Sends the player state once the active device has been read again, so that a state never
-  // carries the reading from before a start or a takeover. When the device list does not answer
-  // within 400 ms the state is sent with the last reading.
+  var checkingCommand = false;
+  var newestAction = Object.create(null);
+  var actionSequence = 0;
+  function stopAction(result) {
+    if (!result) return;
+    var cancel = typeof result.abort === "function" ? result.abort : result.cancel;
+    if (typeof cancel !== "function") return;
+    try { Promise.resolve(cancel.call(result)).catch(function () {}); } catch (_) {}
+  }
+  var refreshWaiting = false, forceWaiting = false;
   var refresh = function (force) {
-    var sent = false;
-    var send = function () {
-      if (sent) return;
-      sent = true;
-      pushState(force);
-    };
-    readActive().then(send, send);
-    setTimeout(send, 400);
+    if (checkingCommand) { refreshWaiting = true; forceWaiting = forceWaiting || force; return; }
+    var pending = readActive(), seq = reads;
+    pending.then(function () { if (seq === reads) pushState(force); });
   };
 
-  // The player's controls act on the account's active device. These commands are meant for this
-  // page only, so they are left out while another device is the active one.
-  var here = function (name, run) {
-    return readActive().then(function () {
-      if (localActive === false) { log(name + " left out: another device is active"); return null; }
-      return run();
+  // Read ownership for each command and wait for the preceding action to settle.
+  var turn = Promise.resolve();
+  var here = function (name, run, expected) {
+    var action = turn.then(function () {
+      checkingCommand = true;
+      var pending = readActive(), seq = reads;
+      return pending.then(function (confirmed) {
+        checkingCommand = false;
+        if (refreshWaiting) {
+          var wanted = forceWaiting;
+          refreshWaiting = forceWaiting = false;
+          setTimeout(function () { refresh(wanted); }, 0);
+        }
+        if (!confirmed || seq !== reads || localActive !== true) {
+          log(name + " left out: this device is not confirmed as the active one");
+          return null;
+        }
+        if (expected && newestAction.transport !== expected) return null;
+        var player = services.player;
+        var group = name === "pause" || name === "resume" ? "transport" : name;
+        var sequence = expected ? expected.sequence : ++actionSequence;
+        if (!expected) newestAction[group] = { sequence: sequence, player: player, name: name, run: run };
+        var operation, expired = false;
+        return new Promise(function (resolve, reject) {
+          var done = false;
+          var deadline = setTimeout(function () {
+            if (done) return;
+            done = true;
+          expired = true;
+          stopAction(operation);
+          localActive = null;
+            refresh(true);
+            resolve(null);
+          }, 5000);
+          function finish(value, failed) {
+            if (done) {
+              if (!expired || failed || !services || services.player !== player) return;
+              refresh(true);
+              var latest = newestAction[group];
+              // A late transport completion must not undo the more recent pause/resume.
+              if (group === "transport" && latest && latest.player === player && latest.sequence > sequence) {
+                here(latest.name, function () {
+                  if (!services || services.player !== player || newestAction[group] !== latest) return null;
+                  return latest.run();
+                }, latest).catch(function () {});
+              }
+              return;
+            }
+            done = true;
+            clearTimeout(deadline);
+            if (!services || services.player !== player) resolve(null);
+            else if (failed) reject(value);
+            else resolve(value);
+          }
+          try { operation = run(); Promise.resolve(operation && operation.promise || operation).then(function (v) { finish(v, false); }, function (e) { finish(e, true); }); }
+          catch (e) { finish(e, true); }
+        });
+      });
     });
+    turn = action.catch(function () { checkingCommand = false; });
+    return action;
   };
 
   var commands = {

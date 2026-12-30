@@ -412,7 +412,7 @@ public final class LocalShuffle {
             }
         }
         Collections.shuffle(rest, RANDOM);
-        spread(rest);
+        spread(rest, first == null ? "" : PlayHistory.lead(first.getSinger()));
         List<SongsModel> out = new ArrayList<SongsModel>(source.size());
         if (first != null) {
             out.add(first);
@@ -422,29 +422,29 @@ public final class LocalShuffle {
     }
 
     /** Moves songs so that two by the same artist do not follow each other where the list allows it. */
-    private static void spread(List<SongsModel> list) {
-        // Each artist is read once. A list by one artist compares every pair of its rows, and
-        // reading the songs again for each pair held the main thread for seconds.
-        String[] leads = new String[list.size()];
-        for (int i = 0; i < leads.length; i++) {
-            leads[i] = PlayHistory.lead(list.get(i).getSinger());
+    private static void spread(List<SongsModel> list, String previous) {
+        if (list.size() < 2) return;
+        java.util.Map<String,java.util.ArrayDeque<SongsModel>> buckets = new java.util.LinkedHashMap<>();
+        int unknown = 0;
+        for (SongsModel song : list) {
+            String artist = PlayHistory.lead(song.getSinger());
+            if (artist.isEmpty()) artist = Character.toString((char)0) + unknown++;
+            buckets.computeIfAbsent(artist, k -> new java.util.ArrayDeque<>()).add(song);
         }
-        for (int i = 1; i < leads.length; i++) {
-            String lead = leads[i - 1];
-            if (lead.isEmpty() || !lead.equals(leads[i])) {
-                continue;
+        java.util.PriorityQueue<String> heap = new java.util.PriorityQueue<>(
+            (a,b) -> Integer.compare(buckets.get(b).size(), buckets.get(a).size()));
+        heap.addAll(buckets.keySet());
+        for (int i = 0; i < list.size(); ++i) {
+            String artist = heap.remove();
+            if (artist.equals(previous) && !heap.isEmpty()) {
+                String other = heap.remove();
+                heap.add(artist);
+                artist = other;
             }
-            int j = i + 1;
-            while (j < leads.length && leads[j].equals(lead)) {
-                j++;
-            }
-            if (j == leads.length) {
-                // Only songs by this artist are left.
-                return;
-            }
-            Collections.swap(list, i, j);
-            leads[i] = leads[j];
-            leads[j] = lead;
+            java.util.ArrayDeque<SongsModel> bucket = buckets.get(artist);
+            list.set(i, bucket.remove());
+            if (!bucket.isEmpty()) heap.add(artist);
+            previous = artist;
         }
     }
 

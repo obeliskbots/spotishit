@@ -376,7 +376,9 @@ object BundledExtensions {
 
     /** The file names of the bundles in this APK with their SHA-256; none in a build without extensions. */
     private fun packaged(context: Context): Map<String, String> = try {
-        context.assets.open(BUNDLES).bufferedReader().useLines { lines ->
+        val folder = BUNDLES.substringBeforeLast('/')
+        if (BUNDLES.substringAfterLast('/') !in context.assets.list(folder).orEmpty()) emptyMap()
+        else context.assets.open(BUNDLES).bufferedReader().useLines { lines ->
             lines.associate { it.substringBefore(' ') to it.substringAfter(' ') }
         }
     } catch (_: IOException) {

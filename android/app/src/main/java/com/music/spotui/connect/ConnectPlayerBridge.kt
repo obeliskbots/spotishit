@@ -342,7 +342,12 @@ class ConnectPlayerBridge internal constructor(
     /** Carries out [pick]; see [playPick]. Main thread. */
     private fun admitPick(pick: Pick) {
         val state = stateFor(pick) ?: return
-        listLoad?.cancel()
+        listLoad?.let { load ->
+            // A list that was still loading for an earlier pick starts nothing any more, so it must
+            // not leave the player marked as preparing (see [startList]).
+            if (load.isActive && !SongPlayer.startPending()) state.updatePreparingState(false)
+            load.cancel()
+        }
         // The song another device was playing can be the current one here; it then starts on this
         // phone, whose own player does not hold it.
         val followed = RemoteFollow.release()

@@ -284,7 +284,7 @@ open class DownloadBoard {
 
     private fun clearIf(url: String, row: Row) {
         val state = rows[url] ?: return
-        if (state.value == row) clear(url, state)
+        if (state.value === row) clear(url, state)
     }
 
     // Clears the mark of [url] and removes its entry. A row still holding [state] sees null.

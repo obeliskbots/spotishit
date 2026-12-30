@@ -148,7 +148,7 @@ internal fun extensionCapabilities(listing: ExtensionListing): List<ExtensionCap
             sites == 0 -> ExtensionCapability(safe, "No internet access", "It doesn't contact any website.", StoreGlyph.Shield)
             else -> ExtensionCapability(
                 safe,
-                if (sites == 1) "Contacts 1 website" else "Contacts $sites websites",
+                if (sites == 1) Lang.t("Contacts 1 website") else Lang.format("Contacts {} websites", sites),
                 "Only the sites listed under Privacy. Everything else is blocked.",
                 StoreGlyph.Discover,
             )
@@ -184,7 +184,7 @@ internal fun extensionCapabilities(listing: ExtensionListing): List<ExtensionCap
         out += ExtensionCapability(
             caution,
             "Uses your API key",
-            if (where != null) "The key you paste is sent with its requests to $where." else "The key you paste is sent with its requests.",
+            if (where != null) Lang.format("The key you paste is sent with its requests to {}.", where) else Lang.t("The key you paste is sent with its requests."),
             StoreGlyph.Shield,
         )
     }

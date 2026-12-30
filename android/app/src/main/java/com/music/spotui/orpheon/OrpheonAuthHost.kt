@@ -317,6 +317,18 @@ window.addEventListener('message', function (event) {
         private val webView: WebView = AuthWebView(contextWrapper)
         private var finished = false
         private var finishing = false
+        private val probes = mutableSetOf<WebView>()
+
+        private fun disposeProbe(page: WebView, gone: Boolean = false) {
+            if (!probes.remove(page)) return
+            if (!gone) runCatching { page.stopLoading() }
+            ResourceWeb.released(page)
+            page.destroy()
+        }
+
+        private fun closeProbes() {
+            probes.toList().forEach { disposeProbe(it) }
+        }
         private var shown = false
 
         /** Off-screen holder that keeps the hidden page attached to the current window. */
@@ -739,13 +751,12 @@ window.addEventListener('message', function (event) {
             main.removeCallbacks(timeout)
             detachPanel()
             detachFromParent()
-            cookieManager(webView).flush()
+            closeProbes()
+            runCatching { cookieManager(webView).flush() }
             val renderer = if (profileApplied && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { webView.webViewRenderProcess }.getOrNull() else null
-            runCatching {
-                webView.stopLoading()
-                ResourceWeb.released(webView)
-                webView.destroy()
-            }
+            runCatching { webView.stopLoading() }
+            runCatching { ResourceWeb.released(webView) }
+            runCatching { webView.destroy() }
             if (session === this) session = null
             // Read above, from Android 10 on.
             //noinspection NewApi
@@ -783,13 +794,16 @@ window.addEventListener('message', function (event) {
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 Log.w(TAG, "${this@Session.request.extensionId}: page renderer ended (crash=${detail.didCrash()})")
-                if (!finished && !finishing) {
+                if (!finished) {
                     finished = true
                     main.removeCallbacks(reveal)
+                    main.removeCallbacks(unanswered)
                     main.removeCallbacks(timeout)
+                    closeProbes()
                     detachPanel()
                     detachFromParent()
                     ResourceWeb.released(view)
+                    runCatching { view.destroy() }
                     if (session === this@Session) session = null
                     report(this@Session.request, mapOf("id" to this@Session.request.requestId, "error" to "closed"))
                 }
@@ -813,13 +827,15 @@ window.addEventListener('message', function (event) {
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                if (finished || finishing) return false
                 val probe = WebView(contextWrapper)
+                probes.add(probe)
                 configure(probe)
                 var handled = false
                 fun take(url: String?) {
-                    if (handled || url.isNullOrEmpty() || url == "about:blank") return
+                    if (probe !in probes || handled || url.isNullOrEmpty() || url == "about:blank") return
                     handled = true
-                    main.post { runCatching { probe.stopLoading(); probe.destroy() } }
+                    main.post { disposeProbe(probe) }
                     if (finished) return
                     if (reached(url)) {
                         finishWithUrl(url)
@@ -839,7 +855,7 @@ window.addEventListener('message', function (event) {
 
                     // The main page shares this renderer and reports its loss.
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                        view.destroy()
+                        disposeProbe(view, gone = true)
                         return true
                     }
                 }
