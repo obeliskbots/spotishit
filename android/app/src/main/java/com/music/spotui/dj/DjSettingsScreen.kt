@@ -44,6 +44,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -95,6 +96,14 @@ private fun DjSettingsContent(activity: Activity, engine: DjEngine, close: () ->
     var explicit by remember { mutableStateOf(settings.explicitOk()) }
     var keyCheck by remember { mutableStateOf<KeyCheck>(if (settings.hasKey()) KeyCheck.Ok(settings.model()) else KeyCheck.Idle) }
     val profileName = remember { DjEngine.profileFirstName() }
+    var rebuilding by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        val listener = DjEngine.Listener {
+            if (rebuilding && !engine.status.startsWith("Refreshing your taste profile")) rebuilding = false
+        }
+        engine.listen(listener, true)
+        onDispose { engine.listen(listener, false) }
+    }
 
     BackHandler { close() }
 
@@ -245,7 +254,6 @@ private fun DjSettingsContent(activity: Activity, engine: DjEngine, close: () ->
                     settings.put("explicit", it)
                 }
                 HorizontalDivider(color = BrandOutline, modifier = Modifier.padding(vertical = 8.dp))
-                var rebuilding by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text(Lang.t("Taste profile"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

@@ -260,13 +260,13 @@ fun SumUpSearchScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            "Recent searches",
+                            Lang.t("Recent searches"),
                             color = ZiroTextPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "Clear",
+                            Lang.t("Clear"),
                             color = PageGrey,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -407,7 +407,7 @@ private fun LazyListScope.podcastResults(
     onOpened: (RecentItem) -> Unit,
 ) {
     if (results.shows.isNotEmpty()) {
-        item { SearchSectionHeader("Podcasts") }
+        item { SearchSectionHeader(Lang.t("Podcasts")) }
         items(results.shows) { show ->
             SearchShowRow(show) {
                 onOpened(RecentItem(type = "show", key = show.id, name = show.name, singer = show.publisher, image = show.coverUri))
@@ -416,7 +416,7 @@ private fun LazyListScope.podcastResults(
         }
     }
     if (results.episodes.isNotEmpty()) {
-        item { SearchSectionHeader("Episodes") }
+        item { SearchSectionHeader(Lang.t("Episodes")) }
         items(results.episodes) { episode ->
             val context = LocalContext.current
             EpisodeListRow(
@@ -647,7 +647,7 @@ private fun OpenedShows(navController: NavController) {
         return
     }
     Column {
-        SearchSectionHeader("Recent searches")
+        SearchSectionHeader(Lang.t("Recent searches"))
         shows.forEach { show ->
             SearchShowRow(PodcastModel(show.key, show.name, show.singer, show.image)) {
                 navController.navigate(showRoute(show.key, show.name))
@@ -735,10 +735,10 @@ fun RecentItemRow(
         ) {
             Text(text = Lang.name(item.name), color = ZiroTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val subtitle = when (item.type) {
-                "song" -> "Song • ${Lang.name(item.singer)}"
-                "artist" -> "Artist"
-                "album" -> "Album • ${Lang.name(item.singer)}"
-                "show" -> "Podcast" + (if (item.singer.isNotBlank()) " • ${Lang.name(item.singer)}" else "")
+                "song" -> Lang.format("Song • {}", Lang.name(item.singer))
+                "artist" -> Lang.t("Artist")
+                "album" -> Lang.format("Album • {}", Lang.name(item.singer))
+                "show" -> Lang.t("Podcast") + (if (item.singer.isNotBlank()) " • ${Lang.name(item.singer)}" else "")
                 else -> ""
             }
             Text(text = subtitle, color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -752,7 +752,7 @@ fun RecentItemRow(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { onRemove() },
-            contentDescription = "Remove",
+            contentDescription = Lang.t("Remove"),
         )
     }
 }
@@ -834,7 +834,7 @@ fun SearchSongRow(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                 )
-                Text(text = "Song • ${Lang.name(song.singer)}", color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text = Lang.format("Song • {}", Lang.name(song.singer)), color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -906,7 +906,7 @@ fun SearchShowRow(show: com.music.spotui.data.entity.PodcastModel, onClick: () -
     SearchMediaRow(
         coverUri = show.coverUri,
         title = show.name,
-        subtitle = "Podcast" + (if (show.publisher.isNotBlank()) " • ${show.publisher}" else ""),
+        subtitle = Lang.t("Podcast") + (if (show.publisher.isNotBlank()) " • ${show.publisher}" else ""),
         titleMaxLines = 1,
         onClick = onClick,
     )
@@ -917,7 +917,7 @@ fun SearchArtistRow(artist: com.music.spotui.data.entity.ArtistsModel, onClick: 
     SearchMediaRow(
         coverUri = artist.coverUri,
         title = artist.name,
-        subtitle = "Artist",
+        subtitle = Lang.t("Artist"),
         cornerRadius = 100f,
         subtitleMaxLines = Int.MAX_VALUE,
         onClick = onClick,
@@ -929,7 +929,7 @@ fun SearchAlbumRow(album: com.music.spotui.data.entity.AlbumsModel, onClick: () 
     SearchMediaRow(
         coverUri = album.coverUri,
         title = album.name,
-        subtitle = "Album • ${Lang.name(album.artists)}",
+        subtitle = Lang.format("Album • {}", Lang.name(album.artists)),
         onClick = onClick,
     )
 }
@@ -979,7 +979,7 @@ fun BrowseAllSection(
     val columns = columnsOnPage(2, atMost = 4)
     Column(modifier = Modifier.acrossPage().fillMaxWidth()) {
         Text(
-            text = "Browse all",
+            text = Lang.t("Browse all"),
             color = ZiroTextPrimary,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
@@ -1104,7 +1104,7 @@ fun SearchTopBar() {
             .fillMaxWidth()
             .padding(16.dp)
     ) {
-        Text(text = "Search", color = ZiroTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(text = Lang.t("Search"), color = ZiroTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         //Icon(imageVector = Icons.Default.Person, contentDescription = "", tint = Color.White)
         Spacer(modifier = Modifier.weight(1f))
         // Opens the Spotify Code scanner.
@@ -1185,7 +1185,7 @@ fun SearchStickyBar(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    text = "What do you want to listen to?"
+                    text = Lang.t("What do you want to listen to?")
 
                 )
             }

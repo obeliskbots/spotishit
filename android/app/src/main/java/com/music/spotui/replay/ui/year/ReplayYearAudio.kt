@@ -77,10 +77,12 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
     private var live = 0
 
     private var held = false
+    private var released = false
 
     var muted: Boolean = false
         set(value) {
             field = value
+            if (released) return
             val deck = decks[live]
             if (deck.key != null) fade(deck, if (value) 0f else 1f, MUTE_FADE_MS)
         }
@@ -118,7 +120,7 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
 
     /** Loads [clip] on the waiting deck, so [play] can start it without a gap. */
     fun prime(clip: Clip?) {
-        if (clip == null || decks[live].key == clip.key) return
+        if (released || clip == null || decks[live].key == clip.key) return
         val deck = decks[1 - live]
         if (deck.key == clip.key) return
         // The waiting deck is usually the one the last card is still fading out
@@ -126,7 +128,7 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
         val fading = deck.fade
         scope.launch {
             fading?.join()
-            if (decks[live] !== deck && deck.key != clip.key) load(deck, clip)
+            if (!released && decks[live] !== deck && deck.key != clip.key) load(deck, clip)
         }
     }
 
@@ -136,6 +138,7 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
      * back when it was fading out.
      */
     fun play(clip: Clip?) {
+        if (released) return
         val current = decks[live]
         if (clip != null && current.key == clip.key) {
             if (!held) current.player.play()
@@ -154,7 +157,7 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
 
     /** A finger is on the card, or the share sheet is up: everything holds. */
     fun hold(holding: Boolean) {
-        if (held == holding) return
+        if (released || held == holding) return
         held = holding
         val deck = decks[live]
         if (deck.key == null) return
@@ -170,6 +173,8 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
      * never released and still playing.
      */
     fun release() {
+        if (released) return
+        released = true
         val after = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         decks.forEach { deck ->
             deck.fade?.cancel()

@@ -232,7 +232,8 @@ data class CoverDesign(
      * every one is taken. New layers are placed there so they do not land on top of others.
      */
     fun freeSpot(spots: List<Pair<Float, Float>>, clearance: Float = 0.18f): Pair<Float, Float> =
-        spots.firstOrNull { (x, y) ->
+        if (spots.isEmpty()) 0.5f to 0.5f
+        else spots.firstOrNull { (x, y) ->
             layers.none { Math.hypot((it.transform.x - x).toDouble(), (it.transform.y - y).toDouble()) < clearance }
         } ?: spots.first()
 

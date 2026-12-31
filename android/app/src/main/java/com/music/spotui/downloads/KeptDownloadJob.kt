@@ -29,18 +29,48 @@ class KeptDownloadJob : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var work: Job? = null
 
+    private var owner: JobParameters? = null
+
+    private fun stopRun() {
+        owner = null
+        work?.cancel()
+        work = null
+    }
+
     override fun onStartJob(params: JobParameters): Boolean {
+        stopRun()
         if (!KeptDownloads.enabled(this) || KeptDownloads.all(this).isEmpty()) return false
+        owner = params
         work = scope.launch {
-            val result = runCatching { KeptDownloadSync.sync(this@KeptDownloadJob) }
-                .onFailure { Log.w("KeptDownloads", "pass failed: ${it.message}") }
-            jobFinished(params, result.isFailure)
+            var retry = true
+            try {
+                KeptDownloadSync.sync(this@KeptDownloadJob)
+                retry = false
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                Log.w("KeptDownloads", "pass failed: ${failure.message}")
+            } finally {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                    if (owner === params) {
+                        owner = null
+                        work = null
+                        jobFinished(params, retry)
+                    }
+                }
+            }
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        work?.cancel()
+        if (owner?.jobId == params.jobId) stopRun()
         return true
+    }
+
+    override fun onDestroy() {
+        stopRun()
+        scope.coroutineContext[Job]?.cancel()
+        super.onDestroy()
     }
 }

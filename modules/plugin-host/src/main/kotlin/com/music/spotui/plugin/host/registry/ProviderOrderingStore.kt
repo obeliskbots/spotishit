@@ -94,6 +94,13 @@ class ProviderOrderingStore(
 
     private val lock = Any()
 
+    /** Saved order and removed sources read together, so one lineup sees one saved state. */
+    data class SavedLineup(val order: List<String>?, val leftOut: Set<String>)
+
+    fun getLineup(capability: ProviderCapability, qualityTier: String? = null): SavedLineup = synchronized(lock) {
+        SavedLineup(getSavedOrder(capability, qualityTier), getLeftOut(capability, qualityTier))
+    }
+
     /** Sets the user-preferred provider order for [capability] (and optional [qualityTier]). */
     fun setProviderOrder(
         capability: ProviderCapability,
@@ -101,7 +108,7 @@ class ProviderOrderingStore(
         qualityTier: String? = null,
     ) {
         synchronized(lock) {
-            storage.setOrder(storageKey(capability, qualityTier), providerIds.distinct())
+            storage.setOrder(storageKey(capability, orderTier(capability, qualityTier)), providerIds.distinct())
         }
     }
 
@@ -135,7 +142,11 @@ class ProviderOrderingStore(
      * [ProviderLineup]). They stay installed but are not asked at that tier until added back.
      */
     fun getLeftOut(capability: ProviderCapability, qualityTier: String? = null): Set<String> = synchronized(lock) {
-        storage.getOrder(leftOutKey(capability, orderTier(capability, qualityTier)))?.toSet().orEmpty()
+        val tier = orderTier(capability, qualityTier)
+        if (!tier.isNullOrBlank()) {
+            storage.getOrder(leftOutKey(capability, tier))?.toSet()?.let { return it }
+        }
+        storage.getOrder(leftOutKey(capability, null))?.toSet().orEmpty()
     }
 
     /**
@@ -160,17 +171,19 @@ class ProviderOrderingStore(
         qualityTier: String? = null,
     ) {
         synchronized(lock) {
+            val tier = orderTier(capability, qualityTier)
             val kept = order.distinct()
-            storage.setOrder(storageKey(capability, qualityTier), kept)
-            storage.setOrder(leftOutKey(capability, qualityTier), leftOut.distinct().filter { it !in kept })
+            storage.setOrder(storageKey(capability, tier), kept)
+            storage.setOrder(leftOutKey(capability, tier), leftOut.distinct().filter { it !in kept })
         }
     }
 
     /** Forgets the saved order and the removed sources of [capability] at [qualityTier], so the seed applies again. */
     fun resetLineup(capability: ProviderCapability, qualityTier: String? = null) {
         synchronized(lock) {
-            storage.clearOrder(storageKey(capability, qualityTier))
-            storage.clearOrder(leftOutKey(capability, qualityTier))
+            val tier = orderTier(capability, qualityTier)
+            storage.clearOrder(storageKey(capability, tier))
+            storage.clearOrder(leftOutKey(capability, tier))
         }
     }
 
@@ -192,8 +205,11 @@ class ProviderOrderingStore(
         qualityTiers: Collection<String>,
     ): Int = synchronized(lock) {
         var changed = 0
-        for (tier in listOf<String?>(null) + qualityTiers) {
+        val seen = HashSet<String>()
+        for (requestedTier in listOf<String?>(null) + qualityTiers) {
+            val tier = orderTier(capability, requestedTier)
             val key = storageKey(capability, tier)
+            if (!seen.add(key)) continue
             val saved = storage.getOrder(key) ?: continue
             if (providerId in saved) continue
             if (providerId in (storage.getOrder(leftOutKey(capability, tier)) ?: emptyList())) continue

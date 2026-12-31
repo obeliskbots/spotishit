@@ -4363,10 +4363,7 @@ object SpotifyWebPlayer {
             )
             return GeckoResult.fromValue(JSONObject().put("ok", true))
         }
-        if (supported && !requestedMuted && reason == "verified-startup") {
-            if (ok && muted == false) postMute()
-            handleTabUnmuteFailure(reportedKind, reportedId, generation, attempt, transaction, "tab-mute-state")
-        }
+
         Log.d(
             TAG,
             "WebView tab mute ack ok=$ok supported=$supported requested=$requestedMuted actual=$muted " +
@@ -4771,7 +4768,7 @@ object SpotifyWebPlayer {
                 Log.w(TAG, "holding Spotify advertisement transport for requested item=$requestKey title=$nativeMediaTitle artist=$nativeMediaArtist clock=$clockSource positionMs=$position durationMs=$reportedDuration")
             }
         }
-        lastBridgeTransportPlaying = !(rawTransportPlaying || advertisement)
+        lastBridgeTransportPlaying = rawTransportPlaying || advertisement
         val exactRequestedPlaying = !advertisement && !clockExactItem &&
             (rawTransportPlaying || rawBrowserPlaying)
         val routeMatchesRequest = !ownsPlaybackState && exactRequestedPlaying &&

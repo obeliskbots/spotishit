@@ -18,6 +18,7 @@ import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.ui.repository.AppRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -34,12 +35,17 @@ class CategoryViewModel @Inject constructor(private val repository: AppRepositor
     val playlists: StateFlow<Response<List<LibraryEntry>>> = _playlists
 
     private var genreKey: String? = null
+    private var loadJob: Job? = null
 
     fun load(genre: String) {
         if (genreKey == genre) return
         genreKey = genre
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.provideCategoryPlaylists(genre).collect { _playlists.value = it }
+        loadJob?.cancel()
+        _playlists.value = Response.Loading()
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
+            repository.provideCategoryPlaylists(genre).collect {
+                if (genreKey == genre) _playlists.value = it
+            }
         }
     }
 }

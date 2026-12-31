@@ -94,6 +94,7 @@ final class SettingsWindow {
 
     void show() {
         if (dialog != null && dialog.isShowing()) return;
+        trimmed = false;
         dialog = new Dialog(context, android.R.style.Theme_Material_NoActionBar) {
             public void onBackPressed() {
                 back.run();
@@ -152,7 +153,10 @@ final class SettingsWindow {
      */
     private void coverHost() {
         if (dialog == null || !dialog.isShowing() || closing || closePending) return;
-        if (!root.isAttachedToWindow() || root.getWidth() == 0) return;
+        if (!root.isAttachedToWindow() || root.getWidth() == 0) {
+            root.postDelayed(coverHost, COVER_DELAY_MS);
+            return;
+        }
         Activity activity = activity(context);
         if (activity == null || activity.isFinishing() || activity.getWindow() == null) return;
         View host = underneath(activity);

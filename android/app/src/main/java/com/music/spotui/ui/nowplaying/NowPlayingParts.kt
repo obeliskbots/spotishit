@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.music.spotui.stream.Lang
 import com.music.spotui.ui.screens.CanvasPreload
 import com.music.spotui.ui.screens.rememberCanvasPreload
 import com.music.spotui.ui.viewmodel.PlayerViewModel
@@ -111,7 +112,7 @@ internal fun ResizeButton(modifier: Modifier = Modifier) {
     val enlarged = NowPlayingPane.enlarged
     Icon(
         imageVector = if (enlarged) VideoIcons.exitFullscreen else VideoIcons.enterFullscreen,
-        contentDescription = if (enlarged) "Exit full screen" else "Full screen",
+        contentDescription = Lang.t(if (enlarged) "Exit full screen" else "Full screen"),
         tint = Color.White,
         modifier = modifier
             .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { NowPlayingPane.resize(context) }

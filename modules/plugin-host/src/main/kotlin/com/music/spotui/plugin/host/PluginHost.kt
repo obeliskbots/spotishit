@@ -113,7 +113,10 @@ class PluginHost(
 
     private val internalCallbackListener = object : PluginCallbackListener {
         override fun onStatusChanged(pluginId: String, status: PluginStatus) {
+            val signedInNow = status.authenticated &&
+                bindingManager.getLatestStatus(pluginId)?.authenticated != true
             bindingManager.recordStatus(pluginId, status)
+            if (signedInNow) dispatcher.forgetTrackMisses(pluginId)
             callbackListener.onStatusChanged(pluginId, status)
         }
 
@@ -160,7 +163,8 @@ class PluginHost(
         builtInProviders = builtInProviders,
         cachedInfoProvider = { pluginId -> bindingManager.getCachedPluginInfo(pluginId) },
         dangerousModeLoadedProvider = { pluginId ->
-            dangerousLoader?.loadedPlugins?.value?.containsKey(pluginId) == true
+            // The loader's map is keyed by package name, which can differ from the plugin id.
+            dangerousLoader?.loadedPlugins?.value?.values?.any { it.plugin.pluginId == pluginId } == true
         },
         cooldownFile = File(appContext.noBackupFilesDir, "plugin-rate-limits.txt"),
     )

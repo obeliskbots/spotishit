@@ -981,10 +981,10 @@ public final class SpicyLyrics extends FrameLayout {
         });
     }
 
-    /** Shows a cover that has arrived; without one, the next tick asks again. */
+    /** Shows a cover that has arrived; without one, the next tick asks again after the retry delay. */
     private void showCover(SpicyArt.Entry entry) {
         if (entry == null) {
-            cover = "";
+            coverRequestedAt = SystemClock.uptimeMillis();
             return;
         }
         currentArt = entry;
@@ -1458,6 +1458,20 @@ public final class SpicyLyrics extends FrameLayout {
      * thread of its own; every request is carried out on the main thread.
      */
     public final class Bridge {
+        private String savedStudioTrack = "";
+        private int savedStudioRow, savedStudioOffset;
+        public void saveStudioRow(String id, int row, int offset, double top, boolean manual) {
+            if (!track.equals(id)) return;
+            savedStudioTrack = manual ? id : "";
+            savedStudioRow = row;
+            savedStudioOffset = offset;
+            scrollTrack = id;
+            scrollTop = Math.max(0, top);
+            manualScroll = manual;
+        }
+        public int[] studioRow(String id) {
+            return !id.isEmpty() && savedStudioTrack.equals(id) ? new int[]{savedStudioRow, savedStudioOffset} : null;
+        }
         /** The view that owns this bridge. */
         public SpicyLyrics owner() {
             return SpicyLyrics.this;
@@ -1550,6 +1564,7 @@ public final class SpicyLyrics extends FrameLayout {
         public void rememberScroll(String id, double top, boolean manual) {
             main.post(() -> {
                 if (!track.equals(id)) return;
+                savedStudioTrack = "";
                 scrollTrack = id;
                 scrollTop = Math.max(0, top);
                 manualScroll = manual;

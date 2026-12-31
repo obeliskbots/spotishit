@@ -468,6 +468,7 @@ internal class SourceDownloads(
         private val abandoned = AtomicBoolean(false)
 
         private val completion = CompletableDeferred<PluginHostResult<AudioMetadata>>()
+        /** On [monotonicMs], so a corrected clock neither stops a running transfer nor hides a stalled one. */
         private val lastActivityMs = AtomicLong(0L)
 
         /** Stops watching the process that writes the file; set while the transfer runs. */
@@ -499,7 +500,7 @@ internal class SourceDownloads(
                             ParcelFileDescriptor.MODE_TRUNCATE,
                     )
                 }
-                lastActivityMs.set(System.currentTimeMillis())
+                lastActivityMs.set(monotonicMs())
                 val handshake = start(hostFd)
                 if (handshake is PluginHostResult.Failure) {
                     // A start that was never sent needs no cancellation. One that was sent may have
@@ -616,7 +617,7 @@ internal class SourceDownloads(
             override fun onProgress(id: String?, bytesWritten: Long, totalBytes: Long) {
                 if (abandoned.get()) return
                 if (id == null || id == requestId) {
-                    lastActivityMs.set(System.currentTimeMillis())
+                    lastActivityMs.set(monotonicMs())
                     if (totalBytes in 1L..outweighsBytes) {
                         // Set first, because whoever waits for the end looks at it at once.
                         if (!completion.isCompleted) outweighed = true
@@ -652,13 +653,13 @@ internal class SourceDownloads(
         private suspend fun finishedFile(): PluginHostResult<DownloadOutcome> {
             val watchdogMs = watchdogMs.coerceAtLeast(1L)
             while (!completion.isCompleted) {
-                val elapsedSinceProgress = System.currentTimeMillis() - lastActivityMs.get()
+                val elapsedSinceProgress = monotonicMs() - lastActivityMs.get()
                 val remainingMs = (watchdogMs - elapsedSinceProgress).coerceAtLeast(1L)
                 val finished = withTimeoutOrNull(remainingMs) {
                     completion.await()
                 }
                 if (finished != null) return outcome(finished)
-                if (System.currentTimeMillis() - lastActivityMs.get() >= watchdogMs) {
+                if (monotonicMs() - lastActivityMs.get() >= watchdogMs) {
                     cancelRemote()
                     return PluginHostResult.Failure(
                         PluginHostError.Timeout(candidate.id, "downloadWatchdog", watchdogMs),

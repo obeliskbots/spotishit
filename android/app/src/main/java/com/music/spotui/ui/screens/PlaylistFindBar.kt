@@ -85,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.PlaybackPlaylistUi
 import com.music.spotui.ui.components.horizontalFadingEdges
 import com.music.spotui.ui.window.acrossPage
@@ -338,7 +339,7 @@ fun PlaylistFindBar(
                 // the typed text and the placeholder sit on the same line.
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
-                        Text(if (album) "Find in album" else "Find in playlist", color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(Lang.t(if (album) "Find in album" else "Find in playlist"), color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     BasicTextField(
                         value = query,
@@ -355,7 +356,7 @@ fun PlaylistFindBar(
                 if (query.isNotEmpty()) {
                     Icon(
                         Icons.Default.Close,
-                        contentDescription = "Clear",
+                        contentDescription = Lang.t("Clear"),
                         tint = Color.White.copy(alpha = 0.85f),
                         modifier = Modifier
                             .size(30.dp)
@@ -380,7 +381,7 @@ fun PlaylistFindBar(
                         }
                         .padding(horizontal = 10.dp),
                 ) {
-                    Text("Done", color = Color.White, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(Lang.t("Done"), color = Color.White, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -399,7 +400,7 @@ fun PlaylistFindBar(
                 SortChip(
                     text = when {
                         !selected || field == PlaylistSortField.CUSTOM -> chipLabel(field)
-                        field == PlaylistSortField.ADDED -> if (sort.descending) "Newest" else "Oldest"
+                        field == PlaylistSortField.ADDED -> Lang.t(if (sort.descending) "Newest" else "Oldest")
                         else -> chipLabel(field) + if (sort.descending) " ↓" else " ↑"
                     },
                     selected = selected,
@@ -419,9 +420,9 @@ fun PlaylistFindBar(
 
 /** Short chip names; the sheet keeps the longer ones. */
 private fun chipLabel(field: PlaylistSortField): String = when (field) {
-    PlaylistSortField.CUSTOM -> "Custom"
-    PlaylistSortField.ADDED -> "Recently added"
-    else -> field.label
+    PlaylistSortField.CUSTOM -> Lang.t("Custom")
+    PlaylistSortField.ADDED -> Lang.t("Recently added")
+    else -> Lang.t(field.label)
 }
 
 /** One sort chip: white when chosen, translucent otherwise. */

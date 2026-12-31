@@ -455,7 +455,7 @@ private fun MiniTexts(player: PlayerViewModel, status: State<MiniStatus>, fit: F
     // letter spacing, and scroll when they do not fit. Any other font
     // the listener picks is used here as well.
     if (connectTitle != null) {
-        AndroidView(factory = { connectTitle }, modifier = Modifier.fillMaxWidth())
+        key(connectTitle) { AndroidView(factory = { connectTitle }, modifier = Modifier.fillMaxWidth()) }
     } else {
         Text(
             text = Lang.name(title),
@@ -513,7 +513,7 @@ private fun MiniStatusLine(status: MiniStatus, singer: String, connectArtist: Vi
         label = "Playback status",
     ) { message ->
         if (message == null && connectArtist != null) {
-            AndroidView(factory = { connectArtist }, modifier = Modifier.fillMaxWidth())
+            key(connectArtist) { AndroidView(factory = { connectArtist }, modifier = Modifier.fillMaxWidth()) }
         } else if (message != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

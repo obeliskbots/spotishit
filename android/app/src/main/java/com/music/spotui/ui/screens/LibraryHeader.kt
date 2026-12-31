@@ -153,7 +153,7 @@ internal fun LibrarySearchBarRow(
                     AnimatedVisibility(visible = query.isNotBlank()) {
                         Icon(
                             Icons.Default.Close,
-                            contentDescription = "Clear search",
+                            contentDescription = Lang.t("Clear search"),
                             modifier = Modifier.size(clearIconSize).clickable(role = Role.Button) { onQueryChange("") },
                             tint = ZiroTextSecondary,
                         )
@@ -200,14 +200,14 @@ internal fun LibraryHeader(
                 query = query,
                 onQueryChange = onQueryChange,
                 onCloseSearch = onCloseSearch,
-                closeLabel = "Close library search",
-                placeholderText = "Search your library",
+                closeLabel = Lang.t("Close library search"),
+                placeholderText = Lang.t("Search your library"),
             )
         } else {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 AnimatedPressable(
                     onClick = onOpenAccount,
-                    label = "Open account menu",
+                    label = Lang.t("Open account menu"),
                     shape = CircleShape,
                     modifier = Modifier.size(48.dp),
                 ) {
@@ -243,7 +243,7 @@ internal fun LibraryHeader(
                     verticalAlignment = Alignment.Top,
                 ) {
                     LibraryIconButton(
-                        label = "Search your library",
+                        label = Lang.t("Search your library"),
                         onClick = onOpenSearch,
                     ) {
                         Icon(
@@ -254,7 +254,7 @@ internal fun LibraryHeader(
                         )
                     }
                     LibraryIconButton(
-                        label = "Create a playlist",
+                        label = Lang.t("Create a playlist"),
                         onClick = onCreatePlaylist,
                     ) {
                         Icon(
@@ -311,7 +311,7 @@ private fun AccountAvatar(url: String, size: Dp) {
     GlideImage(
         requestBuilderTransform = LeanArtwork.transform,
         model = url,
-        contentDescription = "Account profile picture",
+        contentDescription = Lang.t("Account profile picture"),
         modifier = Modifier.size(size).clip(CircleShape),
         contentScale = ContentScale.Crop,
         loading = placeholder(artworkSkeleton()),

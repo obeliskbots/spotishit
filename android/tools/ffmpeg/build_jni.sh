@@ -13,9 +13,7 @@
 # It is linked against the libraries of the ffmpeg-kit-audio-min package in libs/maven.
 #
 # Usage:  NDK=/path/to/android-ndk-r30 FFMPEG=/path/to/ffmpeg-6.0 tools/ffmpeg/build_jni.sh
-#         NDK=/path/to/android-ndk-r30 tools/ffmpeg/build_jni.sh check OUTPUT
 #   FFMPEG  the unpacked FFmpeg source, of which only the headers are used
-#   check   builds tests/limiter_check.cc for arm64-v8a instead; run OUTPUT on a device
 set -euo pipefail
 
 # Android 8.0, as the libraries of the package.
@@ -24,12 +22,6 @@ ANDROID="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SOURCES="$ANDROID/app/src/main/cpp"
 CLANG="$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/clang++* | head -1)"
 FLAGS=(-std=c++17 -O2 -fno-math-errno -Wall -Wextra -Wno-unused-parameter)
-
-if [ "${1:-}" = check ]; then
-  "$CLANG" --target=aarch64-linux-android$API "${FLAGS[@]}" -static-libstdc++ \
-    "$ANDROID/tools/ffmpeg/tests/limiter_check.cc" "$SOURCES/peak_limiter.cc" -o "$2"
-  exit
-fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

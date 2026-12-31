@@ -53,9 +53,9 @@ class RecognitionSignature private constructor(
                 if (peak.pass - pass >= 255) {
                     body.write(0xff)
                     body.writeInt32(peak.pass)
-                    pass = peak.pass
+                } else {
+                    body.write(peak.pass - pass)
                 }
-                body.write(peak.pass - pass)
                 body.writeInt16(peak.magnitude)
                 body.writeInt16(peak.bin)
                 pass = peak.pass

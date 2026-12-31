@@ -313,7 +313,7 @@ internal fun PlaylistControlRow(
     onPlay: () -> Unit,
     collapse: PlaylistCollapse?,
     modifier: Modifier = Modifier,
-    downloadDescription: String = "Download playlist",
+    downloadDescription: String = Lang.t("Download playlist"),
     preview: PreviewLook? = null,
     onPreview: () -> Unit = {},
     showShare: Boolean = true,
@@ -333,7 +333,7 @@ internal fun PlaylistControlRow(
         }
         leading?.invoke()
         if (showDownload) ListControl(songs, downloaded, downloadDescription, onDownload)
-        if (drive != null) ListControl(songs, drive.held, "Download to Drive", drive.onClick, inDrive = true)
+        if (drive != null) ListControl(songs, drive.held, Lang.t("Download to Drive"), drive.onClick, inDrive = true)
         if (showShare) {
             Spacer(Modifier.width(4.dp))
             PressableIcon(PlaylistGlyphs.Share, Lang.t("Share"), size = 27.dp, onClick = onShare)
@@ -346,7 +346,7 @@ internal fun PlaylistControlRow(
             modifier = Modifier
                 .collapsePlayAnchor(collapse)
                 .semantics {
-                    contentDescription = if (playing) "Pause" else "Play"
+                    contentDescription = Lang.t(if (playing) "Pause" else "Play")
                     role = Role.Button
                 }
                 .clickable(

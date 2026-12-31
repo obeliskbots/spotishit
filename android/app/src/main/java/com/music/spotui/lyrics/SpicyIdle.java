@@ -170,19 +170,14 @@ public final class SpicyIdle {
     }
 
     private static boolean needed() {
-        boolean playing = PlaybackDownloadAuth.nativeIntent()
-                || startRequested.getAsBoolean()
-                || player().getOwnsPlayback()
-                || player().getBrowserReportedPlaying();
-        boolean pageOpen = !closed || waking || SpotifyWebPlayer.geckoSession != null;
-        boolean demand = requests.get() > 0
-                || !queue.isEmpty()
-                || player().getPlaybackRequested()
-                || player().getBrowserVisible()
-                || SpotifyWebPlayer.browserShownForLogin
-                || player().getResumeSeekPending()
-                || player().getShuffleTransitionPending()
-                || !pendingCommandNeedsNoPage();
+        if (!closed || waking || requests.get() > 0 || !queue.isEmpty()) return true;
+        if (startRequested.getAsBoolean() || PlaybackDownloadAuth.nativeIntent()) return true;
+        SpotifyWebPlayer web = player();
+        boolean playing = web.getOwnsPlayback() || web.getBrowserReportedPlaying();
+        boolean pageOpen = SpotifyWebPlayer.geckoSession != null;
+        boolean demand = web.getPlaybackRequested() || web.getBrowserVisible()
+                || SpotifyWebPlayer.browserShownForLogin || web.getResumeSeekPending()
+                || web.getShuffleTransitionPending() || !pendingCommandNeedsNoPage();
         return keepChecking(playing, pageOpen, demand);
     }
 
@@ -200,7 +195,9 @@ public final class SpicyIdle {
         try {
             again = needed();
         } catch (Throwable error) {
-            again = true;
+            // An unavailable browser alone must not keep an idle timer alive.
+            // Playback, visibility and request events restart the check.
+            again = !closed || waking || requests.get() > 0 || !queue.isEmpty();
         }
         if (again) {
             MAIN.postDelayed(CHECK, CHECK_EVERY_MS);
@@ -452,12 +449,11 @@ public final class SpicyIdle {
             context = activity;
         }
         SongsModel song = queuedSong(id);
-        String localId = song == null ? id : String.valueOf(song.getId());
-        boolean saved = song != null && DownloadCacheKt.isDownloaded(context, song)
-                || DownloadCacheKt.isDownloaded(context, localId);
-        return !saved
-                && !DownloadCacheKt.hasSpotifyCachedTrack(context, localId)
-                && !ProviderBridge.current().streamHolds(localId);
+        boolean saved = song != null ? DownloadCacheKt.isDownloaded(context, song)
+                : DownloadCacheKt.isDownloaded(context, id);
+        boolean cached = song != null ? DownloadCacheKt.findSpotifyCachedPath(context, song, 1L) != null
+                : DownloadCacheKt.hasSpotifyCachedTrack(context, id);
+        return !saved && !cached && !ProviderBridge.current().streamHolds(id);
     }
 
     private static SongsModel queuedSong(String id) {

@@ -419,7 +419,8 @@ internal object WidgetArt {
         memory.evictAll()
         synchronized(fileLock) {
             coverGeneration++
-            dir(context).listFiles { entry -> entry.name.startsWith("c_") }?.forEach { it.delete() }
+            val current = WidgetState.prefs(context).getString(WidgetState.KEY_ART_FILE, "")
+            dir(context).listFiles { entry -> entry.name.startsWith("c_") && entry.path != current }?.forEach { it.delete() }
         }
     }
 

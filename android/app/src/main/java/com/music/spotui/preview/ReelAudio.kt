@@ -310,6 +310,11 @@ class ReelAudio(context: Context, private val scope: CoroutineScope) {
      */
     fun rest() {
         wantPlaying = false
+        prefetches.values.forEach { (job, writer) ->
+            writer?.cancel()
+            job.cancel()
+        }
+        prefetches.clear()
         slots.firstOrNull { it.id == activeId && it.id.isNotEmpty() }?.let {
             rested = Rested(it.id, it.url, it.player.currentPosition, heardMs(it.id), clipMs(it.id))
         }

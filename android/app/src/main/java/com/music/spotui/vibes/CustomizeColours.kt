@@ -352,9 +352,12 @@ private fun HexField(colour: Int, onPick: (Int) -> Unit) {
         BasicTextField(
             value = typed ?: TextFieldValue(code),
             onValueChange = { next ->
-                // A pasted code may come with its sign or in lower case.
-                val clean = next.text.filter { it.digitToIntOrNull(16) != null }.uppercase().take(6)
-                val at = (next.selection.end - (next.text.length - clean.length)).coerceIn(0, clean.length)
+                // A pasted code may come with its sign, in lower case, or as 8-digit ARGB.
+                val digits = next.text.filter { it.digitToIntOrNull(16) != null }.uppercase()
+                val clean = (if (digits.length == 8) digits.takeLast(6) else digits).take(6)
+                val before = next.text.substring(0, next.selection.end.coerceIn(0, next.text.length))
+                val keptBefore = before.count { it.digitToIntOrNull(16) != null }
+                val at = (keptBefore - (digits.length - clean.length)).coerceIn(0, clean.length)
                 typed = next.copy(text = clean, selection = if (clean == next.text) next.selection else TextRange(at))
                 if (clean.length == 6) take(clean)
             },

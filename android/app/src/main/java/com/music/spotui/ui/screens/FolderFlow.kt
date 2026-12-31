@@ -134,7 +134,7 @@ fun FolderFlowHost() {
             is FolderFlow.Step.Options -> tree.folder(step.id)?.let { FolderOptions(it, step, close) }
             is FolderFlow.Step.Name -> FolderNameSheet(tree.folder(step.id), step, close)
             is FolderFlow.Step.Move -> MoveSheet(tree, step, close)
-            is FolderFlow.Step.Delete -> tree.folder(step.id)?.let { DeleteFolderDialog(it, close) }
+            is FolderFlow.Step.Delete -> tree.folder(step.id)?.let { DeleteFolderDialog(tree, it, close) }
         }
     }
 }
@@ -229,7 +229,7 @@ private fun FolderNameSheet(folder: LibraryFolder?, step: FolderFlow.Step.Name, 
             }
             BasicTextField(
                 value = value,
-                onValueChange = { if (it.text.length <= MAX_NAME) value = it },
+                onValueChange = { if (it.text.length <= maxOf(MAX_NAME, value.text.length)) value = it },
                 singleLine = true,
                 cursorBrush = SolidColor(ZiroTextPrimary),
                 textStyle = TextStyle(color = ZiroTextPrimary, fontFamily = AppSans, fontSize = 16.sp),
@@ -320,12 +320,19 @@ internal fun moveTargets(tree: FolderTree, current: String?, moving: String?): L
 
 /** Asks before a folder is deleted, and whether what is in it goes too. */
 @Composable
-private fun DeleteFolderDialog(folder: LibraryFolder, onDismiss: () -> Unit) {
+private fun DeleteFolderDialog(tree: FolderTree, folder: LibraryFolder, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val empty = folder.playlists.isEmpty() && folder.folders.isEmpty()
 
     fun delete(everything: Boolean) {
         onDismiss()
+        if (everything) {
+            tree.folders.filter { it.id != folder.id && tree.isWithin(it.id, folder.id) }.forEach { nested ->
+                LibraryPins.forget(context, LibraryUiItem.Folder(nested).stableKey)
+                nested.playlists.forEach { LibraryPins.forget(context, "entry:$it") }
+            }
+            folder.playlists.forEach { LibraryPins.forget(context, "entry:$it") }
+        }
         LibraryPins.forget(context, LibraryUiItem.Folder(folder).stableKey)
         if (everything) LibraryFolders.deleteAll(context, folder.id) else LibraryFolders.dissolve(context, folder.id)
     }

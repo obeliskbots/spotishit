@@ -988,8 +988,8 @@ object InsertedAds {
     }
 
     private fun writeEntries(file: File, entries: List<LibraryEntry>) {
-        val temp = File(file.parentFile, file.name + ".tmp")
-        DataOutputStream(temp.outputStream().buffered()).use { out ->
+        com.music.spotui.data.AtomicFiles.write(file) { stream ->
+            val out = DataOutputStream(stream)
             out.writeInt(LIBRARY_MAGIC)
             out.writeInt(entries.size)
             for (e in entries) {
@@ -997,10 +997,6 @@ object InsertedAds {
                 out.writeInt(e.hashes.size)
                 for (h in e.hashes) out.writeLong(h)
             }
-        }
-        if (!temp.renameTo(file)) {
-            file.delete()
-            temp.renameTo(file)
         }
     }
 

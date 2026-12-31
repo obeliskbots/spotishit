@@ -158,6 +158,9 @@ data class StudioTiming(
 
 /** Everything the lyrics studio draws, as Compose state, updated by [StudioLyricsView]. */
 class StudioUiState {
+    var pendingScroll by mutableStateOf<Double?>(null)
+    var anchorRow: IntArray? = null
+    var reportScroll: (String, Int, Int, Double, Boolean) -> Unit = { _, _, _, _, _ -> }
     var title by mutableStateOf("")
     var artist by mutableStateOf("")
     var trackId by mutableStateOf("")
@@ -248,6 +251,7 @@ class StudioLyricsView(
     private var blurredSource: android.graphics.Bitmap? = null
 
     init {
+        state.reportScroll = { id, row, offset, top, manual -> bridge.saveStudioRow(id, row, offset, top, manual) }
         val compose = PartialComposeView(context) {
             StudioScreen(state, inline, BridgeActions(bridge, state))
         }
@@ -288,6 +292,7 @@ class StudioLyricsView(
         state.artist = artist.orEmpty()
         val track = id.orEmpty()
         if (track != state.trackId) {
+            state.pendingScroll = null
             state.trackId = track
             seekCount++
             // A view that is not active (for example the inline card under full-screen lyrics) may
@@ -416,7 +421,10 @@ class StudioLyricsView(
         state.isPlaying = running
     }
 
-    override fun restoreScroll(top: Double) = Unit
+    override fun restoreScroll(top: Double) {
+        state.anchorRow = bridge.studioRow(state.trackId)
+        if (top.isFinite()) state.pendingScroll = top.coerceIn(0.0, Int.MAX_VALUE.toDouble())
+    }
 
     /**
      * Called a few seconds after this view stopped being shown. While the window stays visible,
@@ -667,6 +675,10 @@ private fun StudioScreen(state: StudioUiState, inline: Boolean, actions: StudioA
                     ),
                 ) {
                     StudioLyricsPanel(
+                        restoreRow = state.anchorRow,
+                restoreTop = state.pendingScroll,
+                        restored = { state.pendingScroll = null },
+                        saveScroll = state.reportScroll,
                         lines = state.lines,
                         trackKey = state.trackId,
                         clock = clock,
@@ -1098,7 +1110,7 @@ private fun Footer(
         Canvas(
             Modifier.fillMaxWidth().height(25.dp)
                 .semantics {
-                    contentDescription = "Playback position"
+                    contentDescription = Lang.t("Playback position")
                     if (duration > 0) {
                         progressBarRangeInfo = ProgressBarRangeInfo(
                             (currentSecond.longValue * 1000f).coerceAtMost(duration.toFloat()), 0f..duration.toFloat(),

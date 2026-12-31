@@ -307,22 +307,14 @@ public final class PlayHistory {
             return;
         }
         try {
-            File temporary = new File(f.getPath() + ".tmp");
-            FileWriter writer = new FileWriter(temporary, false);
-            try {
-                for (Entry e : entries) {
-                    writer.write(line(e));
-                }
-            } finally {
-                writer.close();
-            }
-            if (!temporary.renameTo(f)) {
-                f.delete();
-                temporary.renameTo(f);
-            }
+            StringBuilder next = new StringBuilder();
+            for (Entry e : entries) next.append(line(e));
+            com.music.spotui.data.AtomicFiles.writeText(f, next.toString());
             fileLines = entries.size();
         } catch (Throwable error) {
             fileLines = -1;
+            readCache = new WeakReference<List<Entry>>(null);
+            return;
         }
         readCache = new WeakReference<List<Entry>>(entries);
     }

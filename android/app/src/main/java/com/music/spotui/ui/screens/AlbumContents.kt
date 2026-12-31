@@ -60,7 +60,16 @@ internal fun rememberShownAlbum(
     details: AlbumDetails?,
     releaseDate: String,
 ): ShownAlbum {
-    val cached = remember(albums, name) { albums.firstOrNull { it.name == name } }
+    val cached = remember(albums, name, details?.id, read) {
+        val sameName = albums.filter { it.name == name }
+        val id = details?.id.orEmpty()
+        val singer = read.firstOrNull()?.singer.orEmpty().trim()
+        sameName.firstOrNull { id.isNotEmpty() && it.spotifyId == id }
+            ?: sameName.firstOrNull { album ->
+                singer.isNotEmpty() && album.artists.split(",").any { it.trim().equals(singer, ignoreCase = true) }
+            }
+            ?: sameName.firstOrNull()
+    }
     val cover = cached?.coverUri?.ifBlank { null } ?: songs.firstOrNull()?.coverUri.orEmpty()
     // The album request names its artists with their pictures. Until it has answered, or when it
     // names none, the names come from the list the album was opened from or from its first song.
@@ -103,7 +112,7 @@ internal class AlbumInLibrary(saved: Boolean) {
         val entry = LibraryEntry(
             spotifyId = album.id,
             name = album.name,
-            subtitle = "Album • ${album.artistLine}",
+            subtitle = Lang.format("Album • {}", album.artistLine),
             coverUri = album.cover,
             isPlaylist = false,
             artists = album.artistLine,

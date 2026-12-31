@@ -266,9 +266,7 @@ object BrowseTileImages {
                 root.put(genre, JSONObject().put("at", entry.at).put("items", list))
             }
             val file = File(context.filesDir, FILE)
-            val temp = File(context.filesDir, "$FILE.tmp")
-            temp.writeText(root.toString())
-            if (!temp.renameTo(file)) { file.delete(); temp.renameTo(file) }
+            com.music.spotui.data.AtomicFiles.writeText(file, root.toString())
         }.onFailure { Log.d(TAG, "Browse categories not saved: ${it.message}") }
     }
 }

@@ -227,7 +227,7 @@ object WearBridge {
 
     /** Whether nothing can change unseen: the phone's song is paused, its display is off and the watch has it all. */
     private fun mayRest(): Boolean =
-        !lastPlaying && speaker == "phone" && coverLoading.isEmpty() && coverMissing.isEmpty() &&
+        !lastPlaying && speaker == "phone" && coverLoading.isEmpty() &&
             SongPlayer.currentState()?.playingState?.value != true &&
             SystemClock.elapsedRealtime() - lastPublishAt > REST_AFTER_MS &&
             app.getSystemService(PowerManager::class.java)?.isInteractive == false
@@ -239,7 +239,14 @@ object WearBridge {
     private fun rest() {
         resting = scope.launch {
             val state = SongPlayer.currentState() ?: awaitCancellation()
-            snapshotFlow { signature(state, shownSong(state)) }.first { it != lastSignature }
+            if (coverMissing.isNotEmpty()) {
+                val wait = (coverRetryAt - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+                withTimeoutOrNull(wait) {
+                    snapshotFlow { signature(state, shownSong(state)) }.first { it != lastSignature }
+                }
+            } else {
+                snapshotFlow { signature(state, shownSong(state)) }.first { it != lastSignature }
+            }
             wake()
         }
     }
@@ -339,7 +346,8 @@ object WearBridge {
     private fun signature(state: CurrentSongState, shown: SongsModel?): String = listOf(
         speaker, watchPlaying, shownRow(state), state.songId.value, state.title.value, state.playingState.value,
         state.preparingState.value, isLiked(state, shown), state.shuffle.value, state.trackRepeat.value.ordinal,
-        shownRows(state).hashCode(), cover?.uri, speed(),
+        shownRows(state).hashCode(), cover?.uri, speed(), durationMs(shown),
+        shown?.singer ?: state.singer.value, shown?.album ?: state.album.value,
     ).joinToString("|")
 
     private fun shownRow(state: CurrentSongState): Int = if (speaker == "watch") watchRow else state.songIndex.value
@@ -827,11 +835,29 @@ object WearBridge {
     private fun serveFile(song: SongsModel, range: String?, output: OutputStream): Boolean {
         val address = PlaylistFiles.address(app, song.url) ?: song.url.trim()
         if (CastMediaServer.isFile(address)) {
+            // A file that is gone must fall through to the other sources of the phone.
+            if (!localFileReadable(address)) return false
             CastMediaServer.serveLocal(app, address, range, headOnly = false, output = output)
             return true
         }
         if (DownloadSources.get(app, song.url)?.let { DriveSongs.takes(it.providerId) } != true) return false
         return TvSyncSnapshotBuilder.serveDownload(app, song.spotifyTrackId, song.url, "", "", output, range, headOnly = false) { emptyMap() } != null
+    }
+
+    /** True when [url] names a file on this phone that can be read. */
+    private fun localFileReadable(url: String): Boolean {
+        if (url.startsWith("content://")) {
+            val uri = android.net.Uri.parse(url)
+            val length = runCatching {
+                app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            }.getOrDefault(-1L)
+            return length > 0L
+        }
+        if (url.startsWith("file://") || url.startsWith("/")) {
+            val path = android.net.Uri.parse(url).path ?: url
+            return java.io.File(path).isFile
+        }
+        return false
     }
 
     private fun readLine(input: InputStream): String {

@@ -342,14 +342,20 @@ final class DjMood {
     }
 
     static DjMood parse(String line) {
+        if (line == null || line.isEmpty()) return null;
         try {
             String[] p = line.split("\t", -1);
+            // Name, familiarity, pairs for each dimension, two lists, prompt and two years.
+            // Earlier versions did not include the optional focus field.
+            if (p.length < 7 + 2 * DjFeatures.DIMS) return null;
             DjMood m = new DjMood(p[0]);
             m.familiarity = Float.parseFloat(p[1]);
+            if (!Float.isFinite(m.familiarity)) return null;
             int at = 2;
             for (int i = 0; i < DjFeatures.DIMS; i++) {
                 m.target[i] = Float.parseFloat(p[at++]);
                 m.weight[i] = Float.parseFloat(p[at++]);
+                if (!Float.isFinite(m.target[i]) || !Float.isFinite(m.weight[i])) return null;
             }
             for (String t : p[at++].split(",")) {
                 if (t.length() > 0) {

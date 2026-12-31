@@ -27,8 +27,7 @@ internal object WidgetColorSources {
     /** The colours the styles draw from: the cover, the app theme and the wallpaper. */
     fun read(app: Context, prefs: SharedPreferences): ColorSources {
         if (!themeLoaded) {
-            runCatching { ThemeStore.init(app) }
-            themeLoaded = true
+            runCatching { ThemeStore.init(app) }.onSuccess { themeLoaded = true }
         }
         val defaults = ThemeStore.DEFAULT
         val night = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES

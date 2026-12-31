@@ -94,8 +94,10 @@ internal class PlaylistSheets {
         private set
 
     fun add(songs: List<SongsModel>, all: Boolean) {
+        val ready = songs.filter { it.spotifyTrackId.isNotBlank() }
+        if (ready.isEmpty()) return
         addingAll = all
-        adding = songs.filter { it.spotifyTrackId.isNotBlank() }
+        adding = ready
     }
 
     fun addingDone() {

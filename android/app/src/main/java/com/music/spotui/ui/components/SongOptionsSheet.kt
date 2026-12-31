@@ -76,7 +76,7 @@ fun SongOptionsSheet(
         state
     }
     val recognitionRev = com.music.spotui.data.preferences.recognitionRevision().collectAsState().value
-    var downloaded by remember(song.id, recognitionRev) {
+    var downloaded by remember(song.url, song.spotifyTrackId, recognitionRev) {
         mutableStateOf(com.music.spotui.data.preferences.isDownloaded(context, song))
     }
     // A file on the phone, also one that a playlist names, is there without a download.

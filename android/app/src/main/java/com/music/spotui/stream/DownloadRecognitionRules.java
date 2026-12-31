@@ -438,9 +438,8 @@ public final class DownloadRecognitionRules {
      */
     public static MatchKind matchKind(TrackQuery query, AudioCandidate candidate) {
         if (query == null || candidate == null) return MatchKind.NONE;
-        if (!query.spotifyTrackId.isEmpty() && !candidate.spotifyTrackId.isEmpty()
-                && query.spotifyTrackId.equals(candidate.spotifyTrackId)) {
-            return MatchKind.SPOTIFY_ID;
+        if (!query.spotifyTrackId.isEmpty() && !candidate.spotifyTrackId.isEmpty()) {
+            return query.spotifyTrackId.equals(candidate.spotifyTrackId) ? MatchKind.SPOTIFY_ID : MatchKind.NONE;
         }
         if (!query.isrc.isEmpty() && !candidate.isrc.isEmpty()) {
             return query.isrc.equals(candidate.isrc) ? MatchKind.ISRC : MatchKind.NONE;

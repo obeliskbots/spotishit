@@ -81,7 +81,7 @@ internal fun LibraryFilterRow(
     ) {
         FilterClearButton(
             visible = filter != LibraryFilter.ALL,
-            label = "Clear library filter",
+            label = Lang.t("Clear library filter"),
             buttonSize = 38.dp,
             iconSize = 19.dp,
             onClick = onClearFilter,
@@ -223,7 +223,7 @@ private val LOCAL_CHIP_TEXT = 16.sp
 private fun ServersChip(large: Boolean = false, onClick: () -> Unit) {
     AnimatedPressable(
         onClick = onClick,
-        label = "Open your servers",
+        label = Lang.t("Open your servers"),
         shape = LookUi.round(24f),
     ) {
         LibraryChipFace(

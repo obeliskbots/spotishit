@@ -51,7 +51,7 @@ public final class LyricsImport {
     /** What the settings show about the import, and the song it is about. */
     private static volatile String message = "";
     private static volatile String messageTrack = "";
-    private static volatile boolean busy;
+    private static final java.util.concurrent.atomic.AtomicInteger operations = new java.util.concurrent.atomic.AtomicInteger();
 
     private LyricsImport() {}
 
@@ -152,7 +152,7 @@ public final class LyricsImport {
                     .put("title", title)
                     .put("available", available)
                     .put("imported", imported)
-                    .put("busy", busy)
+                    .put("busy", operations.get() != 0)
                     .put("message", text)
                     .toString();
         } catch (Throwable error) {
@@ -223,12 +223,12 @@ public final class LyricsImport {
             status(song.id, "Import cancelled.");
             return;
         }
-        busy = true;
+        operations.incrementAndGet();
         status(song.id, "Checking your TTML…");
         WORK.execute(() -> {
             try {
                 keep(context, song, file);
-                MAIN.post(() -> reload(bridge));
+                MAIN.post(() -> { if (song.id.equals(view(bridge).track())) reload(bridge); });
                 LyricsEmbed.refresh(context, song.id);
             } catch (IOException error) {
                 String reason = error.getMessage();
@@ -237,7 +237,7 @@ public final class LyricsImport {
                 Log.w(TAG, "import failed " + error.getClass().getSimpleName());
                 status(song.id, "Couldn't import that file.");
             } finally {
-                busy = false;
+                operations.decrementAndGet();
             }
         });
     }
@@ -294,23 +294,29 @@ public final class LyricsImport {
 
     /** Deletes the imported file of the song, so that its lyrics are looked up as usual again. */
     public static void remove(Object bridge) {
-        MAIN.post(() -> {
+        final SpicyLyrics lyrics = view(bridge);
+        final String id = lyrics.track();
+        final Context context = lyrics.getContext().getApplicationContext();
+        if (!valid(id)) return;
+        operations.incrementAndGet();
+        WORK.execute(() -> {
             try {
-                SpicyLyrics view = view(bridge);
-                String id = view.track();
-                Context context = view.getContext().getApplicationContext();
-                File file = file(context, id);
-                if (file == null || !file.isFile()) {
+                File target = file(context, id);
+                if (target == null || !target.isFile()) {
                     status(id, "There's no imported TTML for this track.");
                     return;
                 }
-                new AtomicFile(file).delete();
+                new AtomicFile(target).delete();
+                if (target.exists()) throw new IOException("File still present");
                 cache("", null);
                 status(id, "Removed your TTML. Spotishit is using its normal lyric sources again.");
-                reload(bridge);
+                MAIN.post(() -> { if (id.equals(lyrics.track())) reload(bridge); });
                 LyricsEmbed.refresh(context, id);
             } catch (Throwable error) {
+                status(id, "Couldn't remove your TTML.");
                 Log.w(TAG, "remove failed " + error.getClass().getSimpleName());
+            } finally {
+                operations.decrementAndGet();
             }
         });
     }

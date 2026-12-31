@@ -431,6 +431,10 @@ internal fun StudioLyricsPanel(
     centerFocus: Boolean = false,
     highlight: Color = Color.White,
     onLineMenu: ((StudioLine) -> Unit)? = null,
+    restoreTop: Double? = null,
+    restored: () -> Unit = {},
+    restoreRow: IntArray? = null,
+    saveScroll: (String, Int, Int, Double, Boolean) -> Unit = { _, _, _, _, _ -> },
     clearBottom: () -> Float = { 0f },
 ) {
     val panelPlaying = isPlaying && active
@@ -453,7 +457,7 @@ internal fun StudioLyricsPanel(
     val focusLine = if (leadLine >= 0) leadLine else scrollLine
     val listState = rememberLazyListState()
     val viewportHeight by remember(listState) { derivedStateOf { listState.layoutInfo.viewportSize.height } }
-    var browsing by remember { mutableStateOf(false) }
+    var browsing by remember(trackKey) { mutableStateOf(false) }
     // True while a finger rests on the lyrics. The list then waits to move to the next line, so a
     // line being held for its menu stays under the finger instead of scrolling away mid-press.
     var touching by remember { mutableStateOf(false) }
@@ -486,6 +490,27 @@ internal fun StudioLyricsPanel(
         animate(0f, run.spanMs, animationSpec = tween(run.spanMs.toInt(), easing = LinearEasing)) { value, _ -> since.floatValue = value }
     }
     var placed by remember(trackKey) { mutableStateOf(false) }
+    LaunchedEffect(restoreTop, trackKey, lines, active) {
+        if (restoreTop != null && active && lines.isNotEmpty()) {
+            browsing = true
+            snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
+            if (restoreRow != null && restoreRow[0] in lines.indices) {
+                listState.scrollToItem(restoreRow[0], restoreRow[1])
+            } else {
+                listState.scrollToItem(0)
+                listState.scrollBy(restoreTop.toFloat())
+            }
+            placed = true
+            restored()
+        }
+    }
+    LaunchedEffect(trackKey, browsing, listState.isScrollInProgress, restoreTop) {
+        if (restoreTop == null && !listState.isScrollInProgress && lines.isNotEmpty()) {
+            val info = listState.layoutInfo
+            val avg = info.visibleItemsInfo.map { it.size }.average().takeIf { it.isFinite() } ?: 0.0
+            saveScroll(trackKey, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.firstVisibleItemIndex * avg + listState.firstVisibleItemScrollOffset, browsing)
+        }
+    }
     // Where the line being sung rests, as a fraction of the list height; 0 is just under the top.
     val anchor = if (!isSynced) 0f else if (centerFocus) 0.5f else FOCUS_ANCHORS[config.position.coerceIn(0, FOCUS_ANCHORS.lastIndex)]
     val anchored = anchor > 0f
@@ -496,7 +521,7 @@ internal fun StudioLyricsPanel(
         }
     }
     LaunchedEffect(focusLine, browsing, touching, active, lines, anchor) {
-        if (active && isSynced && !browsing && !touching && focusLine >= 0 && focusLine in lines.indices) {
+        if (restoreTop == null && active && isSynced && !browsing && !touching && focusLine >= 0 && focusLine in lines.indices) {
             snapshotFlow { listState.layoutInfo }.first { it.viewportSize.height > 0 && (!anchored || it.beforeContentPadding > 0) }
             val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
             when {
@@ -952,7 +977,7 @@ private fun GapRow(
         modifier = Modifier.fillMaxWidth().height((em * 1.3f * reveal).dp)
             .graphicsLayer { alpha = reveal }
             .redrawnAlone()
-            .semantics { contentDescription = "Instrumental interlude" },
+            .semantics { contentDescription = Lang.t("Instrumental interlude") },
     ) {
         Box(
             Modifier.padding(horizontal = GLOW_ROOM).size(width, (em * 1.3f).dp).drawBehind {

@@ -28,6 +28,7 @@ import com.music.spotui.plugin.api.v1.TrackDescriptor
 import com.music.spotui.plugin.host.HostTimeoutConfig
 import com.music.spotui.plugin.host.PluginHostError
 import com.music.spotui.plugin.host.binding.BoundPluginSession
+import com.music.spotui.plugin.host.binding.closeDescriptors
 import com.music.spotui.plugin.host.PluginHostResult
 import com.music.spotui.plugin.host.binding.PluginBindingManager
 import com.music.spotui.plugin.host.bundle.LocalNetworkAccess
@@ -94,7 +95,7 @@ class PluginDispatcher(
     private val turns = BackgroundTurns(registry, memory)
     private val effects = FailureEffects(registry, trustStore, bindingManager)
     private val signIn = SignInCheck(statusProvider, hasStoredAuthProvider)
-    private val lookup = SourceLookup(bindingManager, timeoutConfig, signIn, refusesLocal)
+    private val lookup = SourceLookup(bindingManager, timeoutConfig, signIn, refusesLocal, listenerSites)
     private val preparations = SongPreparations(clockMs)
     private val openings = SongOpenings(clockMs, { keepsOpenings(it) }, extensionFiles)
     private val playback = PlaybackSearch(
@@ -463,6 +464,7 @@ class PluginDispatcher(
         val stream = result.value
             ?: return PluginHostResult.Failure(PluginHostError.InvalidStreamResult(pluginId, "no stream"))
         if (stream.status != PluginContract.StreamStatus.OK) {
+            stream.closeDescriptors()
             return PluginHostResult.Failure(
                 stream.error?.let { PluginHostError.PluginReported(pluginId, it) }
                     ?: PluginHostError.InvalidStreamResult(pluginId, "the track cannot be played"),
@@ -472,11 +474,13 @@ class PluginDispatcher(
         val added = if (plugin?.listenerSites == true) runCatching { listenerSites(pluginId) }.getOrDefault(emptyList()) else emptyList()
         val site = SitePolicy.evaluate(stream.streamUrl, plugin?.allowedSites.orEmpty() + added)
         if (site !is SitePolicy.Decision.Allowed) {
+            stream.closeDescriptors()
             return PluginHostResult.Failure(
                 PluginHostError.InvalidStreamResult(pluginId, "the stream address is not on an allowed HTTPS server"),
             )
         }
         if (SitePolicy.evaluate(stream.streamUrl, added) !is SitePolicy.Decision.Allowed && refusesLocal(site.normalizedHost)) {
+            stream.closeDescriptors()
             return PluginHostResult.Failure(PluginHostError.InvalidStreamResult(pluginId, LocalNetworkAccess.REFUSED))
         }
         return PluginHostResult.Success(stream)

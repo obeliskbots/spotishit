@@ -129,7 +129,8 @@ data class PageStyle(
         /** Reads what [encode] wrote. Anything missing or unknown keeps its standard value. */
         fun decode(text: String?): PageStyle {
             val standard = PageStyle()
-            val o = runCatching { JSONObject(text.orEmpty()) }.getOrNull() ?: return standard
+            if (text.isNullOrBlank()) return standard
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return standard
             fun <T : Enum<T>> choice(key: String, all: List<T>, usual: T): T = all.firstOrNull { it.name == o.optString(key) } ?: usual
             return PageStyle(
                 shortcuts = choice("shortcuts", ShortcutStyle.entries, standard.shortcuts),

@@ -2255,6 +2255,11 @@ public final class PlaybackStart {
             } catch (Throwable ignored) {
                 if (tempFile != null) tempFile.delete();
             } finally {
+                if (outputStream != null) {
+                    try { outputStream.close(); } catch (Exception ignored) { }
+                    outputStream = null;
+                }
+                if (tempFile != null) tempFile.delete();
                 tempFile = null;
                 finalFile = null;
                 activeSong = null;

@@ -87,8 +87,9 @@ object PreviewClips {
     /** Keeps the clip [url] of the song [id], learned from the preview feed service. */
     fun keep(context: Context, id: String, url: String) {
         val now = System.currentTimeMillis()
-        memory[id]?.let { if (it.url.isNotEmpty() && fresh(it, now)) return }
-        memory[id] = Entry(url, SPOTIFY, 0, 0, now)
+        val old = memory[id]
+        if (old != null && old.url.isNotEmpty() && fresh(old, now)) return
+        memory[id] = Entry(url, SPOTIFY, old?.color ?: 0, old?.year ?: 0, now)
         scheduleSave(context)
     }
 
@@ -130,7 +131,8 @@ object PreviewClips {
         if (!ReelItem.validId(id)) return null
         val request = Request.Builder().url("https://open.spotify.com/embed/track/$id").header("Accept", "text/html").build()
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
+            if (response.code == 404) return null
+            if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
             return parseEmbed(response.body.string())
         }
     }
@@ -214,7 +216,7 @@ object PreviewClips {
     private fun get(url: String): JSONObject? {
         val request = Request.Builder().url(url).header("Accept", "application/json").build()
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
+            if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
             val text = response.body.string()
             return runCatching { JSONObject(text) }.getOrNull()
         }
@@ -226,13 +228,14 @@ object PreviewClips {
         if (loaded) return
         val file = File(context.filesDir, FILE)
         if (file.isFile) {
-            runCatching {
+            val read = runCatching {
                 val root = JSONObject(file.readText())
                 for (key in root.keys()) {
                     val item = root.optJSONObject(key) ?: continue
                     memory[key] = Entry(item.optString("u"), item.optString("s"), item.optInt("c"), item.optInt("y"), item.optLong("t"))
                 }
             }
+            if (read.isFailure) return
         }
         loaded = true
     }
@@ -266,12 +269,7 @@ object PreviewClips {
                 memory.keys.retainAll(keep)
             }
             val file = File(context.filesDir, FILE)
-            val temp = File(context.filesDir, "$FILE.tmp")
-            temp.writeText(root.toString())
-            if (!temp.renameTo(file)) {
-                file.delete()
-                temp.renameTo(file)
-            }
+            com.music.spotui.data.AtomicFiles.writeText(file, root.toString())
         }
     }
 }

@@ -236,7 +236,8 @@ final class DjVoice {
             if (plays) {
                 MAIN.postDelayed(LIMIT, LONGEST_MS);
             }
-            if (!leadIn) {
+            // A pause takes effect at once, also during the short lead-in before the first word.
+            if (!leadIn || !plays) {
                 follow();
             }
         }

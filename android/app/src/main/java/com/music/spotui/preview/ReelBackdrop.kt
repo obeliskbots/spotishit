@@ -58,6 +58,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.random.Random
+import kotlinx.coroutines.delay
 
 /**
  * The movement of one card without a Canvas video: the levels of the clip that is heard, its beat
@@ -192,9 +193,13 @@ private val stillPaint by lazy {
 /** How bright a picture is on average, from 0 to 1. */
 private fun brightness(picture: android.graphics.Bitmap): Float = runCatching {
     val small = android.graphics.Bitmap.createScaledBitmap(picture, 8, 8, true)
-    val pixels = IntArray(64)
-    small.getPixels(pixels, 0, 8, 0, 0, 8, 8)
-    pixels.sumOf { (it shr 16 and 255) * 0.2126 + (it shr 8 and 255) * 0.7152 + (it and 255) * 0.0722 }.toFloat() / (64f * 255f)
+    try {
+        val pixels = IntArray(64)
+        small.getPixels(pixels, 0, 8, 0, 0, 8, 8)
+        pixels.sumOf { (it shr 16 and 255) * 0.2126 + (it shr 8 and 255) * 0.7152 + (it and 255) * 0.0722 }.toFloat() / (64f * 255f)
+    } finally {
+        if (small !== picture) small.recycle()
+    }
 }.getOrDefault(0f)
 
 /**
@@ -212,6 +217,8 @@ private fun smallCover(cover: String): String = cover
     .replace("ab67616d0000b273", "ab67616d00004851")
     .replace("ab67616d00001e02", "ab67616d00004851")
 
+private const val COVER_RETRY_MS = 4_000L
+
 /**
  * The backdrop of a card: the colours of its [cover] in slow movement, driven by the clip through
  * [pulse]. Until the cover is loaded the card has the [base] colour. [opacity] is read while
@@ -224,7 +231,11 @@ internal fun ReelBackdrop(cover: String, base: Color, pulse: ReelPulse, living: 
     var entry by remember(address) { mutableStateOf(SpicyArt.cached(address)) }
     val shown = remember(address) { Animatable(if (entry != null) 1f else 0f) }
     LaunchedEffect(address) {
-        if (entry == null) SpicyArt.request(context, address) { ready -> if (ready != null) entry = ready }
+        // A cover that could not be loaded is asked for again while the card is shown.
+        while (entry == null && address.isNotEmpty()) {
+            SpicyArt.request(context, address) { ready -> if (ready != null) entry = ready }
+            delay(COVER_RETRY_MS)
+        }
     }
     LaunchedEffect(entry) { if (entry != null) shown.animateTo(1f, tween(260)) }
     val layer = rememberGraphicsLayer()

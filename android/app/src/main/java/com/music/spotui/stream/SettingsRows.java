@@ -51,6 +51,9 @@ final class SettingsRows {
         String label(int value);
     }
 
+    /** How long a slider rests after a key moved it before the change is finished. */
+    static final long KEYS_DONE_MS = 400;
+
     private SettingsRows() {}
 
     static int dp(Context context, float value) {
@@ -321,15 +324,29 @@ final class SettingsRows {
         Lang.describe(bar, heading);
         ViewCompat.setStateDescription(bar, format.label(value));
         bar.setOnSeekBarChangeListener(new Moves() {
+            private boolean held;
+
             @Override
             public void onProgressChanged(SeekBar moved, int step, boolean user) {
                 Lang.setText(readout, format.label(step));
                 ViewCompat.setStateDescription(moved, format.label(step));
                 move.move(step, user);
+                // Keys and screen readers move the slider without a touch that ends.
+                if (user && !held && done != null) {
+                    moved.removeCallbacks(done);
+                    moved.postDelayed(done, KEYS_DONE_MS);
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar touched) {
+                held = true;
+                if (done != null) touched.removeCallbacks(done);
             }
 
             @Override
             public void onStopTrackingTouch(SeekBar released) {
+                held = false;
                 if (done != null) done.run();
             }
         });

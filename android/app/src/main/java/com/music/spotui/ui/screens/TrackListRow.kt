@@ -220,7 +220,7 @@ internal fun TrackListRow(
             }
             Icon(
                 painter = rowIcon(R.drawable.ic_dots),
-                contentDescription = "Track options",
+                contentDescription = Lang.t("Track options"),
                 tint = ZiroTextSecondary,
                 modifier = Modifier
                     .size(44.dp)

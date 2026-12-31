@@ -109,8 +109,10 @@ public final class SpicyPalette {
 
     /** The mean colour of a cover, made stronger. {@link #seed} follows it from now on. */
     public static int fromBitmap(Bitmap bitmap) {
+        if (bitmap == null) return DEFAULT_COLOR;
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
+        if (width <= 0 || height <= 0) return DEFAULT_COLOR;
         double red = 0;
         double green = 0;
         double blue = 0;

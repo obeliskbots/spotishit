@@ -364,7 +364,7 @@ object PlaylistEdit {
                 readRows(playlistId, MAX_ORDER_ITEMS).mapNotNull { row ->
                     // The playlist page shows no row for an item that is no longer available.
                     val track = row.track ?: return@mapNotNull null
-                    val uid = row.uid ?: error("item without id")
+                    val uid = row.uid?.takeIf { it.isNotBlank() } ?: error("item without id")
                     OrderItem(
                         uid = uid,
                         trackId = listedId(track),
@@ -389,18 +389,29 @@ object PlaylistEdit {
     private suspend fun readRows(playlistId: String, limit: Int): List<SpotifyPlaylistTrack> {
         val first = Spotify.playlistTracks(playlistId, limit = ORDER_PAGE, offset = 0).getOrThrow()
         if (first.total > limit) throw TooLongToReorder()
-        if (first.items.isEmpty() || first.items.size >= first.total) return first.items
+        val total = first.total
+        check(total >= 0 && first.items.size == minOf(ORDER_PAGE, total)) { "Incomplete first page" }
         val gate = Semaphore(ORDER_READS_AT_ONCE)
         val rest = coroutineScope {
-            (first.items.size until first.total step ORDER_PAGE).map { offset ->
+            (first.items.size until total step ORDER_PAGE).map { offset ->
                 async {
                     gate.withPermit {
-                        Spotify.playlistTracks(playlistId, limit = ORDER_PAGE, offset = offset).getOrThrow()
+                        val page = Spotify.playlistTracks(playlistId, limit = ORDER_PAGE, offset = offset).getOrThrow()
+                        check(page.total == total && page.items.size == minOf(ORDER_PAGE, total - offset)) {
+                            "Playlist changed or a page is incomplete"
+                        }
+                        page
                     }
                 }
             }.awaitAll()
         }
-        return first.items + rest.flatMap { it.items }
+        val all = first.items + rest.flatMap { it.items }
+        val seen = HashSet<String>()
+        check(all.size == total && all.all { row ->
+            val key = row.uid
+            key.isNullOrBlank() || seen.add(key)
+        }) { "Overlapping playlist pages" }
+        return all
     }
 
     /**
@@ -581,7 +592,9 @@ object PlaylistEdit {
                 val refs = readRows(playlistId, MAX_PLAYLIST_ITEMS).mapNotNull { row ->
                     val id = row.track?.let(::listedId)
                     val uid = row.uid
-                    if (id != null && uid != null && id in ids) Spotify.PlaylistItemRef(uri = itemUri(id), uid = uid) else null
+                    if (id == null || id !in ids) return@mapNotNull null
+                    check(!uid.isNullOrBlank()) { "Matching playlist item has no UID" }
+                    Spotify.PlaylistItemRef(uri = itemUri(id), uid = uid)
                 }
                 if (refs.isNotEmpty()) Spotify.removeTracksFromPlaylist(playlistId, refs).getOrThrow()
                 // Either way the held copy listed songs the playlist no longer has.
@@ -1288,8 +1301,9 @@ object PlaylistEdit {
     private fun keepCoverCopy(context: Context, playlistId: String, bytes: ByteArray): String? =
         runCatching {
             val folder = File(context.cacheDir, "playlist-covers").apply { mkdirs() }
-            folder.listFiles { file -> file.name.startsWith("$playlistId-") }?.forEach { it.delete() }
-            File(folder, "$playlistId-${System.currentTimeMillis()}.jpg").apply { writeBytes(bytes) }.absolutePath
+            val written = File(folder, "$playlistId-${System.currentTimeMillis()}.jpg").apply { writeBytes(bytes) }
+            folder.listFiles { file -> file.name.startsWith("$playlistId-") && file != written }?.forEach { it.delete() }
+            written.absolutePath
         }.onFailure { Log.w(TAG, "keeping the picture of $playlistId failed: ${it.message}") }.getOrNull()
 
     /** Visibilities chosen in this session, shown before the playlist service confirms them. */
@@ -1330,6 +1344,7 @@ object PlaylistEdit {
      */
     suspend fun setPublic(context: Context, playlistId: String, public: Boolean): Boolean {
         val app = context.applicationContext
+        val generation = HomeCache.generation()
         val wanted = if (public) PlaylistVisibility.PUBLIC else PlaylistVisibility.PRIVATE
         // Open pages show the new visibility at once; it is taken back when the change fails.
         withContext(Dispatchers.Main) { shownVisibilities[playlistId] = wanted }
@@ -1350,8 +1365,12 @@ object PlaylistEdit {
             }
         }
         if (applied) {
-            visibilities[playlistId] = if (public) PlaylistVisibility.PUBLIC else PlaylistVisibility.PRIVATE
-            changed(app, playlistId)
+            if (HomeCache.generation() == generation) {
+                synchronized(roles) {
+                    visibilities[playlistId] = if (public) PlaylistVisibility.PUBLIC else PlaylistVisibility.PRIVATE
+                }
+                changed(app, playlistId)
+            }
         } else {
             withContext(Dispatchers.Main) { if (shownVisibilities[playlistId] == wanted) shownVisibilities.remove(playlistId) }
             AppNotice.error(Lang.t("Couldn't change who can see it"))

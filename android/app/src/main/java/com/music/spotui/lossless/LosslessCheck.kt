@@ -831,11 +831,6 @@ object LosslessCheck {
             )
         }
         val file = File(context.filesDir, STORE_FILE)
-        val temp = File(context.filesDir, "$STORE_FILE.tmp")
-        temp.writeText(JSONObject().put("version", STORE_VERSION).put("items", items).toString())
-        if (!temp.renameTo(file)) {
-            file.delete()
-            temp.renameTo(file)
-        }
+        com.music.spotui.data.AtomicFiles.writeText(file, JSONObject().put("version", STORE_VERSION).put("items", items).toString())
     }
 }

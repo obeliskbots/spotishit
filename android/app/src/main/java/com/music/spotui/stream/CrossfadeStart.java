@@ -246,8 +246,11 @@ public final class CrossfadeStart {
                 if (old.directAsset != null) {
                     PlaybackStart.DirectPcmTap.discardStandbyCapture(old.player);
                 }
+                boolean owned = SongPlayer.INSTANCE.standbyExoPlayer() == old.player;
                 SongPlayer.INSTANCE.forgetIdentity(old.player);
-                old.player.release();
+                if (!owned) {
+                    try { old.player.release(); } catch (RuntimeException ignored) { }
+                }
             }
             if (old.streamSource != null) {
                 try { old.streamSource.close(); } catch (Exception ignored) { }

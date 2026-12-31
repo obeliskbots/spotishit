@@ -87,6 +87,7 @@ class PlaylistViewModel @Inject constructor(
             _songs.value = Response.Loading()
             _playlist.value = Response.Loading()
             seededGeneration = -1L
+            recentEdits.clear()
             loadPlaylist(key)
         }
     }

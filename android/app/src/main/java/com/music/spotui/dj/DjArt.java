@@ -127,10 +127,13 @@ final class DjArt {
         dir.mkdirs();
         File file = new File(dir, "dj_cover_v2.png");
         if (!isWhole(file)) {
+            Bitmap bitmap = cover(context, 480, "AI DJ");
             try (FileOutputStream out = new FileOutputStream(file)) {
-                cover(context, 480, "AI DJ").compress(Bitmap.CompressFormat.PNG, 100, out);
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
             } catch (Throwable error) {
                 return "";
+            } finally {
+                bitmap.recycle();
             }
         }
         return file.getAbsolutePath();

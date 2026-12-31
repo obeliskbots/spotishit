@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -120,6 +121,7 @@ fun rememberReplayState(active: Boolean, pageOpen: Boolean): Pair<ReplayState, (
         // Only the first read shows a spinner. Switching period must not blank
         // the charts for the beat it takes to merge the files — that reads as
         // the page breaking rather than as it answering a different question.
+        val originalRevision = ListeningStats.sourceRevision.value
         loading = summary == null
         summary = ListeningStats.summary(period)
         loading = false
@@ -135,7 +137,7 @@ fun rememberReplayState(active: Boolean, pageOpen: Boolean): Pair<ReplayState, (
         // gets as far as a rebuild.
         // So do other devices' months, when a sync brings newer ones down.
         // So do imported months, when the play history import finishes.
-        merge(ArtistFacts.revision.drop(1), ListeningStats.sourceRevision.drop(1)).collectLatest {
+        merge(ArtistFacts.revision.drop(1), ListeningStats.sourceRevision.dropWhile { it == originalRevision }).collectLatest {
             delay(SETTLE_MILLIS)
             summary = ListeningStats.summary(period)
             memberSince = withContext(Dispatchers.IO) { memberSinceLabel() }

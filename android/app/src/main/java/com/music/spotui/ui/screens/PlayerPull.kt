@@ -231,7 +231,10 @@ internal class PlayerPull(private val scope: CoroutineScope, from: Int = 0) {
             closing = true
             settling?.cancel()
             if (below.seen) {
-                settling = scope.launch { slideAway() }
+                settling = scope.launch {
+                    below.ready()
+                    slideAway()
+                }
                 return
             }
             leaving = true

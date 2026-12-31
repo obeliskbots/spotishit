@@ -390,6 +390,7 @@ object MusicVideoEngine {
             .setLoadControl(buffering)
             .setTrackSelector(DefaultTrackSelector(context, selection))
             .setBandwidthMeter(VideoBandwidth.meter(context))
+            .wokenByPictures(context)
             .build()
         built.volume = 0f
         built.trackSelectionParameters = built.trackSelectionParameters.buildUpon()

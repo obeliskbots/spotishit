@@ -17,6 +17,7 @@ import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.Lyrics
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -40,18 +41,22 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
     val state: StateFlow<State> = _state
 
     private var loadedKey: String? = null
+    private var loadJob: Job? = null
 
     fun load(title: String, artist: String, album: String, durationSec: Int) {
-        val key = "$title|$artist"
+        val key = "$title|$artist|$album|$durationSec"
         if (loadedKey == key && _state.value !is State.NotFound) return
         loadedKey = key
+        loadJob?.cancel()
         _state.value = State.Loading
-        viewModelScope.launch(Dispatchers.IO) {
-            val lyrics = LyricsApi.fetch(title, artist, album, durationSec)
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            val lyrics = runCatching { LyricsApi.fetch(title, artist, album, durationSec) }.getOrNull()
             withContext(Dispatchers.Main) {
+                if (loadJob !== coroutineContext[Job]) return@withContext
                 _state.value = if (lyrics == null || lyrics.isEmpty) State.NotFound
                 else State.Loaded(lyrics)
             }
         }
+        loadJob = job
     }
 }

@@ -88,12 +88,12 @@ internal fun SleepTimerSheet(onDismiss: () -> Unit) {
     ) {
         // It scrolls where the window is lower than the sheet, as in split screen.
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            Text("Sleep timer", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+            Text(Lang.t("Sleep timer"), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
             Text(
                 when (mode) {
-                    SleepTimer.MINUTES -> "Music stops in ${SleepTimer.clock(left)}"
-                    SleepTimer.END_OF_SONG -> "Music stops when this song ends"
-                    else -> "Off"
+                    SleepTimer.MINUTES -> Lang.format("Music stops in {}", SleepTimer.clock(left))
+                    SleepTimer.END_OF_SONG -> Lang.t("Music stops when this song ends")
+                    else -> Lang.t("Off")
                 },
                 color = if (mode == SleepTimer.OFF) QueueMuted else accent,
                 fontSize = 15.sp,
@@ -120,7 +120,7 @@ internal fun SleepTimerSheet(onDismiss: () -> Unit) {
             }
             // A duration of your own, from 5 minutes to 3 hours.
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 18.dp)) {
-                Text("Your own time", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(Lang.t("Your own time"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Text(formatMinutes(custom.toInt()), color = accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
             Slider(
@@ -128,7 +128,7 @@ internal fun SleepTimerSheet(onDismiss: () -> Unit) {
                 onValueChange = { custom = (it / 5f).toInt() * 5f },
                 valueRange = 5f..180f,
                 modifier = Modifier.semantics {
-                    contentDescription = "Your own time"
+                    contentDescription = Lang.t("Your own time")
                     stateDescription = formatMinutes(custom.toInt())
                 },
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = accent, inactiveTrackColor = QueueTileColor),

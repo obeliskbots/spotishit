@@ -66,13 +66,7 @@ class ReelStore(context: Context) {
 
     private fun replace(name: String, bytes: ByteArray) {
         runCatching {
-            val target = File(dir, name)
-            val temp = File(dir, "$name.tmp")
-            temp.writeBytes(bytes)
-            if (!temp.renameTo(target)) {
-                target.delete()
-                temp.renameTo(target)
-            }
+            com.music.spotui.data.AtomicFiles.writeBytes(File(dir, name), bytes)
         }.onFailure { Log.w("SpotishitReel", "could not save $name: ${it.message}") }
     }
 

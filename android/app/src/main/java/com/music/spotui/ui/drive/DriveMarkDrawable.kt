@@ -24,6 +24,7 @@ import kotlin.math.min
 /** The mark of Google Drive as the icon of a row made with views, [size] pixels wide and high. */
 class DriveMarkDrawable(private val size: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+private var opacityValue = 255
 
     override fun draw(canvas: Canvas) {
         val scale = min(bounds.width() / DriveMark.WIDTH, bounds.height() / DriveMark.HEIGHT)
@@ -32,6 +33,7 @@ class DriveMarkDrawable(private val size: Int) : Drawable() {
         canvas.scale(scale, scale)
         for (part in DriveMark.parts) {
             paint.color = part.color.toArgb()
+            paint.alpha = (paint.alpha * opacityValue + 127) / 255
             canvas.drawPath(part.path.asAndroidPath(), paint)
         }
         canvas.restore()
@@ -41,9 +43,16 @@ class DriveMarkDrawable(private val size: Int) : Drawable() {
 
     override fun getIntrinsicHeight(): Int = size
 
-    override fun setAlpha(alpha: Int) = Unit
-
-    override fun setColorFilter(filter: ColorFilter?) = Unit
+    override fun setAlpha(alpha: Int) {
+        opacityValue = alpha.coerceIn(0, 255)
+        invalidateSelf()
+    }
+    override fun getAlpha(): Int = opacityValue
+    override fun setColorFilter(filter: ColorFilter?) {
+        paint.colorFilter = filter
+        invalidateSelf()
+    }
+    override fun getColorFilter(): ColorFilter? = paint.colorFilter
 
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT

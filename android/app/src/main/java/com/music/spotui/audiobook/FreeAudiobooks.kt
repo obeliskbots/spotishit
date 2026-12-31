@@ -289,12 +289,7 @@ object FreeAudiobooks {
         if (fetched == null || fetched.chapters.isEmpty()) return@withContext stored
         books[id] = fetched
         runCatching {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(toJson(fetched).toString())
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                tmp.renameTo(file)
-            }
+            com.music.spotui.data.AtomicFiles.writeText(file, toJson(fetched).toString())
         }
         fetched
     }

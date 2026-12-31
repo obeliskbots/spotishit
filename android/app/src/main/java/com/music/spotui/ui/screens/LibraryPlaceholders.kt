@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.spotui.stream.Lang
 import com.music.spotui.stream.LookUi
 import com.music.spotui.ui.components.redrawnAlone
 import com.music.spotui.ui.components.rememberStepClock
@@ -122,7 +123,7 @@ internal fun LibraryEmptyState(
         }
         Spacer(Modifier.height(18.dp))
         Text(
-            text = if (filtered) "Nothing matches yet" else "Your library is ready for music",
+            text = Lang.t(if (filtered) "Nothing matches yet" else "Your library is ready for music"),
             color = ZiroTextPrimary,
             fontSize = 23.sp,
             fontWeight = FontWeight.Black,
@@ -132,9 +133,9 @@ internal fun LibraryEmptyState(
         Spacer(Modifier.height(7.dp))
         Text(
             text = when {
-                query.isNotBlank() -> "Try another search or clear the active filter."
-                filtered -> "There aren't any saved items in this category."
-                else -> "Refresh to sync your saved music from Spotify."
+                query.isNotBlank() -> Lang.t("Try another search or clear the active filter.")
+                filtered -> Lang.t("There aren't any saved items in this category.")
+                else -> Lang.t("Refresh to sync your saved music from Spotify.")
             },
             color = ZiroTextSecondary,
             fontSize = 15.sp,
@@ -149,7 +150,7 @@ internal fun LibraryEmptyState(
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 13.dp),
         ) {
             Text(
-                text = if (filtered) "Clear filters" else "Refresh library",
+                text = Lang.t(if (filtered) "Clear filters" else "Refresh library"),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -165,7 +166,7 @@ internal fun LibraryErrorState(onRetry: () -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            "Couldn't load your library",
+            Lang.t("Couldn't load your library"),
             color = ZiroTextPrimary,
             fontSize = 23.sp,
             fontWeight = FontWeight.Black,
@@ -173,7 +174,7 @@ internal fun LibraryErrorState(onRetry: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Your saved cache is safe. Check your connection and try the sync again.",
+            Lang.t("Your saved cache is safe. Check your connection and try the sync again."),
             color = ZiroTextSecondary,
             fontSize = 15.sp,
             textAlign = TextAlign.Center,
@@ -185,7 +186,7 @@ internal fun LibraryErrorState(onRetry: () -> Unit) {
             shape = LookUi.round(18f),
             colors = ButtonDefaults.buttonColors(containerColor = ZiroRed),
         ) {
-            Text("Try again", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(Lang.t("Try again"), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

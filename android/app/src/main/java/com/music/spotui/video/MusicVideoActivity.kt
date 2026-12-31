@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,6 +118,7 @@ private fun FullscreenVideo(onExit: () -> Unit) {
         if (active?.showsPicture != true) onExit()
     }
     if (active == null || !active.showsPicture) return
+    val latestActive by rememberUpdatedState(active)
     var controls by remember { mutableStateOf(true) }
     var touchedAt by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
     var choosing by remember { mutableStateOf(false) }
@@ -129,7 +131,7 @@ private fun FullscreenVideo(onExit: () -> Unit) {
         while (true) {
             val clock = SongPlayer.musicVideoClock()
             position = clock?.currentPosition ?: 0L
-            duration = clock?.duration?.takeIf { it > 0L } ?: active.videoDurationMs
+            duration = clock?.duration?.takeIf { it > 0L } ?: latestActive.videoDurationMs
             playing = clock?.isPlaying == true
             if (controls && playing && !dragging && !choosing && SystemClock.uptimeMillis() - touchedAt > CONTROLS_HIDE_MS) controls = false
             com.music.spotui.ui.components.visibleDelay(250L)
@@ -186,15 +188,15 @@ private fun FullscreenVideo(onExit: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val context = androidx.compose.ui.platform.LocalContext.current
-                    TransportButton(VideoIcons.previous, "Previous", 30) {
+                    TransportButton(VideoIcons.previous, Lang.t("Previous"), 30) {
                         mediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                         touched()
                     }
-                    TransportButton(if (playing) VideoIcons.pause else VideoIcons.play, if (playing) "Pause" else "Play", 40, large = true) {
+                    TransportButton(if (playing) VideoIcons.pause else VideoIcons.play, if (playing) Lang.t("Pause") else Lang.t("Play"), 40, large = true) {
                         SongPlayer.togglePlayback()
                         touched()
                     }
-                    TransportButton(VideoIcons.next, "Next", 30) {
+                    TransportButton(VideoIcons.next, Lang.t("Next"), 30) {
                         mediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT)
                         touched()
                     }
@@ -213,7 +215,7 @@ private fun FullscreenVideo(onExit: () -> Unit) {
                             dragging = false
                             touched()
                         },
-                        modifier = Modifier.semantics { contentDescription = "Seek bar" },
+                        modifier = Modifier.semantics { contentDescription = Lang.t("Seek bar") },
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White,
                             activeTrackColor = Color.White,

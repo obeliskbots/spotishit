@@ -55,6 +55,17 @@ object AppUpdate {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var loading: Job? = null
+    private val publishLock = Any()
+    private var generation = 0L
+    private var downloadCall: okhttp3.Call? = null
+    private fun stopLoading() {
+        val call = synchronized(publishLock) {
+            generation++
+            downloadCall.also { downloadCall = null }
+        }
+        loading?.cancel()
+        call?.cancel()
+    }
     private var changed: Runnable? = null
 
     /** What to do when the installer refuses the file: the listener gets it with the browser then. */
@@ -98,21 +109,24 @@ object AppUpdate {
         when (phase) {
             Phase.IDLE -> load(app, release)
             Phase.READY -> install(app, release)
-            Phase.LOADING -> loading?.cancel().also { show(Phase.IDLE) }
+            Phase.LOADING -> stopLoading().also { show(Phase.IDLE) }
             // The installer's question may have been covered; it is asked again.
             Phase.INSTALLING -> install(app, release)
         }
     }
 
     private fun load(app: Context, release: AppRelease) {
+        stopLoading()
+        val request = synchronized(publishLock) { generation }
         show(Phase.LOADING, 0)
         loading = scope.launch {
             val file = file(app, release)
             try {
                 withContext(Dispatchers.IO) {
-                    if (!fits(app, file, release)) fetch(file, release)
+                    if (!fits(app, file, release)) fetch(app, file, release, request)
+                    ensureActive()
                     if (!fits(app, file, release)) {
-                        file.delete()
+                        synchronized(publishLock) { if (generation == request) file.delete() }
                         throw IOException("not the file that was offered")
                     }
                 }
@@ -130,15 +144,17 @@ object AppUpdate {
         }
     }
 
-    private suspend fun fetch(file: File, release: AppRelease) = withContext(Dispatchers.IO) {
-        file.parentFile?.run {
-            deleteRecursively()
-            mkdirs()
-        }
+    private suspend fun fetch(app: Context, file: File, release: AppRelease, request: Long) = withContext(Dispatchers.IO) {
+        file.parentFile?.mkdirs()
         // It has a name of its own: a download that was stopped may still wait for its connection.
-        val part = File.createTempFile("update", null, file.parentFile)
+        val part = File.createTempFile("update", ".apk", file.parentFile)
         try {
-            SharedHttp.base.newCall(Request.Builder().url(release.link).build()).execute().use { answer ->
+            val call = SharedHttp.base.newCall(Request.Builder().url(release.link).build())
+            synchronized(publishLock) {
+                if (generation != request) throw kotlinx.coroutines.CancellationException("Update replaced")
+                downloadCall = call
+            }
+            call.execute().use { answer ->
                 if (!answer.isSuccessful) throw IOException("HTTP ${answer.code}")
                 val length = answer.body.contentLength()
                 answer.body.byteStream().use { source ->
@@ -157,8 +173,17 @@ object AppUpdate {
                     }
                 }
             }
-            part.renameTo(file)
+            ensureActive()
+            if (!fits(app, part, release)) throw IOException("Inconsistent update")
+            synchronized(publishLock) {
+                ensureActive()
+                if (generation != request) throw kotlinx.coroutines.CancellationException("Update replaced")
+                java.nio.file.Files.move(part.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+            Unit
         } finally {
+            synchronized(publishLock) { if (generation == request) downloadCall = null }
             part.delete()
         }
     }

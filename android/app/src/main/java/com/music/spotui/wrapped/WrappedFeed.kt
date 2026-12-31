@@ -407,7 +407,8 @@ internal fun formatArtistMetric(plays: Int, ms: Long): String {
         minutes >= 1L -> Lang.format("{} min", minutes)
         ms > 0L -> Lang.t("Under a minute")
         plays > 1 -> Lang.format("{} plays", plays)
-        else -> Lang.t("1 play")
+        plays == 1 -> Lang.t("1 play")
+        else -> Lang.t("No plays")
     }
 }
 
@@ -457,7 +458,7 @@ fun WrappedFeed(navController: NavController) {
     }
     val openAlbum = remember(navController) {
         { album: RankedEntry ->
-            navController.navigate(albumRoute(album.title, album.subtitle.orEmpty()))
+            navController.navigate(albumRoute(album.title, album.subtitle.orEmpty(), id = album.browseId.orEmpty()))
         }
     }
 

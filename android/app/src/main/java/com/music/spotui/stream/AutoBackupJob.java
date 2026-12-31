@@ -19,18 +19,46 @@ import android.app.job.JobService;
  * chosen file when the settings changed, and asks to run again later when the write failed.
  */
 public final class AutoBackupJob extends JobService {
-    @Override
-    public boolean onStartJob(JobParameters params) {
+    private Thread active;
+    private JobParameters owner;
+
+    @Override public synchronized boolean onStartJob(JobParameters params) {
         if (!AutoBackup.enabled(this)) return false;
-        new Thread(() -> {
-            AutoBackup.Result result = AutoBackup.write(this, false);
-            jobFinished(params, result == AutoBackup.Result.FAILED);
-        }, "spotishit-backup-job").start();
+        if (active != null) {
+            active.interrupt();
+            if (owner != null && owner != params) jobFinished(owner, false);
+        }
+        owner = params;
+        active = new Thread(() -> {
+            boolean retry = true;
+            try {
+                retry = AutoBackup.write(this, false) == AutoBackup.Result.FAILED;
+            } finally {
+                synchronized (AutoBackupJob.this) {
+                    if (active == Thread.currentThread() && owner == params) {
+                        active = null;
+                        owner = null;
+                        jobFinished(params, retry);
+                    }
+                }
+            }
+        }, "spotishit-backup-job");
+        try {
+            active.start();
+        } catch (RuntimeException refused) {
+            active = null;
+            owner = null;
+            jobFinished(params, true);
+        }
         return true;
     }
 
-    @Override
-    public boolean onStopJob(JobParameters params) {
+    @Override public synchronized boolean onStopJob(JobParameters params) {
+        if (owner != null && owner.getJobId() == params.getJobId() && active != null) {
+            active.interrupt();
+            active = null;
+            owner = null;
+        }
         return true;
     }
 }

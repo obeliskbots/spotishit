@@ -70,7 +70,7 @@ final class TrackInfoCards {
         List<Credit> credits = new ArrayList<>(info.credits);
         String extensionLine = ExtensionOverlays.creditLineFor(holder.trackId);
         if (extensionLine != null && !extensionLine.isEmpty()) {
-            credits.add(new Credit("Blocks Demo", extensionLine, ""));
+            credits.add(new Credit(Lang.t("Extension"), extensionLine, ""));
         }
         if (!credits.isEmpty()) {
             holder.cards.addView(credits(holder, credits, info.sources), cardPlace(context));

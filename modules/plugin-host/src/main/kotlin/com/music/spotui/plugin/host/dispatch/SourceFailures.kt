@@ -156,6 +156,7 @@ internal object SourceFailures {
             PluginContract.ErrorCode.ERROR_RATE_LIMITED -> "$displayName is receiving too many requests right now"
             PluginContract.ErrorCode.ERROR_NETWORK -> "$displayName could not be reached"
             PluginContract.ErrorCode.ERROR_HOST_REJECTED -> "$displayName returned an address it is not allowed to use"
+            PluginContract.ErrorCode.ERROR_AUTH_REQUIRED -> "$displayName needs a sign-in or key"
             else -> when (error) {
                 is PluginHostError.Timeout -> "$displayName did not answer in time"
                 else -> "$displayName doesn't have this track"

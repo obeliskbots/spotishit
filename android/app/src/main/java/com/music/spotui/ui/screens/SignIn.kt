@@ -32,6 +32,7 @@ import com.metrolist.spotify.SpotifyAuth
 import com.music.spotui.auth.SocialLoginWebViewSupport
 import com.music.spotui.auth.SpotifyLoginTransport
 import com.music.spotui.lyrics.ResourceWeb
+import com.music.spotui.stream.Lang
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The ways to sign in, each with its first page and the words shown while that opens. */
@@ -195,7 +196,7 @@ internal class SignIn(
         choosing = false
         connecting = true
         failed = false
-        status = "Connecting…"
+        status = Lang.t("Connecting…")
         page?.stopLoading()
         page?.loadUrl("about:blank")
         onSession(spDc, spKey, progress)
@@ -274,7 +275,7 @@ internal class SignIn(
         canGoBack = false
         googleChosen = false
         opening = null
-        if (!connecting) loadError = "Spotify's login page could not load. Check your connection and try again."
+        if (!connecting) loadError = Lang.t("Spotify's login page could not load. Check your connection and try again.")
     }
 
     /** Opens the window the page asked for with [request] over it. */

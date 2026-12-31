@@ -75,7 +75,6 @@ class ExtensionPrefetchScheduler(
             .toList()
         if (eligibleProviders.isEmpty()) return null
 
-        val seq = if (urgent) urgentSequence.incrementAndGet() else visibleSequence.incrementAndGet()
         val now = clockMs()
         val uniqueTracks = tracks
             .asSequence()
@@ -115,6 +114,7 @@ class ExtensionPrefetchScheduler(
         }
 
         if (selectedTracks.isEmpty()) return null
+        val seq = if (urgent) urgentSequence.incrementAndGet() else visibleSequence.incrementAndGet()
         return Plan(
             offerSequence = seq,
             urgent = urgent,

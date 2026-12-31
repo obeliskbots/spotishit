@@ -263,15 +263,29 @@ internal object WidgetStudio {
                 thumbTintList = android.content.res.ColorStateList.valueOf(INK)
                 progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x55ffffff)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    private var held = false
+                    private val keep = Runnable { commit(style) }
+
                     override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
                         if (!user) return
                         style = style.copy(opacity = value, look = WidgetConfig.LOOK_CUSTOM)
                         preview.render(style, animate = false)
+                        // Keys and screen readers move the slider without a touch that ends.
+                        if (!held) {
+                            bar.removeCallbacks(keep)
+                            bar.postDelayed(keep, SettingsRows.KEYS_DONE_MS)
+                        }
                     }
 
-                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                    override fun onStartTrackingTouch(bar: SeekBar) {
+                        held = true
+                        bar.removeCallbacks(keep)
+                    }
 
-                    override fun onStopTrackingTouch(bar: SeekBar) = commit(style)
+                    override fun onStopTrackingTouch(bar: SeekBar) {
+                        held = false
+                        commit(style)
+                    }
                 })
             }
             row.addView(opacity, LinearLayout.LayoutParams(0, -2, 1f))
@@ -457,7 +471,12 @@ internal object WidgetStudio {
             }
         }
         private val slot = FrameLayout(context)
+
+        /** The scale [fit] chose. The view's own scale is in between while it animates. */
+        private var fitted = 1f
         private val generation = AtomicInteger()
+        /** True after the one late draw that waits for fetched covers was scheduled. */
+        private var lateRenderScheduled = false
         private val density = context.resources.displayMetrics.density
 
         init {
@@ -481,6 +500,7 @@ internal object WidgetStudio {
             val roomHeight = box.height - 44 * density
             if (room <= 0 || roomHeight <= 0) return
             val scale = min(1f, min(room / (widthDp * density), roomHeight / (heightDp * density)))
+            fitted = scale
             slot.scaleX = scale
             slot.scaleY = scale
         }
@@ -501,7 +521,7 @@ internal object WidgetStudio {
                         if (animate) {
                             view.alpha = 0.4f
                             view.animate().alpha(1f).setDuration(180).start()
-                            val base = slot.scaleX
+                            val base = fitted
                             slot.scaleX = base * 0.96f
                             slot.scaleY = base * 0.96f
                             slot.animate().scaleX(base).scaleY(base).setInterpolator(OvershootInterpolator(2.5f)).setDuration(260).start()
@@ -509,8 +529,11 @@ internal object WidgetStudio {
                     }.onFailure { Log.w(TAG, "The widget preview could not be shown", it) }
                 }
             }
-            // Covers fetched by the first draw arrive a moment later.
-            if (!animate) main.postDelayed({ if (box.isAttachedToWindow && ticket == generation.get()) render(style, false) }, 1500L)
+            // Covers fetched by the first draw arrive a moment later. One late draw is enough.
+            if (!animate && !lateRenderScheduled) {
+                lateRenderScheduled = true
+                main.postDelayed({ if (box.isAttachedToWindow && ticket == generation.get()) render(style, false) }, 1500L)
+            }
         }
     }
 

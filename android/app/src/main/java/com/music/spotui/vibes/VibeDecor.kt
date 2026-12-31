@@ -1256,21 +1256,18 @@ class VibeDecor(private val density: Float) {
     // Snow on the mini player
     // -----------------------------------------------------------------------------------------
 
-    /** The snow's outline for the last card size, kept between frames. */
-    private val capPath = Path()
-    private var capKey = Float.NaN
-    private var capSparkles = FloatArray(0)
+    // All geometry belongs to a completed cap. Height only constrains the effective radius.
+    private data class CapKey(val width: Float, val radius: Float, val seed: Int)
+    private class Cap(
+        val path: Path,
+        val sparkles: FloatArray,
+        val pieces: Array<Path> = emptyArray(),
+        val cuts: FloatArray = FloatArray(0),
+    )
 
-    /**
-     * The snow cut into side-by-side pieces, and the x positions where one piece ends and the
-     * next begins. A wide cap on a pill-shaped player covers more area than the graphics
-     * library renders through its coverage atlas, so it would be filled with a stencil pass,
-     * which keeps a stencil buffer the size of the whole window. Each piece is small enough
-     * for the atlas. [capCuts] holds one more entry than [capPieces]; the outer entries are
-     * open bounds.
-     */
-    private var capPieces = emptyArray<Path>()
-    private var capCuts = FloatArray(0)
+    private val capCache = object : LinkedHashMap<CapKey, Cap>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CapKey, Cap>?): Boolean = size > CAP_CACHE_SIZE
+    }
 
     /**
      * Draws snow resting on the top of a card [width] by [height] whose corners have [radius].
@@ -1279,20 +1276,19 @@ class VibeDecor(private val density: Float) {
      * as a square one. [seed] varies the drifts per card.
      */
     fun snowcap(canvas: Canvas, width: Float, height: Float, radius: Float, seed: Int) {
-        if (width <= dp(16f) || height <= 0f) return
+        if (!width.isFinite() || !height.isFinite() || !radius.isFinite() ||
+            !density.isFinite() || density <= 0f || width <= dp(16f) || height <= 0f) return
         val r = radius.coerceIn(0f, min(width, height) / 2f)
-        val key = width * 131f + height * 17f + r * 7f + seed
-        if (key != capKey) {
-            capKey = key
-            buildCap(width, r, seed)
-        }
+        val key = CapKey(width, r, Math.floorMod(seed, 97))
+        val cap = capCache.getOrPut(key) { buildCap(width, r, key.seed) }
+        val capSparkles = cap.sparkles
         fill.color = 0x40A9C8E8
         canvas.save()
         canvas.translate(0f, dp(1.4f))
-        drawCap(canvas)
+        drawCap(canvas, cap)
         canvas.restore()
         fill.color = 0xF7FFFFFF.toInt()
-        drawCap(canvas)
+        drawCap(canvas, cap)
         fill.color = 0xFFFFFFFF.toInt()
         var k = 0
         while (k + 1 < capSparkles.size) {
@@ -1301,7 +1297,7 @@ class VibeDecor(private val density: Float) {
         }
     }
 
-    private fun buildCap(width: Float, r: Float, seed: Int) {
+    private fun buildCap(width: Float, r: Float, seed: Int): Cap {
         // The snow wraps this far round each corner, measured from the top.
         val wrap = (65.0 * PI / 180.0).toFloat()
         val arc = r * wrap
@@ -1349,13 +1345,12 @@ class VibeDecor(private val density: Float) {
                 sparkles += px + nx * t * 0.45f; sparkles += py + ny * t * 0.45f
             }
         }
-        capPath.reset()
+        val capPath = Path()
         capPath.moveTo(ox[0], oy[0])
         for (k in 1..n) capPath.lineTo(ox[k], oy[k])
         for (k in n downTo 0) capPath.lineTo(ix[k], iy[k])
         capPath.close()
-        capSparkles = sparkles.toFloatArray()
-        splitCap(ox, oy, ix, iy)
+        return splitCap(capPath, sparkles.toFloatArray(), ox, oy, ix, iy)
     }
 
     /**
@@ -1363,12 +1358,13 @@ class VibeDecor(private val density: Float) {
      * rectangle clip that ends where the next one begins. Rectangle clips are not anti-aliased,
      * so neighbouring clips share every pixel between them exactly once. Each piece reaches a
      * few pixels past its clip, so within the clip it has the same edges as the whole cap, and
-     * the result matches a single fill of [capPath].
+     * the result matches a single fill of the outline.
      */
-    private fun drawCap(canvas: Canvas) {
-        val pieces = capPieces
+    private fun drawCap(canvas: Canvas, cap: Cap) {
+        val pieces = cap.pieces
+        val capCuts = cap.cuts
         if (pieces.isEmpty()) {
-            canvas.drawPath(capPath, fill)
+            canvas.drawPath(cap.path, fill)
             return
         }
         for (i in pieces.indices) {
@@ -1380,20 +1376,18 @@ class VibeDecor(private val density: Float) {
     }
 
     /**
-     * Cuts the snow into [capPieces] when its bounds are larger than [CAP_PIECE_AREA]. The outer
-     * edge runs through ([ox], [oy]) and the inner edge through ([ix], [iy]), as in [capPath].
-     * Each piece repeats the points of [capPath] that lie in or near its clip and is closed
+     * Cuts the snow into pieces when its bounds are larger than [CAP_PIECE_AREA]. The outer
+     * edge runs through ([ox], [oy]) and the inner edge through ([ix], [iy]), as in the outline.
+     * Each piece repeats the points of the outline that lie in or near its clip and is closed
      * outside the clip, so inside the clip it has exactly the edges of the whole cap.
      */
-    private fun splitCap(ox: FloatArray, oy: FloatArray, ix: FloatArray, iy: FloatArray) {
-        capPieces = emptyArray()
-        capCuts = FloatArray(0)
+    private fun splitCap(capPath: Path, sparkles: FloatArray, ox: FloatArray, oy: FloatArray, ix: FloatArray, iy: FloatArray): Cap {
         val bounds = RectF()
         capPath.computeBounds(bounds, true)
         val area = bounds.width() * bounds.height()
         val count = max(kotlin.math.ceil(area / CAP_PIECE_AREA).toInt(), kotlin.math.ceil(bounds.width() / CAP_PIECE_WIDTH).toInt())
         val last = ox.size - 1
-        if (count <= 1 || last < 2) return
+        if (count <= 1 || last < 2) return Cap(capPath, sparkles)
         // Edges that change a pixel's coverage lie within about a pixel of it.
         val margin = dp(3f)
         val cuts = FloatArray(count + 1) { i -> bounds.left + bounds.width() * i / count }
@@ -1411,15 +1405,14 @@ class VibeDecor(private val density: Float) {
             if (i < count - 1) {
                 while (b > 0 && min(ox[b - 1], ix[b - 1]) > cuts[i + 1] + margin) b--
             }
-            if (b <= a) return
+            if (b <= a) return Cap(capPath, sparkles)
             val piece = pieces[i]
             piece.moveTo(ox[a], oy[a])
             for (k in a + 1..b) piece.lineTo(ox[k], oy[k])
             for (k in b downTo a) piece.lineTo(ix[k], iy[k])
             piece.close()
         }
-        capPieces = pieces
-        capCuts = cuts
+        return Cap(capPath, sparkles, pieces, cuts)
     }
 
     companion object {
@@ -1432,6 +1425,8 @@ class VibeDecor(private val density: Float) {
 
         /** Widest piece of the snow cap, in pixels, which keeps each piece well inside the atlas. */
         private const val CAP_PIECE_WIDTH = 800f
+
+        private const val CAP_CACHE_SIZE = 4
 
         /** A clip bound far outside any card, used where a piece's clip is open. */
         private const val CAP_OPEN = 1e6f

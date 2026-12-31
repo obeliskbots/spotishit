@@ -37,6 +37,8 @@ class ExtensionStorageBroker(
     private val lock = Any()
     private val kvFile = File(dataDir, KV_FILE_NAME)
     private val changesFile = File(dataDir, KV_CHANGES_FILE_NAME)
+    private val pendingFile = File(dataDir, "kv.pending")
+    private var legacySnapshot = false
     private val filesRoot = File(dataDir, FILES_DIR_NAME)
     private val cacheRoot = File(dataDir, CACHE_DIR_NAME)
 
@@ -124,11 +126,7 @@ class ExtensionStorageBroker(
         kv.keys.toMutableList()
     }
 
-    override fun clear() = synchronized(lock) {
-        ensureLoadedLocked()
-        kv.clear()
-        persistKvLocked()
-    }
+    override fun clear() = replaceSettings("{}")
 
     override fun openFile(name: String?, mode: String?): ParcelFileDescriptor? = synchronized(lock) {
         val target = resolveSafeFile(name) ?: return null
@@ -199,7 +197,7 @@ class ExtensionStorageBroker(
 
     /** All settings as the text of a JSON object, or null when the extension has stored none yet. */
     fun settingsJson(): String? = synchronized(lock) {
-        if (!kvFile.isFile && !changesFile.isFile) return null
+        if (!kvFile.isFile && !changesFile.isFile && !pendingFile.exists()) return null
         ensureLoadedLocked()
         kvJsonLocked()
     }
@@ -207,24 +205,55 @@ class ExtensionStorageBroker(
     /** Replaces all settings by those of [json], the text of a JSON object. */
     fun replaceSettings(json: String) = synchronized(lock) {
         val settings = JSONObject(json)
-        loaded = true
-        kv.clear()
-        readLocked(settings)
-        persistKvLocked()
+        ensureLoadedLocked()
+        updateLocked {
+            kv.clear()
+            readLocked(settings)
+            persistKvLocked()
+        }
+    }
+
+    /** A failed write must not leave a value visible only in this broker's cache. */
+    private inline fun updateLocked(write: () -> Unit) {
+        try {
+            write()
+        } catch (failure: Throwable) {
+            loaded = false
+            kv.clear()
+            throw failure
+        }
+    }
+
+    private fun parseSnapshot(file: File, text: String): JSONObject? = try {
+        JSONObject(text)
+    } catch (bad: org.json.JSONException) {
+        // Keep malformed data for recovery. Transient read errors must still abort the load.
+        val saved = File(dataDir, file.name + ".invalid-" + java.util.UUID.randomUUID())
+        if (!file.renameTo(saved)) throw IOException("Cannot preserve invalid settings", bad)
+        null
     }
 
     private fun ensureLoadedLocked() {
         if (loaded) return
-        loaded = true
-        if (kvFile.isFile) {
-            runCatching { readLocked(JSONObject(kvFile.readBytes().decodeToString())) }
+        kv.clear()
+        if (changesFile.exists() && !changesFile.isFile) throw IOException("Invalid settings journal")
+        if (pendingFile.exists()) {
+            if (!pendingFile.isFile) throw IOException("Invalid pending settings")
+            val candidate = pendingFile.readText(StandardCharsets.UTF_8)
+            if (parseSnapshot(pendingFile, candidate) != null) finishSnapshotLocked()
         }
-        if (changesFile.isFile) {
+        if (kvFile.exists() && !kvFile.isFile) throw IOException("Invalid settings file")
+        val base = if (kvFile.isFile) kvFile.readText(StandardCharsets.UTF_8) else "{}"
+        val parsed = parseSnapshot(kvFile, base)
+        readLocked(parsed ?: JSONObject())
+        // R6/R7 used this prefix for complete snapshots, even if journal cleanup had failed.
+        legacySnapshot = parsed != null && base.startsWith("  \n")
+        if (!legacySnapshot && changesFile.isFile) {
             changesFile.forEachLine(StandardCharsets.UTF_8) { line ->
-                // A line that was cut short by a lost process holds no complete change.
-                if (line.isNotEmpty()) runCatching { readLocked(JSONObject(line)) }
+                if (line.isNotBlank()) runCatching { readLocked(JSONObject(line)) }
             }
         }
+        loaded = true
     }
 
     /** Takes over the entries of [settings]; an entry without a value removes the key. */
@@ -235,20 +264,46 @@ class ExtensionStorageBroker(
         }
     }
 
-    /** Stores [value] for [key], or removes the key when it is null. */
+    /** Store a small change separately. Removing a key must also erase its older values. */
     private fun changeLocked(key: String?, value: Any?) {
         if (key.isNullOrEmpty()) return
         ensureLoadedLocked()
-        val before = if (value == null) kv.remove(key) else kv.put(key, value)
-        if (before == value) return
-        // A removed value, such as the cookies of a sign-in, is gone from the files at once.
-        if (value == null || changesFile.length() > maxOf(kvFile.length(), MIN_REWRITE_BYTES)) {
-            persistKvLocked()
-        } else {
-            dataDir.mkdirs()
-            // The line break comes first, so a line that was cut short does not reach into this one.
-            val change = JSONObject().put(key, value ?: JSONObject.NULL)
-            changesFile.appendText("\n$change", StandardCharsets.UTF_8)
+        if (kv[key] == value) return
+        updateLocked {
+            if (value == null) {
+                kv.remove(key)
+                persistKvLocked()
+            } else {
+                kv[key] = value
+                val change = JSONObject().put(key, value)
+                // A leading newline separates this record from a torn final line.
+                val bytes = ("\n" + change.toString()).toByteArray(StandardCharsets.UTF_8)
+                val limit = maxOf(kvFile.length(), MIN_REWRITE_BYTES)
+                if (legacySnapshot || bytes.size.toLong() > limit - changesFile.length()) {
+                    persistKvLocked()
+                } else {
+                    appendLocked(bytes)
+                }
+            }
+        }
+    }
+
+    private fun appendLocked(bytes: ByteArray) {
+        dataDir.mkdirs()
+        java.io.FileOutputStream(changesFile, true).use { stream ->
+            val start = stream.channel.size()
+            try {
+                stream.write(bytes)
+                stream.fd.sync()
+            } catch (failure: IOException) {
+                try {
+                    stream.channel.truncate(start)
+                    stream.fd.sync()
+                } catch (rollback: IOException) {
+                    failure.addSuppressed(rollback)
+                }
+                throw failure
+            }
         }
     }
 
@@ -256,13 +311,42 @@ class ExtensionStorageBroker(
 
     private fun persistKvLocked() {
         dataDir.mkdirs()
-        val tmp = File(dataDir, "$KV_FILE_NAME.tmp")
-        tmp.writeText(kvJsonLocked(), StandardCharsets.UTF_8)
-        if (!tmp.renameTo(kvFile)) {
-            kvFile.delete()
-            tmp.renameTo(kvFile)
+        if (kvFile.exists() && !kvFile.isFile) throw IOException("Invalid settings file")
+        if (changesFile.exists() && !changesFile.isFile) throw IOException("Invalid settings journal")
+        val tmp = File.createTempFile(".kv-", ".tmp", dataDir)
+        try {
+            java.io.FileOutputStream(tmp).use { stream ->
+                stream.write(kvJsonLocked().toByteArray(StandardCharsets.UTF_8))
+                stream.fd.sync()
+            }
+            if (changesFile.exists()) {
+                // Publish the complete snapshot as the recovery record before retiring the
+                // journal. A restart can finish either step without replaying deleted values.
+                moveLocked(tmp, pendingFile)
+                finishSnapshotLocked()
+            } else {
+                moveLocked(tmp, kvFile)
+            }
+            legacySnapshot = false
+        } finally {
+            tmp.delete()
         }
-        changesFile.delete()
+    }
+
+    private fun finishSnapshotLocked() {
+        if (kvFile.exists() && !kvFile.isFile) throw IOException("Invalid settings file")
+        if (changesFile.exists() && (!changesFile.isFile || !changesFile.delete())) {
+            throw IOException("Cannot retire settings journal")
+        }
+        moveLocked(pendingFile, kvFile)
+    }
+
+    private fun moveLocked(from: File, to: File) {
+        java.nio.file.Files.move(
+            from.toPath(), to.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        )
     }
 
     internal fun resolveSafeFile(rawName: String?): File? {
@@ -313,7 +397,7 @@ class ExtensionStorageBroker(
 
     private fun computeTotalBytesLocked(): Long {
         var total = 0L
-        total += kvFile.length() + changesFile.length()
+        total += kvFile.length() + changesFile.length() + pendingFile.length()
         total += directorySize(filesRoot)
         total += directorySize(cacheRoot)
         return total

@@ -91,7 +91,11 @@ internal object PictureManifest {
                 val init = requireNotNull(format.initRange)
                 val index = requireNotNull(format.indexRange)
                 append("<Representation id=\"").append(format.itag)
-                append("\" codecs=\"").append(format.mimeType.substringAfter("codecs=\"").substringBefore('"'))
+                val mime = format.mimeType.orEmpty()
+                val codec = mime.substringAfter("codecs=\"", "").substringBefore('"').ifEmpty {
+                    mime.substringAfter("codecs=", "").substringBefore(';').trim().trim('"')
+                }
+                append("\" codecs=\"").append(codec)
                 append("\" bandwidth=\"").append(bitrate(format))
                 append("\" width=\"").append(format.width ?: 0).append("\" height=\"").append(option.height).append("\">")
                 append("<BaseURL>").append(option.url.replace("&", "&amp;")).append("</BaseURL>")

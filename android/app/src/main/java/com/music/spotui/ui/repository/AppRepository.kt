@@ -110,7 +110,6 @@ class AppRepository @Inject constructor(private val api: Api) {
 
     /** The held songs [rows] of a playlist together with those the listener added to it on this phone. */
     fun joinAdditions(playlistId: String, rows: List<SongsModel>): List<SongsModel> {
-        if (rows.isEmpty()) return rows
         Additions.load(appContext)
         return AdditionRows.join(rows, Additions.of(playlistId), whole = true)
     }

@@ -75,6 +75,8 @@ internal class Design(
     fun inUse(now: AppearanceSnapshot): Boolean =
         now.palette == palette &&
             now.pages == pages &&
+            (if (seekIndex >= 0) now.seek.contains("\"name\":\"$seek\"") else now.seek.isEmpty()) &&
+            !now.amoled &&
             now.glow == glow &&
             now.fonts.text == fonts.text &&
             now.fonts.titles == fonts.titles &&

@@ -401,6 +401,7 @@
   "Source: {}": "المصدر: {}",
   "{} monthly listeners": "{} مستمع شهري",
   "{} plays": "{} مرة تشغيل",
+  "No plays": "لا مرات تشغيل",
   "Using your TTML for {}": "يُستخدم ملف TTML الخاص بك لـ {}",
   "I'm out of fresh ideas for {}": "نفدت مني الأفكار الجديدة لـ {}",
   "Equalizer: {} · Tap to forget": "المعادل: {} · اضغط للنسيان",

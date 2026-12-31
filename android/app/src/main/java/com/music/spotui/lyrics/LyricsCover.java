@@ -46,6 +46,8 @@ final class LyricsCover {
     /** Another song is shown, so a cover that is still being decoded comes too late. */
     void songChanged() {
         generation++;
+        // The decode that was dropped has to be asked for again, also when the next song has the same cover.
+        if (shown == null || !shown.address.equals(address)) address = "";
     }
 
     void set(SpicyArt.Entry entry) {

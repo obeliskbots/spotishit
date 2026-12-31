@@ -572,7 +572,6 @@ final class DjPlanner {
     static void thumb(Session session, DjBandit bandit, int lane, int part, DjTrack track, boolean up, DjFeatures f, DjMood mood) {
         if (lane >= 0 && lane < LANES) {
             bandit.reward(lane, part, LANES, up ? 1.0 : 0.0);
-            bandit.reward(lane, part, LANES, up ? 1.0 : 0.0);
         }
         String lead = track.lead();
         Double prev = session.artistPenalty.get(lead);

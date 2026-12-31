@@ -202,10 +202,10 @@ private fun RemoveQuestion(title: String, deleting: Boolean, onRemove: () -> Uni
             )
         }),
         confirmButton = {
-            TextButton(onClick = onRemove) { Text(if (deleting) "Delete" else "Unfollow", color = ZiroRed, fontWeight = FontWeight.Bold) }
+            TextButton(onClick = onRemove) { Text(Lang.t(if (deleting) "Delete" else "Unfollow"), color = ZiroRed, fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
-            TextButton(onClick = onClose) { Text("Cancel", color = ZiroTextPrimary) }
+            TextButton(onClick = onClose) { Text(Lang.t("Cancel"), color = ZiroTextPrimary) }
         },
     )
 }
@@ -332,7 +332,7 @@ private class RowMenu(
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, link)
                     }
-                    context.startActivity(Intent.createChooser(send, "Share"))
+                    context.startActivity(Intent.createChooser(send, Lang.t("Share")))
                 },
             )
         }
@@ -376,9 +376,11 @@ private class RowMenu(
     private fun MutableList<MenuOption>.pin() {
         if (!LibraryPins.canPin(item)) return
         val pinned = isPinnedItem(item)
-        val label = when (kind) {
-            RowKind.ARTIST -> Lang.t(if (pinned) "Unpin artist" else "Pin artist")
-            RowKind.ALBUM -> Lang.t(if (pinned) "Unpin album" else "Pin album")
+        val label = when {
+            kind == RowKind.ARTIST -> Lang.t(if (pinned) "Unpin artist" else "Pin artist")
+            kind == RowKind.ALBUM -> Lang.t(if (pinned) "Unpin album" else "Pin album")
+            item is LibraryUiItem.Folder -> Lang.t(if (pinned) "Unpin folder" else "Pin folder")
+            kind == RowKind.SHORTCUT -> Lang.t(if (pinned) "Unpin" else "Pin")
             else -> Lang.t(if (pinned) "Unpin playlist" else "Pin playlist")
         }
         add(
@@ -508,8 +510,8 @@ private class RowMenu(
             val kept = if (held) runCatching { viewModel.heldJoinedPlaylistSongs(id) }.getOrNull().orEmpty() else emptyList()
             val songs = kept.ifEmpty { runCatching { viewModel.playlistSongs(id) }.getOrNull() }
             when {
-                songs == null -> onMessage(Lang.t("Couldn't load the songs"))
-                songs.isEmpty() -> onMessage(Lang.t("No songs yet"))
+                songs == null -> onMessage("Couldn't load the songs")
+                songs.isEmpty() -> onMessage("No songs yet")
                 else -> action(songs)
             }
         }
@@ -541,7 +543,7 @@ private fun remove(
             fun answered(ok: Boolean) {
                 if (!ok) {
                     viewModel.restoreEntryLocally(id)
-                    onMessage(Lang.t("Couldn't remove it"))
+                    onMessage("Couldn't remove it")
                     return
                 }
                 LibraryPins.forget(app, item.stableKey)
@@ -569,7 +571,7 @@ private fun remove(
 private fun shareLink(item: LibraryUiItem, kind: RowKind): String? = when {
     kind == RowKind.SHORTCUT -> null
     item is LibraryUiItem.Artist -> item.value.id.takeIf { it.isNotBlank() }?.let { "https://open.spotify.com/artist/$it" }
-    item is LibraryUiItem.Entry -> item.value.spotifyId.let { id ->
+    item is LibraryUiItem.Entry -> item.value.spotifyId.takeIf { it.isNotBlank() }?.let { id ->
         if (kind == RowKind.PLAYLIST) "https://open.spotify.com/playlist/$id" else "https://open.spotify.com/album/$id"
     }
     else -> null

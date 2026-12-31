@@ -125,7 +125,7 @@ class VibeField(
     /** Sets the drawing area; the first call (or a large change) scatters the particles over it. */
     fun resize(w: Float, h: Float) {
         if (w <= 0f || h <= 0f) return
-        if (count > 0 && abs(w - width) < dp(40f) && abs(h - height) < dp(40f)) {
+        if (width > 0f && height > 0f && abs(w - width) < dp(40f) && abs(h - height) < dp(40f)) {
             width = w; height = h
             return
         }

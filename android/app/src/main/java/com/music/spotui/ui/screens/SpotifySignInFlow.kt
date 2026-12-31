@@ -215,7 +215,7 @@ private fun SignInHeader(signIn: SignIn) {
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
             ) {
                 Text(
-                    text = if (signIn.popupOpen || signIn.canGoBack) "← Back" else "← Methods",
+                    text = Lang.t(if (signIn.popupOpen || signIn.canGoBack) "← Back" else "← Methods"),
                     color = Color(LOGIN_SUBTLE_TEXT),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -227,7 +227,7 @@ private fun SignInHeader(signIn: SignIn) {
 
         Text(
             text = if (signIn.connecting) {
-                signIn.status.ifBlank { "Connecting your music…" }
+                signIn.status.ifBlank { Lang.t("Connecting your music…") }
             } else {
                 SocialLoginWebViewSupport.displayOriginLabel(signIn.address)
             },
@@ -269,9 +269,9 @@ private fun SignInUnderWay(signIn: SignIn) {
         }
         Text(
             text = if (signIn.connecting) {
-                signIn.status.ifBlank { "Connecting your music…" }
+                signIn.status.ifBlank { Lang.t("Connecting your music…") }
             } else {
-                signIn.opening.orEmpty()
+                Lang.t(signIn.opening.orEmpty())
             },
             color = if (signIn.failed) Color(LOGIN_ACCENT) else Color.White,
             fontSize = 16.sp,
@@ -289,12 +289,12 @@ private fun SignInUnderWay(signIn: SignIn) {
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) {
-                Text("Back to sign-in", fontWeight = FontWeight.Bold)
+                Text(Lang.t("Back to sign-in"), fontWeight = FontWeight.Bold)
             }
         } else if (!signIn.connecting) {
             Spacer(modifier = Modifier.height(28.dp))
             TextButton(onClick = signIn::cancel) {
-                Text("Cancel", color = Color(LOGIN_SUBTLE_TEXT), fontSize = 13.sp)
+                Text(Lang.t("Cancel"), color = Color(LOGIN_SUBTLE_TEXT), fontSize = 13.sp)
             }
         }
     }
@@ -325,11 +325,11 @@ private fun PageNotLoaded(signIn: SignIn, error: String) {
             shape = RoundedCornerShape(50),
             modifier = Modifier.fillMaxWidth().height(56.dp),
         ) {
-            Text("Try Again", fontWeight = FontWeight.Bold)
+            Text(Lang.t("Try Again"), fontWeight = FontWeight.Bold)
         }
         Spacer(modifier = Modifier.height(12.dp))
         TextButton(onClick = signIn::chooseAnother) {
-            Text("Choose another sign-in method", color = Color(LOGIN_SUBTLE_TEXT))
+            Text(Lang.t("Choose another sign-in method"), color = Color(LOGIN_SUBTLE_TEXT))
         }
     }
 }

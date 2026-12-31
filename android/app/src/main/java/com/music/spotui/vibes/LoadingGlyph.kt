@@ -102,8 +102,9 @@ fun LoadingGlyph(
     val elapsed = remember { mutableLongStateOf(0L) }
     val finish = remember { Animatable(0f) }
     val active = rememberAnimationsActive(respectReducedMotion = false)
-    LaunchedEffect(active) {
-        if (!active) return@LaunchedEffect
+    LaunchedEffect(active, done) {
+        if (!active || done) return@LaunchedEffect
+        finish.snapTo(0f)
         val start = awaitFrameStep { it / NANOS_PER_MS } - elapsed.longValue
         while (true) {
             if (!SpicyPerformance.analyze()) {
@@ -116,6 +117,7 @@ fun LoadingGlyph(
     }
     LaunchedEffect(done) {
         if (done) finish.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        else finish.snapTo(0f)
     }
     Box(modifier.size(size)) {
         Canvas(Modifier.size(size).redrawnAlone(room = stroke)) {

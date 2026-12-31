@@ -118,6 +118,9 @@ object LockGlowPublisher {
         enabledCache = LockGlow.enabled(context)
         writtenKey = null
         writtenCover = null
+        lyricsFor = null
+        lines = JSONArray()
+        synced = false
         if (app != null) {
             main.post {
                 songChanged()
@@ -135,11 +138,17 @@ object LockGlowPublisher {
         if (!enabled()) return
         val current = song?.invoke() ?: return
         if (current.title.isBlank()) return
-        if (current.key != lyricsFor) {
+        if (!LockGlow.lyrics(context)) {
+            if (lyricsFor != null) {
+                lyricsFor = null
+                lines = JSONArray()
+                synced = false
+            }
+        } else if (current.key != lyricsFor) {
             lyricsFor = current.key
             lines = JSONArray()
             synced = false
-            if (LockGlow.lyrics(context)) loadLyrics(context, current)
+            loadLyrics(context, current)
         }
         if (current.key != writtenKey) {
             writtenKey = current.key

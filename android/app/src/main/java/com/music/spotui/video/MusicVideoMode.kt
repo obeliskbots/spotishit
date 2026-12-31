@@ -31,6 +31,7 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.net.DataMode
 import com.music.spotui.plugin.host.media.RangedReadDataSource
 import com.music.spotui.plugin.host.media.StreamHeads
+import com.music.spotui.stream.Lang
 import com.music.spotui.update.AppNotice
 import com.music.spotui.youtube.YouTubeTrackMatch
 import java.io.File
@@ -222,7 +223,7 @@ object MusicVideoMode {
         if (takeovers >= MAX_TAKEOVERS) {
             Log.w(TAG, "video for ${current.trackId} did not start after $takeovers tries; playing the song")
             end()
-            AppNotice.error("The video couldn't be played")
+            AppNotice.error(Lang.t("The video couldn't be played"))
             return null
         }
         takeovers++
@@ -237,7 +238,7 @@ object MusicVideoMode {
     fun failed(query: String, reachedMs: Long): Long {
         val current = active
         end()
-        AppNotice.error("The video couldn't be played")
+        AppNotice.error(Lang.t("The video couldn't be played"))
         if (current == null || current.query != query) return reachedMs.coerceAtLeast(0L)
         return current.timing.toSong(reachedMs)
     }
@@ -281,7 +282,7 @@ object MusicVideoMode {
         val app = context.applicationContext
         // While a TV or a speaker plays the music, the video has no picture to show here.
         if (casting()) {
-            AppNotice.show("Videos play on this phone only")
+            AppNotice.show(Lang.t("Videos play on this phone only"))
             return
         }
         val finding = Active(Phase.FINDING, query, target.trackId, "", target.durationMs, 0L, title = target.title, artist = target.artist)
@@ -295,8 +296,8 @@ object MusicVideoMode {
         if (lookup == null) {
             active = null
             AppNotice.show(
-                if (availability[target.trackId] == Availability.NONE) "No music video found"
-                else "The video couldn't be loaded",
+                if (availability[target.trackId] == Availability.NONE) Lang.t("No music video found")
+                else Lang.t("The video couldn't be loaded"),
             )
             return
         }
@@ -309,7 +310,7 @@ object MusicVideoMode {
         if (!stillFor(query, Phase.FOUND)) return
         if (checked == null) {
             end()
-            AppNotice.show("The video couldn't be loaded")
+            AppNotice.show(Lang.t("The video couldn't be loaded"))
             return
         }
         if (checked.timing == null) withTimeoutOrNull(MEASURE_WAIT_MS) { measure(app, target, checked) }
@@ -488,13 +489,19 @@ object MusicVideoMode {
     private val songOpenings = ConcurrentHashMap<String, Deferred<FloatArray?>>()
 
     /** The envelope of [target]'s song upload, read once for all callers; null when it is [videoId] itself or cannot be read. */
-    private fun songOpening(app: Context, target: YouTubeTrackMatch.Target, videoId: String): Deferred<FloatArray?> =
-        songOpenings.getOrPut(target.trackId) {
+    private fun songOpening(app: Context, target: YouTubeTrackMatch.Target, videoId: String): Deferred<FloatArray?> {
+        val opening = songOpenings.getOrPut(target.trackId) {
             scope.async(Dispatchers.IO) {
                 val song = YouTubeTrackMatch.song(app, target)?.takeIf { it.videoId != videoId } ?: return@async null
                 YTPlayerUtils.openingSound(song.videoId).getOrNull()?.let { sound -> AudioOpening(sound).use { it.envelope() } }
             }
         }
+        // A failed read is dropped, so a later switch tries it again and the map does not grow.
+        scope.launch {
+            if (runCatching { opening.await() }.getOrNull() == null) songOpenings.remove(target.trackId, opening)
+        }
+        return opening
+    }
 
     /** The offset of a video's opening to its song's, or null when they do not agree. */
     private fun align(song: FloatArray, video: FloatArray, videoId: String, started: Long): Long? {
@@ -577,12 +584,7 @@ object MusicVideoMode {
                     offsets.entries.sortedByDescending { it.value.at }.take(MAX_OFFSETS).forEach { (key, kept) ->
                         root.put(key, JSONObject().put("offset", kept.offsetMs).put("measured", kept.measured).put("at", kept.at))
                     }
-                    val temp = File(target.parentFile, "$OFFSETS_FILE.tmp")
-                    temp.writeText(root.toString())
-                    if (!temp.renameTo(target)) {
-                        target.delete()
-                        temp.renameTo(target)
-                    }
+                    com.music.spotui.data.AtomicFiles.writeText(target, root.toString())
                 }.onFailure { Log.w(TAG, "Could not write video offsets", it) }
             }
         }

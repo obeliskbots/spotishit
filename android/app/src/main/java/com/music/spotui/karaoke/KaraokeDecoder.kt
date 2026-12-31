@@ -274,7 +274,8 @@ internal class KaraokeDecoder(
                     return n
                 } catch (error: IOException) {
                     closeSource()
-                    if (!waitForData || waited >= MAX_WAIT_MS) return -1
+                    if (!waitForData) throw error
+                    if (waited >= MAX_WAIT_MS) throw error
                     try {
                         Thread.sleep(WAIT_STEP_MS)
                     } catch (interrupted: InterruptedException) {

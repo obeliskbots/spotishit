@@ -37,7 +37,7 @@ sealed interface LibraryUiItem {
     data class Artist(val value: ArtistsModel) : LibraryUiItem {
         override val stableKey: String = "artist:" + value.id.ifBlank { value.name }
         override val title: String = value.name
-        override val subtitle: String = "Artist"
+        override val subtitle: String get() = Lang.t("Artist")
     }
 
     /** A folder of playlists. */

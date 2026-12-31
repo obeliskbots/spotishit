@@ -80,11 +80,10 @@ final class DjLlm {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int n;
-            while ((n = input.read(buf)) > 0) {
+            while ((n = input.read(buf)) != -1) {
+                if (n == 0 || n > 8 * 1024 * 1024 - out.size())
+                    throw new java.io.IOException("Invalid or oversized response");
                 out.write(buf, 0, n);
-                if (out.size() > 8 * 1024 * 1024) {
-                    throw new IllegalStateException("response too large");
-                }
             }
             return out.toByteArray();
         }
@@ -198,7 +197,7 @@ final class DjLlm {
             raw = post("/chat/completions", body, null, readMs);
         } catch (IllegalStateException error) {
             String message = error.getMessage() == null ? "" : error.getMessage();
-            if (message.startsWith("HTTP 404") && !useModel.equals(model) && message.contains("model")) {
+            if (!useModel.equals(model) && modelGone(message)) {
                 MISSING.add(useModel);
                 return chat(model, system, user, json, maxTokens, temperature, readMs);
             }

@@ -116,7 +116,7 @@ final class DjEngine {
     private long lastRefresh;
     private volatile boolean refilling;
     /** The song of the plan whose listening was recorded when a song added by hand followed it. */
-    private Planned finished;
+    private volatile Planned finished;
     private String lastCurateKey = "";
 
     static synchronized DjEngine get(Context context) {
@@ -174,7 +174,8 @@ final class DjEngine {
         changed();
     }
 
-    private void load() {
+    /** Loads the stored model once. The worker and the network thread both call it, so it is locked. */
+    private synchronized void load() {
         if (loaded) {
             return;
         }
@@ -209,11 +210,14 @@ final class DjEngine {
             c.aiReason = parts[4];
             pool.put(t.sid, c);
         }
+        likedAt();
         loaded = true;
         store.removeOldLists();
     }
 
-    private void saveAll() {
+    private synchronized void saveAll() {
+        // Saving before the stored model is read would replace it with an empty one.
+        load();
         store.saveCatalog(catalog);
         store.saveFeatures(features);
         store.saveSidSet("liked.txt", liked);
@@ -227,21 +231,21 @@ final class DjEngine {
         saveState();
     }
 
-    private void saveState() {
+    private synchronized void saveState() {
         Properties p = store.props("state.properties");
         p.setProperty("bandit", bandit.line());
-        p.setProperty("likedAt", String.valueOf(likedAt));
+        p.setProperty("likedAt", String.valueOf(likedAt()));
         p.setProperty("refreshAt", String.valueOf(lastRefresh));
         store.saveProps("state.properties", p);
     }
 
-    private long likedAt = -1;
+    private volatile long likedAt = -1;
 
-    private long likedAt() {
+    private synchronized long likedAt() {
         if (likedAt < 0) {
             try {
                 likedAt = Long.parseLong(store.props("state.properties").getProperty("likedAt", "0"));
-                lastRefresh = Long.parseLong(store.props("state.properties").getProperty("refreshAt", "0"));
+                lastRefresh = Math.max(lastRefresh, Long.parseLong(store.props("state.properties").getProperty("refreshAt", "0")));
             } catch (NumberFormatException error) {
                 likedAt = 0;
             }
@@ -253,15 +257,35 @@ final class DjEngine {
      * Loads the stored listening model on the engine's worker thread and returns a current taste
      * snapshot for playlist building. Returns null when the model cannot be loaded in time.
      */
+    private java.util.concurrent.Future<DjTaste> snapshotTask;
+    private int snapshotWaiters;
     DjTaste tasteForPlaylist(long timeoutMs) {
-        try {
-            return work.submit(() -> {
-                load();
-                return taste(false);
-            }).get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
-        } catch (Throwable error) {
-            return null;
+        if (timeoutMs <= 0) return null;
+        java.util.concurrent.Future<DjTaste> task;
+        synchronized (work) {
+            try {
+                if (snapshotTask == null || snapshotTask.isDone()) {
+                    snapshotTask = work.submit(() -> { load(); return taste(false); });
+                }
+            } catch (java.util.concurrent.RejectedExecutionException stopped) { return null; }
+            task = snapshotTask;
+            snapshotWaiters++;
         }
+        try {
+            return task.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException | java.util.concurrent.CancellationException e) {
+           
+        } finally {
+            synchronized (work) {
+                if (--snapshotWaiters == 0 && snapshotTask != null) {
+                    snapshotTask.cancel(false);
+                    snapshotTask = null;
+                }
+            }
+        }
+        return null;
     }
 
     /** Stored audio features for [sid], or null when the DJ has not described the track yet. */
@@ -679,8 +703,9 @@ final class DjEngine {
                 break;
             }
             try {
-                Thread.sleep(6000);
+                if (b + 1 < maxBatches && (b + 1) * 12 < want.size()) Thread.sleep(6000);
             } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
                 break;
             }
         }
@@ -733,6 +758,8 @@ final class DjEngine {
             Log.i(TAG, "AI curated " + found + "/" + list.size());
         } catch (Throwable error) {
             Log.w(TAG, "curate failed " + error);
+            // Lets the next refresh try again instead of waiting for the next six-hour slot.
+            lastCurateKey = "";
         }
     }
 
@@ -1014,8 +1041,14 @@ final class DjEngine {
         });
     }
 
+    /** The DJ's song that plays, or null while a song added by hand does. */
+    private Planned playingNow() {
+        Planned p = current;
+        return p == finished ? null : p;
+    }
+
     void thumb(final boolean up) {
-        final Planned p = current;
+        final Planned p = playingNow();
         final DjTrack track = p != null ? p.pick.track : nowPlaying();
         if (track == null) {
             return;
@@ -1026,6 +1059,9 @@ final class DjEngine {
         changed();
         final int gen = generation.get();
         work.execute(() -> {
+            // The first thumb can come before the DJ was opened; without this the state saved below
+            // would replace what it had learned with nothing.
+            load();
             DjStore.append(store.file("thumbs.tsv"), th.line());
             if (up && !liked.contains(track.sid)) {
                 candidate(track, DjPlanner.SRC_HISTORY, 0.6, "");
@@ -1064,7 +1100,7 @@ final class DjEngine {
     }
 
     int currentThumb() {
-        Planned p = current;
+        Planned p = playingNow();
         String sid = p != null ? p.pick.track.sid : "";
         if (sid.length() == 0) {
             return 0;
@@ -1175,9 +1211,21 @@ final class DjEngine {
                 return;
             }
             Set<Integer> planned = new HashSet<Integer>(dealt);
+            // The DJ's songs that are still in its plan; one that was dropped from the plan would
+            // otherwise play without the DJ knowing it.
+            Set<Integer> wanted = null;
+            synchronized (plan) {
+                if (current != null && plan.contains(current)) {
+                    wanted = new HashSet<Integer>();
+                    for (Planned p : plan) {
+                        wanted.add(DjSource.stableId(p.pick.track.sid));
+                    }
+                }
+            }
             List<SongsModel> next = new ArrayList<SongsModel>(queue.subList(0, index + 1));
             for (SongsModel item : queue.subList(index + 1, queue.size())) {
-                if (!replace || !planned.contains(item.getId())) {
+                boolean ours = planned.contains(item.getId());
+                if (!ours || (!replace && (wanted == null || wanted.contains(item.getId())))) {
                     next.add(item);
                 }
             }
@@ -1218,6 +1266,12 @@ final class DjEngine {
             }
         }
         if (found != null && found == current) {
+            if (finished == current) {
+                // Back at the DJ's song after one that was added by hand: it is playing again.
+                finished = null;
+                currentStart = System.currentTimeMillis();
+                listenStart = currentStart;
+            }
             return;
         }
         final Planned previous = current;
@@ -1772,14 +1826,19 @@ final class DjEngine {
     void refreshAll() {
         status("Refreshing your taste profile…");
         net.execute(() -> {
-            load();
-            refreshLiked(true);
-            refreshSources(true, false);
-            lastTagRun = System.currentTimeMillis();
-            tagFeatures(6);
-            saveAll();
-            taste(true);
-            status(active ? "Live · " + mood.name : "Taste profile updated");
+            try {
+                load();
+                refreshLiked(true);
+                refreshSources(true, false);
+                lastTagRun = System.currentTimeMillis();
+                tagFeatures(6);
+                saveAll();
+                taste(true);
+            } catch (Throwable error) {
+                android.util.Log.w("Spotishit", "taste profile refresh failed", error);
+            } finally {
+                status(active ? "Live · " + mood.name : "Taste profile updated");
+            }
         });
     }
 

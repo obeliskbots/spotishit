@@ -64,7 +64,7 @@ object AtomicFiles {
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val tmp = File(parent, "${target.name}.tmp")
+        val tmp = File.createTempFile(".atomic-", ".tmp", target.absoluteFile.parentFile)
         try {
             FileOutputStream(tmp).use { out ->
                 val buffered = out.buffered()
@@ -79,7 +79,7 @@ object AtomicFiles {
                     StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING,
                 )
-            } catch (_: IOException) {
+            } catch (unsupported: java.nio.file.AtomicMoveNotSupportedException) {
                 Files.move(
                     tmp.toPath(),
                     target.toPath(),

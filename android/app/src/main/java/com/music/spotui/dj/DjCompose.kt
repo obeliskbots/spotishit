@@ -250,14 +250,16 @@ internal class DjNarrator(private val engine: DjEngine, private val context: Con
                 main.post(onDone)
                 return@Thread
             }
-            val out = java.io.File(engine.store.file("voice"), "say_" + (mine % 4) + ".wav")
+            val out = java.io.File(engine.store.file("voice"), "say_" + mine + ".wav")
             val ok = DjVoice.render(context, engine.settings, line, out)
             main.post {
                 if (!ok || mine != ticket.get() || (muted && !force)) {
+                    out.delete()
                     onDone()
                 } else {
                     speaking = true
                     DjVoice.play(out) {
+                        out.delete()
                         if (mine == ticket.get()) speaking = false
                         onDone()
                     }

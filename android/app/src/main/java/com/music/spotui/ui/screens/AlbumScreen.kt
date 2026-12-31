@@ -399,7 +399,7 @@ private fun LazyListScope.albumEnd(album: ShownAlbum, actions: AlbumActions) {
     val more = album.details?.moreBy.orEmpty()
     if (more.isNotEmpty()) {
         item(key = "album-more") {
-            val by = album.artists.first()
+            val by = album.artists.firstOrNull() ?: return@item
             MoreByArtist(
                 artist = by.name,
                 releases = more,

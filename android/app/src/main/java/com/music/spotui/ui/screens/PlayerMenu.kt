@@ -72,9 +72,11 @@ fun PlayerOptionsSheet(
     val songId = playerViewModel.currentSongId.value
     // The full track model (spotify id, real album, stream url) — the state above
     // only carries display strings, and `album` is the *context* name (playlist…).
-    val currentSong = playerViewModel.queue.value.firstOrNull { it.id == songId }
-    var downloaded by remember(songId) { mutableStateOf(com.music.spotui.data.preferences.isDownloaded(context, currentSong)) }
-    var downloadingNow by remember(songId) { mutableStateOf(currentSong != null && SongPlayer.isDownloading(currentSong.url)) }
+    val queueForMenu = playerViewModel.queue.value
+    val currentSong = queueForMenu.getOrNull(playerViewModel.currentSongIndex.value)?.takeIf { it.id == songId }
+        ?: queueForMenu.singleOrNull { it.id == songId }
+    var downloaded by remember(songId, currentSong?.url, currentSong?.spotifyTrackId) { mutableStateOf(com.music.spotui.data.preferences.isDownloaded(context, currentSong)) }
+    var downloadingNow by remember(songId, currentSong?.url, currentSong?.spotifyTrackId) { mutableStateOf(currentSong != null && SongPlayer.isDownloading(currentSong.url)) }
     // Poll the engine only while a download is actively running for this track.
     LaunchedEffect(currentSong?.url, downloadingNow) {
         if (!downloadingNow || currentSong == null) {

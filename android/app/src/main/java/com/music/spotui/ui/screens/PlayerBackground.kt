@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -59,16 +60,16 @@ private const val LOW_END_BACKDROP_DELAY_MS = 300L
 @Composable
 internal fun rememberCoverColour(player: PlayerViewModel, cover: String): State<Color> {
     val context = LocalContext.current
-    fun inDjLook(colour: Color) = Color(DjUi.tint(colour.value.toLong()).toULong())
-    val shown = remember(cover) { mutableStateOf(Palette.known(cover)?.let(::inDjLook) ?: Color(AppBackground.toArgb())) }
+    val raw = remember(cover) { mutableStateOf(Palette.known(cover) ?: Color(AppBackground.toArgb())) }
     LaunchedEffect(cover) {
         if (cover.isNotBlank()) {
             Palette().extractSecondColorFromCoverUrl(context = context, cover) { colour ->
-                if (player.currentSongCoverUri.value == cover) shown.value = inDjLook(colour)
+                if (player.currentSongCoverUri.value == cover) raw.value = colour
             }
         }
     }
-    return shown
+    // The DJ's tint is applied when the colour is read, so it follows the DJ as it speaks.
+    return remember(raw) { derivedStateOf { Color(DjUi.tint(raw.value.value.toLong()).toULong()) } }
 }
 
 /** The style and the colours behind Now Playing. */

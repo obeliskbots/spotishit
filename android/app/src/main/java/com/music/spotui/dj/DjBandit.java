@@ -28,27 +28,34 @@ final class DjBandit {
         }
     }
 
-    synchronized void reward(int arm, double value) {
-        if (arm < 0 || arm >= alpha.length) {
-            return;
-        }
+    private void age() {
         for (int i = 0; i < alpha.length; i++) {
             alpha[i] = 1 + (alpha[i] - 1) * 0.985;
             beta[i] = 1 + (beta[i] - 1) * 0.985;
         }
+    }
+
+    private void credit(int arm, double value) {
         double v = Math.max(0, Math.min(1, value));
         alpha[arm] += v;
         beta[arm] += 1 - v;
     }
 
-    void reward(int lane, int part, int lanes, double value) {
-        reward(lane, value);
-        if (part >= 0 && lanes * (part + 1) + lane < alpha.length) {
-            reward(lanes * (part + 1) + lane, value);
-        }
+    synchronized void reward(int arm, double value) {
+        if (arm < 0 || arm >= alpha.length || !Double.isFinite(value)) return;
+        age();
+        credit(arm, value);
     }
 
-    double sample(int lane, int part, int lanes, Random random) {
+    synchronized void reward(int lane, int part, int lanes, double value) {
+        if (lane < 0 || lane >= lanes || lane >= alpha.length || !Double.isFinite(value)) return;
+        age();
+        credit(lane, value);
+        long local = lanes * (1L + part) + lane;
+        if (part >= 0 && local < alpha.length) credit((int) local, value);
+    }
+
+    synchronized double sample(int lane, int part, int lanes, Random random) {
         double global = sample(lane, random);
         int arm = lanes * (part + 1) + lane;
         if (part < 0 || arm >= alpha.length) {
@@ -116,11 +123,15 @@ final class DjBandit {
             parts = mapped;
         }
         for (int i = 0; i < Math.min(parts.length, alpha.length); i++) {
-            String[] ab = parts[i].split(":");
+            String[] ab = parts[i].split(":", -1);
             if (ab.length == 2) {
                 try {
-                    alpha[i] = Math.max(1, Double.parseDouble(ab[0]));
-                    beta[i] = Math.max(1, Double.parseDouble(ab[1]));
+                    double a = Double.parseDouble(ab[0]);
+                    double b = Double.parseDouble(ab[1]);
+                    if (!Double.isFinite(a) || !Double.isFinite(b) || a < 1 || b < 1 ||
+                            a > 1_000_000 || b > 1_000_000) continue;
+                    alpha[i] = a;
+                    beta[i] = b;
                 } catch (NumberFormatException ignored) {
                 }
             }
