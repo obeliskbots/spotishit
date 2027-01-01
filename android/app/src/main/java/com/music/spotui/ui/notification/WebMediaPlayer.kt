@@ -12,6 +12,7 @@
 package com.music.spotui.ui.notification
 
 import com.music.spotui.stream.ProviderBridge
+import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
@@ -46,6 +47,7 @@ class WebMediaPlayer(
     private val onAdvance: (Boolean) -> Unit,
     private val artworkProvider: () -> ByteArray? = { null },
     private val onSkipToRow: ((Int) -> Unit)? = null,
+    private val coverAddress: (String) -> Uri? = Uri::parse,
 ) : SimpleBasePlayer(looper) {
 
     private var lastBatteryRefreshAtMs = 0L
@@ -67,7 +69,7 @@ class WebMediaPlayer(
             .setTitle(title)
             .setArtist(artist)
             .apply {
-                normalizeSessionArtworkUri(cover)?.let(::setArtworkUri)
+                normalizeSessionArtworkUriString(cover)?.let(coverAddress)?.let(::setArtworkUri)
                 artworkProvider()?.let { bytes ->
                     setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                 }
@@ -114,7 +116,7 @@ class WebMediaPlayer(
                         .setTitle(song.title)
                         .setArtist(song.singer)
                         .apply {
-                            normalizeSessionArtworkUri(song.coverUri)?.let(::setArtworkUri)
+                            normalizeSessionArtworkUriString(song.coverUri)?.let(coverAddress)?.let(::setArtworkUri)
                             song.album.takeIf { it.isNotBlank() }?.let(::setAlbumTitle)
                         }
                         .build()

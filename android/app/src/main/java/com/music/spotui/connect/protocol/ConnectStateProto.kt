@@ -27,6 +27,7 @@ enum class ConnectDeviceType(val wireValue: Int, val label: String) {
     SMARTPHONE(3, "Smartphone"),
     SPEAKER(4, "Speaker"),
     TV(5, "TV"),
+    AUTOMOBILE(12, "Automobile"),
     ;
 
     companion object {
@@ -34,6 +35,7 @@ enum class ConnectDeviceType(val wireValue: Int, val label: String) {
             "computer" -> COMPUTER
             "speaker" -> SPEAKER
             "tv" -> TV
+            "automobile" -> AUTOMOBILE
             else -> SMARTPHONE
         }
     }

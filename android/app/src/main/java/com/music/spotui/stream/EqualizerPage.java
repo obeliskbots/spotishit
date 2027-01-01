@@ -34,6 +34,7 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import com.music.spotui.auto.CarDevice;
 import com.music.spotui.ui.components.Haptics;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -164,7 +165,7 @@ final class EqualizerPage {
                 i -> pickPreset(names[i]),
                 i -> holdPreset(names[i]));
         Lang.setText(presetHint, presetText());
-        Lang.setText(headphones, headphonesText());
+        if (headphones != null) Lang.setText(headphones, headphonesText());
     }
 
     private static int step(float db) {
@@ -231,6 +232,7 @@ final class EqualizerPage {
     }
 
     private void addDevice() {
+        if (CarDevice.isCar(context)) return;
         SoundRoute route = SoundFx.route();
         boolean perDevice = SavedEqualizers.perDevice(context);
         navRow(
@@ -300,7 +302,7 @@ final class EqualizerPage {
         presetHint = label(context, presetText(), 12, 0, muted());
         presetHint.setPadding(dp(context, 20), 0, dp(context, 20), dp(context, 4));
         content.addView(presetHint);
-        headphones = navRow(
+        if (!CarDevice.isCar(context)) headphones = navRow(
                 context, content, SoundIcons.HEADPHONES, SoundSettings.HEADPHONES, headphonesText(),
                 () -> HeadphoneSettings.open(context, host, forSong ? now : null));
         navRow(

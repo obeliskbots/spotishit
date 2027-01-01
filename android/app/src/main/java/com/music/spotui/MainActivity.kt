@@ -33,6 +33,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.music.spotui.auto.CarDevice
+import com.music.spotui.auto.CarDriving
+import com.music.spotui.auto.CarLook
+import com.music.spotui.auto.CarSignIn
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.di.SessionStartup
@@ -90,6 +94,9 @@ class MainActivity : ComponentActivity() {
 
     private var tvModeActive = false
 
+    /** In a car that runs Android itself this activity holds the sign-in and the settings only (see [CarDevice]). */
+    private var inCar = false
+
     @Inject
     lateinit var currentSongState: CurrentSongState
 
@@ -128,12 +135,16 @@ class MainActivity : ComponentActivity() {
         com.music.spotui.ui.theme.AppFonts.load(this)
         com.music.spotui.vibes.PageStyles.load(this)
         com.music.spotui.vibes.Vibes.load(this)
+        inCar = CarDevice.isCar(this)
+        if (inCar) CarLook.wear(this)
         super.onCreate(savedInstanceState)
         val restoreSession = SessionStartup.begin(this, currentSongState)
         // Before Android 9 the volume keys set the ringer while nothing plays.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) volumeControlStream = AudioManager.STREAM_MUSIC
 
         tvModeActive = com.music.spotui.tvsync.TvMode.isTv(this)
+        if (inCar) CarDriving.watch(application)
+        val onPhone = !tvModeActive && !inCar
         val welcomeDone = tvModeActive || com.music.spotui.ui.onboarding.OnboardingState.isDone(this)
         SearchBoost.warm(this)
         // The record of covers shown before is read off the main thread before the first cover asks.
@@ -148,7 +159,7 @@ class MainActivity : ComponentActivity() {
         }
         if (tvModeActive) {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
+        } else if (onPhone) {
             if (welcomeDone) {
                 WhatsNew.launched(this, savedInstanceState)
                 GithubNudge.launched(this, savedInstanceState)
@@ -159,7 +170,7 @@ class MainActivity : ComponentActivity() {
 
         // On a new install the setup screen asks for notifications and saved-music access. Installs
         // that never saw that screen are asked once here; a refusal on either is not asked again.
-        if (!tvModeActive && welcomeDone && savedInstanceState == null &&
+        if (onPhone && welcomeDone && savedInstanceState == null &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED &&
@@ -167,7 +178,7 @@ class MainActivity : ComponentActivity() {
         ) {
             com.music.spotui.ui.onboarding.OnboardingState.markNotificationsAsked(this)
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else if (!tvModeActive && welcomeDone && savedInstanceState == null) {
+        } else if (!tvModeActive && welcomeDone && savedInstanceState == null && (onPhone || AppModes.localEnabled(this))) {
             requestSavedMusicAccess()
         }
 
@@ -191,7 +202,7 @@ class MainActivity : ComponentActivity() {
         logInIfAsked(launchIntent)
         openRoomIfAsked(launchIntent)
         restoreSession()
-        if (!tvModeActive && welcomeDone) com.music.spotui.device.PlayOnOpen.opened(this, launchIntent)
+        if (onPhone && welcomeDone) com.music.spotui.device.PlayOnOpen.opened(this, launchIntent)
         if (tvModeActive) {
             setContentView(PartialComposeView(this) { com.music.spotui.ui.tv.TvApp() })
         } else {
@@ -217,7 +228,8 @@ class MainActivity : ComponentActivity() {
 
         if (!tvModeActive) {
             AppWindow.attach(this)
-            UpdateNotice.attach(this)
+            // The installer of a car takes no new version from the app.
+            if (onPhone) UpdateNotice.attach(this)
             NetworkNotice.attach(this)
         }
 
@@ -250,7 +262,7 @@ class MainActivity : ComponentActivity() {
         openCatchupIfAsked(intent)
         logInIfAsked(intent)
         openRoomIfAsked(intent)
-        if (!tvModeActive) com.music.spotui.device.PlayOnOpen.opened(this, intent)
+        if (!tvModeActive && !inCar) com.music.spotui.device.PlayOnOpen.opened(this, intent)
     }
 
     /** Opens a Jam join confirmation from an invite link, or the Jam sheet from a notification. */
@@ -271,6 +283,7 @@ class MainActivity : ComponentActivity() {
     private fun openCatchupIfAsked(intent: Intent?) {
         if (intent?.getBooleanExtra(com.music.spotui.playcount.CatchupService.EXTRA_OPEN_CATCHUP, false) != true) return
         intent.removeExtra(com.music.spotui.playcount.CatchupService.EXTRA_OPEN_CATCHUP)
+        if (inCar) return // Settings in a car have a switch in place of the page.
         // The navigation shell may still be starting; the page opens once it can.
         window.decorView.postDelayed({ com.music.spotui.playcount.SpotifyCatchup.open() }, 600L)
     }
@@ -289,7 +302,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (!tvModeActive) AppWindow.orient(this)
+        if (!tvModeActive && !inCar) AppWindow.orient(this)
     }
 
     override fun onStart() {
@@ -310,7 +323,7 @@ class MainActivity : ComponentActivity() {
             com.music.spotui.stream.ProviderBridge.current().prepareAgain(this)
             com.music.spotui.ui.HiddenUiRelease.started(this)
             com.music.spotui.ui.notification.ForegroundWatch.screenShown(this)
-            UpdateNotice.started(this)
+            if (!inCar) UpdateNotice.started(this)
             NetworkNotice.started(this)
         }
         com.music.spotui.room.RoomSession.opened(this)
@@ -323,7 +336,7 @@ class MainActivity : ComponentActivity() {
             com.music.spotui.ui.HiddenUiRelease.stopped(this)
             com.music.spotui.ui.notification.ForegroundWatch.screenHidden(this)
             AppWindow.stopped(this)
-            UpdateNotice.stopped()
+            if (inCar) CarSignIn.onPagesClosed?.invoke() else UpdateNotice.stopped()
             NetworkNotice.stopped()
             com.music.spotui.drive.DriveJobs.appHidden(this)
             // The alarm's page has its words and colour from here; both can have changed.

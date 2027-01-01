@@ -38,7 +38,7 @@ import java.util.Locale
 /** [shows] in [order]; [latest] holds the time of each show's latest episode by show id. */
 internal fun sortedShows(shows: List<ShowInfo>, order: LibrarySortOrder, latest: Map<String, Long>): List<ShowInfo> =
     when (order) {
-        LibrarySortOrder.RECENTS, LibrarySortOrder.CUSTOM -> shows
+        LibrarySortOrder.RECENTS, LibrarySortOrder.ADDED, LibrarySortOrder.CUSTOM -> shows
         LibrarySortOrder.UPDATED -> ShowDates.order(shows, latest)
         LibrarySortOrder.ALPHABETICAL -> shows.sortedBy { it.name.lowercase(Locale.ROOT) }
         LibrarySortOrder.CREATOR ->

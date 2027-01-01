@@ -144,7 +144,7 @@ fun buildLibraryUiItems(
 }
 
 /** When a row was last played, out of [played]: a folder with its latest playlist, and a [fresh] one before everything. */
-private fun lastPlays(played: Map<String, Long>, tree: FolderTree, fresh: Set<String>): (LibraryUiItem) -> Long = { item ->
+internal fun lastPlays(played: Map<String, Long>, tree: FolderTree, fresh: Set<String> = emptySet()): (LibraryUiItem) -> Long = { item ->
     when (item) {
         is LibraryUiItem.Entry -> played[item.value.spotifyId]
         is LibraryUiItem.Artist -> played[item.value.id]
@@ -153,9 +153,10 @@ private fun lastPlays(played: Map<String, Long>, tree: FolderTree, fresh: Set<St
     } ?: 0L
 }
 
-private fun sortedRows(rows: List<LibraryUiItem>, sortOrder: LibrarySortOrder, lastPlay: (LibraryUiItem) -> Long): List<LibraryUiItem> = when (sortOrder) {
+/** [rows] in [sortOrder]; the saved order of the listener is applied by [orderLibraryItems]. */
+internal fun sortedRows(rows: List<LibraryUiItem>, sortOrder: LibrarySortOrder, lastPlay: (LibraryUiItem) -> Long): List<LibraryUiItem> = when (sortOrder) {
     LibrarySortOrder.RECENTS -> rows.map { it to lastPlay(it) }.sortedByDescending { it.second }.map { it.first }
-    LibrarySortOrder.UPDATED, LibrarySortOrder.CUSTOM -> rows
+    LibrarySortOrder.ADDED, LibrarySortOrder.UPDATED, LibrarySortOrder.CUSTOM -> rows
     LibrarySortOrder.ALPHABETICAL -> rows.sortedBy { it.title.lowercase(Locale.ROOT) }
     LibrarySortOrder.CREATOR -> rows.sortedWith(
         compareBy<LibraryUiItem> { creatorSortKey(it) }

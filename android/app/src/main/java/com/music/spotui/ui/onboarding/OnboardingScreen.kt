@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.music.spotui.R
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.bedtime.Bedtime
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.local.LocalLibraryStore
@@ -147,7 +148,9 @@ fun OnboardingScreen(navController: NavController) {
 
     val steps = remember {
         // A language chosen in this flow restarted the app; its step stays, so that Back leads to it.
-        if (Lang.chosen(context) && resumed == null) listOf(WelcomeStep.WELCOME, WelcomeStep.MODES)
+        // A car's own language is used without asking; Settings can change it.
+        val known = Lang.chosen(context) || CarDevice.isCar(context) && Lang.phoneLanguage(context) != null
+        if (known && resumed == null) listOf(WelcomeStep.WELCOME, WelcomeStep.MODES)
         else WelcomeStep.entries.toList()
     }
 
@@ -293,9 +296,15 @@ private val WELCOME_HEIGHT = 696.dp
 /** The height of the whole page of the listening modes at the usual text size, in a language with long words. */
 private val MODES_HEIGHT = 764.dp
 
-/** The page of a new install that follows the sign-in: Google Drive is offered once, where the phone supports it. */
-internal fun afterSignIn(context: Context): String =
-    if (DriveActivity.introDue(context)) Routes.DriveSetup.route else afterDrive(context)
+/**
+ * The page of a new install that follows the sign-in: Google Drive is offered once, where the phone supports
+ * it. A car goes straight to the setup: the steps before it are about a phone.
+ */
+internal fun afterSignIn(context: Context): String = when {
+    CarDevice.isCar(context) -> Routes.Setup.route
+    DriveActivity.introDue(context) -> Routes.DriveSetup.route
+    else -> afterDrive(context)
+}
 
 /** The page that follows the offer of Google Drive: a bedtime, when there is something to do at night. */
 internal fun afterDrive(context: Context): String =
@@ -637,7 +646,7 @@ private fun ModesBody(
             Spacer(Modifier.height(14.dp))
             ModeCard(
                 title = Lang.t("Local"),
-                subtitle = Lang.t("Music files on this phone. No account needed."),
+                subtitle = if (CarDevice.isCar(LocalContext.current)) Lang.t("Music files in this car. No account needed.") else Lang.t("Music files on this phone. No account needed."),
                 selected = local,
                 onClick = onLocal,
                 icon = { tint ->

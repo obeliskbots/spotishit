@@ -19,11 +19,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.connect.ConnectManager
 import com.music.spotui.connect.ConnectSnapshot
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.net.MeteredNetwork
 import com.music.spotui.threads.Workers
 import com.music.spotui.ui.SpotifyAgain
 import com.music.spotui.update.AppNotice
@@ -241,9 +243,11 @@ object SpotifyCatchup {
         }
     }
 
+    /** Off until the listener turns it on. Always on in a car, where waiting plays would seldom meet Wi-Fi. */
     @JvmStatic
     fun mobileData(context: Context): Boolean =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MOBILE_DATA, false)
+        CarDevice.isCar(context) ||
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MOBILE_DATA, false)
 
     /** Whether Catchup may send plays over mobile data, not only Wi-Fi. */
     @JvmStatic
@@ -499,7 +503,7 @@ object SpotifyCatchup {
             val caps = runCatching { cm?.let(com.music.spotui.net.ActiveNetwork::capabilities) }.getOrNull()
             val online = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && !com.music.spotui.net.DataMode.offlineNow()
-            val metered = runCatching { cm?.isActiveNetworkMetered }.getOrNull() ?: true
+            val metered = runCatching { cm?.isActiveNetworkMetered }.getOrNull() ?: true || MeteredNetwork.isBuiltIn(context)
             // Android's Data Saver, or Spotishit's Data saver: on mobile data the page waits for Wi-Fi.
             val dataSaver = metered && (runCatching { cm?.restrictBackgroundStatus }.getOrNull() ==
                 ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED ||

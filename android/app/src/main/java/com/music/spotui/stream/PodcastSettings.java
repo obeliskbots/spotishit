@@ -14,6 +14,7 @@ package com.music.spotui.stream;
 import android.content.Context;
 import android.widget.LinearLayout;
 
+import com.music.spotui.auto.CarDevice;
 import com.music.spotui.podcast.InsertedAds;
 import com.music.spotui.podcast.PodcastExtras;
 import com.music.spotui.podcast.SponsorSegments;
@@ -68,23 +69,7 @@ final class PodcastSettings {
             lengths(c, content, "Back button skips", PodcastExtras.skipBackMs(c), ms -> { PodcastExtras.setSkipBackMs(c, ms); redo.run(); });
             lengths(c, content, "Forward button skips", PodcastExtras.skipForwardMs(c), ms -> { PodcastExtras.setSkipForwardMs(c, ms); redo.run(); });
 
-            SettingsRows.group(c, content, "Now Playing");
-            SettingsRows.switchRow(c, content, SoundIcons.LYRICS, "Show captions",
-                    "The episode's read-along transcript in place of the cover, when the episode has one",
-                    PodcastExtras.showCaptions(c), (b, value) -> PodcastExtras.setShowCaptions(c, value));
-            SettingsRows.switchRow(c, content, SoundIcons.TEXT_SIZE, "Show comments",
-                    "Listener comments under the player, when the show allows them",
-                    PodcastExtras.showComments(c), (b, value) -> PodcastExtras.setShowComments(c, value));
-            SettingsRows.hint(c, content, "Captions, chapters and comments come from the signed-in account's episode data and "
-                    + "need a connection. Chapters are read from the times in the description when an episode has none of its own.");
-
-            SettingsRows.group(c, content, "Show pages");
-            SettingsRows.switchRow(c, content, SoundIcons.PLAYLIST, "Unplayed episodes first",
-                    "Episodes in progress, then new and unplayed ones, then played ones", PodcastExtras.unplayedFirst(c),
-                    (b, value) -> PodcastExtras.setUnplayedFirst(c, value));
-            SettingsRows.switchRow(c, content, SoundIcons.STAR, "Mark new episodes",
-                    "Show New on episodes released since you last opened the show", PodcastExtras.newMarks(c),
-                    (b, value) -> PodcastExtras.setNewMarks(c, value));
+            if (!CarDevice.isCar(c)) appPages(c, content);
 
             SettingsRows.group(c, content, "Inserted ads");
             SettingsRows.switchRow(c, content, SoundIcons.SPARK, "Play the catalog copy",
@@ -98,7 +83,8 @@ final class PodcastSettings {
                         if (value) SponsorSkip.track(c);
                         b.post(redo);
                     });
-            if (adsOn) {
+            // Only on Wi-Fi, which a car seldom has.
+            if (adsOn && !CarDevice.isCar(c)) {
                 SettingsRows.switchRow(c, content, SoundIcons.WIFI, "Compare with a second copy",
                         "On Wi-Fi, downloads a new episode once more to find ads not seen before. Uses extra data",
                         InsertedAds.compareEnabled(c), (b, value) -> InsertedAds.setCompareEnabled(c, value));
@@ -119,6 +105,27 @@ final class PodcastSettings {
             }
             SettingsRows.hint(c, content, "Segments come from the community list at sponsor.ajay.app.");
         });
+    }
+
+    /** What the app's own player and show pages show; a car has its own in their place. */
+    private static void appPages(Context c, LinearLayout content) {
+        SettingsRows.group(c, content, "Now Playing");
+        SettingsRows.switchRow(c, content, SoundIcons.LYRICS, "Show captions",
+                "The episode's read-along transcript in place of the cover, when the episode has one",
+                PodcastExtras.showCaptions(c), (b, value) -> PodcastExtras.setShowCaptions(c, value));
+        SettingsRows.switchRow(c, content, SoundIcons.TEXT_SIZE, "Show comments",
+                "Listener comments under the player, when the show allows them",
+                PodcastExtras.showComments(c), (b, value) -> PodcastExtras.setShowComments(c, value));
+        SettingsRows.hint(c, content, "Captions, chapters and comments come from the signed-in account's episode data and "
+                + "need a connection. Chapters are read from the times in the description when an episode has none of its own.");
+
+        SettingsRows.group(c, content, "Show pages");
+        SettingsRows.switchRow(c, content, SoundIcons.PLAYLIST, "Unplayed episodes first",
+                "Episodes in progress, then new and unplayed ones, then played ones", PodcastExtras.unplayedFirst(c),
+                (b, value) -> PodcastExtras.setUnplayedFirst(c, value));
+        SettingsRows.switchRow(c, content, SoundIcons.STAR, "Mark new episodes",
+                "Show New on episodes released since you last opened the show", PodcastExtras.newMarks(c),
+                (b, value) -> PodcastExtras.setNewMarks(c, value));
     }
 
     /** A switch for one kind of sponsor segment. */

@@ -13,6 +13,7 @@ package com.music.spotui.stream;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import com.music.spotui.auto.CarDevice;
 
 /** The settings that a {@link SoundProcessor} works with. */
 final class SoundConfig {
@@ -63,8 +64,17 @@ final class SoundConfig {
                 profile.bass,
                 prefs.getBoolean("mono", false),
                 Math.max(-1f, Math.min(1f, prefs.getFloat("balance", 0f))),
-                Math.max(0, Math.min(2, prefs.getInt("level", 0))),
+                level(c),
                 TARGETS[loudness]);
+    }
+
+    /**
+     * How songs are leveled: 0 not, 1 each song, 2 whole albums. Until the listener chooses, a car
+     * levels each song, so that a driver need not reach for the volume.
+     */
+    static int level(Context c) {
+        int usual = CarDevice.isCar(c) ? 1 : 0;
+        return Math.max(0, Math.min(2, SoundFx.prefs(c).getInt("level", usual)));
     }
 
     /** Whether these settings change the sound at all. */

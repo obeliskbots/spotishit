@@ -29,12 +29,14 @@ import com.music.spotui.update.AppNotice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import org.json.JSONArray
 import org.json.JSONObject
@@ -184,6 +186,9 @@ object LibraryFolders {
     /** How long after a change the list is read again, so it matches what the service made of it. */
     private const val SETTLE_MS = 2_500L
 
+    /** How long a list outside of the app's pages waits for the folders. */
+    private const val LOAD_MS = 5_000L
+
     /** The account's folders as they are shown now. */
     var tree by mutableStateOf(FolderTree.EMPTY)
         private set
@@ -209,6 +214,10 @@ object LibraryFolders {
     private var readAt = 0L
     private var generation = -1L
 
+    // The latest read of the stored folders and of the account's list.
+    private var opening: Job? = null
+    private var reading: Job? = null
+
     init {
         HomeCache.addRetireListener(Runnable { scope.launch { reset() } })
     }
@@ -229,13 +238,26 @@ object LibraryFolders {
         if (generation != now) {
             generation = now
             readAt = 0L
-            scope.launch {
+            opening = scope.launch {
                 val stored = withContext(Dispatchers.IO) { stored(app) }
                 if (generation == now && readAt == 0L && stored != null) tree = stored
             }
         }
         if (!force && readAt != 0L && android.os.SystemClock.elapsedRealtime() - readAt < FRESH_MS) return
-        scope.launch { refresh(app) }
+        reading = scope.launch { refresh(app) }
+    }
+
+    /**
+     * The folders for a list outside of the app's pages, such as the car's. It waits for the stored ones,
+     * and when there are none a moment for those of the account.
+     */
+    suspend fun load(context: Context): FolderTree = withContext(Dispatchers.Main.immediate) {
+        open(context)
+        withTimeoutOrNull(LOAD_MS) {
+            opening?.join()
+            if (tree.folders.isEmpty()) reading?.join()
+        }
+        tree
     }
 
     private fun stored(context: Context): FolderTree? {

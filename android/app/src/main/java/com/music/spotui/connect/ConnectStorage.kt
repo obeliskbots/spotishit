@@ -34,6 +34,7 @@ interface ConnectStorage : ClientTokenStore {
  */
 class SharedPreferencesConnectStorage(
     private val prefs: SharedPreferences,
+    private val inCar: Boolean = false,
 ) : ConnectStorage {
 
     override fun getOrCreateDeviceId(): String {
@@ -59,9 +60,13 @@ class SharedPreferencesConnectStorage(
     }
 
     override fun getDeviceTypePreference(): String =
-        // The TV build is reported as a television, so other devices show it with a TV glyph.
+        // The TV build is reported as a television and a car as a car, so other devices show them with that glyph.
         prefs.getString(KEY_DEVICE_TYPE, null)
-            ?: if (com.music.spotui.BuildConfig.IS_TV) "tv" else "smartphone"
+            ?: when {
+                com.music.spotui.BuildConfig.IS_TV -> "tv"
+                inCar -> "automobile"
+                else -> "smartphone"
+            }
 
     override fun setDeviceTypePreference(raw: String) {
         val normalized = ConnectDeviceType.fromPreference(raw).label.lowercase(Locale.ROOT)

@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.Player
 import com.music.spotui.BuildConfig
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.connect.auth.ClientTokenClient
 import com.music.spotui.connect.auth.CoreSpotifyTokenProvider
 import com.music.spotui.di.SongPlayer
@@ -110,7 +111,7 @@ object ConnectManager {
             if (coordinator != null) return
             appContext = app
             val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val store = SharedPreferencesConnectStorage(prefs)
+            val store = SharedPreferencesConnectStorage(prefs, CarDevice.isCar(app))
             storage = store
             val tokenProvider = CoreSpotifyTokenProvider(app)
             val clientToken = ClientTokenClient(

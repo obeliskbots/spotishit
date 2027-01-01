@@ -22,6 +22,7 @@ import com.music.spotui.data.api.AlbumPageCache
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.PhoneList
+import com.music.spotui.modes.AppModes
 import com.music.spotui.podcast.Podcasts
 import com.music.spotui.podcast.ShowInfo
 import com.music.spotui.ui.navigation.Routes
@@ -32,7 +33,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -122,5 +125,35 @@ class CarTreeItemTest {
         assertNull(titleOf("something else"))
         assertNull(titleOf(""))
         assertNull(titleOf(CarIds.album("", "")))
+    }
+
+    /** The player of the car's own screen has the Shuffle button, and an empty Downloads tab shows nothing. */
+    @Test
+    fun theCarsOwnScreenStartsListsWithTheirFirstSong() {
+        val songs = List(2) { SongsModel(it, "Song $it", "Album", "Band", "", "", spotifyTrackId = "t$it") }
+        assertEquals(listOf("Shuffle"), tree.lead(CarIds.LIKED, songs).map { it.mediaMetadata.title.toString() })
+        val own = CarTree(pictures, AppRepository(Api(context)), inCar = true)
+        assertEquals(0, own.lead(CarIds.LIKED, songs).size)
+
+        fun tabs(of: CarTree) = runBlocking { of.nodes(CarIds.ROOT, { null }, { null }) }.map { it.mediaId }
+        assertEquals(listOf(CarIds.HOME, CarIds.LIBRARY, CarIds.PODCASTS, CarIds.DOWNLOADS), tabs(tree))
+        assertEquals(listOf(CarIds.HOME, CarIds.LIBRARY, CarIds.PODCASTS), tabs(own))
+    }
+
+    /** Somebody who chose only their own files finds these in the library, and no podcasts. */
+    @Test
+    fun theCarsOwnScreenHasTheLocalFiles() {
+        val own = CarTree(pictures, AppRepository(Api(context)), inCar = true)
+        fun ids(of: CarTree, folder: String) = runBlocking { of.nodes(folder, { null }, { null }) }.map { it.mediaId }
+        assertFalse(CarIds.LOCAL in ids(own, CarIds.LIBRARY))
+        AppModes.setModes(context, spotify = false, local = true, chosen = true)
+        try {
+            assertTrue(CarIds.LOCAL in ids(own, CarIds.LIBRARY))
+            assertFalse(CarIds.LOCAL in ids(tree, CarIds.LIBRARY))
+            assertEquals(listOf(CarIds.HOME, CarIds.LIBRARY), ids(own, CarIds.ROOT))
+            assertEquals(emptyList<SongsModel>(), runBlocking { own.tracks(CarIds.LOCAL) })
+        } finally {
+            AppModes.setModes(context, spotify = true, local = false, chosen = false)
+        }
     }
 }

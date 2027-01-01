@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Spotishit - an open music player framework. Copyright (C) 2026 Spotishit contributors.
+     Distributed under the GNU Affero General Public License version 3; see LICENSE and NOTICE.md.
+     Android Automotive OS: a media app, drawn by the car's own media screen. -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

@@ -15,6 +15,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.widget.LinearLayout;
 import com.music.spotui.audio.PlayAlongside;
+import com.music.spotui.auto.CarDevice;
 import com.music.spotui.cache.ThermalGuard;
 import com.music.spotui.device.PlayOnOpen;
 import com.music.spotui.di.PlaybackTransitionGuard;
@@ -52,8 +53,11 @@ final class PlaybackPage {
     private void buildPlayback() {
         // Each quality page also holds the source order of the chosen quality.
         SettingsKit.header(content, "Quality");
+        // A car is nearly always on its own mobile connection.
+        boolean car = CarDevice.isCar(context);
+        if (car) qualityRow(SoundIcons.CELL, QualityPages.CELL_KEY, QualityPages.CELL_QUALITY);
         qualityRow(SoundIcons.WIFI, QualityPages.WIFI_KEY, QualityPages.WIFI_QUALITY);
-        qualityRow(SoundIcons.CELL, QualityPages.CELL_KEY, QualityPages.CELL_QUALITY);
+        if (!car) qualityRow(SoundIcons.CELL, QualityPages.CELL_KEY, QualityPages.CELL_QUALITY);
         qualityRow(SoundIcons.DOWNLOAD, QualityPages.DOWNLOAD_KEY, QualityPages.DOWNLOAD_QUALITY);
         String mode = quality.dataSummary(DataMode.name(DataMode.mode()));
         settings.row(
@@ -73,6 +77,9 @@ final class PlaybackPage {
                 () -> TuneUi.rules(context, host, "Playback"));
         SettingsKit.group(content);
         appendPlaybackSwitches();
+        if (!car) return;
+        SettingsKit.header(content, "Library");
+        settings.libraryOrderRow();
     }
 
     private void qualityRow(int icon, String key, String heading) {
@@ -81,6 +88,8 @@ final class PlaybackPage {
 
     private void appendPlaybackSwitches() {
         SharedPreferences prefs = context.getSharedPreferences(SettingsHome.PREFERENCES, 0);
+        // A car starts and stops the music itself, and its own screen shows the songs.
+        boolean phone = !CarDevice.isCar(context);
         SettingsRows.toggle(
                 content,
                 prefs,
@@ -89,7 +98,7 @@ final class PlaybackPage {
                 "Prepare the next song in the background",
                 true);
         // Off by default. When on, what played last goes on when the app is opened (see PlayOnOpen).
-        SettingsKit.switchRow(
+        if (phone) SettingsKit.switchRow(
                 content,
                 null,
                 "Play when the app opens",
@@ -117,6 +126,7 @@ final class PlaybackPage {
                     prefs.edit().putBoolean(skip, checked).apply();
                     PlaybackTransitionGuard.refresh(context);
                 });
+        if (!phone) return;
         appendAlongside();
         SettingsKit.switchRow(
                 content,

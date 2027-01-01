@@ -11,6 +11,7 @@
 
 package com.music.spotui.stream;
 
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.LocaleManager;
 import android.content.Context;
@@ -20,7 +21,9 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.os.Build;
+import android.os.Handler;
 import android.os.LocaleList;
+import android.os.Looper;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.view.ContextThemeWrapper;
@@ -28,6 +31,7 @@ import android.view.View;
 import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.music.spotui.auto.CarDevice;
 import com.music.spotui.device.PlayOnOpen;
 import com.music.spotui.threads.Workers;
 import com.music.spotui.update.AppNotice;
@@ -52,6 +56,9 @@ import java.util.regex.Pattern;
 public final class Lang {
     /** The language that the app's texts are written in. */
     static final String DEFAULT = "en-US";
+
+    /** How long the car's media screen gets to come back before the app restarts. */
+    private static final long CAR_SCREEN_MS = 1_500L;
 
     /** The languages of the app, each as {tag, its own name, its English name}. */
     private static final String[][] LANGUAGES = {
@@ -228,7 +235,7 @@ public final class Lang {
     /** The saved language tag when it names a supported language, else the default language. */
     private static String savedTag(Context app) {
         try {
-            return supported(prefs(app).getString(TAG, DEFAULT));
+            return supported(savedChoice(app));
         } catch (Throwable ignored) {
             return DEFAULT;
         }
@@ -430,9 +437,14 @@ public final class Lang {
         return prefs(c).getBoolean(CHOSEN, false);
     }
 
-    /** The tag of the saved language as it is saved, English (US) when none was chosen. */
+    /**
+     * The tag of the saved language as it is saved. When none was chosen it is English (US), and in
+     * a car the car's own language: its media screen shows the app before the app was ever opened.
+     */
     static String savedChoice(Context c) {
-        return prefs(c).getString(TAG, DEFAULT);
+        String saved = prefs(c).getString(TAG, null);
+        if (saved == null && CarDevice.isCar(c)) saved = closest(phoneLocale(c), List.of(LANGUAGES));
+        return saved == null ? DEFAULT : saved;
     }
 
     /** The saved language in its own words. */
@@ -470,17 +482,28 @@ public final class Lang {
      * does the same when it was told the language, which a restored backup does not do.
      */
     public static void layOut(ContextThemeWrapper page, Context base) {
-        if (!chosen(base)) return;
-        Locale language = Locale.forLanguageTag(savedTag(base));
-        int direction = TextUtils.getLayoutDirectionFromLocale(language);
-        if (base.getResources().getConfiguration().getLayoutDirection() == direction) return;
         Configuration change = new Configuration();
         change.fontScale = 0; // No value of its own: the size of texts stays the phone's.
+        // A page takes one change only, so the larger pages of a car are part of it.
+        boolean larger = CarDevice.enlarge(base, change);
+        if (turn(base, change) || larger) page.applyOverrideConfiguration(change);
+    }
+
+    /** Writes the direction of the chosen language into {@code change} when the system's differs. */
+    private static boolean turn(Context base, Configuration change) {
+        if (!chosen(base)) return false;
+        Locale language = Locale.forLanguageTag(savedTag(base));
+        int direction = TextUtils.getLayoutDirectionFromLocale(language);
+        if (base.getResources().getConfiguration().getLayoutDirection() == direction) return false;
         change.setLayoutDirection(language);
-        page.applyOverrideConfiguration(change);
+        return true;
     }
 
     private static void restart(Context app) {
+        if (CarDevice.isCar(app)) {
+            restartBehindCarScreen(app);
+            return;
+        }
         try {
             Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
             if (launch != null) {
@@ -491,6 +514,17 @@ public final class Lang {
             // The process still ends, and the next start uses the new language.
         }
         Runtime.getRuntime().exit(0);
+    }
+
+    /**
+     * Closes the app's pages and ends the process once the car's own media screen is back, which
+     * then starts the app again. That screen stays empty when the app ends while it is hidden.
+     */
+    private static void restartBehindCarScreen(Context app) {
+        for (ActivityManager.AppTask task : app.getSystemService(ActivityManager.class).getAppTasks()) {
+            task.finishAndRemoveTask();
+        }
+        new Handler(Looper.getMainLooper()).postDelayed(() -> Runtime.getRuntime().exit(0), CAR_SCREEN_MS);
     }
 
     // ---- Translation ----

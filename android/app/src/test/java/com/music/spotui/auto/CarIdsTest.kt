@@ -92,4 +92,12 @@ class CarIdsTest {
         assertTrue(CarIds.isAction(CarIds.radio(CarIds.Seed.TRACK, "t", "x")))
         assertFalse(CarIds.isAction(CarIds.LIKED))
     }
+
+    @Test
+    fun foldersAreNoTrackLists() {
+        assertEquals("f1", CarIds.parseFolder(CarIds.folder("f1")))
+        assertNull(CarIds.parseFolder(CarIds.playlist("f1")))
+        assertNull(CarIds.parseFolder("folder/"))
+        assertEquals(false, CarIds.isTrackList(CarIds.folder("f1")))
+    }
 }

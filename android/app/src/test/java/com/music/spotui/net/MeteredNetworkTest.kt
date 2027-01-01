@@ -12,6 +12,7 @@
 package com.music.spotui.net
 
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import org.junit.After
@@ -64,6 +65,21 @@ class MeteredNetworkTest {
         shadowOf(manager).setNetworkCapabilities(network, null)
         shadowOf(manager).networkCallbacks.forEach { it.onBlockedStatusChanged(network, true) }
         assertFalse(MeteredNetwork.isMobile(context))
+    }
+
+    /** Some cars call the mobile connection they have built in an Ethernet network without limits. */
+    @Test
+    fun aCarWithoutWifiIsOnMobileData() {
+        shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, true)
+        network(NetworkCapabilities.TRANSPORT_ETHERNET)
+        assertTrue(MeteredNetwork.isMobile(context))
+        assertTrue(MeteredNetwork.isMetered(context))
+        assertTrue(MeteredNetwork.isBuiltIn(context))
+
+        forget()
+        network(NetworkCapabilities.TRANSPORT_WIFI)
+        assertFalse(MeteredNetwork.isMobile(context))
+        assertFalse(MeteredNetwork.isBuiltIn(context))
     }
 
     @Test

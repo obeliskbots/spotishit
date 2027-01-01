@@ -65,6 +65,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.codes.SpotifyCodeHost
 import com.music.spotui.connect.ConnectSheetHost
 import com.music.spotui.data.entity.AccountModel
@@ -171,7 +172,8 @@ fun App(
     onPairUriConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val bottomBarState = rememberSaveable { mutableStateOf(firstStartPage(context) == null) }
+    val inCar = remember { CarDevice.isCar(context) }
+    val bottomBarState = rememberSaveable { mutableStateOf(!inCar && firstStartPage(context) == null) }
     val bottomBarPlayerState = rememberSaveable { mutableStateOf(bottomBarState.value) }
     val navController = rememberNavController()
     val page by navController.currentBackStackEntryAsState()
@@ -190,7 +192,7 @@ fun App(
     LaunchedEffect(route) { panel.open = false }
 
     when (route) {
-        Routes.Home.route, Routes.Search.route, Routes.Library.route -> bottomBarState.value = true
+        Routes.Home.route, Routes.Search.route, Routes.Library.route -> bottomBarState.value = !inCar
         Routes.Album.route -> bottomBarState.value = false
     }
 

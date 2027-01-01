@@ -17,6 +17,7 @@ import android.widget.LinearLayout;
 import android.widget.Toast;
 import com.music.spotui.accounts.SpotifyAccountPool;
 import com.music.spotui.accounts.SpotifyAccountsActivity;
+import com.music.spotui.auto.CarDevice;
 import com.music.spotui.ui.accounts.AccountSwitch;
 import com.music.spotui.data.api.SpotifySession;
 import com.music.spotui.drive.Drive;
@@ -50,19 +51,23 @@ final class AccountPage {
         appendMusicSources();
         boolean signedIn = signedIn();
         if (signedIn) spotifyAccount();
-        SettingsKit.header(content, "Services");
-        driveRow(context, content, settings::openDrive);
-        settings.row(
-                SoundIcons.WAVE,
-                ScrobbleSettings.TITLE,
-                ScrobbleSettings.summary(context),
-                () -> ScrobbleSettings.page(context, host, "Account"));
-        settings.row(
-                SoundIcons.BELL,
-                NewReleaseSettings.TITLE,
-                NewReleaseSettings.summary(context),
-                () -> NewReleaseSettings.page(context, host, "Account"));
-        settings.row(SoundIcons.SPARK, TuneUi.REPLAY, "", this::replay);
+        // A car has no browser for the sign-in of a service, shows no notifications of a media app and
+        // none of the app's own pages with music.
+        if (!CarDevice.isCar(context)) {
+            SettingsKit.header(content, "Services");
+            driveRow(context, content, settings::openDrive);
+            settings.row(
+                    SoundIcons.WAVE,
+                    ScrobbleSettings.TITLE,
+                    ScrobbleSettings.summary(context),
+                    () -> ScrobbleSettings.page(context, host, "Account"));
+            settings.row(
+                    SoundIcons.BELL,
+                    NewReleaseSettings.TITLE,
+                    NewReleaseSettings.summary(context),
+                    () -> NewReleaseSettings.page(context, host, "Account"));
+            settings.row(SoundIcons.SPARK, TuneUi.REPLAY, "", this::replay);
+        }
         if (!signedIn) return;
         SettingsKit.group(content);
         SettingsKit.action(content, null, "Log out", SettingsKit.DANGER, this::askLogout);
@@ -86,7 +91,7 @@ final class AccountPage {
                 content,
                 null,
                 "Local",
-                "Music files on this phone",
+                CarDevice.isCar(context) ? "Music files in this car" : "Music files on this phone",
                 modes.getLocal(),
                 (button, checked) -> {
                     if (keptOn(button, checked, AppModes.spotifyEnabled(context))) return;
@@ -146,7 +151,18 @@ final class AccountPage {
         settings.row(
                 "people", "Spotify accounts", extra, () -> SpotifyAccountsActivity.open(context));
         if (added > 0) settings.row("sync", "Switch account", "", AccountSwitch.INSTANCE::show);
-        settings.row("spark", "Spotify Catchup", SpotifyCatchup.summary(), settings::openCatchup);
+        if (CarDevice.isCar(context)) {
+            // A car leaves the page of Catchup out: this switch is all there is to choose.
+            SettingsKit.switchRow(
+                    content,
+                    settings.line("spark"),
+                    "Spotify Catchup",
+                    "Syncs missed plays with Spotify",
+                    SpotifyCatchup.enabled(context),
+                    (button, checked) -> SpotifyCatchup.setEnabled(context, checked));
+        } else {
+            settings.row("spark", "Spotify Catchup", SpotifyCatchup.summary(), settings::openCatchup);
+        }
         settings.row("sync", "Spotify Sync", ConnectSettingsUi.summary(context), this::sync);
     }
 

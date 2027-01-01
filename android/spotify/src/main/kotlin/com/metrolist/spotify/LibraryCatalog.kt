@@ -71,13 +71,13 @@ internal object LibraryCatalog {
         }
     }
 
-    suspend fun artists(limit: Int, offset: Int): SpotifyPaging<SpotifyArtist> =
-        entriesOf(libraryPage(listOf("Artists"), limit, offset), limit, offset) { wrapper ->
+    suspend fun artists(limit: Int, offset: Int, order: String?): SpotifyPaging<SpotifyArtist> =
+        entriesOf(libraryPage(listOf("Artists"), limit, offset, order), limit, offset) { wrapper ->
             wrapper.takeIf { isOfKind(it, "Artist") }?.let(::parseArtistWrapper)
         }
 
-    suspend fun albums(limit: Int, offset: Int): SpotifyPaging<SpotifyAlbum> =
-        entriesOf(libraryPage(listOf("Albums"), limit, offset), limit, offset) { wrapper ->
+    suspend fun albums(limit: Int, offset: Int, order: String?): SpotifyPaging<SpotifyAlbum> =
+        entriesOf(libraryPage(listOf("Albums"), limit, offset, order), limit, offset) { wrapper ->
             wrapper.takeIf { isOfKind(it, "Album") }?.let(::parseAlbumWrapper)
         }
 

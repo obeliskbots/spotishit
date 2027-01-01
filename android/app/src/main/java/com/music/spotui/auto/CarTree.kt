@@ -37,11 +37,15 @@ import com.music.spotui.di.PhoneList
 import com.music.spotui.di.SpotifyPlaybackContext
 import com.music.spotui.hide.ChoiceStore
 import com.music.spotui.hide.HiddenSongs
+import com.music.spotui.library.LibraryFolder
 import com.music.spotui.library.LibraryRecents
 import com.music.spotui.library.Offered
+import com.music.spotui.local.LocalLibraryStore
+import com.music.spotui.modes.AppModes
 import com.music.spotui.podcast.Podcasts
 import com.music.spotui.smart.SmartPlaylists
 import com.music.spotui.stream.Lang
+import com.music.spotui.ui.components.folderCountText
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.smartRoute
@@ -89,6 +93,12 @@ internal fun contextOfPlaylist(id: String): SpotifyPlaybackContext? =
  * and Downloads. Artist pages hold a radio item, the artist's top songs and albums. Track lists
  * start with a Shuffle row. Media ids are described in [CarIds].
  *
+ * In the car's own screens ([inCar], see [CarDevice]) the lists follow the library as the listener
+ * arranged it, with its playlist folders and its order ([CarArrangement]). The player there has the
+ * Shuffle and Radio buttons, so lists start with their first song. Downloads are left out while
+ * there are none and podcasts without Spotify, and the library holds the local files when the
+ * listener chose these.
+ *
  * Covers are handed out as [CarArtwork] content addresses, and each folder tells the car whether
  * to show its children as a list or a grid. All loading runs on I/O threads; nothing here changes
  * the playback state.
@@ -97,6 +107,7 @@ internal fun contextOfPlaylist(id: String): SpotifyPlaybackContext? =
 class CarTree(
     private val context: Context,
     private val repository: AppRepository,
+    private val inCar: Boolean = CarDevice.isCar(context),
 ) {
 
     /**
@@ -149,9 +160,12 @@ class CarTree(
         trackList: suspend (String) -> List<SongsModel>?,
         resume: () -> SongsModel?,
     ): List<MediaItem> = when {
-        parentId == CarIds.ROOT -> tabs()
+        parentId == CarIds.ROOT -> shownTabs()
         parentId == CarIds.HOME -> home()
         parentId == CarIds.LIBRARY -> library()
+        inCar && parentId == CarIds.PLAYLISTS -> arranged { playlists(it) }
+        inCar && parentId == CarIds.ALBUMS -> arranged { albums(it) }
+        CarIds.parseFolder(parentId) != null -> arranged { playlists(it, CarIds.parseFolder(parentId)) }
         parentId == CarIds.PLAYLISTS -> libraryEntries()
             .filter { it.isPlaylist && it.spotifyId != HomeCache.LIKED_SONGS_ID && it.spotifyId != HomeCache.DOWNLOADS_ID && it.spotifyId != HomeCache.CACHED_ID }
             .map { entryFolder(it, null) }
@@ -174,6 +188,9 @@ class CarTree(
             CarIds.NEW_EPISODES -> return newEpisodesFolder()
         }
         (tabs() + library()).firstOrNull { it.mediaId == mediaId }?.let { return it }
+        CarIds.parseFolder(mediaId)?.let { id ->
+            return withContext(Dispatchers.IO) { CarArrangement.load(context) }.folders.folder(id)?.let(::playlistFolder)
+        }
         CarIds.parsePlaylist(mediaId)?.let { id ->
             val entry = libraryEntries().firstOrNull { it.isPlaylist && it.spotifyId == id }
             return entry?.let { entryFolder(it, null) } ?: listFolder(mediaId, Lang.t("Playlist"), MediaMetadata.MEDIA_TYPE_PLAYLIST)
@@ -198,6 +215,18 @@ class CarTree(
     /** The folder of a list of songs or episodes that is known only by its id [id] and [title]. */
     private fun listFolder(id: String, title: String, type: Int, subtitle: String = ""): MediaItem =
         folder(id, title, subtitle = subtitle, playable = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM, type = type)
+
+    /** The tabs that have something to show. */
+    private suspend fun shownTabs(): List<MediaItem> {
+        if (!inCar) return tabs()
+        val hidden = buildSet {
+            if (noDownloads()) add(CarIds.DOWNLOADS)
+            if (!AppModes.spotifyEnabled(context)) add(CarIds.PODCASTS)
+        }
+        return tabs().filter { it.mediaId !in hidden }
+    }
+
+    private suspend fun noDownloads(): Boolean = withContext(Dispatchers.IO) { getDownloadedSongs(context).isEmpty() }
 
     private fun tabs(): List<MediaItem> = listOf(
         folder(
@@ -229,9 +258,11 @@ class CarTree(
         val out = ArrayList<MediaItem>()
         // The Cached shortcut has no folder in the car; it is a phone list of cached songs.
         // The entries that the app adds itself stay in front.
+        val withoutDownloads = inCar && noDownloads()
         val played = LibraryRecents.times(context)
         val recents = entries.await().sortedByDescending { if (canTogglePin(LibraryUiItem.Entry(it))) Long.MAX_VALUE else played[it.spotifyId] ?: 0L }
-        recents.filter { it.spotifyId != HomeCache.CACHED_ID }.take(HOME_RECENTS).forEach { out += entryFolder(it, Lang.t("Recents")) }
+        recents.filter { it.spotifyId != HomeCache.CACHED_ID && !(withoutDownloads && it.spotifyId == HomeCache.DOWNLOADS_ID) }
+            .take(HOME_RECENTS).forEach { out += entryFolder(it, Lang.t("Recents")) }
         feed.await()?.sections.orEmpty()
             .filter { section -> section.title.isNotBlank() && section.items.any { homeFolder(it, null) != null } }
             .take(HOME_SHELVES)
@@ -250,8 +281,9 @@ class CarTree(
         type = MediaMetadata.MEDIA_TYPE_PLAYLIST,
     )
 
-    private fun library(): List<MediaItem> = listOf(
+    private fun library(): List<MediaItem> = listOfNotNull(
         likedFolder(),
+        if (inCar && AppModes.localEnabled(context)) localFolder() else null,
         folder(
             CarIds.PLAYLISTS, Lang.t("Playlists"),
             iconRes = R.drawable.car_playlists,
@@ -272,9 +304,38 @@ class CarTree(
         ),
     )
 
+    /** The music files on the device itself. */
+    private fun localFolder(): MediaItem = folder(
+        CarIds.LOCAL, Lang.t("Local Files"),
+        iconRes = R.drawable.car_folder,
+        playable = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
+        type = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+    )
+
+    /** Rows of the library as the listener arranged it. */
+    private suspend fun arranged(rows: CarArrangement.(List<LibraryEntry>) -> List<LibraryUiItem>): List<MediaItem> = withContext(Dispatchers.IO) {
+        val entries = libraryEntries()
+        CarArrangement.load(context, entries.map { it.spotifyId }).rows(entries).mapNotNull { row ->
+            when (row) {
+                is LibraryUiItem.Entry -> entryFolder(row.value, null)
+                is LibraryUiItem.Folder -> playlistFolder(row.value)
+                else -> null
+            }
+        }
+    }
+
+    private fun playlistFolder(folder: LibraryFolder): MediaItem = folder(
+        CarIds.folder(folder.id), folder.name,
+        subtitle = folderCountText(folder),
+        iconRes = R.drawable.car_folder,
+        browsable = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM,
+        type = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+    )
+
     private suspend fun followedArtists(): List<MediaItem> = withContext(Dispatchers.IO) {
         val answers = repository.provideFollowedArtists().map { Response.Success(it) }
-        val artists = lastSuccess(answers, LOAD_TIMEOUT_MS).orEmpty()
+        val followed = lastSuccess(answers, LOAD_TIMEOUT_MS).orEmpty()
+        val artists = if (inCar) CarArrangement.load(context, followed.map { it.id }).artists(followed) else followed
         artists.filter { it.name.isNotBlank() }.map { artistFolder(it.id, it.name, it.coverUri, null) }
     }
 
@@ -287,7 +348,7 @@ class CarTree(
         val top = trackList(listId).orEmpty()
         val overview = overview(artist.id, artist.name)
         val out = ArrayList<MediaItem>()
-        if (top.isNotEmpty()) {
+        if (top.isNotEmpty() && !inCar) {
             out += action(
                 CarIds.radio(CarIds.Seed.ARTIST, artist.id.ifBlank { top.first().spotifyTrackId }, artist.name),
                 Lang.format("{} Radio", artist.name),
@@ -337,6 +398,7 @@ class CarTree(
         when {
             parentId == CarIds.LIKED -> lastSuccess(repository.provideJoinedLikedSongs()).orEmpty()
             parentId == CarIds.DOWNLOADS -> getDownloadedSongs(context)
+            parentId == CarIds.LOCAL -> LocalLibraryStore.songsForOnce(context).map { it.toSongsModel() }
             parentId == CarIds.NEW_EPISODES -> newEpisodes()
             CarIds.parsePlaylist(parentId) != null ->
                 shown(HiddenSongs.playlist(CarIds.parsePlaylist(parentId)!!), lastSuccess(repository.provideJoinedPlaylistSongs(CarIds.parsePlaylist(parentId)!!)).orEmpty())
@@ -360,9 +422,9 @@ class CarTree(
         return HiddenSongs.without(list, songs)
     }
 
-    /** The rows shown above the songs of [parentId]: a Shuffle row for lists of two or more songs. */
+    /** The rows shown above the songs of [parentId]: a Shuffle row for lists of two or more songs, except in the car's own screens. */
     fun lead(parentId: String, songs: List<SongsModel>): List<MediaItem> =
-        if (CarIds.hasShuffleRow(parentId) && songs.size > 1) {
+        if (!inCar && CarIds.hasShuffleRow(parentId) && songs.size > 1) {
             listOf(action(CarIds.shuffle(parentId), Lang.t("Shuffle"), Lang.format("{} songs in random order", songs.size), R.drawable.car_shuffle))
         } else {
             emptyList()
