@@ -47,8 +47,8 @@ internal class SessionPlayer(base: Player, private val service: PlaybackService)
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
     private val listenerProxies = ConcurrentHashMap<Player.Listener, Player.Listener>()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val playerMetadata = SessionMetadataMemo()
-    private val itemMetadata = SessionMetadataMemo()
+    private val playerMetadata = SessionMetadataMemo(service::coverAddress)
+    private val itemMetadata = SessionMetadataMemo(service::coverAddress)
 
     /**
      * Wraps each registered [Player.Listener] so callbacks driven by the single-item
@@ -652,6 +652,9 @@ internal class SessionPlayer(base: Player, private val service: PlaybackService)
     }
 
     override fun seekToDefaultPosition() {
+        // In a car, Play on an ended player comes through here first. One that was prepared without an item
+        // has ended too, and its stored song goes on where it was left.
+        if (service.inCar && getPlaybackState() == Player.STATE_ENDED && super.getCurrentTimeline().isEmpty) return
         seekCurrentItem(0L) { super.seekToDefaultPosition() }
     }
 
@@ -684,6 +687,15 @@ internal class SessionPlayer(base: Player, private val service: PlaybackService)
         isForcedSessionTransportCommand(command) ||
             (OutputVolume.isActive && command in OUTPUT_VOLUME_COMMANDS) ||
             super.isCommandAvailable(command)
+
+    /**
+     * A car prepares the session when it shows the app. Without a song that would end the empty
+     * player, and the car would then draw its player controls over the library.
+     */
+    override fun prepare() {
+        if (service.inCar && getCurrentTimeline().isEmpty && state.title.value.isBlank()) return
+        super.prepare()
+    }
 
     override fun play() {
         if (!service.showingWeb) SongPlayer.playByListener() else super.play()

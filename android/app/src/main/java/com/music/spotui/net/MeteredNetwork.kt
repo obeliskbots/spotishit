@@ -14,6 +14,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import com.music.spotui.auto.CarDevice
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -26,10 +27,17 @@ import java.util.concurrent.atomic.AtomicLong
  * is started, therefore cost a field read.
  */
 object MeteredNetwork {
-    private val metered = Answer { it.isActiveNetworkMetered }
-    private val mobile = Answer { manager ->
-        manager.getNetworkCapabilities(manager.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+    private val metered = Answer { context, manager -> manager.isActiveNetworkMetered || builtIn(context, manager) }
+    private val mobile = Answer { context, manager ->
+        manager.getNetworkCapabilities(manager.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true ||
+            builtIn(context, manager)
     }
+    private val ofCar = Answer(::builtIn)
+
+    /** Without Wi-Fi a car is on its own connection, also when it calls that an Ethernet network without limits. */
+    private fun builtIn(context: Context, manager: ConnectivityManager): Boolean =
+        CarDevice.isCar(context) &&
+            manager.getNetworkCapabilities(manager.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == false
 
     /** Counts network changes, so an answer read across a change is not kept. */
     private val changes = AtomicLong(0L)
@@ -50,6 +58,7 @@ object MeteredNetwork {
         changes.incrementAndGet()
         metered.kept = null
         mobile.kept = null
+        ofCar.kept = null
     }
 
     /** True when the active network is metered; false when it is not or cannot be read. */
@@ -60,8 +69,12 @@ object MeteredNetwork {
     @JvmStatic
     fun isMobile(context: Context): Boolean = mobile.of(context)
 
+    /** True in a car on the mobile connection it has built in; false elsewhere. */
+    @JvmStatic
+    fun isBuiltIn(context: Context): Boolean = ofCar.of(context)
+
     /** One answer of the system about the active network, which [ask] reads. */
-    private class Answer(private val ask: (ConnectivityManager) -> Boolean) {
+    private class Answer(private val ask: (Context, ConnectivityManager) -> Boolean) {
         /** The kept answer, or null when the next read asks the system. */
         @Volatile
         var kept: Boolean? = null
@@ -71,7 +84,7 @@ object MeteredNetwork {
             val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return false
             watch(manager)
             val seen = changes.get()
-            val answer = runCatching { ask(manager) }.getOrDefault(false)
+            val answer = runCatching { ask(context, manager) }.getOrDefault(false)
             // Kept only while the callback is registered and no change came during the read.
             if (watching && changes.get() == seen) kept = answer
             return answer

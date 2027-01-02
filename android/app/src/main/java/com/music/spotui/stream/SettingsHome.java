@@ -37,16 +37,20 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.lifecycle.SavedStateHandle;
 import androidx.navigation.NavController;
 import com.music.spotui.accounts.SpotifyAccountsActivity;
+import com.music.spotui.auto.CarDevice;
+import com.music.spotui.data.preferences.SettingsPrefKt;
 import com.music.spotui.desk.DeskLink;
 import com.music.spotui.desk.DeskStore;
 import com.music.spotui.modes.AppModes;
 import com.music.spotui.net.DataMode;
+import com.music.spotui.play.PrivateSession;
 import com.music.spotui.power.PowerMode;
 import com.music.spotui.qs.PlaybackTile;
 import com.music.spotui.ui.AppWindow;
 import com.music.spotui.ui.components.Haptics;
 import com.music.spotui.ui.navigation.Routes;
 import com.music.spotui.ui.plugins.PluginsActivity;
+import com.music.spotui.ui.screens.LibrarySortOrder;
 import com.music.spotui.ui.window.PageScrollView;
 import com.music.spotui.ui.window.WindowLayout;
 import com.music.spotui.vibes.Customize;
@@ -81,6 +85,8 @@ public final class SettingsHome {
     static final String HOME = "Settings";
 
     static final String PREFERENCES = "settings_prefs";
+
+    private static final String LIBRARY_ORDER = "Library order";
 
     /** Pages whose rows show the state of a studio window; they are rebuilt when it closes. */
     private static final Set<String> STUDIO_PAGES =
@@ -412,6 +418,7 @@ public final class SettingsHome {
             case "Controls" -> controls();
             case "Data and storage" -> storage.open();
             case "Battery" -> battery.open();
+            case LIBRARY_ORDER -> libraryOrders();
             case "Language" -> LanguagePicker.settings(context, host, HOME);
             case "Account" -> account.open();
             case "About" -> about();
@@ -502,7 +509,11 @@ public final class SettingsHome {
             // Leaving Settings altogether: the next visit starts at the top.
             SCROLLS.clear();
             window.leave();
-            if (nav != null) nav.popBackStack();
+            // In a car Settings is the first page, so the car's own screen comes back.
+            if (nav != null && !nav.popBackStack() && CarDevice.isCar(context)) {
+                Activity activity = com.music.spotui.update.AppNoticeKt.findActivity(context);
+                if (activity != null) activity.finish();
+            }
             return;
         }
         String parent = parents.get(page);
@@ -616,7 +627,8 @@ public final class SettingsHome {
         Lang.setText(title, name);
         Lang.setText(bigTitle, name);
         boolean home = HOME.equals(name);
-        searchBar.setVisibility(home ? View.VISIBLE : View.GONE);
+        // The search also finds the pages that a car leaves out.
+        searchBar.setVisibility(home && !CarDevice.isCar(context) ? View.VISIBLE : View.GONE);
         makeRoom(crowded);
         if (!home) hideKeyboard();
         content.removeAllViews();
@@ -666,6 +678,10 @@ public final class SettingsHome {
             results.show(query);
             return;
         }
+        if (CarDevice.isCar(context)) {
+            carHome();
+            return;
+        }
         // The profile panel, which leads to these pages, is part of the Spotify screens.
         if (!AppModes.spotifyEnabled(context)) {
             row("account", "Account", "", account::open);
@@ -689,6 +705,81 @@ public final class SettingsHome {
         String language = Lang.currentName(context);
         row("language", "Language", language, () -> LanguagePicker.settings(context, host, HOME));
         row("about", "About", versionName(), this::about);
+    }
+
+    /**
+     * The home in a car, with what the phone has in the profile panel and in the library itself. The
+     * car's own screen shows the library and the player, so what arranges the app's screens, the
+     * phone's battery and the links to other devices is left out. The pages below leave out what a
+     * car cannot do in the same way; all of that keeps its default.
+     */
+    private void carHome() {
+        row("account", "Account", "", account::open);
+        row("extensions", "Extensions", "", () -> open(SettingsIndex.EXTENSIONS));
+        SettingsKit.group(content);
+        EqualizerProfile eq = SavedEqualizers.profile(context);
+        row("sound", "Sound", eq.on ? eq.preset : "", () -> SoundSettings.sound(context, host, HOME));
+        row("playback", "Playback", quality.cellName(), playback::open);
+        row("mic", PodcastSettings.TITLE, "", () -> PodcastSettings.page(context, host, HOME));
+        String saver = quality.dataSummary(DataMode.saverState(DataMode.mode()));
+        SettingsKit.group(content);
+        row("cell", "Data saver", saver, () -> quality.dataMode(HOME));
+        row("storage", "Data and storage", "", storage::open);
+        String incognito = Lang.t("What you play and search isn't saved") + " · " + Lang.t("Turns off after 6 hours");
+        SettingsKit.switchRow(content, line("eyeoff"), "Incognito", incognito, PrivateSession.active(context),
+                (button, on) -> PrivateSession.set(context, on));
+        SettingsKit.group(content);
+        String language = Lang.currentName(context);
+        row("language", "Language", language, () -> LanguagePicker.settings(context, host, HOME));
+        row("about", "About", versionName(), this::about);
+    }
+
+    /** The row with the order of the library, for a car; a phone has it in the library itself. */
+    void libraryOrderRow() {
+        row("cards", LIBRARY_ORDER, orderName(libraryOrder()), this::libraryOrders);
+    }
+
+    /** The name of {@code order} in words that also fit albums and artists. */
+    private static String orderName(LibrarySortOrder order) {
+        return switch (order) {
+            case RECENTS -> "Recently played";
+            case CREATOR -> "Artist";
+            default -> order.getLabel();
+        };
+    }
+
+    private static String orderDetail(LibrarySortOrder order) {
+        return switch (order) {
+            case RECENTS -> "What you played last comes first";
+            case ADDED -> "From the newest to the oldest";
+            case CREATOR -> "Playlists by the name of their maker";
+            default -> "";
+        };
+    }
+
+    private LibrarySortOrder libraryOrder() {
+        try {
+            return LibrarySortOrder.valueOf(SettingsPrefKt.getLibrarySortOrder(context));
+        } catch (IllegalArgumentException unknown) {
+            return LibrarySortOrder.RECENTS;
+        }
+    }
+
+    private void libraryOrders() {
+        host.open(LIBRARY_ORDER, "Playback", () -> {
+            LibrarySortOrder chosen = libraryOrder();
+            for (LibrarySortOrder order : LibrarySortOrder.values()) {
+                // Recently updated is for podcasts only, and the listener makes an order of their own on a phone.
+                boolean offered = order != LibrarySortOrder.UPDATED
+                        && (order != LibrarySortOrder.CUSTOM || !SettingsPrefKt.getLibraryCustomOrder(context).isEmpty());
+                if (!offered) continue;
+                SettingsKit.choice(content, null, orderName(order), orderDetail(order), order == chosen, true, () -> {
+                    SettingsPrefKt.setLibrarySortOrder(context, order.name());
+                    stayInPlace();
+                    libraryOrders();
+                });
+            }
+        });
     }
 
     private void appearance() {
@@ -809,10 +900,13 @@ public final class SettingsHome {
     private void buildAbout() {
         String version = versionName();
         if (!version.isEmpty()) SettingsKit.row(content, null, "Version", version, false, () -> {});
-        linkRow("Website", "obeliskbots.us", "https://obeliskbots.us/");
-        linkRow("GitHub", "obeliskbots", "https://github.com/obeliskbots");
-        linkRow("Discord", "Join the community", GithubNudge.DISCORD_URL);
-        linkRow("Buy Me a Coffee", "obeliskbots", com.music.spotui.update.ThanksKt.COFFEE_URL);
+        // Many cars have no browser.
+        if (!CarDevice.isCar(context)) {
+            linkRow("Website", "obeliskbots.us", "https://obeliskbots.us/");
+            linkRow("GitHub", "obeliskbots", "https://github.com/obeliskbots");
+            linkRow("Discord", "Join the community", GithubNudge.DISCORD_URL);
+            linkRow("Buy Me a Coffee", "obeliskbots", com.music.spotui.update.ThanksKt.COFFEE_URL);
+        }
         SettingsKit.group(content);
         SettingsKit.row(content, null, "What's new", "", () -> WhatsNew.openAgain(com.music.spotui.update.AppNoticeKt.findActivity(context)));
         SettingsKit.row(content, null, LogPage.TITLE, "", () -> open(SettingsIndex.LOG));

@@ -31,7 +31,7 @@ final class LevellingPage {
         host.open(TITLE, SoundSettings.SOUND, () -> {
             LinearLayout content = host.content();
             SharedPreferences prefs = SoundFx.prefs(context);
-            int level = prefs.getInt("level", 0);
+            int level = SoundConfig.level(context);
             Runnable changed = () -> {
                 SoundFx.changed();
                 open(context, host);
@@ -78,7 +78,7 @@ final class LevellingPage {
             "Punchier, good for noisy places"
         };
         int loudness = prefs.getInt("loudness", 1);
-        boolean on = prefs.getInt("level", 0) != 0;
+        boolean on = SoundConfig.level(context) != 0;
         group(context, content, "Loudness");
         for (int i = 0; i < details.length; i++) {
             int pick = i;
@@ -87,7 +87,7 @@ final class LevellingPage {
                     loudness == i, on,
                     () -> {
                         SharedPreferences.Editor editor = prefs.edit().putInt("loudness", pick);
-                        if (prefs.getInt("level", 0) == 0) editor.putInt("level", lastLevel(prefs));
+                        if (!on) editor.putInt("level", lastLevel(prefs));
                         editor.apply();
                         changed.run();
                     });

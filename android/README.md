@@ -32,8 +32,11 @@ SPOTISHIT_BENCHMARKS=1 ./gradlew :app:testMobileQuickUnitTest --tests '*CountSim
 ./gradlew :app:deploy testChanged
 ./gradlew :app:phone
 
+# The same for a car that runs Android itself (Android Automotive OS)
+./gradlew :app:car
+
 # Release builds (R8 shrinking and resource shrinking enabled)
-./gradlew :app:assembleMobileRelease :app:assembleTvRelease
+./gradlew :app:assembleMobileRelease :app:assembleTvRelease :app:assembleCarRelease
 
 # Lint, which release builds do not run
 ./gradlew :app:lintMobileRelease

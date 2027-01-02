@@ -38,6 +38,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.audiobook.BookRef
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.entity.AccountModel
@@ -119,13 +120,14 @@ import com.music.spotui.ui.screens.ShowScreen
 import com.music.spotui.ui.screens.SpotifyLoginScreen
 import com.music.spotui.ui.smart.SmartPlaylistScreen
 import com.music.spotui.ui.viewmodel.PlayerViewModel
+import com.music.spotui.update.findActivity
 import com.music.spotui.vibes.CustomizeMode
 
 /**
  * Navigation host for the main screens.
  *
  * The start destination is the login screen until a Spotify session exists,
- * otherwise the tab selected by [Controls.start]. The host binds the shared
+ * otherwise the tab selected by [Controls.start], or Settings in a car. The host binds the shared
  * navigation controller to the artist and queue overlays, applies the backdrop
  * hook from [LookUi], and restores the last playback session so the mini
  * player shows the previous track. The Library route receives
@@ -154,7 +156,10 @@ internal fun MyNavHost(
     }
 
     val context = LocalContext.current
-    val startDestination = remember { firstStartPage(context) ?: Controls.start(Routes.Home.route) }
+    // In a car the settings are what the app opens with; the car's own screen has the music.
+    val startDestination = remember {
+        firstStartPage(context) ?: if (CarDevice.isCar(context)) Routes.Settings.route else Controls.start(Routes.Home.route)
+    }
 
     // Restore the last session: put the track and its queue back into the mini
     // player (paused) and arm the player to resume from the saved position on
@@ -228,6 +233,8 @@ private class BarsOverPages(
     /** Shows both, the mini player only while there is a song. */
     @Composable
     fun Show(tabs: Boolean = true, player: Boolean = true) {
+        // In a car the player and the library are on the car's own screen.
+        if (CarDevice.isCar(LocalContext.current)) return Hide()
         val title = songTitle.value
         val place = LocalPagePlace.current
         SideEffect { place?.alone = !tabs }
@@ -302,6 +309,18 @@ private fun NavGraphBuilder.firstStart(nav: NavHostController, bars: BarsOverPag
     }
 }
 
+/**
+ * In a car the sign-in and the setup lead back to the car's own screen, which has the music, where they open
+ * a tab on a phone. Returns true when the page is left that way.
+ */
+@Composable
+private fun leftForCarScreen(): Boolean {
+    val context = LocalContext.current
+    if (!CarDevice.isCar(context)) return false
+    LaunchedEffect(Unit) { context.findActivity()?.finish() }
+    return true
+}
+
 /** The three tabs. */
 private fun NavGraphBuilder.tabs(nav: NavHostController, bars: BarsOverPages, onOpenProfilePanel: (AccountModel) -> Unit) {
     composable(
@@ -315,16 +334,19 @@ private fun NavGraphBuilder.tabs(nav: NavHostController, bars: BarsOverPages, on
             }
         },
     ) {
+        if (leftForCarScreen()) return@composable
         // The Minimal Home has its own player, so the mini player steps aside there.
         val homeArrangement by HomeModules.state.collectAsState()
         bars.Show(player = !homeArrangement.ownPlayer)
         HomeScreen(nav, onOpenProfilePanel)
     }
     composable(Routes.Search.route) {
+        if (leftForCarScreen()) return@composable
         bars.Show()
         SearchScreen(nav)
     }
     composable(Routes.Library.route) {
+        if (leftForCarScreen()) return@composable
         bars.Show()
         LibraryScreen(nav, onOpenProfilePanel)
     }

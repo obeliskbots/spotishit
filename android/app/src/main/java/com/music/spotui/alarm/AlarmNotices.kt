@@ -10,6 +10,7 @@
  */
 package com.music.spotui.alarm
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -45,6 +46,7 @@ internal object AlarmNotices {
     private const val CHANNEL_ALONE = "alarm_sound"
 
     /** The notification of the ringing alarm. [session] makes it a media notification, which Android shows without asking. */
+    @SuppressLint("MissingPermission") // Only the phone has the alarm, and its manifest has the permission for a full screen.
     fun ringing(context: Context, song: String, session: MediaSession?): Notification {
         val words = AlarmStore.words(context)
         channel(context, words)

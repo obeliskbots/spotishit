@@ -33,6 +33,7 @@ import androidx.core.view.WindowInsetsCompat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import com.music.spotui.auto.CarDevice;
 import com.music.spotui.ui.window.PageFrame;
 
 /** Where the listener picks the app's language: on the first start, and later in Settings. */
@@ -114,7 +115,7 @@ public final class LanguagePicker {
                     to,
                     -1,
                     Lang.name(language[1]),
-                    detail(language, phone),
+                    detail(c, language, phone),
                     language[0].equals(current),
                     true,
                     () -> onPick.accept(language));
@@ -122,7 +123,7 @@ public final class LanguagePicker {
     }
 
     /** The line below a language's own name. */
-    private static String detail(String[] language, String phone) {
+    private static String detail(Context c, String[] language, String phone) {
         List<String> parts = new ArrayList<>();
         boolean isDefault = Lang.DEFAULT.equals(language[0]);
         if (isDefault) {
@@ -130,7 +131,7 @@ public final class LanguagePicker {
         } else if (!Lang.view(language[2]).equals(language[1])) {
             parts.add(language[2]);
         }
-        if (language[0].equals(phone) && !isDefault) parts.add("Your phone's language");
+        if (language[0].equals(phone) && !isDefault) parts.add(CarDevice.isCar(c) ? "Your car's language" : "Your phone's language");
         return TextUtils.join(" · ", parts);
     }
 

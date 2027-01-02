@@ -136,6 +136,8 @@ To use your own build, see
 - Several accounts with per-account profiles.
 - Backup and restore of every setting to a file or a code.
 - Android Auto, with large lyrics that light up word by word.
+- Android Automotive OS, for cars that run Android themselves: the car's own media screen shows your library
+  and the player ([build it yourself](#android-automotive-os)).
 - Per-extension debug console with request journal, test playback and shareable reports.
 
 ## Extensions
@@ -185,7 +187,7 @@ flowchart LR
 
 | Module | Purpose |
 | --- | --- |
-| [`android/app`](android/app) | The application. `mobile` and `tv` flavors with per-ABI splits. |
+| [`android/app`](android/app) | The application. `mobile`, `tv` and `car` flavors with per-ABI splits. |
 | [`android/spotify`](android/spotify) | Catalog and metadata client. |
 | [`android/innertube`](android/innertube) | Metadata client for compatible services. |
 | [`android/http`](android/http) | The small JSON client that both metadata clients use, on top of OkHttp. |
@@ -212,6 +214,9 @@ cd spotishit/android
 
 # Android TV APKs (arm64-v8a and armeabi-v7a)
 ./gradlew :app:assembleTvRelease
+
+# Android Automotive OS APKs (arm64-v8a and armeabi-v7a)
+./gradlew :app:assembleCarRelease
 ```
 
 The APKs are written to `android/app/build/outputs/apk/<flavor>/release/`. Your build is signed
@@ -233,6 +238,19 @@ Uninstall the official release before you install your own build, or the other w
 | `-Pspotishit.bundleDjVoice=true` | Bundles the on-device KittenTTS 2 Pico DJ voice into the `mobile` flavor. The voice files are not part of this repository; see [`android/README.md`](android/README.md). |
 
 More build notes, including targeted test runs, are in [`android/README.md`](android/README.md).
+
+### Android Automotive OS
+
+The `car` build is for cars that run Android themselves (Google built-in), without a phone. Android Auto,
+where the phone runs the app, is part of the phone build. The car's own media screen shows the library and
+the player, also while driving. Its settings button opens the sign-in and the settings of Spotishit that
+work in a car. That is for a parked car only: the page closes when you drive off.
+
+Install the first version with the file browser that is built into the car. Open the arm64 APK there from a USB stick,
+or from a phone that is connected to the car. Some makers block this.
+
+The app cannot update itself in a car, as it does on a phone. Install each new version by hand, in the same way as
+the first one.
 
 ## Credits and inspiration
 

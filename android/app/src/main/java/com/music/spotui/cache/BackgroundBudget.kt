@@ -197,7 +197,8 @@ object BackgroundBudget {
         val power = context.getSystemService(PowerManager::class.java)
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val battery = context.getSystemService(BatteryManager::class.java)
-        val metered = runCatching { connectivity?.isActiveNetworkMetered }.getOrNull() ?: true
+        val metered = runCatching { connectivity?.isActiveNetworkMetered }.getOrNull() ?: true ||
+            com.music.spotui.net.MeteredNetwork.isBuiltIn(context)
         val dataSaver = runCatching {
             connectivity?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
         }.getOrNull() ?: false

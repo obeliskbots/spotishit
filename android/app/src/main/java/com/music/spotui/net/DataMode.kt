@@ -143,7 +143,8 @@ object DataMode {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
         val caps = ActiveNetwork.capabilities(manager) ?: return@runCatching false
         !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED)
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED) ||
+            MeteredNetwork.isBuiltIn(context)
     }.getOrDefault(false)
 
     private fun vpnAlone(context: Context): Boolean = runCatching {

@@ -30,6 +30,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.metrolist.spotify.Spotify
 import com.music.spotui.BuildConfig
 import com.music.spotui.R
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifySession
 import com.music.spotui.data.api.SpotifyTokenProvider
@@ -133,7 +134,7 @@ object NewReleases {
 
     /** Whether new-release notifications are on. They are on unless the listener turned them off. */
     @JvmStatic
-    fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ON, true)
+    fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ON, !CarDevice.isCar(context))
 
     /** Turns the notifications on or off and schedules or cancels the background check. */
     @JvmStatic

@@ -72,7 +72,10 @@ internal fun computeMergedSessionMetadata(
     )
 }
 
-/** The details of the song that the app shows, built on [base], with [artworkData] as its cover when that is loaded. */
+/**
+ * The details of the song that the app shows, built on [base], with [artworkData] as its cover when that is
+ * loaded. [coverAddress] gives the address under which the session names a cover.
+ */
 internal fun resolveSessionMediaMetadata(
     base: MediaMetadata?,
     title: String,
@@ -80,6 +83,7 @@ internal fun resolveSessionMediaMetadata(
     album: String,
     coverUri: String,
     artworkData: ByteArray? = null,
+    coverAddress: (String) -> Uri? = Uri::parse,
 ): MediaMetadata {
     val merged = computeMergedSessionMetadata(
         baseTitle = base?.title?.toString(),
@@ -97,7 +101,7 @@ internal fun resolveSessionMediaMetadata(
     merged.album?.let(builder::setAlbumTitle)
     // Android's media controls read this address, in three fields, with every notification. A song on
     // the phone that is known to have no picture is therefore announced without one.
-    builder.setArtworkUri(merged.artworkUriString?.takeUnless(PhoneCovers::isMissing)?.let(Uri::parse))
+    builder.setArtworkUri(merged.artworkUriString?.takeUnless(PhoneCovers::isMissing)?.let(coverAddress))
     if (merged.clearArtworkData) {
         builder.setArtworkData(null, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
     }
@@ -113,7 +117,7 @@ internal fun resolveSessionMediaMetadata(
  * many times, and every result holds its own copy of the cover, so the same one is given out until
  * one of its parts changes. Used on the main thread only.
  */
-internal class SessionMetadataMemo {
+internal class SessionMetadataMemo(private val coverAddress: (String) -> Uri? = Uri::parse) {
     private var base: MediaMetadata? = null
     private var artworkData: ByteArray? = null
     private var texts: List<String> = emptyList()
@@ -134,7 +138,7 @@ internal class SessionMetadataMemo {
         result?.let {
             if (base === this.base && artworkData === this.artworkData && texts == this.texts && coverMissing == this.coverMissing) return it
         }
-        return resolveSessionMediaMetadata(base, title, artist, album, coverUri, artworkData).also {
+        return resolveSessionMediaMetadata(base, title, artist, album, coverUri, artworkData, coverAddress).also {
             this.base = base
             this.artworkData = artworkData
             this.texts = texts

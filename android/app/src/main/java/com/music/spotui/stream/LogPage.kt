@@ -12,6 +12,7 @@
 package com.music.spotui.stream
 
 import android.content.Context
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.diag.DiagnosticLog
 import com.music.spotui.diag.LogFiles
 
@@ -31,7 +32,8 @@ internal object LogPage {
             }
             SettingsKit.group(content)
             SettingsKit.row(content, null, "View log", "", view)
-            SettingsKit.row(content, null, "Share log", "", false) { DiagnosticLog.share(context) }
+            // A car has no app to share with.
+            if (!CarDevice.isCar(context)) SettingsKit.row(content, null, "Share log", "", false) { DiagnosticLog.share(context) }
             SettingsRows.group(context, content, "Keep for")
             SettingsRows.chips(
                 context, content, LogFiles.DAYS.map(::daysName).toTypedArray(),

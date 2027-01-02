@@ -18,11 +18,11 @@ import java.net.URLEncoder
  * The media ids of the library tree that Android Auto and other media browsers show.
  *
  * Folders: the root, its four tabs ([HOME], [LIBRARY], [PODCASTS], [DOWNLOADS]), the library
- * folders ([LIKED], [PLAYLISTS], [ALBUMS], [ARTISTS]), artist pages (`artist/<id>/<name>`) and
- * the recent root ([RECENT]).
+ * folders ([LIKED], [PLAYLISTS], [ALBUMS], [ARTISTS]), the listener's playlist folders
+ * (`folder/<id>`), artist pages (`artist/<id>/<name>`) and the recent root ([RECENT]).
  *
  * Track lists, whose rows are songs or episodes started through
- * [com.music.spotui.ui.notification.BrowserLists]: [LIKED], [DOWNLOADS], `playlist/<id>`,
+ * [com.music.spotui.ui.notification.BrowserLists]: [LIKED], [DOWNLOADS], [LOCAL], `playlist/<id>`,
  * `album/<name>/<artist>`, `toptracks/<id>/<name>`, `show/<id>`, [NEW_EPISODES] and
  * `search/<query>`.
  *
@@ -39,6 +39,7 @@ object CarIds {
     const val PODCASTS = "podcasts"
     const val DOWNLOADS = "downloads"
     const val LIKED = "liked"
+    const val LOCAL = "local"
     const val PLAYLISTS = "playlists"
     const val ALBUMS = "albums"
     const val ARTISTS = "artists"
@@ -46,6 +47,10 @@ object CarIds {
     const val RECENT = "recent"
     const val RESUME = "resume"
 
+    /** The folders whose rows follow the sign-in and the order of the library, next to those of [folder]. */
+    val ARRANGED = listOf(ROOT, HOME, LIBRARY, PLAYLISTS, ALBUMS, ARTISTS)
+
+    private const val FOLDER = "folder/"
     private const val PLAYLIST = "playlist/"
     private const val ALBUM = "album/"
     private const val ARTIST = "artist/"
@@ -67,6 +72,7 @@ object CarIds {
     /** A radio station request: its seed kind and id, and the title shown for it. */
     data class Radio(val seed: Seed, val id: String, val title: String)
 
+    fun folder(id: String) = FOLDER + id
     fun playlist(id: String) = PLAYLIST + id
     fun album(name: String, artist: String) = ALBUM + enc(name) + "/" + enc(artist)
     fun artist(id: String, name: String) = ARTIST + id + "/" + enc(name)
@@ -78,17 +84,20 @@ object CarIds {
 
     /** True when [id] names a list whose rows are songs or episodes. */
     fun isTrackList(id: String): Boolean =
-        id == LIKED || id == DOWNLOADS || id == NEW_EPISODES ||
+        id == LIKED || id == DOWNLOADS || id == LOCAL || id == NEW_EPISODES ||
             id.startsWith(PLAYLIST) || id.startsWith(ALBUM) || id.startsWith(TOP_TRACKS) ||
             id.startsWith(SHOW) || id.startsWith(SEARCH)
 
     /**
      * True when the track list [id] starts with a Shuffle row: playlists, albums, Liked Songs,
-     * Downloads and an artist's top songs. Episode lists and search results do not.
+     * Downloads, local files and an artist's top songs. Episode lists and search results do not.
      */
     fun hasShuffleRow(id: String): Boolean =
-        id == LIKED || id == DOWNLOADS ||
+        id == LIKED || id == DOWNLOADS || id == LOCAL ||
             id.startsWith(PLAYLIST) || id.startsWith(ALBUM) || id.startsWith(TOP_TRACKS)
+
+    /** The playlist folder id of `folder/<id>`, or null. */
+    fun parseFolder(id: String): String? = id.takeIf { it.startsWith(FOLDER) }?.removePrefix(FOLDER)?.ifBlank { null }
 
     /** The playlist id of `playlist/<id>`, or null. */
     fun parsePlaylist(id: String): String? = id.takeIf { it.startsWith(PLAYLIST) }?.removePrefix(PLAYLIST)?.ifBlank { null }

@@ -91,6 +91,11 @@ final class QualityPages {
         return name(WIFI_KEY);
     }
 
+    /** The name of the quality on mobile data. */
+    String cellName() {
+        return name(CELL_KEY);
+    }
+
     private String name(String key) {
         int index = Arrays.asList(QUALITY_VALUES).indexOf(qualityValue(key));
         return QUALITY_NAMES[index < 0 ? 1 : index];

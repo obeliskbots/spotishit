@@ -24,6 +24,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.music.spotui.auto.CarDevice;
 import com.music.spotui.cache.CacheSettings;
 import com.music.spotui.cache.PlaybackCache;
 import com.music.spotui.cache.StorageBudget;
@@ -107,7 +108,9 @@ final class CacheSettingsUi {
         // The master switch of the cache (the old "Persistent Spotify cache" row). Off: nothing is
         // kept on disk and every song streams again when it plays.
         android.content.SharedPreferences prefs = context.getSharedPreferences("settings_prefs", 0);
-        SettingsKit.switchRow(content, null, "Cache songs on this phone", "Off: songs stream every time",
+        SettingsKit.switchRow(content, null,
+                CarDevice.isCar(context) ? "Cache songs in this car" : "Cache songs on this phone",
+                "Off: songs stream every time",
                 prefs.getBoolean("spotify_playback_cache_enabled", true),
                 (button, checked) -> prefs.edit().putBoolean("spotify_playback_cache_enabled", checked).apply());
         // The limit's value is read now (preferences only), so the row does not change after it is drawn.
@@ -115,7 +118,8 @@ final class CacheSettingsUi {
         SettingsKit.switchRow(content, null, "Smart caching", "Prepare the songs you are likely to play",
                 CacheSettings.INSTANCE.smartPrefetch(context),
                 (button, checked) -> CacheSettings.INSTANCE.setSmartPrefetch(context, checked));
-        SettingsKit.switchRow(content, null, "Keep favorites whole on Wi-Fi", "",
+        // A car is seldom on Wi-Fi, so what happens only there is left out.
+        if (!CarDevice.isCar(context)) SettingsKit.switchRow(content, null, "Keep favorites whole on Wi-Fi", "",
                 CacheSettings.INSTANCE.deepCacheFavorites(context),
                 (button, checked) -> CacheSettings.INSTANCE.setDeepCacheFavorites(context, checked));
         SettingsKit.switchRow(content, null, "Whole songs on mobile data", "Off: only the first seconds",

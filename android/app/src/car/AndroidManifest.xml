@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spotishit - an open music player framework.
+  Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+  upstream projects listed in NOTICE.md, whose authors retain their copyright.
+
+  This file is part of Spotishit and is distributed under the terms of the
+  GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+  the project root. Spotishit is not affiliated with, endorsed by, or
+  sponsored by any music streaming service.
+-->
+<!-- Android Automotive OS: the car's own media screen shows the library and the player. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-feature android:name="android.hardware.type.automotive" android:required="true" />
+
+    <!-- Implied by permissions and pages of the app, which works without them. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+    <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
+    <uses-feature android:name="android.hardware.screen.landscape" android:required="false" />
+
+    <!-- Remove permissions for what only a phone has, or Android Auto on a phone. -->
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+    <uses-permission android:name="android.permission.VIBRATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" tools:node="remove" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="androidx.car.app.MEDIA_TEMPLATES" tools:node="remove" />
+    <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES" tools:node="remove" />
+    <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" tools:node="remove" />
+
+    <!-- A copy of a phone's settings would bring along those that the settings in a car leave out.
+         What is asked by voice goes to the media session (CarLibrary), not to a page of the app. -->
+    <application
+        android:allowBackup="false"
+        tools:ignore="MissingIntentFilterForMediaSearch"
+        tools:replace="android:allowBackup">
+
+        <!-- Tells when the car drives, see CarDriving. -->
+        <uses-library android:name="android.car" android:required="false" />
+
+        <!-- Declares a media app to the car, whose own screens then show PlaybackService. -->
+        <meta-data
+            android:name="com.android.automotive"
+            android:resource="@xml/automotive_media_desc" />
+        <meta-data android:name="com.google.android.gms.car.application" tools:node="remove" />
+        <meta-data android:name="androidx.car.app.minCarApiLevel" tools:node="remove" />
+        <service android:name="com.music.spotui.auto.SpotishitCarAppService" tools:node="remove" />
+
+        <!-- The settings button of the car's media screen opens the sign-in and the settings. The
+             app has no entry of its own in the launcher, where the car lists it as a media app. -->
+        <activity
+            android:name="com.music.spotui.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity-alias android:name="com.music.spotui.icon.Default" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Midnight" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Light" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Violet" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Ocean" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Gold" tools:node="remove" />
+        <activity-alias android:name="com.music.spotui.icon.Mono" tools:node="remove" />
+
+        <!-- The lock screen, home screen widgets and the Quick Settings tile are a phone's. -->
+        <service android:name="com.music.spotui.lockscreen.LockGlowWallpaperService" tools:node="remove" />
+        <activity android:name="com.music.spotui.lockscreen.LockGlowActivity" tools:node="remove" />
+        <receiver android:name="com.music.spotui.ui.widget.CompactWidget" tools:node="remove" />
+        <receiver android:name="com.music.spotui.ui.widget.LibraryWidget" tools:node="remove" />
+        <receiver android:name="com.music.spotui.ui.widget.CoverWidget" tools:node="remove" />
+        <activity android:name="com.music.spotui.ui.widget.WidgetControl" tools:node="remove" />
+        <activity android:name="com.music.spotui.ui.widget.WidgetConfigureActivity" tools:node="remove" />
+        <service android:name="com.music.spotui.qs.PlaybackTileService" tools:node="remove" />
+
+    </application>
+
+</manifest>

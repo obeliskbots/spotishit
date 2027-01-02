@@ -26,8 +26,10 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.auto.CarIds
 import com.music.spotui.auto.CarSearches
+import com.music.spotui.auto.CarSignIn
 import com.music.spotui.auto.CarTree
 import com.music.spotui.auto.CarVoice
 import com.music.spotui.auto.carPage
@@ -77,6 +79,9 @@ internal class CarLibrary(
         scope = { HomeCache.generation().toString() },
         load = { parentId -> tree.tracks(parentId) },
     )
+
+    /** Whether the car's own screens show the library. */
+    private val inCar = CarDevice.isCar(app)
 
     /** The Android Auto library tree and the lookups behind car search and voice requests. */
     val tree by lazy { CarTree(app, repository) }
@@ -166,6 +171,8 @@ internal class CarLibrary(
 
     /** One page of the rows of the folder or track list [parentId], for the browser [owner]. */
     fun children(owner: String, parentId: String, page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
+        // The car's own screen shows this message with its button in place of the library.
+        if (inCar && parentId == CarIds.ROOT && CarSignIn.needed(app)) return@future CarSignIn.ask(app)
         // Browsers that ask for pages get only the requested page; later pages of a track
         // list reuse the list loaded for the first page. Browsers that do not page (page
         // size Int.MAX_VALUE) get the whole list as before. Rows are turned into media

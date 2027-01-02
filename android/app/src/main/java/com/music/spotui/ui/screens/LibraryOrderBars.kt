@@ -211,6 +211,7 @@ internal fun LibrarySortSheet(
     val orders = LibrarySortOrder.entries.filter {
         when (it) {
             LibrarySortOrder.CUSTOM -> hasCustomOrder
+            LibrarySortOrder.ADDED -> false
             LibrarySortOrder.UPDATED -> podcasts
             else -> true
         }

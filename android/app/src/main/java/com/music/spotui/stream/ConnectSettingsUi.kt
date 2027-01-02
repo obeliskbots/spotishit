@@ -16,6 +16,7 @@ import android.os.Looper
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.Switch
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.connect.ConnectManager
 import com.music.spotui.playcount.PlayCountMirror
 import com.music.spotui.playcount.PlayCountSettings
@@ -44,7 +45,7 @@ object ConnectSettingsUi {
             context,
             card,
             Lang.t("Spotify Connect"),
-            Lang.t("Show this phone in Spotify Connect"),
+            Lang.t(if (CarDevice.isCar(context)) "Show this car in Spotify Connect" else "Show this phone in Spotify Connect"),
             ConnectManager.isConnectEnabled(context),
         ) { _, checked ->
             ConnectManager.setConnectEnabled(context, checked)

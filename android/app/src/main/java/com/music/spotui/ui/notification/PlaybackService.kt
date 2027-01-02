@@ -14,6 +14,7 @@ package com.music.spotui.ui.notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -41,10 +42,14 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.music.spotui.MainActivity
 import com.music.spotui.audio.dac.DacVolume
+import com.music.spotui.auto.CarArrangement
+import com.music.spotui.auto.CarArtwork
 import com.music.spotui.auto.CarConnection
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.device.Autoplay
 import com.music.spotui.auto.CarLink
 import com.music.spotui.auto.CarQueue
+import com.music.spotui.auto.CarSignIn
 import com.music.spotui.data.api.HomeCache
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
@@ -139,15 +144,30 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
      */
     private val carControllers = java.util.Collections.synchronizedSet(HashSet<String>())
 
+    /** True when the service runs in the car itself, whose own media screen shows the session. */
+    internal val inCar by lazy { CarDevice.isCar(this) }
+
     /**
-     * True while a car shows the session: Android Auto projecting, or an automotive controller or
-     * the templated car screens connected. The car buttons and the car queue are offered only then.
+     * True while a car shows the session: the car this runs in, Android Auto projecting, or an
+     * automotive controller or the templated car screens connected. The car buttons and the car queue are offered only then.
      */
     internal val carActive: Boolean
-        get() = carConnection?.isConnected == true || carControllers.isNotEmpty()
+        get() = inCar || carConnection?.isConnected == true || carControllers.isNotEmpty()
 
     /** What a car or another media browser sees of the library and starts from it. */
     internal val carLibrary by lazy { CarLibrary(this, repository, currentSongState, serviceScope, ::refreshSystemMediaButtons) }
+
+    /** The address of the cover at [source] as the session names it. A car's own media screen reads no web addresses. */
+    internal fun coverAddress(source: String): Uri? = if (inCar) CarArtwork.uri(this, source) else Uri.parse(source)
+
+    /** In the car itself: its media screen asks again for what the sign-in or the settings can have changed. */
+    private val carLibraryChanged = Runnable {
+        serviceScope.launch {
+            val session = mediaSession ?: return@launch
+            if (!CarSignIn.needed(this@PlaybackService)) session.clearReplicatedLibraryError()
+            for (list in CarArrangement.lists(this@PlaybackService)) session.notifyChildrenChanged(list, Int.MAX_VALUE, null)
+        }
+    }
 
     private fun adoptVerifiedBrowserCurrent() {
         if (SongPlayer.holdingFailedTrack || SongPlayer.awaitingStart || !SpotifyWebPlayer.ownsPlayback ||
@@ -317,6 +337,10 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
         LikeBus.attach(this)
         Tune.service(this)
         HomeCache.addRetireListener(carLibrary.dropLists)
+        if (inCar) {
+            HomeCache.addRetireListener(carLibraryChanged)
+            CarSignIn.onPagesClosed = carLibraryChanged::run
+        }
         restoreLastSession()
         ListEnd.repository = repository
         continueNearListEnd()
@@ -520,6 +544,7 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
             onAdvance = { forward -> advance(forward) },
             artworkProvider = { covers.current() },
             onSkipToRow = { row -> skipToRow(row) },
+            coverAddress = ::coverAddress,
         )
 
         val bitmapExecutor = MoreExecutors.listeningDecorator(Workers.pool("spotishit-media-art", 2))
@@ -540,7 +565,12 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
             .setBitmapLoader(bitmapLoader)
             .setMediaButtonPreferences(initialButtons)
             .setSessionExtras(buildSessionExtras())
+            .apply {
+                // A car shows the button to the sign-in only with an error that stops playback.
+                if (inCar) setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_FATAL)
+            }
             .build()
+        if (inCar) carStateChanged()
         mediaSession?.player?.let(::watchPlayingState)
     }
 
@@ -1561,6 +1591,10 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
         LikeBus.detach(this)
         Tune.detachService(this)
         HomeCache.removeRetireListener(carLibrary.dropLists)
+        if (inCar) {
+            HomeCache.removeRetireListener(carLibraryChanged)
+            CarSignIn.onPagesClosed = null
+        }
         carLibrary.clear()
         carConnection?.release()
         carConnection = null

@@ -14,6 +14,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.util.Log
 import com.music.spotui.AppUse
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.orpheon.OrpheonRuntime
 import com.music.spotui.plugin.api.v1.PluginStatus
 import com.music.spotui.plugin.host.PluginHost
@@ -168,7 +169,7 @@ class BundleExtensionStore internal constructor(
         val finder = finder ?: return
         finder.refresh(OrpheonRuntime.installedPackages(), everything)
         publishNow()
-        if (!preferences.autoUpdate || !isUnmeteredNetwork()) return
+        if (!preferences.autoUpdate || !mayUpdateNow()) return
         for (pkg in OrpheonRuntime.installedPackages()) {
             val newer = finder.updateFor(pkg) ?: continue
             // The listener is asked about a version that wants more, once they tap Update.
@@ -425,7 +426,7 @@ class BundleExtensionStore internal constructor(
         val now = clockMs()
         // Also due when the last run lies ahead, after the phone's clock was set back.
         if (abs(now - preferences.lastAutoUpdateMs) < AUTO_UPDATE_INTERVAL_MS) return
-        if (!isUnmeteredNetwork()) return
+        if (!mayUpdateNow()) return
         val officialKeys = catalogs.officialKeys(index)
         val updatable = host.bundleRepository.listInstalled().filter { installed ->
             val entry = index.extensions.firstOrNull { it.id == installed.manifest.id } ?: return@filter false
@@ -449,7 +450,9 @@ class BundleExtensionStore internal constructor(
         }
     }
 
-    private fun isUnmeteredNetwork(): Boolean {
+    /** Whether extensions may update by themselves. In a car they may always: it seldom has Wi-Fi, and they are small. */
+    private fun mayUpdateNow(): Boolean {
+        if (CarDevice.isCar(appContext)) return true
         val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
         return !cm.isActiveNetworkMetered
     }

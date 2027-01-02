@@ -12,8 +12,11 @@
 package com.music.spotui.net
 
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.music.spotui.BuildConfig
+import com.music.spotui.auto.CarDevice
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,6 +44,11 @@ class MeteredNetworkTest {
         ReflectionHelpers.callInstanceMethod<Unit>(MeteredNetwork, "changed")
     }
 
+    @After
+    fun backToThePhoneBuild() {
+        CarDevice.carBuild = BuildConfig.IS_CAR
+    }
+
     private fun network(transport: Int): NetworkCapabilities {
         val capabilities = ShadowNetworkCapabilities.newInstance()
         shadowOf(capabilities).addTransportType(transport)
@@ -64,6 +72,22 @@ class MeteredNetworkTest {
         shadowOf(manager).setNetworkCapabilities(network, null)
         shadowOf(manager).networkCallbacks.forEach { it.onBlockedStatusChanged(network, true) }
         assertFalse(MeteredNetwork.isMobile(context))
+    }
+
+    /** Some cars call the mobile connection they have built in an Ethernet network without limits. */
+    @Test
+    fun aCarWithoutWifiIsOnMobileData() {
+        CarDevice.carBuild = true
+        shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, true)
+        network(NetworkCapabilities.TRANSPORT_ETHERNET)
+        assertTrue(MeteredNetwork.isMobile(context))
+        assertTrue(MeteredNetwork.isMetered(context))
+        assertTrue(MeteredNetwork.isBuiltIn(context))
+
+        forget()
+        network(NetworkCapabilities.TRANSPORT_WIFI)
+        assertFalse(MeteredNetwork.isMobile(context))
+        assertFalse(MeteredNetwork.isBuiltIn(context))
     }
 
     @Test

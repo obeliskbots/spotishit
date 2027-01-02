@@ -64,6 +64,14 @@ class SessionMetadataMemoTest {
         assertArrayEquals(cover, details().artworkData)
     }
 
+    /** A car's own media screen reads the cover from an address of the app instead of the web. */
+    @Test
+    fun theCoverCanHaveAnAddressOfTheApp() {
+        val inCar = SessionMetadataMemo { android.net.Uri.parse("content://app/cover") }
+        val shown = inCar.resolve(base, "Fall Away", "Twenty One Pilots", "", "https://i.scdn.co/image/fall-away", null)
+        assertEquals("content://app/cover", shown.artworkUri.toString())
+    }
+
     private fun changed(details: () -> MediaMetadata): MediaMetadata {
         val before = this.details()
         return details().also { assertNotSame(before, it) }

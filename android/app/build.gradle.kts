@@ -130,15 +130,26 @@ android {
         ignoreAssetsPatterns += listOf("<dir>lang", "<dir>extensions")
     }
 
+    // The interface of Android Automotive OS, which only a car has (see CarDriving).
+    useLibrary("android.car")
+
     flavorDimensions += "form"
     productFlavors {
         create("mobile") {
             dimension = "form"
             buildConfigField("boolean", "IS_TV", "false")
+            buildConfigField("boolean", "IS_CAR", "false")
         }
         create("tv") {
             dimension = "form"
             buildConfigField("boolean", "IS_TV", "true")
+            buildConfigField("boolean", "IS_CAR", "false")
+        }
+        // Android Automotive OS: the car's own media screen shows the library and the player.
+        create("car") {
+            dimension = "form"
+            buildConfigField("boolean", "IS_TV", "false")
+            buildConfigField("boolean", "IS_CAR", "true")
         }
     }
 
@@ -312,7 +323,7 @@ abstract class ReleaseManifestFlag : DefaultTask() {
 
 // Quick build: release behaviour. BuildConfig.DEBUG is written as false, as in a release build,
 // so code that checks it (for example the development extension key) behaves as released.
-tasks.named { it == "generateMobileQuickBuildConfig" || it == "generateTvQuickBuildConfig" }.configureEach {
+tasks.named { it == "generateMobileQuickBuildConfig" || it == "generateTvQuickBuildConfig" || it == "generateCarQuickBuildConfig" }.configureEach {
     val generated = outputs.files
     doLast {
         val source = generated.asFileTree.matching { include("**/BuildConfig.java") }.singleFile
@@ -365,6 +376,9 @@ android.sourceSets.getByName("main").java.srcDir(rootProject.file("build-logic/s
 
 // The messages the phone and the watch app exchange are defined once, in the watch project.
 android.sourceSets.getByName("mobile").java.srcDir(rootProject.file("wear/shared"))
+
+// A car has no watch link and no Google sign-in sheet either, so it takes what the TV has in their place.
+android.sourceSets.getByName("car").java.srcDir("src/tv/java")
 
 if (bundleDjVoice) {
     val syncDjVoiceAssets by tasks.registering(Sync::class) {
@@ -607,6 +621,7 @@ quickApks {
             "mobile-arm64-v8a" to "spotishit-phone-arm64",
             "tv-arm64-v8a" to "spotishit-tv-arm64",
             "tv-armeabi-v7a" to "spotishit-tv-armv7",
+            "car-arm64-v8a" to "spotishit-car-arm64",
         ),
     )
 }
@@ -614,6 +629,12 @@ quickApks {
 tasks.register("phone") {
     dependsOn("finishMobileQuickApks")
     description = "Builds the quick ARM64 phone APK (release code without R8) and its .dm into out-share/spotishit-phone-arm64.apk."
+    group = "build"
+}
+
+tasks.register("car") {
+    dependsOn("finishCarQuickApks")
+    description = "Builds the quick ARM64 APK for Android Automotive OS into out-share/spotishit-car-arm64.apk."
     group = "build"
 }
 

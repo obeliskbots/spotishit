@@ -210,16 +210,19 @@ object Spotify {
     suspend fun changeRootlist(ops: List<JsonObject>, revision: String? = null): Result<Unit> =
         answer { RootlistRequests.change(ops, revision) }
 
+    /** The artists the user follows; [order] as for [myPlaylists]. */
     suspend fun myArtists(
         limit: Int = 50,
         offset: Int = 0,
-    ): Result<SpotifyPaging<SpotifyArtist>> = answer { LibraryCatalog.artists(limit, offset) }
+        order: String? = null,
+    ): Result<SpotifyPaging<SpotifyArtist>> = answer { LibraryCatalog.artists(limit, offset, order) }
 
-    /** The user's saved albums from their Spotify library. */
+    /** The user's saved albums from their Spotify library; [order] as for [myPlaylists]. */
     suspend fun myAlbums(
         limit: Int = 50,
         offset: Int = 0,
-    ): Result<SpotifyPaging<SpotifyAlbum>> = answer { LibraryCatalog.albums(limit, offset) }
+        order: String? = null,
+    ): Result<SpotifyPaging<SpotifyAlbum>> = answer { LibraryCatalog.albums(limit, offset, order) }
 
     /**
      * The shows in the listener's library, read page by page up to [maxItems]. When the library's

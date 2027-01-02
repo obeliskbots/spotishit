@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Spotishit - an open music player framework. Copyright (C) 2026 Spotishit contributors.
+     Distributed under the GNU Affero General Public License version 3; see LICENSE and NOTICE.md.
+     The accent on the car's own media screen: the green of OG Spotify, which the app's own pages
+     have in a car (see auto/CarLook.kt). -->
+<resources>
+    <style name="SpotishitCarMediaTheme">
+        <item name="android:colorPrimaryDark">#121212</item>
+        <item name="android:colorAccent">#1DB954</item>
+    </style>
+</resources>

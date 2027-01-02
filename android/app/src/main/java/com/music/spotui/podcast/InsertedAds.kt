@@ -1135,6 +1135,7 @@ object InsertedAds {
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-            !cm.isActiveNetworkMetered
+            !cm.isActiveNetworkMetered &&
+            !com.music.spotui.net.MeteredNetwork.isBuiltIn(context)
     }.getOrDefault(false)
 }

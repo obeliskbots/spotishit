@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.WindowManager
+import com.music.spotui.auto.CarDevice
 import com.music.spotui.cache.ThermalGuard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -112,9 +113,12 @@ object PowerMode {
     fun chosen(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY, -1) in STANDARD..EXTREME
 
-    /** The mode used until the listener picks one: [SAVER] on phones with little memory. */
+    /**
+     * The mode used until the listener picks one: [SAVER] on phones with little memory. A car feeds
+     * the app from its own battery and draws the screens itself, so nothing is saved there.
+     */
     @JvmStatic
-    fun defaultMode(context: Context): Int = if (lowMemoryPhone(context)) SAVER else STANDARD
+    fun defaultMode(context: Context): Int = if (!CarDevice.isCar(context) && lowMemoryPhone(context)) SAVER else STANDARD
 
     private fun lowMemoryPhone(context: Context): Boolean = runCatching {
         val activity = context.getSystemService(android.app.ActivityManager::class.java)

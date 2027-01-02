@@ -22,6 +22,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.music.spotui.audio.dac.DacStatusText;
+import com.music.spotui.auto.CarDevice;
 
 /**
  * The page "Sound" of Settings and the names of the pages it leads to: {@link EqualizerPage},
@@ -62,9 +63,11 @@ public final class SoundSettings {
         host.open(SOUND, parent, () -> {
             LinearLayout content = host.content();
             SoundFx.reroute();
-            addOutput(context, content);
+            // A car has one output, with the balance in its own sound settings.
+            boolean phone = !CarDevice.isCar(context);
+            if (phone) addOutput(context, content);
             addSoundPages(context, host, content);
-            addBitPerfect(context, host, content);
+            if (phone) addBitPerfect(context, host, content);
             SettingsKit.group(content);
             SettingsKit.action(
                     content, null, "Reset sound settings", SettingsKit.DANGER,
@@ -135,7 +138,7 @@ public final class SoundSettings {
                 config.level == 0 ? "Off" : config.level == 2 ? "Whole albums" : "Each song",
                 () -> LevellingPage.open(context, host));
         String balance = BalancePage.balanceText(Math.round(config.balance * 100));
-        navRow(
+        if (!CarDevice.isCar(context)) navRow(
                 context, content, SoundIcons.BALANCE, "Balance and mono",
                 (config.mono ? "Mono" : "Stereo") + " · " + balance,
                 () -> BalancePage.open(context, host));
