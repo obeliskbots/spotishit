@@ -105,6 +105,16 @@ class CarArrangementTest {
     }
 
     @Test
+    fun whatWasPlayedLastComesFirstInRecents() {
+        val played = mapOf("p3" to 2L, "p1" to 1L, "a2" to 3L, "two" to 4L)
+        val recents = CarArrangement(folders, LibrarySortOrder.RECENTS, emptyList(), played = played)
+        assertEquals("a folder counts as its playlist", listOf("Road", "Zebra"), recents.playlists(entries).map { it.title })
+        assertEquals(listOf("Night", "Motorway"), recents.playlists(entries, "f1").map { it.title })
+        assertEquals(listOf("First", "Second"), recents.albums(entries).map { it.title })
+        assertEquals(listOf("two", "one"), recents.artists(listOf("one", "two").map { ArtistsModel(it, "", it) }).map { it.id })
+    }
+
+    @Test
     fun theChosenOrderIsFollowed() {
         val alphabetical = arrangement(LibrarySortOrder.ALPHABETICAL)
         assertEquals(listOf("Road", "Zebra"), alphabetical.playlists(entries).map { it.title })

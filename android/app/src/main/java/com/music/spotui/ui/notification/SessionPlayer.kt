@@ -652,9 +652,9 @@ internal class SessionPlayer(base: Player, private val service: PlaybackService)
     }
 
     override fun seekToDefaultPosition() {
-        // Play on an ended player comes through here first. One that was prepared without an item
+        // In a car, Play on an ended player comes through here first. One that was prepared without an item
         // has ended too, and its stored song goes on where it was left.
-        if (getPlaybackState() == Player.STATE_ENDED && super.getCurrentTimeline().isEmpty) return
+        if (service.inCar && getPlaybackState() == Player.STATE_ENDED && super.getCurrentTimeline().isEmpty) return
         seekCurrentItem(0L) { super.seekToDefaultPosition() }
     }
 
@@ -693,7 +693,7 @@ internal class SessionPlayer(base: Player, private val service: PlaybackService)
      * player, and the car would then draw its player controls over the library.
      */
     override fun prepare() {
-        if (getCurrentTimeline().isEmpty && state.title.value.isBlank()) return
+        if (service.inCar && getCurrentTimeline().isEmpty && state.title.value.isBlank()) return
         super.prepare()
     }
 

@@ -14,6 +14,7 @@ package com.music.spotui.auto
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import com.music.spotui.BuildConfig
 import kotlin.math.roundToInt
 
 /**
@@ -23,15 +24,20 @@ import kotlin.math.roundToInt
  * There the car's own media screen shows the library and the player, the same as for every other
  * media app. The app's activity opens only from the settings button of that screen and only while
  * the car is parked; it holds the sign-in and the settings.
+ *
+ * This is for the `car` build only. The phone build stays the phone app, also when somebody installs it in such a car.
  */
 object CarDevice {
     /** A car's screen is read at arm's length, so the app's own pages are drawn this much larger. */
     private const val SCALE = 1.4f
 
-    /** True in a car that runs Android itself. */
+    /** Whether this is the `car` build. Tests, which run on the phone build, turn it on. */
+    internal var carBuild = BuildConfig.IS_CAR
+
+    /** True for the `car` build in a car that runs Android itself. */
     @JvmStatic
     fun isCar(context: Context): Boolean =
-        context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
+        carBuild && context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
 
     /**
      * Writes the larger density for a page of the app in a car into [change] and returns true. The

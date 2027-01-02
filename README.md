@@ -246,9 +246,11 @@ where the phone runs the app, is part of the phone build. The car's own media sc
 the player, also while driving. Its settings button opens the sign-in and the settings of Spotishit that
 work in a car. That is for a parked car only: the page closes when you drive off.
 
-Most cars have no easy way to take an APK. One that often works: install the file manager
-[AnExplorer](https://anexplorer.io/device/car) from Google Play in the car, send the arm64 APK to it from a
-phone on the same Wi-Fi network or bring it on a USB stick, and open it there. Some makers block this.
+Install the first version with the file browser that is built into the car. Open the arm64 APK there from a USB stick,
+or from a phone that is connected to the car. Some makers block this.
+
+The app cannot update itself in a car, as it does on a phone. Install each new version by hand, in the same way as
+the first one.
 
 ## Credits and inspiration
 

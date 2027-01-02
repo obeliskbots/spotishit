@@ -67,7 +67,10 @@ import org.robolectric.shadows.ShadowDialog
 class CarDeviceTest {
     private val context: Context = RuntimeEnvironment.getApplication()
 
-    private fun inCar() = shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, true)
+    private fun inCar() {
+        CarDevice.carBuild = true
+        shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, true)
+    }
 
     /** The Account page shows what belongs to Spotify to somebody who is signed in only. */
     private fun signedIn() = context.getSharedPreferences("spotify_session", Context.MODE_PRIVATE).edit().putString("sp_dc", "cookie").commit()
@@ -78,6 +81,7 @@ class CarDeviceTest {
     @After
     fun leaveNothingBehind() {
         closeOpened.asReversed().forEach { it() }
+        CarDevice.carBuild = BuildConfig.IS_CAR
         AppModes.setModes(context, spotify = true, local = false, chosen = false)
     }
 
@@ -92,6 +96,16 @@ class CarDeviceTest {
         assertEquals(224, change.densityDpi)
         assertEquals(714, change.screenWidthDp)
         assertEquals(357, change.screenHeightDp)
+    }
+
+    /** Somebody can install the phone build in such a car as well. */
+    @Test
+    fun thePhoneBuildStaysThePhoneAppInACar() {
+        inCar()
+        assertTrue(CarDevice.isCar(context))
+        CarDevice.carBuild = false
+        assertFalse(CarDevice.isCar(context))
+        assertFalse(CarDevice.enlarge(context, Configuration()))
     }
 
     class Page : ComponentActivity() {

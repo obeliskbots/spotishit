@@ -335,6 +335,7 @@ class CarTree(
     private suspend fun followedArtists(): List<MediaItem> = withContext(Dispatchers.IO) {
         val answers = repository.provideFollowedArtists().map { Response.Success(it) }
         val followed = lastSuccess(answers, LOAD_TIMEOUT_MS).orEmpty()
+        if (inCar) LibraryRecents.loadedArtists(context, followed)
         val artists = if (inCar) CarArrangement.load(context, followed.map { it.id }).artists(followed) else followed
         artists.filter { it.name.isNotBlank() }.map { artistFolder(it.id, it.name, it.coverUri, null) }
     }
@@ -874,7 +875,10 @@ class CarTree(
     }
 
     private suspend fun libraryEntries(): List<LibraryEntry> = withContext(Dispatchers.IO) {
-        withSmart(context, lastSuccess(repository.provideLibrary(), LOAD_TIMEOUT_MS).orEmpty())
+        val entries = lastSuccess(repository.provideLibrary(), LOAD_TIMEOUT_MS).orEmpty()
+        // On a phone the Library page does this.
+        if (inCar) LibraryRecents.loaded(context, entries)
+        withSmart(context, entries)
     }
 
     private suspend fun overview(id: String, name: String): ArtistOverviewModel? = withContext(Dispatchers.IO) {

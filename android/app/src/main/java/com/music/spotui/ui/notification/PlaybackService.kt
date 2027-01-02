@@ -145,7 +145,7 @@ class PlaybackService : MediaLibraryService(), PlaybackCommands {
     private val carControllers = java.util.Collections.synchronizedSet(HashSet<String>())
 
     /** True when the service runs in the car itself, whose own media screen shows the session. */
-    private val inCar by lazy { CarDevice.isCar(this) }
+    internal val inCar by lazy { CarDevice.isCar(this) }
 
     /**
      * True while a car shows the session: the car this runs in, Android Auto projecting, or an

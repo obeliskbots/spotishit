@@ -138,15 +138,18 @@ android {
         create("mobile") {
             dimension = "form"
             buildConfigField("boolean", "IS_TV", "false")
+            buildConfigField("boolean", "IS_CAR", "false")
         }
         create("tv") {
             dimension = "form"
             buildConfigField("boolean", "IS_TV", "true")
+            buildConfigField("boolean", "IS_CAR", "false")
         }
         // Android Automotive OS: the car's own media screen shows the library and the player.
         create("car") {
             dimension = "form"
             buildConfigField("boolean", "IS_TV", "false")
+            buildConfigField("boolean", "IS_CAR", "true")
         }
     }
 

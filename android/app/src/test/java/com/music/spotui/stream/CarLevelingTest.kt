@@ -14,6 +14,9 @@ package com.music.spotui.stream
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
+import com.music.spotui.BuildConfig
+import com.music.spotui.auto.CarDevice
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,10 +33,16 @@ class CarLevelingTest {
 
     private fun used() = SoundConfig.of(context, EqualizerProfile())
 
+    @After
+    fun backToThePhoneBuild() {
+        CarDevice.carBuild = BuildConfig.IS_CAR
+    }
+
     @Test
     fun aCarLevelsEachSongUntilTheListenerChooses() {
         assertEquals("on a phone", 0, used().level)
 
+        CarDevice.carBuild = true
         shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, true)
         assertEquals("each song", 1, used().level)
         assertEquals("Normal", -14f, used().target)
