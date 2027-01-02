@@ -25,6 +25,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants
 import com.music.spotui.BuildConfig
+import com.music.spotui.data.api.SpotifySession
+import com.music.spotui.data.api.SpotifyTokenProvider
 import com.music.spotui.data.preferences.getLibrarySortOrder
 import com.music.spotui.modes.AppModes
 import com.music.spotui.stream.Lang
@@ -43,6 +45,7 @@ import com.music.spotui.ui.onboarding.afterSignIn
 import com.music.spotui.vibes.Appearance
 import com.music.spotui.vibes.Decor
 import com.music.spotui.vibes.Vibes
+import java.io.IOException
 import java.time.Duration
 import java.util.Calendar
 import org.junit.After
@@ -72,15 +75,25 @@ class CarDeviceTest {
         shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, true)
     }
 
-    /** The Account page shows what belongs to Spotify to somebody who is signed in only. */
-    private fun signedIn() = context.getSharedPreferences("spotify_session", Context.MODE_PRIVATE).edit().putString("sp_dc", "cookie").commit()
+    private val tokenSource = SpotifyTokenProvider.tokenSource
+
+    /**
+     * The Account page shows what belongs to Spotify to somebody who is signed in only. The login is
+     * invented, so Spotify is not asked for a token: it would refuse, and the app would say so in later tests.
+     */
+    private fun signedIn() {
+        SpotifyTokenProvider.tokenSource = { _, _ -> Result.failure(IOException("no connection in this test")) }
+        context.getSharedPreferences("spotify_session", Context.MODE_PRIVATE).edit().putString("sp_dc", "cookie").commit()
+    }
 
     private val closeOpened = ArrayList<() -> Unit>()
 
-    /** The modes and the open pages stay in memory, so the next test would find them. */
+    /** The modes, the login and the open pages stay in memory, so the next test would find them. */
     @After
     fun leaveNothingBehind() {
         closeOpened.asReversed().forEach { it() }
+        SpotifySession.changeSession(context, "", "")
+        SpotifyTokenProvider.tokenSource = tokenSource
         CarDevice.carBuild = BuildConfig.IS_CAR
         AppModes.setModes(context, spotify = true, local = false, chosen = false)
     }
